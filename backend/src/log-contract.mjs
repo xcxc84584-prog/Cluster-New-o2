@@ -7,12 +7,33 @@ const DEFINITIONS = Object.freeze({
   CANCELLED: ['CANCELLED', 'INFO', 'GOOGLE_CONSENT_CANCELLED','Google consent was cancelled.'],
   INVALID_RESPONSE: ['REJECTED', 'WARN', 'GOOGLE_RESPONSE_INVALID','Google returned an invalid authorization response.'],
   PROVIDER_REJECTED: ['REJECTED','WARN','GOOGLE_IDENTITY_REJECTED','Google identity could not be verified.'],
+  TOKEN_EXCHANGE_FAILED: ['REJECTED','WARN','GOOGLE_TOKEN_EXCHANGE_FAILED','Google authorization code exchange failed.'],
+  ID_TOKEN_VERIFICATION_FAILED: ['REJECTED','WARN','GOOGLE_ID_TOKEN_VERIFICATION_FAILED','Google ID token verification failed.'],
 });
 
-export function authEvents(flow, outcome, stage) {
+const FAILURE_STAGES = Object.freeze({
+  TOKEN_EXCHANGE_FAILED: 'token_exchange',
+  ID_TOKEN_VERIFICATION_FAILED: 'id_token_verification',
+});
+const FAILURE_REASONS = Object.freeze({
+  TOKEN_EXCHANGE_FAILED: new Set(['transport','timeout','invalid_client','invalid_grant',
+    'unauthorized_client','invalid_request','server_error','temporarily_unavailable','http_rejected','invalid_response']),
+  ID_TOKEN_VERIFICATION_FAILED: new Set(['missing_token','invalid_subject','nonce_mismatch',
+    'audience_mismatch','authorized_party_mismatch','claim_invalid','token_expired',
+    'signature_invalid','signing_key_unavailable','invalid_token','verification_error']),
+});
+
+function failureAttributes(outcome, reason) {
+  if (!Object.hasOwn(FAILURE_STAGES,outcome)) return {};
+  return {failure_stage:FAILURE_STAGES[outcome],
+    ...(FAILURE_REASONS[outcome].has(reason)?{failure_reason:reason}:{})};
+}
+
+export function authEvents(flow, outcome, stage, reason) {
   const definition = DEFINITIONS[outcome];
   if (!definition) throw new TypeError('Unsupported auth audit outcome');
   const [status,severity,error_code,message] = definition;
+  const diagnostics = failureAttributes(outcome,reason);
   const taskSpan = crypto.randomUUID();
   const callbackSpan = crypto.randomUUID();
   const finished = new Date().toISOString();
@@ -37,11 +58,11 @@ export function authEvents(flow, outcome, stage) {
       task_id:'google.verify_identity',message:'Google identity verification started.'});
     add('TASK_END',{span_id:taskSpan,parent_span_id:callbackSpan,task_id:'google.verify_identity',
       status,severity,error_code,message:status==='SUCCESS'?'Google identity verified.':message,
-      duration_ms:Math.max(0,Math.round(stage.durationMs*1000)/1000)});
+      duration_ms:Math.max(0,Math.round(stage.durationMs*1000)/1000),attributes:diagnostics});
   }
   if (outcome==='CANCELLED') add('CANCEL',{span_id:callbackSpan,parent_span_id:flow.run,status,error_code,message});
   add('REQUEST_END',{category:'HTTP',span_id:callbackSpan,parent_span_id:flow.run,task_id:'google.callback',
-    status,severity,error_code,message,attributes:{method:'GET',route:'/auth/google/callback',status_code:303,direction:'inbound'}});
-  add('CHAIN_END',{category:'SECURITY',status,severity,error_code,message});
+    status,severity,error_code,message,attributes:{method:'GET',route:'/auth/google/callback',status_code:303,direction:'inbound',...diagnostics}});
+  add('CHAIN_END',{category:'SECURITY',status,severity,error_code,message,attributes:diagnostics});
   return events;
 }

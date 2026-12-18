@@ -10,6 +10,15 @@
 - 同一簽名 Flow 的重送用 `auth_runs.chain_run_id` 去重。Google 拒絕、有效 Flow 的無效回應與使用者取消寫入匿名終態。沒有可信 Flow 的雜訊、沒有返回網站的登入不儲存，以免成為匿名流量寫入工具。
 - 只保存本系統帳號 UUID（成功登入才有）和必要機器欄位。**不記錄** Google 帳號識別 `sub`、名字、電郵、IP、OAuth code、state、Token、Cookie、Session digest、HTTP 敏感 query 或原始錯誤。無法取得的時間或因果欄位為 null 或省略。
 
+## Google 回呼失敗定位
+
+| error_code | attributes.failure_stage | 安全的次要診斷範例 |
+| --- | --- | --- |
+| `GOOGLE_TOKEN_EXCHANGE_FAILED` | `token_exchange` | `invalid_client`、`invalid_grant`、`timeout` 或 `http_rejected` |
+| `GOOGLE_ID_TOKEN_VERIFICATION_FAILED` | `id_token_verification` | `missing_token`、`claim_invalid`、`nonce_mismatch`、`signature_invalid` 或 `signing_key_unavailable` |
+
+以 `CHAIN_END` 查每次登入的終態；相同錯誤碼、`failure_stage` 和白名單內的 `failure_reason` 也會附在 `TASK_END`、`REQUEST_END`。既有 `GOOGLE_IDENTITY_REJECTED` 資料不能回溯分類。不需要新資料庫遷移。瀏覽器只收到同一個一般錯誤，不會看到診斷欄位。日誌不保存 Google 原始回應、`error_description`、錯誤堆疊、授權碼或 Token。
+
 ## 之後接 V1.27 LOG UI
 
 資料庫保留 `occurred_at`、`event_id`、`chain_run_id` 和類別／Plugin 索引。後續操作以授權查詢層分離後台與使用者檢視，採時間範圍、游標分頁、按需展開事件鏈，映射 V1.27 的 TIME、HTTP、USER ID、Category、Plugin、Task、Error Code、Chain Run ID。現在 Worker 只可新增事件，不可讀、改或刪事件；將來另建唯讀角色和經授權的投影，不向公開前端提供原始稽核庫。留存、封存壓縮、匯出和管理權限留待下一階段，不宣稱已完成。

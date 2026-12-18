@@ -66,16 +66,56 @@ export async function beginGoogle(env) {
   return redirect(url.toString(),[cookie(FLOW,await seal(flow,env.O2_FLOW_KEY),FLOW_LIFE)]);
 }
 
-export async function exchangeGoogle(code,flow,env) {
-  const response = await fetch(TOKEN,{
-    method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
-    body:new URLSearchParams({code,code_verifier:flow.verifier,client_id:env.O2_GOOGLE_CLIENT_ID,
-      client_secret:env.O2_GOOGLE_CLIENT_SECRET,redirect_uri:env.O2_ORIGIN+CALLBACK,grant_type:'authorization_code'})
-  });
-  if (!response.ok) throw Error('Google token exchange failed');
-  const data=await response.json();
-  if (typeof data.id_token !== 'string' || data.id_token.length > 8192) throw Error('Missing ID token');
-  return verifyGoogleIdToken(data.id_token,flow,env);
+const EXCHANGE_FAILED = 'TOKEN_EXCHANGE_FAILED';
+const VERIFY_FAILED = 'ID_TOKEN_VERIFICATION_FAILED';
+const GOOGLE_ERROR_CODES = new Set(['invalid_client','invalid_grant','unauthorized_client',
+  'invalid_request','server_error','temporarily_unavailable']);
+const joseReasons = new Map([
+  ['ERR_JWT_CLAIM_VALIDATION_FAILED','claim_invalid'],
+  ['ERR_JWT_EXPIRED','token_expired'],
+  ['ERR_JWS_SIGNATURE_VERIFICATION_FAILED','signature_invalid'],
+  ['ERR_JWKS_NO_MATCHING_KEY','signing_key_unavailable'],
+  ['ERR_JWKS_TIMEOUT','signing_key_unavailable'],
+  ['ERR_JWKS_INVALID','signing_key_unavailable'],
+  ['ERR_JWT_INVALID','invalid_token'],
+  ['ERR_JWS_INVALID','invalid_token'],
+  ['ERR_JOSE_ALG_NOT_ALLOWED','invalid_token'],
+]);
+
+class GoogleAuthFailure extends Error {
+  constructor(outcome,reason) {
+    super(outcome);
+    this.outcome=outcome;
+    this.reason=reason;
+  }
+}
+
+export async function exchangeGoogle(code,flow,env,{fetcher=fetch,verify=verifyGoogleIdToken}={}) {
+  let response;
+  try {
+    response=await fetcher(TOKEN,{
+      method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
+      headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},
+      body:new URLSearchParams({code,code_verifier:flow.verifier,client_id:env.O2_GOOGLE_CLIENT_ID,
+        client_secret:env.O2_GOOGLE_CLIENT_SECRET,redirect_uri:env.O2_ORIGIN+CALLBACK,grant_type:'authorization_code'}).toString()
+    });
+  } catch (error) {
+    throw new GoogleAuthFailure(EXCHANGE_FAILED,error?.name==='TimeoutError'?'timeout':'transport');
+  }
+  if (!response.ok) {
+    let providerCode;
+    try { providerCode=(await response.json())?.error; } catch {}
+    throw new GoogleAuthFailure(EXCHANGE_FAILED,GOOGLE_ERROR_CODES.has(providerCode)?providerCode:'http_rejected');
+  }
+  let data;
+  try {data=await response.json();} catch {throw new GoogleAuthFailure(EXCHANGE_FAILED,'invalid_response')}
+  if (typeof data?.id_token !== 'string' || !data.id_token || data.id_token.length > 8192) {
+    throw new GoogleAuthFailure(VERIFY_FAILED,'missing_token');
+  }
+  try {return await verify(data.id_token,flow,env)} catch (error) {
+    if (error instanceof GoogleAuthFailure && error.outcome===VERIFY_FAILED) throw error;
+    throw new GoogleAuthFailure(VERIFY_FAILED,joseReasons.get(error?.code)||'verification_error');
+  }
 }
 
 export async function verifyGoogleIdToken(token,flow,env,keys=KEYS) {
@@ -83,8 +123,11 @@ export async function verifyGoogleIdToken(token,flow,env,keys=KEYS) {
     issuer:ISSUER,audience:env.O2_GOOGLE_CLIENT_ID,algorithms:['RS256'],
     requiredClaims:['sub','iat','exp','nonce'],maxTokenAge:'10 min',clockTolerance:'30 sec'
   });
-  if (payload.nonce !== flow.nonce || Array.isArray(payload.aud) ||
-      (payload.azp !== undefined && payload.azp !== env.O2_GOOGLE_CLIENT_ID)) throw Error('Invalid Google identity');
+  if (payload.nonce !== flow.nonce) throw new GoogleAuthFailure(VERIFY_FAILED,'nonce_mismatch');
+  if (Array.isArray(payload.aud)) throw new GoogleAuthFailure(VERIFY_FAILED,'audience_mismatch');
+  if (payload.azp !== undefined && payload.azp !== env.O2_GOOGLE_CLIENT_ID) {
+    throw new GoogleAuthFailure(VERIFY_FAILED,'authorized_party_mismatch');
+  }
   return payload;
 }
 
@@ -97,8 +140,8 @@ export async function finishGoogle(request,env,db,exchange=exchangeGoogle) {
     if (!flow || url.searchParams.getAll('state').length!==1 || url.searchParams.get('state')!==flow.state) return failure();
     // Only a callback tied to this browser's signed flow can write a rejection.
     // Do not store provider response fields, URL query, state or headers.
-    const reject = async (reason,stage) => {
-      await db.recordRejectedSignIn({run:flow.run,events:authEvents(flow,reason,stage)});
+    const reject = async (outcome,stage,reason) => {
+      await db.recordRejectedSignIn({run:flow.run,events:authEvents(flow,outcome,stage,reason)});
       return failure();
     };
     if (url.searchParams.has('error')) {
@@ -109,9 +152,12 @@ export async function finishGoogle(request,env,db,exchange=exchangeGoogle) {
     const started = new Date().toISOString(), clock = performance.now();
     const stage = () => ({started,durationMs:performance.now()-clock});
     let profile;
-    try {profile = await exchange(code,flow,env)} catch {return await reject('PROVIDER_REJECTED',stage())}
+    try {profile = await exchange(code,flow,env)} catch (error) {
+      if (error instanceof GoogleAuthFailure) return await reject(error.outcome,stage(),error.reason);
+      return await reject('PROVIDER_REJECTED',stage());
+    }
     const measured = stage();
-    if (typeof profile?.sub !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(profile.sub)) return await reject('PROVIDER_REJECTED',measured);
+    if (typeof profile?.sub !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(profile.sub)) return await reject(VERIFY_FAILED,measured,'invalid_subject');
     const name = [...(typeof profile.name === 'string'?profile.name.trim():'')].slice(0,120).join('') || 'Google user';
     const token = random();
     const previous = sessionToken(request);

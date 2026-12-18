@@ -5,7 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {Client} from 'pg';
 import {makeStore} from '../src/google-store.mjs';
 import {makeWorker} from '../src/index.mjs';
-import {verifyGoogleIdToken} from '../src/google-oauth.mjs';
+import {exchangeGoogle,verifyGoogleIdToken} from '../src/google-oauth.mjs';
 
 const origin='https://worker.test';
 const env={O2_ENABLED:'1',O2_ORIGIN:origin,O2_FLOW_KEY:'a1'.repeat(32),
@@ -73,6 +73,66 @@ test('callback requires cookie-bound state before exchange; stores only a sessio
   assert.equal(exchanges,1);
 });
 
+test('real callback distinguishes code exchange and ID token failures without logging secrets',async()=>{
+  const key=await generateKeyPair('RS256');
+  const idToken=await new SignJWT({sub:'fixture-private-sub',nonce:'not-the-flow-nonce'})
+    .setProtectedHeader({alg:'RS256'}).setIssuer('https://accounts.google.com')
+    .setAudience(env.O2_GOOGLE_CLIENT_ID).setIssuedAt().setExpirationTime('5m').sign(key.privateKey);
+  const cases=[
+    ['token_exchange','invalid_client',()=>Response.json({
+      error:'invalid_client',error_description:'provider-private-description',
+    },{status:401})],
+    ['token_exchange','http_rejected',()=>Response.json({
+      error:'provider-private-unrecognized-code',error_description:'provider-private-description',
+    },{status:400})],
+    ['token_exchange','timeout',()=>{throw new DOMException('provider-private-transport','TimeoutError')}],
+    ['token_exchange','invalid_response',()=>new Response('provider-private-non-json')],
+    ['id_token_verification','missing_token',()=>Response.json({access_token:'provider-private-access-token'})],
+    ['id_token_verification','nonce_mismatch',()=>Response.json({id_token:idToken})],
+    ['id_token_verification','invalid_token',()=>Response.json({id_token:'not-a-valid-jwt'})],
+  ];
+  for(const [stage,reason,providerResponse] of cases) {
+    let logged, fetches=0, signIns=0;
+    const worker=makeWorker(()=>({
+      ready:async()=>true, signIn:async()=>{signIns++}, recordRejectedSignIn:async data=>{logged=data},
+    }), (code,flow,workerEnv)=>exchangeGoogle(code,flow,workerEnv,{
+      fetcher:async (input,request)=>{
+        fetches++;
+        assert.equal(input,'https://oauth2.googleapis.com/token');
+        assert.equal(request.method,'POST');
+        assert.equal(request.headers['Content-Type'],'application/x-www-form-urlencoded');
+        const params=new URLSearchParams(request.body);
+        assert.equal(params.get('code'),'fixture-code');
+        assert.equal(params.get('client_secret'),env.O2_GOOGLE_CLIENT_SECRET);
+        assert.equal(params.get('redirect_uri'),origin+'/auth/google/callback');
+        assert.equal(params.get('code_verifier'),flow.verifier);
+        return providerResponse();
+      },
+      verify:(token,callbackFlow,callbackEnv)=>verifyGoogleIdToken(token,callbackFlow,callbackEnv,key.publicKey),
+    }));
+    const route=await begin(worker);
+    const response=await worker.fetch(get(route.path,route.flowCookie),env);
+    assert.equal(response.headers.get('Location'),'/signin?error=google');
+    assert.equal(response.headers.getSetCookie().some(x=>x.startsWith('__Host-cluster-o2=')),false);
+    assert.equal(fetches,1);
+    assert.equal(signIns,0);
+    assert(logged,reason);
+    const terminal=logged.events.filter(e=>['TASK_END','REQUEST_END','CHAIN_END'].includes(e.event_type));
+    assert.equal(terminal.length,3);
+    for(const event of terminal){
+      assert.equal(event.error_code,stage==='token_exchange'?'GOOGLE_TOKEN_EXCHANGE_FAILED':'GOOGLE_ID_TOKEN_VERIFICATION_FAILED');
+      assert.equal(event.attributes.failure_stage,stage);
+      assert.equal(event.attributes.failure_reason,reason);
+      assert.equal(event.actor_id,null);
+    }
+    const serialized=JSON.stringify(logged);
+    for(const privateValue of ['fixture-code','fixture-only','provider-private','not-a-valid-jwt',
+      'fixture-private-sub',idToken,route.flowCookie,route.nonce]) {
+      assert(!serialized.includes(privateValue));
+    }
+  }
+});
+
 test('password endpoints removed, cross-origin session requests rejected',async()=>{
   const worker=makeWorker(()=>({ready:async()=>true}));
   for (const path of ['/api/v1/auth/register','/api/v1/auth/login','/owner']) {
@@ -115,16 +175,33 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const refused=await begin(worker);
     const cancel=refused.path.replace('code=fixture-code','error=access_denied');
     for(let i=0;i<2;i++) assert.equal((await worker.fetch(get(cancel,refused.flowCookie),env)).headers.get('Location'),'/signin?error=google');
+    // Provider failures reach real PostgreSQL, remain anonymous, and do not add sessions.
+    for(const providerResponse of [
+      ()=>Response.json({error:'invalid_client'},{status:401}),
+      ()=>Response.json({access_token:'fixture-not-persisted'}),
+    ]){
+      const rejecting=makeWorker(()=>store,(code,flow,workerEnv)=>exchangeGoogle(code,flow,workerEnv,{
+        fetcher:async()=>providerResponse(),
+      }));
+      const flow=await begin(rejecting);
+      const rejected=await rejecting.fetch(get(flow.path,flow.flowCookie),env);
+      assert.equal(rejected.headers.get('Location'),'/signin?error=google');
+      assert(!rejected.headers.getSetCookie().some(x=>x.startsWith('__Host-cluster-o2=')));
+    }
+    assert.equal((await client.query('SELECT count(*) FROM cluster_o2_google.sessions')).rows[0].count,'1');
     // The backend role can append only. Inspect phase as the local fixture owner.
     await assert.rejects(client.query('SELECT envelope FROM cluster_o2_log.events'),{code:'42501'});
     await assert.rejects(client.query('DELETE FROM cluster_o2_log.events'),{code:'42501'});
     await client.query('RESET ROLE');
     const result=await client.query(`SELECT envelope FROM cluster_o2_log.events
       WHERE envelope->>'event_type'='CHAIN_END' ORDER BY occurred_at`);
-    assert.deepEqual(result.rows.map(r=>r.envelope.status),['SUCCESS','SUCCESS','CANCELLED']);
-    assert.deepEqual(result.rows.map(r=>r.envelope.actor_id),[previous.id,previous.id,null]);
+    assert.deepEqual(result.rows.map(r=>r.envelope.status),['SUCCESS','SUCCESS','CANCELLED','REJECTED','REJECTED']);
+    assert.deepEqual(result.rows.map(r=>r.envelope.actor_id),[previous.id,previous.id,null,null,null]);
+    assert.deepEqual(result.rows.slice(-2).map(r=>r.envelope.error_code),
+      ['GOOGLE_TOKEN_EXCHANGE_FAILED','GOOGLE_ID_TOKEN_VERIFICATION_FAILED']);
     const all=(await client.query('SELECT envelope FROM cluster_o2_log.events')).rows;
-    assert.equal(all.length,17);
+    assert.equal(all.length,29);
+    assert(!JSON.stringify(all).includes('fixture-not-persisted'));
     assert(!JSON.stringify(all).includes(subject));
     assert(!JSON.stringify(all).includes(b));
     // Simulate audit failure at the final insert, while DB privileges remain correct.
