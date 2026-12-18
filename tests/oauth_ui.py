@@ -41,11 +41,17 @@ def main():
                 assert page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars") == login_palette
                 expect(page.locator("#systemTab")).to_be_visible()
                 expect(page.locator("header [data-portal-host]")).to_have_count(0)
-                expect(page.locator("#sidebar .sidebrand")).to_have_text("Cluster")
+                expect(page.locator("#sidebar .sidebrand")).to_have_text("Cluster v1")
                 expect(page.locator("#userTab")).to_have_text("使用者日誌")
                 expect(page.locator("#systemTab")).to_have_text("系統日誌")
                 expect(page.locator("#profile")).to_contain_text("Browser Fixture")
                 expect(page.locator("#rows")).to_contain_text("Workspace opened.")
+                page.locator("#permissionNav").click()
+                expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
+                expect(page.locator("#permissionWorkspace [data-role=mount]")).to_have_text("掛載")
+                expect(page.locator("#logPage")).to_be_hidden()
+                page.locator("#logNav").click()
+                expect(page.locator("#logPage")).to_be_visible()
                 page.locator("#systemTab").click()
                 expect(page.locator("#rows")).to_contain_text("Google sign-in completed.")
                 page.locator("#userTab").click()
@@ -140,3 +146,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
