@@ -17,7 +17,7 @@ const FAILURE_STAGES = Object.freeze({
 });
 const FAILURE_REASONS = Object.freeze({
   TOKEN_EXCHANGE_FAILED: new Set(['transport','timeout','invalid_client','invalid_grant',
-    'unauthorized_client','invalid_request','server_error','temporarily_unavailable','http_rejected','invalid_response']),
+    'unauthorized_client','invalid_request','server_error','temporarily_unavailable','http_rejected','invalid_response','redirect_blocked']),
   ID_TOKEN_VERIFICATION_FAILED: new Set(['missing_token','invalid_subject','nonce_mismatch',
     'audience_mismatch','authorized_party_mismatch','claim_invalid','token_expired',
     'signature_invalid','signing_key_unavailable','invalid_token','verification_error']),
