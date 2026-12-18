@@ -41,7 +41,7 @@ class BuildTests(unittest.TestCase):
             self.assertIn('data-t="google"', html)
             self.assertIn("'/auth/google/start'", html)
             self.assertIn('href="#guest"', html)
-            self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/portal.js'])
+            self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/theme.js','./assets/portal.js'])
 
 
 if __name__ == '__main__':
