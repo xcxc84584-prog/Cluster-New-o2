@@ -35,7 +35,7 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
 });
-const assets=new Set(['/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg']);
+const assets=new Set(['/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n)]);
 const env={
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
@@ -44,7 +44,7 @@ const env={
     const path=new URL(request.url).pathname;
     if(!assets.has(path))return new Response(null,{status:404});
     const filename=new URL('../../backend/dist'+path,import.meta.url);
-    return new Response(await readFile(filename),{headers:{'Content-Type':path.endsWith('.js')?'text/javascript':path.endsWith('.svg')?'image/svg+xml':'text/html'}});
+    return new Response(await readFile(filename),{headers:{'Content-Type':/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'text/html'}});
   }}
 };
 const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));
@@ -88,3 +88,4 @@ server.listen(0,'127.0.0.1',()=>{
   env.O2_ORIGIN=origin;
   process.stdout.write(origin+'\n');
 });
+

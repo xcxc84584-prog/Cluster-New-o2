@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-TW"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PermissionRegistry Sandbox</title><link rel="stylesheet" href="./panel.css">
+<style>:root{--fg:#161616;--bg:#f5f5f5;--panel:#fff;--border:#aaa;--muted:#595959;--hover:#e8e8e8;--selected:#d7d7d7;--accent:#7252a0;--scrim:#0008}body{margin:12px;background:var(--bg)}#panel{max-width:1000px;margin:auto}</style>
+<div id="panel"></div><script type="module">
+import {createPermissionRegistry} from './index.mjs';
+import {openPermissionStorage} from './storage.mjs';
+import {createMountRegistry} from './mounts.mjs';
+import {openMountStorage} from './mount-storage.mjs';
+import {mountPermissionPanel} from './panel.mjs';
+const store=await openPermissionStorage(),memory=await openMountStorage();
+const registry=createPermissionRegistry({store,actorId:'isolated-sandbox'});
+const mounts=createMountRegistry({store:memory,actorId:'isolated-sandbox'});
+const panel=await mountPermissionPanel(document.getElementById('panel'),{registry,mounts});
+addEventListener('pagehide',()=>{panel.dispose();registry.dispose();mounts.dispose();store.close();memory.close();},{once:true});
+</script></html>

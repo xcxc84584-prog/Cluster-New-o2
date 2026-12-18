@@ -47,10 +47,18 @@ def build():
         if pages:
             (out/".nojekyll").touch()
         else:
-            shutil.copyfile(ROOT/"ui"/"workspace.html",out/"workspace.html")
+            version = re.search(r"export const APP_VERSION = '([^']+)';", (ROOT/"backend"/"src"/"core"/"main-core.mjs").read_text(encoding="utf-8")).group(1)
+            workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version))
+            (out/"workspace.html").write_text(workspace,encoding="utf-8")
+            shutil.copyfile(ROOT/"ui"/"permission-host.mjs",out/"assets"/"permission-host.mjs")
+            permission = out/"assets"/"permission-registry"
+            permission.mkdir(exist_ok=True)
+            for name in ("index.mjs","resource-id.mjs","inheritance.mjs","storage.mjs","mounts.mjs","mount-storage.mjs","bridge.mjs","panel.mjs","panel.css"):
+                shutil.copyfile(ROOT/"modules"/"permission-registry"/name,permission/name)
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 
 
 if __name__ == "__main__":
     build()
+

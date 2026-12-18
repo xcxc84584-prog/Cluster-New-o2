@@ -50,3 +50,4 @@ jobs:
       - run: python scripts/build.py
       - run: python tests/ui_smoke.py
       - run: python tests/oauth_ui.py
+      - run: python tests/permission_panel_browser.py
