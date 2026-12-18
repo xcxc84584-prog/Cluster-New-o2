@@ -1,3 +1,5 @@
+import {lineage} from './resource-id.mjs';
+import {inheritPolicy} from './inheritance.mjs';
 // Configuration only: no access decision or file content operation.
 export const OPERATIONS = Object.freeze(['R','W','X','D']);
 const modes = new Set(['-','Q','A']);
@@ -40,27 +42,35 @@ export function createPermissionRegistry({store, actorId}) {
     return JSON.stringify([actorId,id]);
   };
   async function get(id) {
-    const value=await store.get(key(id));
-    check();
-    return value == null ? denied : normalizePolicy(value);
+    let policy=denied;
+    for(const [i,ancestor] of lineage(id).entries()){
+      const value=await store.get(key(ancestor));check();
+      if(value!=null)policy=i===0?normalizePolicy(value):inheritPolicy(policy,normalizePolicy(value));
+    }
+    return policy;
   }
   async function set(id,policy) {
-    const p=normalizePolicy(policy);
+    const p=normalizePolicy(policy);lineage(id);
     await store.put(key(id),p);
     check();
     return p;
+  }
+  async function setCascade(id,policy){
+    const p=normalizePolicy(policy);const k=key(id);lineage(id);
+    if(typeof store.replaceTree!=='function')throw new Error('CASCADE_UNAVAILABLE');
+    await store.replaceTree(k,p);check();return get(id);
   }
   async function list() {
     check();
     if(typeof store.list!=='function')throw new Error('LIST_UNAVAILABLE');
     const rows=await store.list(actorId);
     check();
-    return rows.map(({id,policy})=>Object.freeze({resource_id:id,policy:normalizePolicy(policy)}));
+    return Promise.all(rows.map(async ({id})=>Object.freeze({resource_id:id,policy:await get(id)})));
   }
   async function operation(id,op) {
     if(!OPERATIONS.includes(op)) throw new TypeError('INVALID_OPERATION');
     const p=await get(id);
     return Object.freeze({resource_id:id,permission:op+p[op],verified:false,executed:false});
   }
-  return Object.freeze({get,set,list,operation,dispose(){active=false;}});
+  return Object.freeze({get,set,setCascade,list,operation,dispose(){active=false;}});
 }
