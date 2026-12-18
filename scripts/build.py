@@ -25,12 +25,12 @@ def render(pages, origin):
     markup = (ROOT / "ui" / "v13-reference.html").read_text(encoding="utf-8")
     markup,count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',markup,count=1,flags=re.S)
     assert count == 1
-    markup = markup.replace("</title>",'</title><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">',1)
+    markup = markup.replace("</title>",'</title><meta name="application-name" content="Cluster"><meta name="apple-mobile-web-app-title" content="Cluster"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">',1)
     markup = markup.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
     markup = markup.replace('<script>','<script src="./assets/portal.js"></script><script>',1)
     if pages:
         POLICY = """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; form-action 'none'; object-src 'none'; base-uri 'none'">"""
-        markup = markup.replace('<title>Cluster</title>','<title>Cluster New-o2</title>'+POLICY,1)
+        markup = markup.replace('<title>Cluster</title>','<title>Cluster</title>'+POLICY,1)
     assert 'type="password"' not in markup and 'href="#register"' not in markup
     assert markup.count("/* O2_ENTRY */") == 1
     return markup.replace("/* O2_ENTRY */",(ROOT/"ui"/"entry.js").read_text(encoding="utf-8"),1)
