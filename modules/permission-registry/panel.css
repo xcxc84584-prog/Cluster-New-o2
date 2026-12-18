@@ -27,3 +27,19 @@
 .permission-panel progress{display:block;width:100%;height:12px;accent-color:var(--fg);margin:14px 0}
 .permission-panel [data-role=save],.permission-panel [data-role=done]{width:100%}
 .permission-panel .pp-save{display:flex;gap:8px}.permission-panel .pp-save button{flex:1;min-width:0;overflow-wrap:anywhere}.permission-panel [hidden]{display:none!important}
+
+/* Compact, fixed-column V2 resource tree. State changes do not resize rows. */
+.permission-panel [data-role=mountArea] h2{margin:0;font-size:17px;min-width:0;white-space:normal}
+.permission-panel [data-role=mountArea] .pp-line{justify-content:space-between}
+.permission-panel [data-role=status]:empty{display:none}
+.permission-panel .pp-row{gap:5px;min-height:49px;overflow:hidden;padding-block:5px}
+.permission-panel .pp-resource-label{display:flex;flex:1;min-width:0;gap:7px;align-items:center}
+.permission-panel .pp-resource-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.permission-panel .pp-resource-icon{width:21px;height:21px;flex:none}
+.permission-panel .pp-toggle,.permission-panel .pp-remove{border-color:transparent;width:30px;min-width:30px;height:36px;min-height:36px;padding:0;flex:none}
+.permission-panel .pp-permission-tab{width:clamp(100px,31vw,145px);max-width:none;flex:none;min-height:36px;padding:5px 3px;font:12px ui-monospace,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.permission-panel .pp-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.permission-panel .pp-choices button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;overflow-wrap:anywhere;white-space:normal}
+.permission-panel .pp-choices .pp-resource-icon{width:24px;height:24px}
+.permission-panel [data-role=picker]{width:min(360px,calc(100% - 24px))}
+@media(max-width:380px){.permission-panel section{padding:10px}.permission-panel .pp-toggle,.permission-panel .pp-remove{width:24px;min-width:24px}.permission-panel .pp-row{gap:4px}.permission-panel .pp-resource-label{gap:4px}.permission-panel .pp-resource-icon{width:18px;height:18px}.permission-panel .pp-permission-tab{font-size:11px}}
