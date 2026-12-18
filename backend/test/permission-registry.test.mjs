@@ -53,3 +53,11 @@ test('bridge is query-only and detaches without erasing policies',async()=>{
  await assert.rejects(a.get('file'),/REGISTRY_UNAVAILABLE/);
  assert.equal(map.size,1);
 });
+
+import {inheritPolicy} from '../../modules/permission-registry/inheritance.mjs';
+test('unset inherits and explicit override cannot exceed parent configuration',()=>{
+ const p={R:'A',W:'Q',X:'-',D:'A'};
+ assert.deepEqual(inheritPolicy(p,{W:'A',X:'A',D:'-'}),{R:'A',W:'Q',X:'-',D:'-'});
+ assert.deepEqual(inheritPolicy(p),p);
+ assert.throws(()=>inheritPolicy(p,{Z:'A'}));
+});
