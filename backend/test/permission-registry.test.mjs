@@ -61,3 +61,17 @@ test('unset inherits and explicit override cannot exceed parent configuration',(
  assert.deepEqual(inheritPolicy(p),p);
  assert.throws(()=>inheritPolicy(p,{Z:'A'}));
 });
+
+import {childId} from '../../modules/permission-registry/resource-id.mjs';
+test('nested resource configuration resolves from root, never expands parent',async()=>{
+ const map=new Map(),store={get:k=>map.get(k),put:(k,v)=>map.set(k,v)};
+ const r=createPermissionRegistry({store,actorId:'a'});
+ const parent='root',child=childId(parent,'child'),leaf=childId(child,'file');
+ await r.set(parent,{R:'A',W:'Q',X:'-',D:'-'});
+ assert.equal((await r.operation(leaf,'R')).permission,'RA');
+ await r.set(child,{R:'Q',W:'A',X:'A',D:'A'});
+ assert.deepEqual(await r.get(leaf),{R:'Q',W:'Q',X:'-',D:'-'});
+ assert.throws(()=>childId(parent,'..'));
+ await r.set(parent,{R:'-',W:'-',X:'-',D:'-'});
+ assert.equal((await r.operation(leaf,'R')).permission,'R-');
+});
