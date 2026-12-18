@@ -33,18 +33,18 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
     try{
       for(const row of await rows()){
         try{const granted=await row.handle.queryPermission({mode:'read'})==='granted';row.state=granted?'granted':row.state==='lost'?'lost':'recover';}
-        catch {row.state='lost';}
+        catch(error) {row.state=error?.name==='NotFoundError'||row.state==='lost'?'lost':'recover';}
         check();await store.put(row);
       }
       return (await rows()).map(publicRow);
     }finally{busy=false;}
   }
-  async function recover(ids,onProgress=()=>{}){
+  async function recover(ids,onProgress=()=>{},{automatic=false}={}){
     check();
     if(busy)throw new Error('RECOVERY_BUSY');
     busy=true;
     try{
-      const snapshot=(await rows()).filter(row=>ids==null||ids.includes(row.id));
+      const snapshot=(await rows()).filter(row=>(ids==null||ids.includes(row.id))&&(!automatic||row.state==='recover'));
       let completed=0,success=0,failed=0;
       const emit=()=>onProgress(Object.freeze({total:snapshot.length,completed,success,failed}));
       emit();
@@ -52,9 +52,12 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
         check();
         try{
           const opts={mode:'read'};
-          const result=await row.handle.queryPermission(opts)==='granted'?'granted':await row.handle.requestPermission(opts);
-          row.state=result==='granted'?'granted':'lost';
-        }catch{row.state='lost';}
+          const before=await row.handle.queryPermission(opts);
+          const activated=globalThis.navigator?.userActivation?.isActive===true;
+          const result=before==='granted'?'granted':await row.handle.requestPermission(opts);
+          // A browser can silently return denied without an activation; keep it retryable.
+          row.state=result==='granted'?'granted':automatic&&!activated?'recover':'lost';
+        }catch(error){row.state=automatic&&error?.name!=='NotFoundError'?'recover':'lost';}
         check();await store.put(row);check();
         completed++;if(row.state==='granted')success++;else failed++;
         emit();
