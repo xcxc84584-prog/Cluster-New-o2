@@ -30,13 +30,20 @@ $('register').onclick=()=>{let q=$('query').value.trim(),type=$('type').value;if
 let sideWidth=196,lastWidth=196,collapsed=false;try{let x=JSON.parse(localStorage.getItem('cluster-log-side')||'null');if(x){lastWidth=Math.max(140,Math.min(420,+x.width||196));collapsed=!!x.collapsed;sideWidth=collapsed?0:lastWidth}}catch{}function setSide(w,save=true){sideWidth=w;collapsed=w===0;if(!collapsed)lastWidth=w;document.documentElement.style.setProperty('--sidewidth',w+'px');$('sidebar').classList.toggle('collapsed',collapsed);$('edgeButton').textContent=collapsed?'›':'‹';$('edgeButton').setAttribute('aria-expanded',String(!collapsed));$('edgeButton').setAttribute('aria-label',collapsed?'Expand navigation':'Collapse navigation');$('edge').setAttribute('aria-valuenow',w);$('edge').setAttribute('aria-label',collapsed?'Expand navigation':'Collapse or resize navigation');if(save)try{localStorage.setItem('cluster-log-side',JSON.stringify({width:lastWidth,collapsed}))}catch{}}setSide(sideWidth,false);function toggleSide(){setSide(collapsed?lastWidth:0)}let drag=null;$('edgeButton').onclick=e=>{e.stopPropagation();toggleSide()};$('edge').onpointerdown=e=>{if(e.target.closest('button'))return;e.preventDefault();drag={x:e.clientX,w:sideWidth,moved:false};$('edge').setPointerCapture(e.pointerId)};$('edge').onpointermove=e=>{if(!drag)return;let dx=e.clientX-drag.x;if(Math.abs(dx)>4)drag.moved=true;if(drag.moved){let w=drag.w+dx;setSide(w<100?0:Math.max(140,Math.min(420,w)),false)}};$('edge').onpointerup=e=>{if(!drag)return;if(!drag.moved)toggleSide();else setSide(sideWidth);drag=null};$('edge').onpointercancel=()=>{drag=null;setSide(sideWidth)};$('edge').onkeydown=e=>{if(e.target!==$('edge'))return;if(e.key==='Enter'||e.key===' '){e.preventDefault();toggleSide()}else if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();let w=collapsed&&e.key==='ArrowRight'?lastWidth:sideWidth+(e.key==='ArrowLeft'?-20:20);setSide(w<100?0:Math.max(140,Math.min(420,w)))}};
 function settingsOpen(open){$('settingsMenu').hidden=!open;$('settingsToggle').setAttribute('aria-expanded',String(open))} $('settingsToggle').onclick=()=>settingsOpen($('settingsMenu').hidden);document.addEventListener('click',e=>{if(!e.target.closest('.settingsWrap'))settingsOpen(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('settingsMenu').hidden){settingsOpen(false);$('settingsToggle').focus()}});
 // Management Linker: local USER logs never enter the network request body.
-let account, collector, scope='user', revision=0;
+let account, collector, scope='user', revision=0,lastActivity=Date.now();
 const api=async path=>{
  const response=await fetch('/api/v1/'+path,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});
  if(response.status===401){location.replace('/signin');throw Error('AUTH_REQUIRED')}
  if(!response.ok)throw Error('UNAVAILABLE');
  return (await response.json()).output;
 };
+function renewOnActivity(event){
+ if(!event.isTrusted||account?.kind!=='visitor'||Date.now()-lastActivity<300000)return;
+ lastActivity=Date.now();
+ api('auth/session').catch(()=>{$('loadStatus').textContent='訪客 Session 暫時無法續期，請重試。'});
+}
+document.addEventListener('pointerdown',renewOnActivity,{passive:true});
+document.addEventListener('keydown',renewOnActivity);
 async function load(next=scope){
  if(!account)return;
  scope=next; const run=++revision;

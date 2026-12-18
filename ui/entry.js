@@ -31,7 +31,7 @@ function show(mode){
   else if(!dialog.open) dialog.showModal();
   translate();
 }
-function guestPreview(){show('guest')}
+function guestPreview(){if(launch&&rootAPI){location.assign(rootAPI+'/signin?visitor=1');return}show('guest')}
 async function enterGuest(){
   if(launch){if(rootAPI)location.assign(rootAPI+'/signin?visitor=1');else $('status').textContent=tr('guestLimit');return}
   const button=document.querySelector('#guest .primaryAction');button.disabled=true;

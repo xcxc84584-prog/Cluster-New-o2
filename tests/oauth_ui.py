@@ -25,6 +25,8 @@ def main():
                 page = context.new_page()
 
                 observed=[]
+                errors=[]
+                page.on('pageerror', lambda error: errors.append(str(error)))
                 page.on("response", lambda response: observed.append((response.status, urlsplit(response.url).path)))
                 page.goto(origin + "/signin")
                 page.get_by_role("link", name="Google 登入").click()
@@ -33,12 +35,25 @@ def main():
                 except Exception as error:
                     raise AssertionError((urlsplit(page.url).path,observed)) from error
                 expect(page.locator("#profile")).to_contain_text("Browser Fixture")
+                expect(page.locator("#rows")).to_contain_text("Workspace opened.")
+                page.locator("#systemTab").click()
+                expect(page.locator("#rows")).to_contain_text("Google sign-in completed.")
+                page.locator("#userTab").click()
+                expect(page.locator("#rows")).to_contain_text("System log opened.")
+                assert page.locator('link[rel="icon"]').get_attribute("href")=="/assets/favicon.svg"
                 fixture = context.request.get(origin + "/__fixture/audit").json()
                 assert ["CHAIN_END", "SUCCESS"] in fixture["events"]
                 assert fixture["sessions"] == 1
                 page.locator("#logout").click()
                 page.wait_for_url(origin + "/signin")
                 assert context.request.get(origin + "/__fixture/audit").json()["sessions"] == 0
+                page.locator('a[href="#guest"]').click()
+                page.locator("#guest .primaryAction").click()
+                page.wait_for_url(origin + "/cloud/workspace")
+                expect(page.locator("#profile")).to_contain_text("visitor(1)")
+                page.locator("#systemTab").click()
+                expect(page.locator("#rows")).to_contain_text("Visitor signed in.")
+                assert not errors, errors
                 browser.close()
             finally:
                 server.terminate()
