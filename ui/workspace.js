@@ -33,9 +33,10 @@ $('paletteOpen').onclick=()=>{settingsOpen(false);mode(false);$('paletteDialog')
 
 try{const lang=localStorage.getItem('cluster-o2-lang');if(/^[0-5]$/.test(lang||''))$('lang').value=lang}catch{};render();
 Object.assign(dict,{permissions:['權限','Permissions','Autorisations','権限','Permisos','अनुमतियाँ'],permissionUnavailable:['權限模組無法載入','Permission module unavailable','Module indisponible','権限モジュール利用不可','Módulo no disponible','अनुमति मॉड्यूल अनुपलब्ध']});
-let permissionWorkspace=null,permissionLoading=false,permissionEpoch=0;
+let permissionWorkspace=null,permissionLoading=false,permissionEpoch=0,workspaceViewKey=null;
+if('scrollRestoration' in history)history.scrollRestoration='manual';
 function closePermissions(){permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();}
-function switchPage(isPermission){$('logPage').hidden=isPermission;$('permissionWorkspace').hidden=!isPermission;$('logNav').toggleAttribute('aria-current',!isPermission);$('permissionNav').toggleAttribute('aria-current',isPermission);if(isPermission)$('permissionNav').setAttribute('aria-current','page');else $('logNav').setAttribute('aria-current','page');navOpen(false);}
+function switchPage(isPermission){if(!isPermission)permissionWorkspace?.savePosition();if(workspaceViewKey)try{localStorage.setItem(workspaceViewKey,isPermission?'permissions':'logs')}catch{}$('logPage').hidden=isPermission;$('permissionWorkspace').hidden=!isPermission;$('logNav').toggleAttribute('aria-current',!isPermission);$('permissionNav').toggleAttribute('aria-current',isPermission);if(isPermission)$('permissionNav').setAttribute('aria-current','page');else $('logNav').setAttribute('aria-current','page');navOpen(false);if(isPermission)permissionWorkspace?.restorePosition();else window.scrollTo(0,0);}
 $('permissionNav').onclick=async e=>{e.preventDefault();if(!account)return;switchPage(true);if(permissionLoading||permissionWorkspace)return;permissionLoading=true;const epoch=permissionEpoch;$('permissionError').hidden=true;try{const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,onEvent:(type,message)=>collector?.add(type,message)});if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);}}catch{if(epoch===permissionEpoch)$('permissionError').hidden=false;}finally{permissionLoading=false;}};
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
@@ -85,6 +86,7 @@ $('logout').onclick=async()=>{ $('logout').disabled=true;try{collector?.add('SIG
  collector=createUserLog(account.id);marksKey='cluster-o2:marks:'+account.id;restoreMarks();
  // Recycled numeric IDs never access an older generation's local history.
  if(account.kind==='visitor')try{const key='cluster-o2:last-visitor',old=localStorage.getItem(key);if(old&&old!==account.id){localStorage.removeItem('cluster-o2:user-log:'+old);localStorage.removeItem('cluster-o2:marks:'+old);}localStorage.setItem(key,account.id)}catch{}
- collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;await load();
+ collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume=false;try{resume=localStorage.getItem(workspaceViewKey)==='permissions'}catch{}if(resume){await $('permissionNav').onclick({preventDefault(){}});}await load();
 }catch{profileKey='sessionError';showProfile();showStatus('notLoaded');}})();
+
 
