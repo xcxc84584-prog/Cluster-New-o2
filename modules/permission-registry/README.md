@@ -28,3 +28,17 @@ parent policy while atomically retaining stricter descendant overrides.
 Permission configuration is not a grant or proof of actual OS access.
 Authorization verification, certificates and all content I/O are out of scope.
 Browser picker limitations and real permission recovery must be respected.
+
+V7 UI uses two uppercase hex digits: the high nibble is the Q mask, the low
+nibble is the A mask; RWXD each use 8/4/2/1. Overlapping masks are invalid.
+The existing bridge and data-operation responses retain the original codes.
+The owner-only unified editor computes the per-operation minimum of mounted
+roots and their persisted overrides. Explicit save atomically sets all chosen
+roots and removes their descendant overrides so they inherit the new policy.
+Unmounted roots and other actors are excluded. No native grants are changed.
+
+On panel load, return and focus, remembered read handles are queried; pending
+handles get one automatic recovery attempt per pending interval/panel lifetime.
+Browser activation restrictions are respected; a blocked automatic attempt
+remains Recover, a missing handle becomes Lost, and manual recovery remains
+available. Native permission state is separate from policy configuration.
