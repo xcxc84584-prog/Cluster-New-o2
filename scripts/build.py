@@ -25,6 +25,7 @@ def render(pages, origin):
     markup = (ROOT / "ui" / "v13-reference.html").read_text(encoding="utf-8")
     markup,count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',markup,count=1,flags=re.S)
     assert count == 1
+    markup = markup.replace("</title>",'</title><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">',1)
     markup = markup.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
     markup = markup.replace('<script>','<script src="./assets/portal.js"></script><script>',1)
     if pages:
@@ -41,10 +42,12 @@ def build():
         (out/"assets").mkdir(parents=True,exist_ok=True)
         (out/("index.html" if pages else "signin.html")).write_text(render(pages,origin if pages else ""),encoding="utf-8")
         shutil.copyfile(ROOT/"ui"/"portal.js",out/"assets"/"portal.js")
+        shutil.copyfile(ROOT/"ui"/"favicon.svg",out/"assets"/"favicon.svg")
         if pages:
             (out/".nojekyll").touch()
         else:
             shutil.copyfile(ROOT/"ui"/"workspace.html",out/"workspace.html")
+            shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 
 

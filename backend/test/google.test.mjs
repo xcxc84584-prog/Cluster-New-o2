@@ -221,5 +221,39 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await worker.fetch(post('/api/v1/auth/logout',b),env)).status,200);
     assert.equal((await worker.fetch(post('/api/v1/auth/session',b),env)).status,401);
     await assert.rejects(client.query('DELETE FROM cluster_o2_google.accounts'),{code:'42501'});
+    await client.query('RESET ROLE');
+    const management=await readFile(new URL('../../db/003_management.sql',import.meta.url),'utf8');
+    await client.query(management);await client.query(management);
+    await client.query('SET ROLE cluster_o2_google_worker');
+    const guest=async()=>{
+      const r=await worker.fetch(post('/api/v1/auth/visitor'),env);assert.equal(r.status,200);
+      return {profile:(await r.json()).output,cookie:r.headers.get('Set-Cookie').split(';')[0]};
+    };
+    assert.equal((await worker.fetch(post('/api/v1/auth/visitor','','https://other.test'),env)).status,403);
+    const v1=await guest(),v2=await guest();
+    assert.equal(v1.profile.visitor_id,'1');assert.equal(v2.profile.visitor_id,'2');
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',v1.cookie),env)).status,200);
+    const logs=await worker.fetch(post('/api/v1/log/system',v1.cookie),env);
+    assert.equal(logs.status,200);assert.equal((await logs.json()).output[0].actor_id,v1.profile.id);
+    await client.query('RESET ROLE');
+    await client.query("UPDATE cluster_o2_visitor.slots SET expires_at=now()-interval '1 second' WHERE visitor_id=1");
+    await client.query('SET ROLE cluster_o2_google_worker');
+    const v3=await guest();
+    assert.equal(v3.profile.visitor_id,'1');assert.notEqual(v1.profile.id,v3.profile.id);
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',v1.cookie),env)).status,401);
+    assert.equal((await worker.fetch(post('/api/v1/log/system',v1.cookie),env)).status,401);
+    const records=(await (await worker.fetch(post('/api/v1/log/system',v3.cookie),env)).json()).output;
+    assert(records.every(e=>e.actor_id===v3.profile.id));
+    await assert.rejects(client.query('SELECT * FROM cluster_o2_log.occurrences'),{code:'42501'});
+    await client.query('RESET ROLE');
+    const [compressed]= (await client.query("SELECT count(*)::int AS n,count(distinct body_id)::int AS bodies FROM cluster_o2_log.occurrences")).rows;
+    assert.equal(compressed.n,4);assert.equal(compressed.bodies,2);
+    // New OAuth audit uses compact storage, not the deliberately failing legacy table.
+    await client.query('SET ROLE cluster_o2_google_worker');
+    subject='compact-google';const compactFlow=await begin(worker);
+    const compactCookie=session(await worker.fetch(get(compactFlow.path,compactFlow.flowCookie),env));
+    const compactLogs=(await (await worker.fetch(post('/api/v1/log/system',compactCookie),env)).json()).output;
+    assert(compactLogs.some(e=>e.event_type==='CHAIN_END'));
+
   } finally {await client.end()}
 });
