@@ -19,3 +19,37 @@ test('configuration lookup never executes, accounts isolated',async()=>{
  await assert.rejects(a.operation('f','Z'));
  await assert.rejects(a.set('f',{R:'A'}));
 });
+
+
+import {decodeBits,encodeBits} from '../../modules/permission-registry/index.mjs';
+import {createPermissionBridge} from '../../modules/permission-registry/bridge.mjs';
+test('all five-bit encodings and mixed auto/query configuration',()=>{
+ for(let i=0;i<32;i++){
+   const bits=i.toString(2).padStart(5,'0');
+   const p=decodeBits(bits);
+   for(const [j,op] of ['R','W','X','D'].entries())
+     assert.equal(p[op],bits[j]==='0'?'-':bits[4]==='1'?'A':'Q');
+ }
+ assert.deepEqual(encodeBits({R:'A',W:'Q',X:'-',D:'-'}),['01000','10001']);
+ assert.deepEqual(encodeBits(decodeBits('00001')),[]);
+ assert.throws(()=>decodePolicy('RA WA XA DA\n'));
+});
+test('bridge is query-only and detaches without erasing policies',async()=>{
+ const map=new Map();
+ const store={get:k=>map.get(k),put:(k,v)=>map.set(k,v),list:actor=>[...map].map(([k,policy])=>({pair:JSON.parse(k),policy})).filter(x=>x.pair[0]===actor).map(x=>({id:x.pair[1],policy:x.policy}))};
+ const a=createPermissionRegistry({store,actorId:'visitor:1:generation:2'});
+ const b=createPermissionRegistry({store,actorId:'visitor:1:generation:3'});
+ await a.set('file',{R:'A',W:'Q',X:'-',D:'-'});
+ const bridge=createPermissionBridge(a);
+ const req=(action,payload={resource_id:'file'})=>bridge.invoke({api_version:'1.0',request_id:'r',action,payload});
+ assert.equal((await req('data.read')).data.permission,'RA');
+ assert.equal((await req('data.read')).data.executed,false);
+ assert.equal((await req('permission.list',{})).data.length,1);
+ assert.equal((await b.list()).length,0);
+ assert.equal((await req('permission.set')).error_code,'UNSUPPORTED_ACTION');
+ bridge.dispose();
+ assert.equal((await req('data.read')).error_code,'REGISTRY_UNAVAILABLE');
+ a.dispose();
+ await assert.rejects(a.get('file'),/REGISTRY_UNAVAILABLE/);
+ assert.equal(map.size,1);
+});
