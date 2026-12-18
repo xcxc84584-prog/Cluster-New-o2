@@ -30,13 +30,16 @@ def main():
                 page.on("response", lambda response: observed.append((response.status, urlsplit(response.url).path)))
                 page.goto(origin + "/signin")
                 expect(page).to_have_title("Cluster")
+                login_palette = page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars")
                 page.get_by_role("link", name="Google 登入").click()
                 try:
                     page.wait_for_url(origin + "/cloud/workspace", timeout=8000)
                 except Exception as error:
                     raise AssertionError((urlsplit(page.url).path,observed)) from error
                 expect(page).to_have_title("Cluster")
-                expect(page.locator("header h1")).to_have_text("Cluster")
+                expect(page.locator("header h1")).to_have_count(0)
+                assert page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars") == login_palette
+                expect(page.locator("#systemTab")).to_be_visible()
                 expect(page.locator("header [data-portal-host]")).to_have_count(0)
                 expect(page.locator("#sidebar .sidebrand")).to_have_text("Cluster")
                 expect(page.locator("#userTab")).to_have_text("使用者日誌")
@@ -110,7 +113,16 @@ def main():
                     changed=logo.evaluate("e=>getComputedStyle(e).getPropertyValue('--portal-primary')")
                 assert changed != original
                 assert page.locator('link[rel="icon"]').get_attribute("href")=="/assets/favicon.svg"
+                page.locator("#palGrid [data-preset='6']").click()
                 page.locator("#palClose").click()
+                selected = page.evaluate("ClusterPalette.derive('#f7f4e6').vars")
+                expect(page.locator("#systemTab")).to_have_css("background-color", selected["selected"])
+                expect(page.locator("#systemTab")).to_have_css("color", selected["selected-fg"])
+                assert selected["selected"] not in (selected["fg"], selected["bg"])
+                page.locator("#settingsToggle").click()
+                page.locator("#languageOpen").click()
+                expect(page.locator('[data-lang-choice="1"]')).to_have_css("background-color", selected["selected"])
+                page.locator("#languageClose").click()
                 page.locator("#settingsToggle").click()
                 page.locator("#logout").click()
                 page.wait_for_url(origin + "/signin")
