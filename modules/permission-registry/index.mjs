@@ -1,4 +1,4 @@
-import {lineage} from './resource-id.mjs';
+import {lineage,resourceParts} from './resource-id.mjs';
 import {inheritPolicy} from './inheritance.mjs';
 // Configuration only: no access decision or file content operation.
 export const OPERATIONS = Object.freeze(['R','W','X','D']);
@@ -20,6 +20,17 @@ export function decodePolicy(code) {
   if(typeof code !== 'string' || !/^R[-QA] W[-QA] X[-QA] D[-QA]$/.test(code) || code.length!==11)
     throw new TypeError('INVALID_PERMISSION_CODE');
   return normalizePolicy(Object.fromEntries(code.split(' ').map(v=>[v[0],v[1]])));
+}
+// Two hexadecimal digits: Q mask first, A mask second; RWXD = 8,4,2,1.
+export function encodeHex(policy) {
+  const p=normalizePolicy(policy);
+  return ['Q','A'].map(mode=>OPERATIONS.reduce((mask,op,i)=>mask|(p[op]===mode?8>>i:0),0).toString(16).toUpperCase()).join('');
+}
+export function decodeHex(code) {
+  if(typeof code!=='string'||!/^([0-9a-f]{2})$/i.test(code)||code.length!==2)throw new TypeError('INVALID_PERMISSION_HEX');
+  const q=parseInt(code[0],16),a=parseInt(code[1],16);
+  if(q&a)throw new TypeError('OVERLAPPING_PERMISSION_MASKS');
+  return normalizePolicy(Object.fromEntries(OPERATIONS.map((op,i)=>[op,q&(8>>i)?'Q':a&(8>>i)?'A':'-'])));
 }
 // Five-bit compatibility: A alone does not enable an operation.
 export function decodeBits(bits) {
@@ -60,6 +71,23 @@ export function createPermissionRegistry({store, actorId}) {
     if(typeof store.replaceTree!=='function')throw new Error('CASCADE_UNAVAILABLE');
     await store.replaceTree(k,p);check();return get(id);
   }
+  function mountedRoots(ids){
+    check();
+    if(!Array.isArray(ids)||!ids.length||ids.some(id=>resourceParts(id).path.length))throw new TypeError('INVALID_MOUNT_ROOTS');
+    return [...new Set(ids)];
+  }
+  async function minimum(ids){
+    const roots=mountedRoots(ids), selected=new Set(roots);
+    let policy=Object.fromEntries(OPERATIONS.map(op=>[op,'A']));
+    for(const id of roots)policy=inheritPolicy(policy,await get(id));
+    for(const row of await list())if(selected.has(resourceParts(row.resource_id).root))policy=inheritPolicy(policy,row.policy);
+    return policy;
+  }
+  async function setAll(ids,policy){
+    const roots=mountedRoots(ids),p=normalizePolicy(policy);
+    if(typeof store.replaceRoots!=='function')throw new Error('BATCH_UNAVAILABLE');
+    await store.replaceRoots(actorId,roots,p);check();return p;
+  }
   async function list() {
     check();
     if(typeof store.list!=='function')throw new Error('LIST_UNAVAILABLE');
@@ -72,5 +100,5 @@ export function createPermissionRegistry({store, actorId}) {
     const p=await get(id);
     return Object.freeze({resource_id:id,permission:op+p[op],verified:false,executed:false});
   }
-  return Object.freeze({get,set,setCascade,list,operation,dispose(){active=false;}});
+  return Object.freeze({get,set,setCascade,minimum,setAll,list,operation,dispose(){active=false;}});
 }
