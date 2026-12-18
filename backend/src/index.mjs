@@ -1,9 +1,12 @@
 import {configured,storeFor} from './google-store.mjs';
 import {beginGoogle,finishGoogle,sessionToken,digest,cookie,SESSION} from './google-oauth.mjs';
 
+import {POLICY,ROUTES} from './core/main-core.mjs';
+import {enterVisitor} from './plugins/visitor/task.mjs';
+
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html']]);
-const STATIC = new Set(['/assets/portal.js','/assets/cloud-workspace.js']);
+const STATIC = new Set(['/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg']);
 const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
   'X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json = (body,status=200,more={}) => Response.json(body,{status,headers:{...headers,...more}});
@@ -25,7 +28,7 @@ async function sessionAction(request,url,db) {
       return ok({revoked:true},clear);
     }
     const account = await db.session(hashed);
-    return account ? ok({id:account.id,name:account.name}) : error(401,'AUTH_REQUIRED',clear);
+    return account ? ok(account,account.kind==='visitor'?{'Set-Cookie':cookie(SESSION,token,POLICY.visitorSeconds)}:{}) : error(401,'AUTH_REQUIRED',clear);
   } catch { return unavailable(); }
 }
 
@@ -43,6 +46,23 @@ export function makeWorker(createStore = storeFor, exchange) {
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
+      if(path===ROUTES.guest || path===ROUTES.logs) {
+        if(request.method!=='POST') return error(405,'METHOD_NOT_ALLOWED');
+        if(request.headers.get('Origin')!==url.origin) return error(403,'ACCESS_DENIED');
+        const db=openDb();
+        try {
+          if(path===ROUTES.guest) {
+            const {account,cookie:issued}=await enterVisitor(request,db);
+            return ok(account,{'Set-Cookie':issued});
+          }
+          const token=sessionToken(request);
+          if(!token) return error(401,'AUTH_REQUIRED');
+          const hashed=await digest(token);
+          const account=await db.session(hashed);
+          if(!account) return error(401,'AUTH_REQUIRED');
+          return ok(await db.systemLogs(hashed),account.kind==='visitor'?{'Set-Cookie':cookie(SESSION,token,POLICY.visitorSeconds)}:{});
+        } catch {return error(503,path===ROUTES.guest?'VISITOR_UNAVAILABLE':'LOG_UNAVAILABLE');}
+      }
       if (SESSION_ACTIONS.has(path)) return sessionAction(request,url,openDb());
       if (request.method !== 'GET') return missing();
       if (path === '/auth/google/start' || path === '/auth/google/callback') {

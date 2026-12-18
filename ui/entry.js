@@ -12,8 +12,8 @@ function translate(){
   const index = Number($('lang').value);
   document.documentElement.lang=['zh-TW','en','fr','ja','es','hi'][index]||'zh-TW';
   document.querySelectorAll('[data-t]').forEach(e=>{if(dict[e.dataset.t]) e.textContent=tr(e.dataset.t)});
-  $('guestinfo').textContent=tr('guestEntry');
-  $('guestLimit').textContent=tr('guestLimit');
+  $('guestinfo').textContent=(launch&&!rootAPI)?tr('guestEntry'):tr('guest');
+  $('guestLimit').textContent=(launch&&!rootAPI)?tr('guestLimit'):(+$('lang').value===0?'訪客 ID 在 7 天未活躍後可被回收，請勿依賴訪客資料長期保存。':'Visitor IDs expire after 7 days of inactivity and may be reassigned.');
   if(page==='notice') $('loginHint').textContent=tr(launch?'setupPending':'signInError');
   drawPal();
 }
@@ -31,12 +31,22 @@ function show(mode){
   else if(!dialog.open) dialog.showModal();
   translate();
 }
-function guestPreview(){show('guest')}
-function enterGuest(){ $('status').textContent=tr('guestLimit'); }
+function guestPreview(){if(launch&&rootAPI){location.assign(rootAPI+'/signin?visitor=1');return}show('guest')}
+async function enterGuest(){
+  if(launch){if(rootAPI)location.assign(rootAPI+'/signin?visitor=1');else $('status').textContent=tr('guestLimit');return}
+  const button=document.querySelector('#guest .primaryAction');button.disabled=true;
+  $('status').textContent='Connecting…';
+  try{
+    const r=await fetch('/api/v1/auth/visitor',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});
+    if(!r.ok)throw Error('visitor unavailable');
+    location.replace('/cloud/workspace');
+  }catch{$('status').textContent='Visitor sign-in unavailable. Please retry.';button.disabled=false}
+}
 if(!launch) {
   window.addEventListener('DOMContentLoaded',async ()=>{
     const url=new URL(location.href);
     if(url.searchParams.has('error'))show('notice');
+    else if(url.searchParams.has('visitor'))show('guest');
     try {
       const r=await fetch('/api/v1/auth/session',{method:'POST',credentials:'same-origin'});
       if(r.ok) location.replace('/cloud/workspace');

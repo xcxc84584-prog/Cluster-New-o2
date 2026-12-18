@@ -12,9 +12,16 @@ const store={
   signIn:async({id,name,tokenHash,audit,previous})=>{
     if (previous) sessions.delete(previous);
     sessions.set(tokenHash,{id,name});
-    events.push(...audit.events);
+    events.push(...audit.events.map(e=>({...e,actor_id:id})));
   },
   session:async hash=>sessions.get(hash)??null,
+  createVisitor:async(id,hash)=>{
+    const visitor={id,name:'visitor(1)',kind:'visitor',visitor_id:'1'};
+    sessions.set(hash,visitor);events.push({event_id:crypto.randomUUID(),timestamp_utc:new Date().toISOString(),actor_id:id,event_type:'VISITOR_SIGN_IN',category:'SECURITY',severity:'INFO',status:'SUCCESS',message:'Visitor signed in.',attributes:{}});
+    return visitor;
+  },
+  systemLogs:async hash=>events.filter(e=>e.actor_id===sessions.get(hash)?.id),
+
   logout:async hash=>{ sessions.delete(hash); },
   recordRejectedSignIn:async({events:batch})=>{ events.push(...batch); }
 };
@@ -22,7 +29,7 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
 });
-const assets=new Set(['/signin.html','/workspace.html','/assets/portal.js','/assets/cloud-workspace.js']);
+const assets=new Set(['/signin.html','/workspace.html','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg']);
 const env={
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
@@ -31,7 +38,7 @@ const env={
     const path=new URL(request.url).pathname;
     if(!assets.has(path))return new Response(null,{status:404});
     const filename=new URL('../../backend/dist'+path,import.meta.url);
-    return new Response(await readFile(filename),{headers:{'Content-Type':path.endsWith('.js')?'text/javascript':'text/html'}});
+    return new Response(await readFile(filename),{headers:{'Content-Type':path.endsWith('.js')?'text/javascript':path.endsWith('.svg')?'image/svg+xml':'text/html'}});
   }}
 };
 const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));

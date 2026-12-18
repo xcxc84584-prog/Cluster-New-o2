@@ -1,4 +1,5 @@
 import {neon} from '@neondatabase/serverless';
+import {POLICY} from './core/main-core.mjs';
 import {claimAuthRun,insertAuthEvents} from './log-store.mjs';
 
 export function configured(env) {
@@ -17,6 +18,7 @@ export const storeFor = env => makeStore(neon(env.O2_DATABASE_URL));
 
 export function makeStore(sql) {
   const query = (text, values = []) => sql.query(text,values,{fetchOptions:{signal:AbortSignal.timeout(6000)}});
+  const compactAvailable=async()=> (await query("SELECT to_regprocedure('cluster_o2_log.append_auth_events(jsonb,uuid)') IS NOT NULL AS enabled"))[0]?.enabled;
   return {
     async ready() {
       const [row] = await query(`SELECT EXISTS (
@@ -36,6 +38,7 @@ export function makeStore(sql) {
     async signIn({id,subject,name,tokenHash,previous,audit}) {
       // One DB statement: claim distinct OAuth flow, resolve account, rotate
       // Session and append audit. Any audit write failure rolls back all changes.
+      const compact=await compactAvailable();
       const [row] = await query(`WITH claimed AS (${claimAuthRun('$6')}), account AS (
         INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name)
         SELECT $1,$2,$3 FROM claimed
@@ -46,21 +49,38 @@ export function makeStore(sql) {
       ), issued AS (
         INSERT INTO cluster_o2_google.sessions(digest,account_id,expires_at)
         SELECT $4,id,now()+interval '30 days' FROM account RETURNING account_id
-      ), audited AS (${insertAuthEvents('$7','issued','issued.account_id')})
-      SELECT account_id FROM issued`,[id,subject,name,tokenHash,previous,audit.run,JSON.stringify(audit.events)]);
+      )
+      ${compact?'SELECT account_id,cluster_o2_log.append_auth_events($7::jsonb,account_id),cluster_o2_visitor.logout($5) FROM issued':`, audited AS (${insertAuthEvents('$7','issued','issued.account_id')}) SELECT account_id FROM issued`}`,[id,subject,name,tokenHash,previous,audit.run,JSON.stringify(audit.events)]);
       if (!row?.account_id) throw Error('session not persisted');
       return row.account_id;
     },
     async recordRejectedSignIn({run,events}) {
       await query(`WITH claimed AS (${claimAuthRun('$1')})
-        ${insertAuthEvents('$2','claimed','NULL::uuid')}`,[run,JSON.stringify(events)]);
+        ${await compactAvailable()?'SELECT cluster_o2_log.append_auth_events($2::jsonb,NULL::uuid) FROM claimed':insertAuthEvents('$2','claimed','NULL::uuid')}`,[run,JSON.stringify(events)]);
     },
     async session(digest) {
       const [row] = await query(`SELECT a.id,a.display_name AS name
         FROM cluster_o2_google.sessions s JOIN cluster_o2_google.accounts a ON a.id=s.account_id
         WHERE s.digest=$1 AND s.expires_at>now()`, [digest]);
-      return row || null;
+      if(row) return row;
+      // Keep Google sign-in compatible before the additive migration is installed.
+      const [available]=await query("SELECT to_regprocedure('cluster_o2_visitor.touch(text,integer)') IS NOT NULL AS enabled");
+      if(!available?.enabled) return null;
+      const [visitor]=await query('SELECT * FROM cluster_o2_visitor.touch($1,$2)',[digest,POLICY.visitorSeconds]);
+      return visitor ? {...visitor,visitor_id:String(visitor.visitor_id)} : null;
     },
-    async logout(digest) { await query("DELETE FROM cluster_o2_google.sessions WHERE digest=$1",[digest]); }
+    async createVisitor(id,digest,life) {
+      const [row]=await query('SELECT * FROM cluster_o2_visitor.allocate($1,$2,$3)',[id,digest,life]);
+      if(!row) throw Error('Visitor allocation failed');
+      return {...row,visitor_id:String(row.visitor_id)};
+    },
+    async systemLogs(digest) {
+      return (await query('SELECT * FROM cluster_o2_log.mine($1,$2)',[digest,POLICY.logLimit])).map(r=>r.envelope);
+    },
+    async logout(digest) {
+      await query("DELETE FROM cluster_o2_google.sessions WHERE digest=$1",[digest]);
+      const [available]=await query("SELECT to_regprocedure('cluster_o2_visitor.logout(text)') IS NOT NULL AS enabled");
+      if(available?.enabled) await query('SELECT cluster_o2_visitor.logout($1)',[digest]);
+    }
   };
 }
