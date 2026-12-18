@@ -23,26 +23,16 @@ def api_origin(value):
 
 def render(pages, origin):
     markup = (ROOT / "ui" / "v13-reference.html").read_text(encoding="utf-8")
-    initial, middle = markup.split("let page='home',candidate;", 1)
-    design_tail = middle.split("$('lang').onchange=",1)[1].split("</script>",1)[0]
-    assert "function drawLanguages()" in design_tail
-    # Keep the design and palette handlers, but drop the prototype's fake auth,
-    # visitor storage and static loading loop in favor of the new controllers.
-    initial, count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',initial,count=1,flags=re.S)
+    markup,count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',markup,count=1,flags=re.S)
     assert count == 1
-    initial = initial.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
-    initial = initial.replace('<input required autocomplete="username">','<input required id="loginName" autocomplete="username" maxlength="32">',1)
-    initial = initial.replace('<footer>v0.0.1</footer>','<footer>Cluster New-o2 · V13</footer>',1)
-    initial = initial.replace('cluster-log-color','cluster-o2-palette').replace('value="#141414"','value="#000000"')
-    initial = initial.replace('<script>','<script src="./assets/portal.js"></script><script>',1)
-    initial = initial.replace('<p data-t="ttl"></p>','<p id="guestLimit"></p>',1)
+    markup = markup.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
+    markup = markup.replace('<script>','<script src="./assets/portal.js"></script><script>',1)
     if pages:
-        initial=initial.replace('<title>Cluster</title>','<title>Cluster New-o2</title><meta http-equiv="Content-Security-Policy" content="default-src \'self\'; script-src \'self\' \'unsafe-inline\'; style-src \'self\' \'unsafe-inline\'; form-action \'none\'; object-src \'none\'; base-uri \'none\'">',1)
-        initial,count = re.subn(r'<form id="form">.*?</form>','<p id="pagesHint" role="status"></p>',initial,count=1,flags=re.S)
-        assert count == 1 and 'type="password"' not in initial
-    # Toolbar/palette hooks stay shared across both builds.
-    behavior=(ROOT/"ui"/"entry.js").read_text(encoding="utf-8")
-    return (initial+behavior+"\n$('lang').onchange="+design_tail+"</script></html>").replace("cluster-login-lang","cluster-o2-lang")
+        POLICY = """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; form-action 'none'; object-src 'none'; base-uri 'none'">"""
+        markup = markup.replace('<title>Cluster</title>','<title>Cluster New-o2</title>'+POLICY,1)
+    assert 'type="password"' not in markup and 'href="#register"' not in markup
+    assert markup.count("/* O2_ENTRY */") == 1
+    return markup.replace("/* O2_ENTRY */",(ROOT/"ui"/"entry.js").read_text(encoding="utf-8"),1)
 
 
 def build():

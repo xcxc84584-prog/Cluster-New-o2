@@ -29,7 +29,7 @@ jobs:
         working-directory: backend
       - run: npm --prefix backend test
         env:
-          V13_TEST_PG_URL: postgresql://postgres:ci-fixture-only@127.0.0.1:5432/postgres
+          O2_TEST_PG_URL: postgresql://postgres:ci-fixture-only@127.0.0.1:5432/postgres
   chromium:
     runs-on: ubuntu-latest
     timeout-minutes: 8

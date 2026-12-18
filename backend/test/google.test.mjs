@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPair,SignJWT} from 'jose';
+import {readFile} from 'node:fs/promises';
+import {Client} from 'pg';
+import {makeStore} from '../src/google-store.mjs';
+import {makeWorker} from '../src/index.mjs';
+import {verifyGoogleIdToken} from '../src/google-oauth.mjs';
+
+const origin='https://worker.test';
+const env={O2_ENABLED:'1',O2_ORIGIN:origin,O2_FLOW_KEY:'a1'.repeat(32),
+  O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
+  O2_DATABASE_URL:'postgresql://fake:fixture@ep-example.neon.tech/test',
+  ASSETS:{fetch:async request=>new Response(new URL(request.url).pathname)}};
+const get = (path, cookie='') => new Request(origin+path,{headers:{Cookie:cookie}});
+const post = (path,cookie='',source=origin) => new Request(origin+path,{method:'POST',headers:{Cookie:cookie,Origin:source}});
+async function begin(worker) {
+  const response=await worker.fetch(get('/auth/google/start'),env);
+  assert.equal(response.status,303);
+  const dest=new URL(response.headers.get('Location'));
+  assert.equal(dest.origin,'https://accounts.google.com');
+  assert.equal(dest.searchParams.get('scope'),'openid profile');
+  assert.equal(dest.searchParams.get('code_challenge_method'),'S256');
+  assert.equal(dest.searchParams.get('redirect_uri'),origin+'/auth/google/callback');
+  assert.match(response.headers.get('Set-Cookie'),/Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax/);
+  return {path:'/auth/google/callback?code=fixture-code&state='+dest.searchParams.get('state'),
+    nonce:dest.searchParams.get('nonce'), flowCookie:response.headers.get('Set-Cookie').split(';')[0]};
+}
+function session(response) {
+  const value=response.headers.getSetCookie().find(x=>x.startsWith('__Host-cluster-o2='));
+  assert.match(value,/Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax/);
+  return value.split(';')[0];
+}
+
+test('signed Google ID token binds issuer, audience, expiry and nonce',async()=>{
+  const keys=await generateKeyPair('RS256'), claims={sub:'fixture-google-user',nonce:'expected'};
+  const token=(changes={},options={})=>new SignJWT({...claims,...changes}).setProtectedHeader({alg:'RS256'})
+    .setIssuer(options.issuer||'https://accounts.google.com').setAudience(options.aud||env.O2_GOOGLE_CLIENT_ID)
+    .setIssuedAt().setExpirationTime(options.expires||'5m').sign(keys.privateKey);
+  const check = jwt=>verifyGoogleIdToken(jwt,{nonce:'expected'},env,keys.publicKey);
+  assert.equal((await check(await token())).sub,claims.sub);
+  await assert.rejects(check(await token({nonce:'different'})));
+  await assert.rejects(check(await token({},{aud:'another-client'})));
+  await assert.rejects(check(await token({},{issuer:'https://issuer.example'})));
+  await assert.rejects(check(await token({},{expires:Math.floor(Date.now()/1000)-120})));
+});
+
+test('callback requires cookie-bound state before exchange; stores only a session digest',async()=>{
+  let exchanges=0,recorded,route;
+  const worker=makeWorker(()=>({ready:async()=>true,signIn:async data=>{recorded=data}}),async(code,flow)=>{
+    exchanges++;assert.equal(code,'fixture-code');assert.equal(flow.nonce,route.nonce);
+    assert.match(flow.verifier,/^[\w-]{43}$/);
+    return {sub:'fixture-user',name:'Fixture',email:'not-stored@example.test'};
+  });
+  route=await begin(worker);
+  for(const request of [get(route.path),get(route.path+'&state=duplicate',route.flowCookie),
+    get(route.path,route.flowCookie.slice(0,-1))]) {
+    assert.equal((await worker.fetch(request,env)).headers.get('Location'),'/signin?error=google');
+  }
+  assert.equal(exchanges,0);
+  const r=await worker.fetch(get(route.path,route.flowCookie),env);
+  assert.equal(r.headers.get('Location'),'/cloud/workspace');
+  const raw=session(r).split('=')[1];
+  assert.equal(recorded.subject,'fixture-user');
+  assert.match(recorded.tokenHash,/^[0-9a-f]{64}$/);
+  assert.notEqual(raw,recorded.tokenHash);
+  assert.equal(recorded.email,undefined);
+  assert.equal(exchanges,1);
+});
+
+test('password endpoints removed, cross-origin session requests rejected',async()=>{
+  const worker=makeWorker(()=>({ready:async()=>true}));
+  for (const path of ['/api/v1/auth/register','/api/v1/auth/login','/owner']) {
+    assert.equal((await worker.fetch(post(path),env)).status,404);
+  }
+  assert.equal((await worker.fetch(post('/api/v1/auth/logout','','https://other.test'),env)).status,403);
+  assert.equal((await worker.fetch(get('/auth/google/start'),{...env,O2_ENABLED:'0'})).status,404);
+  assert.equal((await worker.fetch(get('/health'),env)).status,200);
+});
+
+test('real PostgreSQL: same Google identity reuses the account and rotates the local session',
+  {skip:!process.env.O2_TEST_PG_URL},async()=>{
+  const client=new Client({connectionString:process.env.O2_TEST_PG_URL});
+  await client.connect();
+  try {
+    const migration=await readFile(new URL('../../db/001_google.sql',import.meta.url),'utf8');
+    await client.query(migration);await client.query(migration);
+    const store=makeStore({query:(sql,args)=>client.query(sql,args).then(r=>r.rows)});
+    assert.equal(await store.ready(),false);
+    await client.query('SET ROLE cluster_o2_google_worker');assert.equal(await store.ready(),true);
+    const worker=makeWorker(()=>store,async()=>({sub:'fixture-pg-sub',name:'測試'}));
+    const first=await begin(worker);
+    const a=session(await worker.fetch(get(first.path,first.flowCookie),env));
+    const good=await worker.fetch(post('/api/v1/auth/session',a),env);
+    assert.equal(good.status,200);
+    const previous=(await good.json()).output;
+    const second=await begin(worker);
+    const b=session(await worker.fetch(get(second.path,second.flowCookie+'; '+a),env));
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',a),env)).status,401);
+    assert.deepEqual((await (await worker.fetch(post('/api/v1/auth/session',b),env)).json()).output,previous);
+    assert.equal((await client.query('SELECT count(*) FROM cluster_o2_google.accounts')).rows[0].count,'1');
+    assert.equal((await worker.fetch(post('/api/v1/auth/logout',b),env)).status,200);
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',b),env)).status,401);
+    await assert.rejects(client.query('DELETE FROM cluster_o2_google.accounts'),{code:'42501'});
+  } finally {await client.end()}
+});

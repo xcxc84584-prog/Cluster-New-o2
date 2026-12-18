@@ -26,8 +26,8 @@ def main():
                 assert page.locator(".portal-core").evaluate("el => getComputedStyle(el).animationName") == "none"
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.locator('a[href="#login"]').click()
-                expect(page.locator("#pagesHint")).to_contain_text("尚未連線")
-                assert page.locator('input[type="password"]').count() == 0
+                expect(page.locator("#loginHint")).to_contain_text("尚未連線")
+                assert page.locator('input[type="password"], a[href="#register"]').count() == 0
                 page.locator("#entryDialog").get_by_role("button", name="Close").click()
                 page.locator('a[href="#guest"]').click()
                 expect(page.locator("#guestinfo")).to_have_text("訪客預覽")
@@ -37,7 +37,7 @@ def main():
                 page.locator("#settingsToggle").click()
                 page.locator("#languageOpen").click()
                 page.locator("#languageGrid").get_by_text("English", exact=True).click()
-                expect(page.locator('a[href="#login"]')).to_have_text("Sign in")
+                expect(page.locator('a[href="#login"]')).to_have_text("Sign in with Google")
                 assert not errors, errors
                 page.close()
             browser.close()

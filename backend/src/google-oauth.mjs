@@ -1,0 +1,107 @@
+import {createRemoteJWKSet,jwtVerify} from 'jose';
+
+const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
+const TOKEN = 'https://oauth2.googleapis.com/token';
+const KEYS = createRemoteJWKSet(new URL('https://www.googleapis.com/oauth2/v3/certs'),{timeoutDuration:6000});
+const ISSUER = ['https://accounts.google.com','accounts.google.com'];
+const CALLBACK = '/auth/google/callback';
+const FLOW = '__Host-o2-google-flow';
+export const SESSION = '__Host-cluster-o2';
+const FLOW_LIFE = 600;
+const SESSION_LIFE = 30 * 24 * 60 * 60;
+const utf8 = new TextEncoder();
+const text = new TextDecoder();
+const b64 = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/g,'');
+const from64 = string => Uint8Array.from(atob(string.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
+const random = () => b64(crypto.getRandomValues(new Uint8Array(32)));
+const sha = value => crypto.subtle.digest('SHA-256',utf8.encode(value));
+export const digest = async value => Array.from(new Uint8Array(await sha(value)), x=>x.toString(16).padStart(2,'0')).join('');
+const validRandom = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/.test(value);
+
+export function getCookie(request,key) {
+  const rows = (request.headers.get('Cookie') || '').split(';').map(x=>x.trim()).filter(x=>x.startsWith(key+'='));
+  return rows.length===1 ? rows[0].slice(key.length+1) : null;
+}
+export const sessionToken = request => {
+  const token = getCookie(request,SESSION);
+  return validRandom(token) ? token : null;
+};
+// Lax permits the top-level Google OAuth redirect. State-changing API methods
+// separately require a same-origin POST; no credentialed cross-origin API.
+export const cookie = (key,value,age) => `${key}=${value}; Path=/; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
+const signKey = value => crypto.subtle.importKey('raw',utf8.encode(value),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+async function seal(flow, key) {
+  const body = b64(utf8.encode(JSON.stringify(flow)));
+  const mac = await crypto.subtle.sign('HMAC',await signKey(key),utf8.encode(body));
+  return body+'.'+b64(mac);
+}
+async function unseal(encoded, key) {
+  if (typeof encoded !== 'string' || !/^[\w-]{1,768}\.[\w-]{43}$/.test(encoded)) return null;
+  const [body,mac] = encoded.split('.');
+  if (!await crypto.subtle.verify('HMAC',await signKey(key),from64(mac),utf8.encode(body))) return null;
+  const state = JSON.parse(text.decode(from64(body)));
+  if (!Number.isSafeInteger(state.expires) || state.expires < Date.now() ||
+      ![state.state,state.nonce,state.verifier].every(validRandom)) return null;
+  return state;
+}
+const redirect = (location,cookies=[]) => {
+  const headers = new Headers({Location:location,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+  for (const c of cookies) headers.append('Set-Cookie',c);
+  return new Response(null,{status:303,headers});
+};
+
+export async function beginGoogle(env) {
+  const flow={state:random(),nonce:random(),verifier:random(),expires:Date.now()+FLOW_LIFE*1000};
+  const url = new URL(AUTH);
+  url.search = new URLSearchParams({
+    client_id:env.O2_GOOGLE_CLIENT_ID,redirect_uri:env.O2_ORIGIN+CALLBACK,response_type:'code',
+    scope:'openid profile',state:flow.state,nonce:flow.nonce,
+    code_challenge_method:'S256',code_challenge:b64(await sha(flow.verifier))
+  });
+  return redirect(url.toString(),[cookie(FLOW,await seal(flow,env.O2_FLOW_KEY),FLOW_LIFE)]);
+}
+
+export async function exchangeGoogle(code,flow,env) {
+  const response = await fetch(TOKEN,{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
+    body:new URLSearchParams({code,code_verifier:flow.verifier,client_id:env.O2_GOOGLE_CLIENT_ID,
+      client_secret:env.O2_GOOGLE_CLIENT_SECRET,redirect_uri:env.O2_ORIGIN+CALLBACK,grant_type:'authorization_code'})
+  });
+  if (!response.ok) throw Error('Google token exchange failed');
+  const data=await response.json();
+  if (typeof data.id_token !== 'string' || data.id_token.length > 8192) throw Error('Missing ID token');
+  return verifyGoogleIdToken(data.id_token,flow,env);
+}
+
+export async function verifyGoogleIdToken(token,flow,env,keys=KEYS) {
+  const {payload} = await jwtVerify(token,keys,{
+    issuer:ISSUER,audience:env.O2_GOOGLE_CLIENT_ID,algorithms:['RS256'],
+    requiredClaims:['sub','iat','exp','nonce'],maxTokenAge:'10 min',clockTolerance:'30 sec'
+  });
+  if (payload.nonce !== flow.nonce || Array.isArray(payload.aud) ||
+      (payload.azp !== undefined && payload.azp !== env.O2_GOOGLE_CLIENT_ID)) throw Error('Invalid Google identity');
+  return payload;
+}
+
+export async function finishGoogle(request,env,db,exchange=exchangeGoogle) {
+  const clear = cookie(FLOW,'',0);
+  const failure = () => redirect('/signin?error=google',[clear]);
+  try {
+    const url = new URL(request.url);
+    const code = url.searchParams.get('code');
+    if (url.searchParams.has('error') || url.searchParams.getAll('code').length!==1 ||
+        url.searchParams.getAll('state').length!==1 || !code || code.length>2048) return failure();
+    const flow = await unseal(getCookie(request,FLOW),env.O2_FLOW_KEY);
+    if (!flow || url.searchParams.get('state')!==flow.state) return failure();
+    const profile = await exchange(code,flow,env);
+    if (typeof profile.sub !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(profile.sub)) return failure();
+    const name = [...(typeof profile.name === 'string'?profile.name.trim():'')].slice(0,120).join('') || 'Google user';
+    const token = random();
+    const previous = sessionToken(request);
+    await db.signIn({id:crypto.randomUUID(),subject:profile.sub,name,tokenHash:await digest(token),
+      previous:previous ? await digest(previous) : null});
+    return redirect('/cloud/workspace',[clear,cookie(SESSION,token,SESSION_LIFE)]);
+  } catch {
+    return failure();
+  }
+}

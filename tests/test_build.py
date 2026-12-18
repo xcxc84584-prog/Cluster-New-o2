@@ -30,14 +30,15 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(builder.api_origin('https://cluster-new-o2-api.demo.workers.dev/'),
                          'https://cluster-new-o2-api.demo.workers.dev')
 
-    def test_cloud_view_reuses_v13_with_real_api_only(self):
-        html = builder.render(False, "")
-        self.assertIn('data-build="worker"', html)
-        self.assertIn('autocomplete="username"', html)
-        self.assertIn('id="pw"', html)
-        self.assertIn("location.replace('/cloud/workspace')", html)
-        self.assertNotIn('localStorage.setItem(\'cluster.visitor', html)
-        self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/portal.js'])
+    def test_both_views_offer_only_google_and_guest(self):
+        for static in (True,False):
+            html = builder.render(static, "")
+            self.assertNotIn('type="password"', html)
+            self.assertNotIn('href="#register"', html)
+            self.assertIn('data-t="google"', html)
+            self.assertIn("'/auth/google/start'", html)
+            self.assertIn('href="#guest"', html)
+            self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/portal.js'])
 
 
 if __name__ == '__main__':
