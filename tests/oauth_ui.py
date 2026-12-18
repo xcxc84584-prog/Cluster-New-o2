@@ -50,6 +50,9 @@ def main():
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#permissionWorkspace [data-role=mount]")).to_have_text("掛載")
                 expect(page.locator("#logPage")).to_be_hidden()
+                page.reload()
+                expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
+                expect(page.locator("#logPage")).to_be_hidden()
                 page.locator("#logNav").click()
                 expect(page.locator("#logPage")).to_be_visible()
                 page.locator("#systemTab").click()
@@ -146,4 +149,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+
 
