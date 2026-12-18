@@ -1,0 +1,44 @@
+import importlib.util
+from pathlib import Path
+import re
+import unittest
+
+source = Path(__file__).resolve().parents[1] / 'scripts' / 'build.py'
+spec = importlib.util.spec_from_file_location("o2_build", source)
+builder = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(builder)
+
+
+class BuildTests(unittest.TestCase):
+    def test_pages_is_an_launcher_not_a_password_form(self):
+        html = builder.render(True, "")
+        self.assertNotIn('type="password"', html)
+        self.assertNotIn('id="form"', html)
+        self.assertIn("form-action 'none'", html)
+        self.assertIn('data-build="pages"', html)
+        self.assertIn('data-api=""', html)
+        self.assertNotIn('cluster.visitor', html)
+        self.assertIn('guestLimit', html)
+
+    def test_neon_url_or_other_worker_cannot_be_a_pages_origin(self):
+        for origin in ('postgresql://example.neon.tech/test',
+                       'https://cluster-new-o-api.xcxc84584.workers.dev',
+                       'https://cluster-new-o2-api.demo.workers.dev/extra',
+                       'https://user:password@cluster-new-o2-api.demo.workers.dev'):
+            with self.assertRaises(ValueError):
+                builder.api_origin(origin)
+        self.assertEqual(builder.api_origin('https://cluster-new-o2-api.demo.workers.dev/'),
+                         'https://cluster-new-o2-api.demo.workers.dev')
+
+    def test_cloud_view_reuses_v13_with_real_api_only(self):
+        html = builder.render(False, "")
+        self.assertIn('data-build="worker"', html)
+        self.assertIn('autocomplete="username"', html)
+        self.assertIn('id="pw"', html)
+        self.assertIn("location.replace('/cloud/workspace')", html)
+        self.assertNotIn('localStorage.setItem(\'cluster.visitor', html)
+        self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/portal.js'])
+
+
+if __name__ == '__main__':
+    unittest.main()

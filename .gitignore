@@ -1,0 +1,8 @@
+backend/node_modules/
+backend/dist/
+pages-dist/
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+__pycache__/

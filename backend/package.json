@@ -1,0 +1,14 @@
+{
+  "name": "cluster-new-o2-api",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "1.2.2"
+  },
+  "devDependencies": {
+    "pg": "8.23.1"
+  }
+}
