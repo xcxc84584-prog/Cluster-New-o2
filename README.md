@@ -1,5 +1,30 @@
-# Cluster New-o2
+# Cluster New-o2 · V13 / Google 登入
 
-Cluster 的獨立重製版。不匯入 Cluster-New-o 的 Git 歷史、帳密、資料庫、部署設定或憑證。
+這一階段是新版的登入、基礎頁面與 Logo。V13 介面保留六語、配色、Portal SVG 動效與訪客預覽。**Google 登入是唯一會員入口**；第一次登入以經過驗證的 Google `sub` 建立帳號，之後沿用同一帳號。沒有本專案的帳密表單、獨立註冊入口、密碼雜湊或密碼重設流程。訪客仍為純預覽，不建立帳號或雲端資料。
 
-第一個驗收目標：以 V13 介面在本機完成註冊、登入、訪客、Session 恢復與登出。正式雲端尚未啟用。
+- **GitHub Pages** 是靜態啟動頁，不收帳密、OAuth Token 或 Neon 憑證。
+- **獨立 Worker** 處理 Google OAuth Authorization Code、PKCE、簽名 state Cookie、nonce 與 ID Token 驗證。Google 授權頁處理身分；本站不保存 Google access/refresh token。登出撤銷本站 Session，不會登出 Google。
+- **Neon** 的獨立 schema 只存 Google 身分識別、顯示名稱、本地帳號 ID 與本站 Session 摘要。舊專案資料、權限和憑證不搬入。
+
+## 本機預覽與測試
+
+```sh
+python scripts/build.py
+python -m http.server 8000 --bind 127.0.0.1 --directory pages-dist
+python -m unittest discover -s tests
+npm --prefix backend ci --ignore-scripts
+npm --prefix backend test
+```
+
+預覽入口為 `http://127.0.0.1:8000`；未填後端來源會顯示尚未連線。CI 在真實 Chromium 測手機與桌面，並用臨時 PostgreSQL 驗證同一 Google 身分重複登入、Session 輪替和撤銷。臨時 Google fixture 與簽章驗證測試不是已連線 Google 正式環境。
+
+## 發布
+
+1. 新倉庫 **Settings → Pages → Source → GitHub Actions**。GitHub Pages 工作流程只發布 `pages-dist/`。
+2. 在新專案的獨立 Neon 資料庫依序執行 `db/001_google.sql` 與 `db/002_google_audit.sql`，另建非管理員登入角色，只賦予 `cluster_o2_google_worker`。
+3. 在 Google Cloud 建立 **Web application** OAuth client。授權重新導向 URI 必須是新版 Worker 的完整 HTTPS URL 加 `/auth/google/callback`。依 [Google OpenID Connect 文件](https://developers.google.com/identity/openid-connect/openid-connect) 設定應用程式的同意畫面及測試使用者。
+4. 從 `backend/` 部署獨立的 `cluster-new-o2-api`，建置前先跑 `python scripts/build.py`。在 Worker Secrets 儲存 `O2_DATABASE_URL`、`O2_GOOGLE_CLIENT_SECRET` 和隨機 32 位元組十六進位的 `O2_FLOW_KEY`；環境變數 `O2_ORIGIN` 是確切 Worker HTTPS origin（不含路徑），`O2_GOOGLE_CLIENT_ID` 是該 Web client ID。不要使用舊 Worker 或舊資料庫的管理員角色。
+5. 測試環境設 `O2_ENABLED=1`，驗證首次 Google 登入、再次登入、取消、登出與 Session 到期；確認 `GET /health` 的雲端登入與資料庫狀態皆為 true。公開入口上線前加上適當的邊緣速率限制，並安排清理 `cluster_o2_google.sessions` 的已到期記錄。
+6. GitHub Actions 變數 `O2_API_ORIGIN` 只放 **公開 Worker origin** 並重新發布 Pages。建置會拒絕 Neon 連線字串和舊版 Worker origin。正式 Google 同意畫面、Worker Secrets 或 Neon 請勿貼到聊天或 Git。
+
+登入稽核寫入與 Session 同步提交，詳見 [日誌整合契約](docs/logging.md)。本階段不提供正式訪客帳號、跨裝置同步、檔案、權限或完整日誌管理。

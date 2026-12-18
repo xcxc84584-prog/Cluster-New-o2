@@ -1,0 +1,52 @@
+"""Build GitHub Pages and Worker assets using the supplied V13 design reference."""
+from html import escape
+from pathlib import Path
+import os
+import re
+import shutil
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def api_origin(value):
+    if not value:
+        return ""
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.query or parsed.fragment or parsed.path not in ("", "/")
+            or not parsed.hostname.startswith("cluster-new-o2-api.")
+            or not parsed.hostname.endswith(".workers.dev")):
+        raise ValueError("O2_API_ORIGIN must be the independent cluster-new-o2-api HTTPS origin")
+    return f"https://{parsed.netloc}"
+
+
+def render(pages, origin):
+    markup = (ROOT / "ui" / "v13-reference.html").read_text(encoding="utf-8")
+    markup,count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',markup,count=1,flags=re.S)
+    assert count == 1
+    markup = markup.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
+    markup = markup.replace('<script>','<script src="./assets/portal.js"></script><script>',1)
+    if pages:
+        POLICY = """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; form-action 'none'; object-src 'none'; base-uri 'none'">"""
+        markup = markup.replace('<title>Cluster</title>','<title>Cluster New-o2</title>'+POLICY,1)
+    assert 'type="password"' not in markup and 'href="#register"' not in markup
+    assert markup.count("/* O2_ENTRY */") == 1
+    return markup.replace("/* O2_ENTRY */",(ROOT/"ui"/"entry.js").read_text(encoding="utf-8"),1)
+
+
+def build():
+    origin = api_origin(os.environ.get("O2_API_ORIGIN","").strip())
+    for pages,out in ((True,ROOT/"pages-dist"),(False,ROOT/"backend"/"dist")):
+        (out/"assets").mkdir(parents=True,exist_ok=True)
+        (out/("index.html" if pages else "signin.html")).write_text(render(pages,origin if pages else ""),encoding="utf-8")
+        shutil.copyfile(ROOT/"ui"/"portal.js",out/"assets"/"portal.js")
+        if pages:
+            (out/".nojekyll").touch()
+        else:
+            shutil.copyfile(ROOT/"ui"/"workspace.html",out/"workspace.html")
+            shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
+
+
+if __name__ == "__main__":
+    build()
