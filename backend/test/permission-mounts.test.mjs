@@ -27,3 +27,15 @@ test('metadata only, batch progress reflects real results, scoped memory',async(
  await assert.rejects(a.list(),/REGISTRY_UNAVAILABLE/);
  assert.equal(map.size,2);
 });
+
+test('child listing returns entry metadata, not file handles or contents',async()=>{
+ const map=new Map(),store={list:a=>[...map.values()].filter(r=>r.actor===a),put:r=>map.set(r.id,r)};
+ const file={kind:'file',name:'child',getFile(){throw new Error('MUST_NOT_READ');}};
+ const dir={kind:'directory',name:'root',queryPermission:async()=> 'granted',isSameEntry:async()=>false,async *entries(){yield ['child',file];}};
+ const r=createMountRegistry({store,actorId:'a',newId:()=> 'root'});
+ await r.mount(dir);
+ const children=await r.children('root');
+ assert.equal(children[0].name,'child');
+ assert.equal(children[0].kind,'file');
+ assert.equal('handle' in children[0],false);
+});
