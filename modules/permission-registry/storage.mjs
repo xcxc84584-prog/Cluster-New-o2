@@ -1,3 +1,5 @@
+import {inheritPolicy} from './inheritance.mjs';
+import {isDescendant} from './resource-id.mjs';
 // Dedicated local configuration DB. No paths, handles, file data or credentials.
 export async function openPermissionStorage(factory=globalThis.indexedDB) {
   if(!factory)throw new Error('INDEXEDDB_UNAVAILABLE');
@@ -22,6 +24,16 @@ export async function openPermissionStorage(factory=globalThis.indexedDB) {
   return Object.freeze({
     async get(key){return (await transact('readonly',s=>s.get(pair(key))))?.policy;},
     async put(key,policy){const [actor,id]=pair(key);await transact('readwrite',s=>s.put({actor,id,policy}));},
+    async replaceTree(key,policy){
+      const [actor,id]=pair(key);
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction('policies','readwrite');const s=tx.objectStore('policies');
+        tx.oncomplete=resolve;tx.onabort=()=>reject(tx.error||new Error('TRANSACTION_ABORTED'));
+        s.put({actor,id,policy});
+        const cursor=s.openCursor(IDBKeyRange.bound([actor],[actor,[]],false,true));
+        cursor.onsuccess=()=>{const c=cursor.result;if(!c)return;try{if(isDescendant(id,c.value.id))c.update({...c.value,policy:inheritPolicy(policy,c.value.policy)});c.continue();}catch{tx.abort();}};
+      });
+    },
     async list(actor){
       const rows=await transact('readonly',s=>s.getAll(IDBKeyRange.bound([actor],[actor,[]],false,true)));
       return rows.map(({id,policy})=>({id,policy}));
