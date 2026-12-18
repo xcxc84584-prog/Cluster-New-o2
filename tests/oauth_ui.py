@@ -44,6 +44,7 @@ def main():
                 fixture = context.request.get(origin + "/__fixture/audit").json()
                 assert ["CHAIN_END", "SUCCESS"] in fixture["events"]
                 assert fixture["sessions"] == 1
+                page.locator("#settingsToggle").click()
                 page.locator("#logout").click()
                 page.wait_for_url(origin + "/signin")
                 assert context.request.get(origin + "/__fixture/audit").json()["sessions"] == 0
@@ -53,6 +54,36 @@ def main():
                 expect(page.locator("#profile")).to_contain_text("visitor(1)")
                 page.locator("#systemTab").click()
                 expect(page.locator("#rows")).to_contain_text("Visitor signed in.")
+                # Compact mobile menu has just the three requested actions.
+                page.set_viewport_size({"width": 375, "height": 800})
+                page.locator("#settingsToggle").click()
+                expect(page.locator("#settingsMenu .settingRow")).to_have_count(3)
+                assert page.locator("#settingsMenu").bounding_box()['width'] <= 210
+                assert page.locator("#logout").locator("xpath=..").get_attribute("id")=="settingsMenu"
+                page.locator("#languageOpen").click()
+                expect(page.locator("#languageDialog")).to_be_visible()
+                page.locator("#lang").select_option("1")
+                page.locator("#settingsToggle").click()
+                page.locator("#paletteOpen").click()
+                logo=page.locator("header .portal-mark")
+                original=logo.evaluate("e=>getComputedStyle(e).getPropertyValue('--portal-primary')")
+                page.locator("#palGrid [data-preset='1']").click()
+                changed=logo.evaluate("e=>getComputedStyle(e).getPropertyValue('--portal-primary')")
+                # If preset 1 was already active, use the black preset.
+                if changed == original:
+                    page.locator("#palGrid [data-preset='0']").click()
+                    changed=logo.evaluate("e=>getComputedStyle(e).getPropertyValue('--portal-primary')")
+                assert changed != original
+                assert page.locator('link[rel="icon"]').get_attribute("href")=="/assets/favicon.svg"
+                page.locator("#palClose").click()
+                page.locator("#settingsToggle").click()
+                page.locator("#logout").click()
+                page.wait_for_url(origin + "/signin")
+                # Language state is saved; select guest by stable selector.
+                page.locator('a[href="#guest"]').click()
+                page.locator("#guest .primaryAction").click()
+                page.wait_for_url(origin + "/cloud/workspace")
+                expect(page.locator("#profile")).to_contain_text("visitor(1)")
                 assert not errors, errors
                 browser.close()
             finally:

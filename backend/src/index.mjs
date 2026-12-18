@@ -1,8 +1,8 @@
 import {configured,storeFor} from './google-store.mjs';
 import {beginGoogle,finishGoogle,sessionToken,digest,cookie,SESSION} from './google-oauth.mjs';
 
-import {POLICY,ROUTES} from './core/main-core.mjs';
-import {enterVisitor} from './plugins/visitor/task.mjs';
+import {ROUTES} from './core/main-core.mjs';
+import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html']]);
@@ -12,6 +12,11 @@ const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','
 const json = (body,status=200,more={}) => Response.json(body,{status,headers:{...headers,...more}});
 const error = (status,code,more) => json({status:'ERROR',error:{code}},status,more);
 const ok = (output,more) => json({status:'OK',output},200,more);
+const withCookies=(output,values)=>{
+  const response=ok(output);
+  for(const value of values)response.headers.append('Set-Cookie',value);
+  return response;
+};
 const unavailable = () => error(503,'AUTH_UNAVAILABLE');
 const missing = () => error(404,'ROUTE_NOT_FOUND');
 
@@ -24,11 +29,14 @@ async function sessionAction(request,url,db) {
   try {
     const hashed = await digest(token);
     if (url.pathname.endsWith('/logout')) {
+      const account=await db.session(hashed);
+      const remembered=account?.kind==='visitor'?(await visitorCookies(request,db,token))[1]:null;
       await db.logout(hashed);
-      return ok({revoked:true},clear);
+      return withCookies({revoked:true},[clear['Set-Cookie'],...(remembered?[remembered]:[])]);
+
     }
     const account = await db.session(hashed);
-    return account ? ok(account,account.kind==='visitor'?{'Set-Cookie':cookie(SESSION,token,POLICY.visitorSeconds)}:{}) : error(401,'AUTH_REQUIRED',clear);
+    return account ? (account.kind==='visitor'?withCookies(account,await visitorCookies(request,db,token)):ok(account)) : error(401,'AUTH_REQUIRED',clear);
   } catch { return unavailable(); }
 }
 
@@ -52,15 +60,16 @@ export function makeWorker(createStore = storeFor, exchange) {
         const db=openDb();
         try {
           if(path===ROUTES.guest) {
-            const {account,cookie:issued}=await enterVisitor(request,db);
-            return ok(account,{'Set-Cookie':issued});
+            const {account,cookies:issued}=await enterVisitor(request,db);
+            return withCookies(account,issued);
           }
           const token=sessionToken(request);
           if(!token) return error(401,'AUTH_REQUIRED');
           const hashed=await digest(token);
           const account=await db.session(hashed);
           if(!account) return error(401,'AUTH_REQUIRED');
-          return ok(await db.systemLogs(hashed),account.kind==='visitor'?{'Set-Cookie':cookie(SESSION,token,POLICY.visitorSeconds)}:{});
+          const logs=await db.systemLogs(hashed);
+          return account.kind==='visitor'?withCookies(logs,await visitorCookies(request,db,token)):ok(logs);
         } catch {return error(503,path===ROUTES.guest?'VISITOR_UNAVAILABLE':'LOG_UNAVAILABLE');}
       }
       if (SESSION_ACTIONS.has(path)) return sessionAction(request,url,openDb());
