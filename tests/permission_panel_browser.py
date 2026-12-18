@@ -27,6 +27,13 @@ def main():
               await r.set('file',{R:'A',W:'Q',X:'-',D:'-'});
               s.close();s=await openPermissionStorage();r=createPermissionRegistry({store:s,actorId:'browser-test'});
               if((await r.operation('file','R')).permission!=='RA'||(await r.list()).length!==1)throw Error('persistence');
+              const {childId}=await import(base+'resource-id.mjs');
+              const descendant=childId('file','child');
+              await r.set(descendant,{R:'Q',W:'A',X:'-',D:'-'});
+              await r.setCascade('file',{R:'A',W:'-',X:'-',D:'-'});
+              const inherited=await r.get(descendant);
+              if(inherited.R!=='Q'||inherited.W!=='-')throw Error('cascade');
+              await r.set('file',{R:'A',W:'Q',X:'-',D:'-'});
               const other=createPermissionRegistry({store:s,actorId:'other'});
               if((await other.list()).length!==0)throw Error('scope');
               const {mountPermissionPanel}=await import(base+'panel.mjs');
