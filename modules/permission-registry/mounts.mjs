@@ -1,3 +1,4 @@
+import {resourceParts,childId} from './resource-id.mjs';
 // Browser capability memory, not permission verification for data operations.
 // The adapter remains private to the registry; public records omit handles.
 export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID()}) {
@@ -16,7 +17,8 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
     try{
       for(const row of await rows()){
         if(await handle.isSameEntry(row.handle)){
-          check();return publicRow(row);
+          row.handle=handle;row.state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
+          check();await store.put(row);check();return publicRow(row);
         }
       }
       const state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
@@ -60,9 +62,18 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
       return Object.freeze({total:snapshot.length,completed,success,failed});
     }finally{busy=false;}
   }
+  async function children(id){
+    const {root,path}=resourceParts(id);const row=(await rows()).find(r=>r.id===root);
+    if(!row||row.state!=='granted'||row.kind!=='directory')throw new Error('MOUNT_UNAVAILABLE');
+    let dir=row.handle;
+    for(const name of path){check();dir=await dir.getDirectoryHandle(name);}
+    const result=[];
+    for await(const [name,handle] of dir.entries()){check();result.push(Object.freeze({id:childId(id,name),name,kind:handle.kind,state:row.state,rootId:root}));}
+    return result;
+  }
   async function remove(id){
     check();if(busy)throw new Error('RECOVERY_BUSY');
     await store.remove(actorId,id);check();
   }
-  return Object.freeze({mount,refresh,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;}});
+  return Object.freeze({mount,refresh,children,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;}});
 }
