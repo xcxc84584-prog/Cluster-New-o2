@@ -43,3 +43,15 @@
 .permission-panel .pp-choices .pp-resource-icon{width:24px;height:24px}
 .permission-panel [data-role=picker]{width:min(360px,calc(100% - 24px))}
 @media(max-width:380px){.permission-panel section{padding:10px}.permission-panel .pp-toggle,.permission-panel .pp-remove{width:24px;min-width:24px}.permission-panel .pp-row{gap:4px}.permission-panel .pp-resource-label{gap:4px}.permission-panel .pp-resource-icon{width:18px;height:18px}.permission-panel .pp-permission-tab{font-size:11px}}
+
+/* V7: compact hexadecimal tab and equal batch controls, themed by host. */
+.permission-panel .pp-toolbar small{flex:1 0 100%}
+.permission-panel .pp-batch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;width:min(100%,340px);margin-inline-start:auto}
+.permission-panel .pp-batch button{display:flex;align-items:center;justify-content:center;gap:5px;width:100%;min-width:0;min-height:40px;height:40px;padding:4px;font-size:clamp(11px,3.2vw,13px);line-height:1.15}
+.permission-panel .pp-batch button span{min-width:0;overflow-wrap:anywhere}
+.permission-panel .pp-batch svg{width:16px;height:16px;flex:none;stroke:currentColor;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.permission-panel .pp-permission-tab{width:44px;min-width:44px;max-width:none;font:600 15px ui-monospace,monospace;letter-spacing:.5px}
+.permission-panel .pp-permission-tab:not([data-state=granted]){width:76px;font:11px system-ui;letter-spacing:0}
+.permission-panel .pp-hex{font:600 24px ui-monospace,monospace;margin:0 0 12px}
+.permission-panel [data-role=autoProgress] progress{margin:4px 0}
+@media(min-width:600px){.permission-panel .pp-toolbar small{flex:1 1 auto}}
