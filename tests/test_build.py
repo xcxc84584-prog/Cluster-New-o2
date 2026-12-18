@@ -33,6 +33,9 @@ class BuildTests(unittest.TestCase):
     def test_both_views_offer_only_google_and_guest(self):
         for static in (True,False):
             html = builder.render(static, "")
+            self.assertIn('<title>Cluster</title>', html)
+            self.assertIn('<meta name="application-name" content="Cluster">', html)
+            self.assertIn('<meta name="apple-mobile-web-app-title" content="Cluster">', html)
             self.assertNotIn('type="password"', html)
             self.assertNotIn('href="#register"', html)
             self.assertIn('data-t="google"', html)
