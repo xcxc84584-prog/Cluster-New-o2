@@ -28,60 +28,141 @@ const words={
  unsupported:['此瀏覽器無法使用本機掛載。','Local mounting is unavailable in this browser.','Montage local indisponible.','ローカルマウント非対応。','Montaje local no disponible.','स्थानीय माउंट उपलब्ध नहीं है।'],
  error:['操作失敗，請重試。','Operation failed. Try again.','Échec. Réessayez.','失敗しました。再試行してください。','Error. Inténtalo de nuevo.','कार्रवाई विफल। पुनः प्रयास करें।']
 };
+function resourceIcon(kind){
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+ for(const [k,v] of Object.entries({viewBox:'0 0 24 24',class:'pp-resource-icon','aria-hidden':'true',fill:'none',stroke:'currentColor','stroke-width':'1.5','stroke-linecap':'round','stroke-linejoin':'round'}))svg.setAttribute(k,v);
+ const paths=kind==='folder'?['M3 7V5a1.5 1.5 0 0 1 1.5-1.5H9l2.5 3H20a1 1 0 0 1 1 1V19H3Z','M3 9h18']:kind==='open'?['M3 18V5a1.5 1.5 0 0 1 1.5-1.5H9l2.5 3H19v3','M3 19l3-9h16l-3 9Z']:['M6 2.5h8l5 5V21H6a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1Z','M14 2.5V8h5','M8.5 12h7M8.5 16h5'];
+ paths.forEach((d,i)=>{const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);if(i===0||kind==='open'&&i===1){p.setAttribute('fill','currentColor');p.setAttribute('fill-opacity','.09');}svg.append(p);});return svg;
+}
 const modes=['-','Q','A'];
-export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis}){
- let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[];const expanded=new Set(),descendants=new Map();
+export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null}){
+ let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[];const expanded=new Set(),descendants=new Map(),nodes=new Map();
+ let saved={};try{if(viewKey)saved=JSON.parse(localStorage.getItem(viewKey)||'{}')||{};}catch{}
+ for(const id of (Array.isArray(saved.expanded)?saved.expanded:[]).slice(0,256))if(typeof id==='string')expanded.add(id);
+ // Cached list contains metadata only, never handles, content or granted state.
+ if(Array.isArray(saved.cache))for(const pair of saved.cache.slice(0,256)){
+   if(!Array.isArray(pair)||typeof pair[0]!=='string'||!Array.isArray(pair[1]))continue;
+   descendants.set(pair[0],pair[1].filter(r=>r&&typeof r.id==='string'&&typeof r.name==='string'&&['file','directory'].includes(r.kind)).slice(0,1000));
+ }
+ let ready=false,restoring=false,scrollY=Number(saved.scroll)||0,anchor=saved.anchor;
+
  const root=document.createElement('div');root.className='permission-panel';host.append(root);
- root.innerHTML='<section><h2 data-word="mountTitle"></h2><div class="pp-line"><input data-role="path" readonly><button data-role="mount" data-word="mount"></button></div><div class="pp-line pp-toolbar"><small data-role="summary"></small><button data-role="all" data-word="all"></button></div><p data-role="status" aria-live="polite"></p></section><section><div class="pp-line"><h2 data-word="list"></h2><input data-role="search"></div><div data-role="rows"></div></section><dialog data-role="picker"><div class="pp-line"><b data-word="choose"></b><button class="pp-close" data-close="picker">×</button></div><div class="pp-line"><button data-role="file" data-word="file"></button><button data-role="folder" data-word="folder"></button></div></dialog><dialog data-role="recover"><div class="pp-line"><b data-word="all"></b><button class="pp-close" data-close="recover">×</button></div><strong data-role="count"></strong><progress data-role="progress" max="1" value="0"></progress><p data-role="results" aria-live="polite"></p><button data-role="done" data-word="done"></button></dialog><dialog data-role="lost"><div class="pp-line"><b data-word="lost"></b><button class="pp-close" data-close="lost">×</button></div><p data-word="remount"></p></dialog><dialog data-role="editor"><div class="pp-line"><b data-word="edit"></b><button class="pp-close" data-close="editor">×</button></div><div class="pp-line"><span data-role="name"></span><button data-role="cycle"></button></div><div class="pp-cards" data-role="cards"></div><div class="pp-descriptions" data-role="descriptions"></div><div class="pp-save"><button data-role="cascade" data-word="cascade"></button><button data-role="save" data-word="save"></button></div></dialog>';
+ root.innerHTML='<section data-role="mountArea"><div class="pp-line"><h2 data-word="mountTitle"></h2><button data-role="mount" data-word="mount"></button></div><div class="pp-line pp-toolbar"><small data-role="summary"></small><button data-role="all" data-word="all"></button></div><p data-role="status" aria-live="polite"></p></section><section><div class="pp-line"><h2 data-word="list"></h2><input data-role="search"></div><div data-role="rows"></div></section><dialog data-role="picker"><div class="pp-line"><b data-word="choose"></b><button class="pp-close" data-close="picker">×</button></div><div class="pp-choices"><button data-role="file"><span data-word="file"></span></button><button data-role="folder"><span data-word="folder"></span></button></div></dialog><dialog data-role="recover"><div class="pp-line"><b data-word="all"></b><button class="pp-close" data-close="recover">×</button></div><strong data-role="count"></strong><progress data-role="progress" max="1" value="0"></progress><p data-role="results" aria-live="polite"></p><button data-role="done" data-word="done"></button></dialog><dialog data-role="lost"><div class="pp-line"><b data-word="lost"></b><button class="pp-close" data-close="lost">×</button></div><p data-word="remount"></p></dialog><dialog data-role="editor"><div class="pp-line"><b data-word="edit"></b><button class="pp-close" data-close="editor">×</button></div><div class="pp-line"><span data-role="name"></span><button data-role="cycle"></button></div><div class="pp-cards" data-role="cards"></div><div class="pp-descriptions" data-role="descriptions"></div><div class="pp-save"><button data-role="cascade" data-word="cascade"></button><button data-role="save" data-word="save"></button></div></dialog>';
  const $=id=>root.querySelector('[data-role="'+id+'"]');
  const t=k=>words[k]?.[lang]||words[k]?.[1]||k;
  const btn=(label,click)=>{const b=document.createElement('button');b.textContent=label;b.onclick=click;return b;};
+ $('file').prepend(resourceIcon('file'));$('folder').prepend(resourceIcon('folder'));
+ $('search').value=typeof saved.query==='string'?saved.query:'';
+ function visible(){return active&&root.isConnected&&root.getClientRects().length>0;}
+ function capture(){
+   if(!ready||restoring||!visible())return;
+   scrollY=window.scrollY;
+   const top=[...$('rows').children].map(el=>nodes.get(el.dataset.resourceId)).find(n=>n&&n.row.getBoundingClientRect().bottom>0);
+   anchor=top?{id:top.data.id,offset:top.row.getBoundingClientRect().top}:null;
+ }
+ function saveView(capturePosition=false){
+   if(!viewKey||!ready)return;
+   if(capturePosition)capture();
+   const cache=[];let count=0;
+   for(const [id,kids] of descendants){
+     if(cache.length>=256||count>=1000)break;
+     const clipped=kids.slice(0,1000-count).map(({id,name,kind,rootId})=>({id,name,kind,rootId}));
+     cache.push([id,clipped]);count+=clipped.length;
+   }
+   try{localStorage.setItem(viewKey,JSON.stringify({expanded:[...expanded].slice(0,256),query:$('search').value,scroll:scrollY,anchor,cache}));}catch{}
+ }
+ function restorePosition(){
+   if(!visible())return;restoring=true;
+   requestAnimationFrame(()=>{if(!visible()){restoring=false;return;}const n=anchor&&nodes.get(anchor.id);const target=n?.row.isConnected?window.scrollY+n.row.getBoundingClientRect().top-anchor.offset:scrollY;window.scrollTo(0,Math.max(0,target||0));requestAnimationFrame(()=>{restoring=false;capture();saveView();});});
+ }
+ let scrollTimer;const scroll=()=>{if(!restoring&&visible()){capture();clearTimeout(scrollTimer);scrollTimer=setTimeout(()=>saveView(),150);}};
+ window.addEventListener('scroll',scroll,{passive:true});
  const status=k=>{$('status').textContent=k?t(k):'';};
  function localize(){
    root.querySelectorAll('[data-word]').forEach(e=>e.textContent=t(e.dataset.word));
    root.querySelectorAll('[data-close]').forEach(e=>e.setAttribute('aria-label',t('close')));
-   $('path').placeholder=t('pick');$('search').placeholder=t('search');
+   $('mount').title=t('pick');$('search').placeholder=t('search');
    draw();if(editing)drawEdit();if(progress)drawProgress();
  }
  function draw(){
    $('summary').textContent=t('remembered')+' '+rows.length+' · '+t('pending')+' '+rows.filter(r=>r.state!=='granted').length;
-   $('all').disabled=!rows.length;
-   $('mount').disabled=busy;
-   const q=$('search').value.toLowerCase(),list=$('rows');list.replaceChildren();
+   $('all').disabled=!rows.length||(busy&&!progress);$('mount').disabled=busy;
+   const q=$('search').value.toLowerCase(),list=$('rows'),ordered=[];
+   const matches=x=>x.name.toLowerCase().includes(q)||(descendants.get(x.id)||[]).some(matches);
    function renderRow(r,depth){
-     const nested=descendants.get(r.id)||[];
-     const matches=x=>x.name.toLowerCase().includes(q)||(descendants.get(x.id)||[]).some(matches);
      if(q&&!matches(r))return;
-     const row=document.createElement('div');row.className='pp-row';row.style.paddingInlineStart=Math.min(depth,8)*12+'px';
-     if(r.kind==='directory'&&typeof mounts.children==='function'){
-       const toggle=btn(expanded.has(r.id)?'⌄':'›',()=>run(async()=>{
-         if(expanded.has(r.id)){expanded.delete(r.id);draw();return;}
-         descendants.set(r.id,await loadChildren(r.id));expanded.add(r.id);draw();
-       }));
-       toggle.disabled=busy||r.state!=='granted';toggle.setAttribute('aria-expanded',String(expanded.has(r.id)));toggle.setAttribute('aria-label',t(expanded.has(r.id)?'collapse':'expand')+' '+r.name);row.append(toggle);
+     let n=nodes.get(r.id);
+     if(!n){
+       const row=document.createElement('div');row.className='pp-row';row.dataset.resourceId=r.id;
+       const toggle=btn('',()=>run(async()=>{
+         const item=n.data;
+         if(expanded.has(item.id)){expanded.delete(item.id);draw();saveView(true);return;}
+         expanded.add(item.id);
+         if(item.state==='granted'){
+           try{descendants.set(item.id,await loadChildren(item.id));}
+           catch{await mounts.refresh();await reload();return;}
+         }
+         draw();saveView(true);
+       }));toggle.className='pp-toggle';
+       const label=document.createElement('span');label.className='pp-resource-label';
+       const glyph=resourceIcon('file'),name=document.createElement('span');name.className='pp-resource-name';label.append(glyph,name);
+       const tab=btn('',()=>{const item=n.data;return item.state==='granted'?openEditor(item):recover([item.rootId||item.id],item.state==='lost');});tab.className='pp-permission-tab';
+       const remove=btn('×',()=>run(async()=>{await mounts.remove(n.data.id);forgetBranch(n.data.id);await reload();}));remove.className='pp-remove';
+       row.append(toggle,label,tab,remove);n={row,toggle,label,name,glyph,tab,remove,iconKind:null,data:r};nodes.set(r.id,n);
      }
-     const name=document.createElement('span');name.textContent=(r.kind==='directory'?'▱ ':'▤ ')+r.name;name.title=r.name;
-     const code=r.state==='granted'?OPERATIONS.filter(op=>r.policy[op]!=='-').map(op=>op+r.policy[op]).join(' ')||'—':t(r.state);
-     const tab=btn(code,()=>r.state==='granted'?openEditor(r):recover([r.rootId||r.id],r.state==='lost'));
-     tab.disabled=busy;tab.dataset.state=r.state;row.append(name,tab);
-     if(!depth){
-       const remove=btn('×',()=>run(async()=>{await mounts.remove(r.id);expanded.clear();descendants.clear();await reload();}));remove.disabled=busy;remove.setAttribute('aria-label',t('remove')+' '+r.name);row.append(remove);
-     }
-     list.append(row);if(expanded.has(r.id))nested.forEach(x=>renderRow(x,depth+1));
+     n.data=r;n.row.style.paddingInlineStart=Math.min(depth,8)*12+'px';
+     const open=expanded.has(r.id),folder=r.kind==='directory',kind=folder?(open?'open':'folder'):'file';
+     if(n.iconKind!==kind){const icon=resourceIcon(kind);n.glyph.replaceWith(icon);n.glyph=icon;n.iconKind=kind;}
+     n.toggle.style.visibility=folder&&typeof mounts.children==='function'?'visible':'hidden';
+     n.toggle.textContent=open?'⌄':'›';n.toggle.disabled=busy;n.toggle.setAttribute('aria-expanded',String(open));n.toggle.setAttribute('aria-label',t(open?'collapse':'expand')+' '+r.name);
+     n.name.textContent=r.name;n.name.title=r.name;
+     const code=r.state==='granted'?OPERATIONS.filter(op=>r.policy?.[op]&&r.policy[op]!=='-').map(op=>op+r.policy[op]).join(' ')||'—':t(r.state);
+     if(n.tab.textContent!==code)n.tab.textContent=code;n.tab.disabled=busy;n.tab.dataset.state=r.state;
+     n.remove.style.visibility=depth?'hidden':'visible';n.remove.disabled=busy;n.remove.setAttribute('aria-label',t('remove')+' '+r.name);
+     ordered.push(n.row);
+     if(open)(descendants.get(r.id)||[]).forEach(x=>renderRow({...x,state:r.state==='granted'?(x.state||'recover'):r.state},depth+1));
    }
    rows.forEach(r=>renderRow(r,0));
-   if(!list.childElementCount){const p=document.createElement('p');p.textContent=t('empty');list.append(p);}
+   if(!ordered.length){const p=document.createElement('p');p.textContent=t('empty');ordered.push(p);}
+   // Reconcile in place: status updates keep existing rows, focus and geometry.
+   const keep=new Set(ordered);for(const el of [...list.children])if(!keep.has(el))el.remove();
+   ordered.forEach((el,i)=>{if(list.children[i]!==el)list.insertBefore(el,list.children[i]||null);});
+ }
+ function forgetBranch(id){
+   for(const c of descendants.get(id)||[])forgetBranch(c.id);
+   descendants.delete(id);expanded.delete(id);nodes.get(id)?.row.remove();nodes.delete(id);
  }
  async function loadChildren(id){return Promise.all((await mounts.children(id)).map(async r=>({...r,policy:await registry.get(r.id)})));}
  async function reload(){
-   const next=await mounts.list();const updated=await Promise.all(next.map(async r=>({...r,policy:await registry.get(r.id)})));
-   if(!active)return;rows=updated;
-   async function refreshBranch(r){if(!expanded.has(r.id))return;if(r.state!=='granted'){expanded.delete(r.id);descendants.delete(r.id);return;}try{const kids=await loadChildren(r.id);descendants.set(r.id,kids);for(const child of kids)await refreshBranch(child);}catch{expanded.delete(r.id);descendants.delete(r.id);}}
-   for(const r of rows)await refreshBranch(r);if(active)draw();
+   const updated=await Promise.all((await mounts.list()).map(async r=>({...r,policy:await registry.get(r.id)})));
+   if(!active)return;
+   const rootIds=new Set(updated.map(r=>r.id));
+   for(const id of new Set([...descendants.keys(),...expanded])){
+     // Root ids are plain; descendant ids are derived from the owned mount.
+     const root=id.startsWith('child:')?(()=>{try{return JSON.parse(id.slice(6))[0];}catch{return null;}})():id;
+     if(!rootIds.has(root))forgetBranch(id);
+   }
+   async function refreshBranch(r){
+     if(!expanded.has(r.id))return;
+     if(r.state==='granted'){
+       try{
+         const kids=await loadChildren(r.id),ids=new Set(kids.map(c=>c.id));
+         for(const old of descendants.get(r.id)||[])if(!ids.has(old.id))forgetBranch(old.id);
+         descendants.set(r.id,kids);
+       }catch{r.state='recover';}
+     }
+     // Keep last known metadata and expansion when native access is unavailable.
+     for(const child of descendants.get(r.id)||[]){
+       if(r.state!=='granted')child.state=r.state;
+       await refreshBranch(child);
+     }
+   }
+   for(const r of updated)await refreshBranch(r);
+   if(active){rows=updated;draw();saveView();}
  }
  async function run(fn){if(busy||!active)return;busy=true;status(null);draw();try{await fn();}catch(e){if(e.name!=='AbortError'&&active)status('error');}finally{busy=false;if(active)draw();}}
  function drawProgress(){const p=progress;$('count').textContent=p.completed+' / '+p.total;$('progress').max=p.total||1;$('progress').value=p.completed;$('results').textContent=t(p.completed===p.total?'done':'running')+' · '+t('success')+' '+p.success+' · '+t('failed')+' '+p.failed;$('done').disabled=p.completed!==p.total;}
- async function recover(ids,retry){if(busy){if(!$('recover').open)$('recover').showModal();return;}await run(async()=>{
+ async function recover(ids,retry){if(busy){if(progress&&!$('recover').open)$('recover').showModal();return;}await run(async()=>{
    progress={total:ids?.length??rows.length,completed:0,success:0,failed:0};drawProgress();if(!$('recover').open)$('recover').showModal();
    const result=await mounts.recover(ids,p=>{if(active){progress=p;drawProgress();}});
    await reload();
@@ -102,7 +183,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  }
  async function save(cascade){await run(async()=>{if(cascade)await registry.setCascade(editing.id,draft);else await registry.set(editing.id,draft);$('editor').close();editing=null;await reload();});}
  $('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
- $('search').oninput=draw;$('all').onclick=()=>recover(null,false);
+ $('search').oninput=()=>{draw();saveView(true);};$('all').onclick=()=>recover(null,false);
  $('done').onclick=()=>$('recover').close();
  root.querySelectorAll('[data-close]').forEach(e=>e.onclick=()=>$(e.dataset.close).close());
  $('mount').onclick=()=>{
@@ -112,8 +193,12 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  };
  async function choose(kind){$('picker').close();await run(async()=>{const h=kind==='file'?(await picker.showOpenFilePicker({multiple:false}))[0]:await picker.showDirectoryPicker();if(h){await mounts.mount(h);await reload();}});}
  $('file').onclick=()=>choose('file');$('folder').onclick=()=>choose('folder');
- $('path').ondragover=e=>e.preventDefault();
- $('path').ondrop=e=>{e.preventDefault();if(busy)return;const pending=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&typeof i.getAsFileSystemHandle==='function').map(i=>i.getAsFileSystemHandle());if(!pending.length){status('unsupported');return;}run(async()=>{for(const h of await Promise.all(pending))if(h)await mounts.mount(h);await reload();});};
+ $('mountArea').ondragover=e=>e.preventDefault();
+ $('mountArea').ondrop=e=>{e.preventDefault();if(busy)return;const pending=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&typeof i.getAsFileSystemHandle==='function').map(i=>i.getAsFileSystemHandle());if(!pending.length){status('unsupported');return;}run(async()=>{for(const h of await Promise.all(pending))if(h)await mounts.mount(h);await reload();});};
+ const resume=()=>{if(visible()&&!busy)run(async()=>{await mounts.refresh();await reload();});};
+ window.addEventListener('focus',resume);
  localize();await run(async()=>{await mounts.refresh();await reload();});
- return Object.freeze({setLanguage(i){lang=i;localize();},dispose(){active=false;root.remove();}});
+ ready=true;restorePosition();saveView();
+ return Object.freeze({setLanguage(i){lang=i;localize();},savePosition(){saveView(true);},restorePosition,dispose(){saveView(true);clearTimeout(scrollTimer);active=false;window.removeEventListener('scroll',scroll);window.removeEventListener('focus',resume);root.remove();}});
 }
+
