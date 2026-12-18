@@ -14,8 +14,9 @@ export async function attachPermissionWorkspace(host,{account,language,onEvent=(
    store=await openPermissionStorage();memory=await openMountStorage();
    registry=createPermissionRegistry({store,actorId});mounts=createMountRegistry({store:memory,actorId});
    bridge=createPermissionBridge(registry);
-   panel=await mountPermissionPanel(host,{registry,mounts,language});
+   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId});
    onEvent('PERMISSION_OPEN','Permission workspace opened.');
-   return Object.freeze({api:bridge.invoke,setLanguage:panel.setLanguage,dispose});
+   return Object.freeze({api:bridge.invoke,setLanguage:panel.setLanguage,savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
+
