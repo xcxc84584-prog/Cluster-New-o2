@@ -65,6 +65,11 @@ test('callback requires cookie-bound state before exchange; stores only a sessio
   assert.match(recorded.tokenHash,/^[0-9a-f]{64}$/);
   assert.notEqual(raw,recorded.tokenHash);
   assert.equal(recorded.email,undefined);
+  const serialized=JSON.stringify(recorded.audit);
+  for(const secret of ['fixture-code', 'not-stored@example', 'fixture-user', 'Fixture',
+    route.flowCookie, raw, recorded.tokenHash]) assert(!serialized.includes(secret));
+  assert.deepEqual(recorded.audit.events.map(e=>e.event_type),['CHAIN_START','BRANCH','TASK_START','TASK_END','REQUEST_END','CHAIN_END']);
+  assert(recorded.audit.events.every(e=>e.schema_version===1&&e.chain_run_id===recorded.audit.run));
   assert.equal(exchanges,1);
 });
 
@@ -85,10 +90,13 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
   try {
     const migration=await readFile(new URL('../../db/001_google.sql',import.meta.url),'utf8');
     await client.query(migration);await client.query(migration);
+    const auditMigration=await readFile(new URL('../../db/002_google_audit.sql',import.meta.url),'utf8');
+    await client.query(auditMigration);await client.query(auditMigration);
     const store=makeStore({query:(sql,args)=>client.query(sql,args).then(r=>r.rows)});
     assert.equal(await store.ready(),false);
     await client.query('SET ROLE cluster_o2_google_worker');assert.equal(await store.ready(),true);
-    const worker=makeWorker(()=>store,async()=>({sub:'fixture-pg-sub',name:'測試'}));
+    let subject='fixture-pg-sub';
+    const worker=makeWorker(()=>store,async()=>({sub:subject,name:'測試'}));
     const first=await begin(worker);
     const a=session(await worker.fetch(get(first.path,first.flowCookie),env));
     const good=await worker.fetch(post('/api/v1/auth/session',a),env);
@@ -99,6 +107,36 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await worker.fetch(post('/api/v1/auth/session',a),env)).status,401);
     assert.deepEqual((await (await worker.fetch(post('/api/v1/auth/session',b),env)).json()).output,previous);
     assert.equal((await client.query('SELECT count(*) FROM cluster_o2_google.accounts')).rows[0].count,'1');
+    // Replayed callback stays idempotent and returns no new local session.
+    const repeated=await worker.fetch(get(second.path,second.flowCookie),env);
+    assert.equal(repeated.headers.get('Location'),'/signin?error=google');
+    assert.equal(repeated.headers.getSetCookie().some(x=>x.startsWith('__Host-cluster-o2=')),false);
+    // Cancellation from the same signed flow is persisted, even if repeated.
+    const refused=await begin(worker);
+    const cancel=refused.path.replace('code=fixture-code','error=access_denied');
+    for(let i=0;i<2;i++) assert.equal((await worker.fetch(get(cancel,refused.flowCookie),env)).headers.get('Location'),'/signin?error=google');
+    // The backend role can append only. Inspect phase as the local fixture owner.
+    await assert.rejects(client.query('SELECT envelope FROM cluster_o2_log.events'),{code:'42501'});
+    await assert.rejects(client.query('DELETE FROM cluster_o2_log.events'),{code:'42501'});
+    await client.query('RESET ROLE');
+    const result=await client.query(`SELECT envelope FROM cluster_o2_log.events
+      WHERE envelope->>'event_type'='CHAIN_END' ORDER BY occurred_at`);
+    assert.deepEqual(result.rows.map(r=>r.envelope.status),['SUCCESS','SUCCESS','CANCELLED']);
+    assert.deepEqual(result.rows.map(r=>r.envelope.actor_id),[previous.id,previous.id,null]);
+    const all=(await client.query('SELECT envelope FROM cluster_o2_log.events')).rows;
+    assert.equal(all.length,17);
+    assert(!JSON.stringify(all).includes(subject));
+    assert(!JSON.stringify(all).includes(b));
+    // Simulate audit failure at the final insert, while DB privileges remain correct.
+    await client.query('ALTER TABLE cluster_o2_log.events ADD CONSTRAINT fixture_no_event CHECK (false) NOT VALID');
+    await client.query('SET ROLE cluster_o2_google_worker');
+    subject='fixture-atomic-failure';
+    const failed=await begin(worker);
+    const failedResponse=await worker.fetch(get(failed.path,failed.flowCookie+'; '+b),env);
+    assert.equal(failedResponse.headers.get('Location'),'/signin?error=google');
+    assert.equal(failedResponse.headers.getSetCookie().some(x=>x.startsWith('__Host-cluster-o2=')),false);
+    assert.equal((await client.query('SELECT count(*) FROM cluster_o2_google.accounts')).rows[0].count,'1');
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',b),env)).status,200);
     assert.equal((await worker.fetch(post('/api/v1/auth/logout',b),env)).status,200);
     assert.equal((await worker.fetch(post('/api/v1/auth/session',b),env)).status,401);
     await assert.rejects(client.query('DELETE FROM cluster_o2_google.accounts'),{code:'42501'});

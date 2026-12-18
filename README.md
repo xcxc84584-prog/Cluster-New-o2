@@ -21,10 +21,10 @@ npm --prefix backend test
 ## 發布
 
 1. 新倉庫 **Settings → Pages → Source → GitHub Actions**。GitHub Pages 工作流程只發布 `pages-dist/`。
-2. 在新專案的獨立 Neon 資料庫執行 `db/001_google.sql`，另建非管理員登入角色，只賦予 `cluster_o2_google_worker`。
+2. 在新專案的獨立 Neon 資料庫依序執行 `db/001_google.sql` 與 `db/002_google_audit.sql`，另建非管理員登入角色，只賦予 `cluster_o2_google_worker`。
 3. 在 Google Cloud 建立 **Web application** OAuth client。授權重新導向 URI 必須是新版 Worker 的完整 HTTPS URL 加 `/auth/google/callback`。依 [Google OpenID Connect 文件](https://developers.google.com/identity/openid-connect/openid-connect) 設定應用程式的同意畫面及測試使用者。
 4. 從 `backend/` 部署獨立的 `cluster-new-o2-api`，建置前先跑 `python scripts/build.py`。在 Worker Secrets 儲存 `O2_DATABASE_URL`、`O2_GOOGLE_CLIENT_SECRET` 和隨機 32 位元組十六進位的 `O2_FLOW_KEY`；環境變數 `O2_ORIGIN` 是確切 Worker HTTPS origin（不含路徑），`O2_GOOGLE_CLIENT_ID` 是該 Web client ID。不要使用舊 Worker 或舊資料庫的管理員角色。
 5. 測試環境設 `O2_ENABLED=1`，驗證首次 Google 登入、再次登入、取消、登出與 Session 到期；確認 `GET /health` 的雲端登入與資料庫狀態皆為 true。公開入口上線前加上適當的邊緣速率限制，並安排清理 `cluster_o2_google.sessions` 的已到期記錄。
 6. GitHub Actions 變數 `O2_API_ORIGIN` 只放 **公開 Worker origin** 並重新發布 Pages。建置會拒絕 Neon 連線字串和舊版 Worker origin。正式 Google 同意畫面、Worker Secrets 或 Neon 請勿貼到聊天或 Git。
 
-本階段不提供正式訪客帳號、跨裝置同步、檔案、權限或日誌管理。
+登入稽核寫入與 Session 同步提交，詳見 [日誌整合契約](docs/logging.md)。本階段不提供正式訪客帳號、跨裝置同步、檔案、權限或完整日誌管理。

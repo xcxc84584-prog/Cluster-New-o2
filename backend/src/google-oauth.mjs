@@ -1,4 +1,5 @@
 import {createRemoteJWKSet,jwtVerify} from 'jose';
+import {authEvents} from './log-contract.mjs';
 
 const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN = 'https://oauth2.googleapis.com/token';
@@ -40,7 +41,10 @@ async function unseal(encoded, key) {
   const [body,mac] = encoded.split('.');
   if (!await crypto.subtle.verify('HMAC',await signKey(key),from64(mac),utf8.encode(body))) return null;
   const state = JSON.parse(text.decode(from64(body)));
-  if (!Number.isSafeInteger(state.expires) || state.expires < Date.now() ||
+  if (!Number.isSafeInteger(state.expires) || !Number.isSafeInteger(state.started) ||
+      state.expires !== state.started + FLOW_LIFE*1000 || state.expires < Date.now() ||
+      state.started > Date.now()+30000 || typeof state.run !== 'string' ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(state.run) ||
       ![state.state,state.nonce,state.verifier].every(validRandom)) return null;
   return state;
 }
@@ -51,7 +55,8 @@ const redirect = (location,cookies=[]) => {
 };
 
 export async function beginGoogle(env) {
-  const flow={state:random(),nonce:random(),verifier:random(),expires:Date.now()+FLOW_LIFE*1000};
+  const started=Date.now();
+  const flow={run:crypto.randomUUID(),started,state:random(),nonce:random(),verifier:random(),expires:started+FLOW_LIFE*1000};
   const url = new URL(AUTH);
   url.search = new URLSearchParams({
     client_id:env.O2_GOOGLE_CLIENT_ID,redirect_uri:env.O2_ORIGIN+CALLBACK,response_type:'code',
@@ -88,20 +93,34 @@ export async function finishGoogle(request,env,db,exchange=exchangeGoogle) {
   const failure = () => redirect('/signin?error=google',[clear]);
   try {
     const url = new URL(request.url);
-    const code = url.searchParams.get('code');
-    if (url.searchParams.has('error') || url.searchParams.getAll('code').length!==1 ||
-        url.searchParams.getAll('state').length!==1 || !code || code.length>2048) return failure();
     const flow = await unseal(getCookie(request,FLOW),env.O2_FLOW_KEY);
-    if (!flow || url.searchParams.get('state')!==flow.state) return failure();
-    const profile = await exchange(code,flow,env);
-    if (typeof profile.sub !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(profile.sub)) return failure();
+    if (!flow || url.searchParams.getAll('state').length!==1 || url.searchParams.get('state')!==flow.state) return failure();
+    // Only a callback tied to this browser's signed flow can write a rejection.
+    // Do not store provider response fields, URL query, state or headers.
+    const reject = async (reason,stage) => {
+      await db.recordRejectedSignIn({run:flow.run,events:authEvents(flow,reason,stage)});
+      return failure();
+    };
+    if (url.searchParams.has('error')) {
+      return await reject(url.searchParams.get('error') === 'access_denied' ? 'CANCELLED' : 'INVALID_RESPONSE');
+    }
+    const code = url.searchParams.get('code');
+    if (url.searchParams.getAll('code').length!==1 || !code || code.length>2048) return await reject('INVALID_RESPONSE');
+    const started = new Date().toISOString(), clock = performance.now();
+    const stage = () => ({started,durationMs:performance.now()-clock});
+    let profile;
+    try {profile = await exchange(code,flow,env)} catch {return await reject('PROVIDER_REJECTED',stage())}
+    const measured = stage();
+    if (typeof profile?.sub !== 'string' || !/^[A-Za-z0-9_-]{1,255}$/.test(profile.sub)) return await reject('PROVIDER_REJECTED',measured);
     const name = [...(typeof profile.name === 'string'?profile.name.trim():'')].slice(0,120).join('') || 'Google user';
     const token = random();
     const previous = sessionToken(request);
     await db.signIn({id:crypto.randomUUID(),subject:profile.sub,name,tokenHash:await digest(token),
-      previous:previous ? await digest(previous) : null});
+      previous:previous ? await digest(previous) : null,
+      audit:{run:flow.run,events:authEvents(flow,'SUCCESS',measured)}});
     return redirect('/cloud/workspace',[clear,cookie(SESSION,token,SESSION_LIFE)]);
   } catch {
+    // Never issue a session if the required audit write did not commit.
     return failure();
   }
 }
