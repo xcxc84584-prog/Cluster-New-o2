@@ -1,0 +1,77 @@
+/* HTTPS harness for Chromium: real Worker handlers, a fake Google callback,
+   and isolated in-memory persistence; PostgreSQL is covered separately. */
+import {readFile} from 'node:fs/promises';
+import {createServer} from 'node:https';
+import {makeWorker} from '../../backend/src/index.mjs';
+
+let origin;
+const sessions=new Map();
+const events=[];
+const store={
+  ready:async()=>true,
+  signIn:async({id,name,tokenHash,audit,previous})=>{
+    if (previous) sessions.delete(previous);
+    sessions.set(tokenHash,{id,name});
+    events.push(...audit.events);
+  },
+  session:async hash=>sessions.get(hash)??null,
+  logout:async hash=>{ sessions.delete(hash); },
+  recordRejectedSignIn:async({events:batch})=>{ events.push(...batch); }
+};
+const worker=makeWorker(()=>store,async(code,flow)=>{
+  if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
+  return {sub:'browser-fixture-sub',name:'Browser Fixture'};
+});
+const assets=new Set(['/signin.html','/workspace.html','/assets/portal.js','/assets/cloud-workspace.js']);
+const env={
+  O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
+  O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
+  O2_DATABASE_URL:'postgresql://test:fixture@ep-example.neon.tech/fixture',
+  ASSETS:{fetch:async request=>{
+    const path=new URL(request.url).pathname;
+    if(!assets.has(path))return new Response(null,{status:404});
+    const filename=new URL('../../backend/dist'+path,import.meta.url);
+    return new Response(await readFile(filename),{headers:{'Content-Type':path.endsWith('.js')?'text/javascript':'text/html'}});
+  }}
+};
+const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));
+const server=createServer({key,cert},async (req,res)=>{
+  try {
+    if(req.url==='/__fixture/audit'){
+      res.writeHead(200,{'Content-Type':'application/json'});
+      res.end(JSON.stringify({events:events.map(x=>[x.event_type,x.status]),sessions:sessions.size}));
+      return;
+    }
+    if(req.url.startsWith('/__fixture/google?')){
+      const url=new URL(origin+req.url);
+      const q=url.searchParams;
+      if(q.get('redirect_uri')!==origin+'/auth/google/callback' ||
+         q.get('scope')!=='openid profile' || q.get('code_challenge_method')!=='S256' ||
+         !/^[\w-]{43}$/.test(q.get('code_challenge')||'')){
+        res.writeHead(400);res.end('fixture authorization mismatch');return;
+      }
+      const callback=new URL(q.get('redirect_uri'));
+      callback.search=new URLSearchParams({state:q.get('state'),code:'browser-fixture-code'});
+      res.writeHead(302,{Location:callback.toString()});res.end();return;
+    }
+    const request=new Request(origin+req.url,{method:req.method,headers:req.headers});
+    const result=await worker.fetch(request,env);
+    const headers=Object.fromEntries(result.headers);
+    if(req.url==='/auth/google/start' && result.status===303){
+      const target=new URL(headers.location);
+      if(target.origin!=='https://accounts.google.com') throw Error('unexpected authorizer');
+      headers.location='https://localhost:'+server.address().port+'/__fixture/google'+target.search;
+    }
+    delete headers['set-cookie'];
+    if(result.headers.getSetCookie().length)headers['set-cookie']=result.headers.getSetCookie();
+    res.writeHead(result.status,headers);
+    res.end(Buffer.from(await result.arrayBuffer()));
+  } catch {
+    res.writeHead(500);res.end('fixture error');
+  }
+});
+server.listen(0,'127.0.0.1',()=>{
+  origin='https://127.0.0.1:'+server.address().port;
+  env.O2_ORIGIN=origin;
+  process.stdout.write(origin+'\n');
+});

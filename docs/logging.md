@@ -17,3 +17,5 @@
 ## 資料庫驗收與上線順序
 
 先做 `001_google.sql`，再做 `002_google_audit.sql`。必須先有 append-only 稽核遷移，健康檢查才會宣告可用。驗收包含：流程去重、使用者取消、敏感內容不落庫、稽核角色不可讀寫既有事件、故障注入時資料完全回滾。真實 Google 瀏覽器登入仍須配置有效 OAuth Client、Worker Secrets 並通過全鏈驗收。
+
+另有 Chromium HTTPS 端對端測試，從 V13 按下 Google 登入到本機模擬的 Google 授權回呼、工作區及登出；正式 Google 仍需另外驗收。
