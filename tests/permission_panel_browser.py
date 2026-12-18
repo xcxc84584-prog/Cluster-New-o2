@@ -34,16 +34,19 @@ def main():
               const inherited=await r.get(descendant);
               if(inherited.R!=='Q'||inherited.W!=='-')throw Error('cascade');
               await r.set('file',{R:'A',W:'Q',X:'-',D:'-'});
+              await r.set('otherRoot',{R:'A',W:'A',X:'A',D:'A'});
+              await r.set('unmounted',{R:'A',W:'A',X:'A',D:'A'});
               const other=createPermissionRegistry({store:s,actorId:'other'});
               if((await other.list()).length!==0)throw Error('scope');
               const {mountPermissionPanel}=await import(base+'panel.mjs');
               const host=document.createElement('div');document.body.replaceChildren(host);
               await mountPermissionPanel(host,{registry:r,mounts:{
-                refresh:async()=>{},list:async()=>[{id:'file',kind:'file',name:'test.txt',state:'granted'}],
+                refresh:async()=>{},list:async()=>[{id:'file',kind:'file',name:'test.txt',state:'granted'},{id:'otherRoot',kind:'file',name:'other.txt',state:'lost'}],
                 recover:async(ids,cb)=>{cb({total:1,completed:1,success:0,failed:1});return {failed:1};}
               }});
+              window.registry=r;window.other=other;window.descendant=descendant;
             }""")
-            page.get_by_role('button',name='RA WQ').click()
+            page.get_by_role('button',name='48').click()
             assert page.locator('[data-role=editor]').evaluate('(e)=>e.open')
             cards=page.locator('.pp-cards button')
             for i in range(4):
@@ -51,7 +54,21 @@ def main():
                 assert abs(b['width']-b['height'])<2,b
             page.locator('[data-role=cycle]').click()
             page.locator('[data-role=save]').click()
-            page.get_by_role('button',name='RQ WQ XQ DQ').wait_for()
+            page.get_by_role('button',name='F0').wait_for()
+            unify=page.locator('[data-role=unify]')
+            restore=page.locator('[data-role=all]')
+            a,b=unify.bounding_box(),restore.bounding_box()
+            assert abs(a['width']-b['width'])<1 and abs(a['height']-b['height'])<1
+            assert unify.locator('svg').count()==restore.locator('svg').count()==1
+            unify.click()
+            page.locator('[data-role=editor]').wait_for()
+            assert page.locator('[data-role=hex]').inner_text()=='80'
+            assert '(2)' in page.locator('[data-role=name]').inner_text()
+            page.locator('[data-role=cycle]').click()
+            page.locator('[data-role=save]').click()
+            page.locator('[data-role=editor]').wait_for(state='hidden')
+            page.get_by_role('button',name='F0').wait_for()
+            assert page.evaluate('''async()=>{const a=await registry.get(descendant),b=await registry.get('otherRoot'),c=await registry.get('unmounted');return Object.values(a).every(x=>x==='Q')&&Object.values(b).every(x=>x==='Q')&&Object.values(c).every(x=>x==='A')&&(await other.list()).length===0}''')
             page.locator('[data-role=all]').click()
             page.locator('[data-role=progress]').wait_for()
             assert page.locator('[data-role=progress]').evaluate('(e)=>e.value===e.max')
@@ -60,13 +77,13 @@ def main():
             page.evaluate('''async()=>{
               const {mountPermissionPanel}=await import('/modules/permission-registry/panel.mjs');
               const host=document.createElement('div');document.body.replaceChildren(host);
-              let state='granted', enumerations=0;
+              let state='granted', enumerations=0, autoAttempts=0;
               const roots=()=>[{id:'root',name:'Folder',kind:'directory',state}];
-              const mounts={refresh:async()=>{},list:async()=>roots(),children:async()=>{enumerations++;if(state!=='granted')throw Error('permission lost');return Array.from({length:24},(_,i)=>({id:'child:'+JSON.stringify(['root','f'+i]),name:'file '+i,kind:'file',rootId:'root',state}));},recover:async(ids,cb)=>{state='granted';cb({total:1,completed:1,success:1,failed:0});return {failed:0};}};
+              const mounts={refresh:async()=>{},list:async()=>roots(),children:async()=>{enumerations++;if(state!=='granted')throw Error('permission lost');return Array.from({length:24},(_,i)=>({id:'child:'+JSON.stringify(['root','f'+i]),name:'file '+i,kind:'file',rootId:'root',state}));},recover:async(ids,cb,opts)=>{if(opts?.automatic){autoAttempts++;cb({total:1,completed:1,success:0,failed:1});return {failed:1};}state='granted';cb({total:1,completed:1,success:1,failed:0});return {failed:0};}};
               const registry={get:async()=>({R:'A',W:'Q',X:'-',D:'-'})};
               const attach=()=>mountPermissionPanel(host,{registry,mounts,viewKey:'test:permission-view'});
               let panel=await attach();
-              window.fixture={setState:s=>state=s,enumerations:()=>enumerations,remount:async()=>{panel.dispose();panel=await attach();}};
+              window.fixture={setState:s=>state=s,enumerations:()=>enumerations,autoAttempts:()=>autoAttempts,remount:async()=>{panel.dispose();panel=await attach();}};
             }''')
             page.get_by_role('button',name='展開資料夾 Folder').click()
             row=page.locator('.pp-row').filter(has_text='file 0')
@@ -74,6 +91,10 @@ def main():
             page.evaluate("window.originalRow=[...document.querySelectorAll('.pp-row')].find(e=>e.textContent.includes('file 0'));window.fixture.setState('recover');window.dispatchEvent(new Event('focus'))")
             page.get_by_role('button',name='恢復',exact=True).first.wait_for()
             assert page.evaluate("window.originalRow.isConnected && window.originalRow===document.querySelectorAll('.pp-row')[1]")
+            assert page.evaluate('fixture.autoAttempts()')==1
+            page.evaluate("window.dispatchEvent(new Event('focus'))")
+            page.wait_for_timeout(150)
+            assert page.evaluate('fixture.autoAttempts()')==1
             before=page.evaluate('fixture.enumerations()')
             page.get_by_role('button',name='收合資料夾 Folder').click()
             page.get_by_role('button',name='展開資料夾 Folder').click()
@@ -86,8 +107,9 @@ def main():
             assert page.locator('[data-role=search]').input_value()=='file'
             page.wait_for_timeout(150)
             assert page.evaluate('window.scrollY')>200
+            assert page.evaluate('fixture.autoAttempts()')==2
             page.get_by_role('button',name='恢復',exact=True).first.click()
-            page.get_by_role('button',name='RA WQ').first.wait_for()
+            page.get_by_role('button',name='48').first.wait_for()
             assert row.count()==1
             browser.close()
         server.shutdown()

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createPermissionRegistry,encodePolicy,decodePolicy} from '../../modules/permission-registry/index.mjs';
+import {createPermissionRegistry,encodePolicy,decodePolicy,encodeHex,decodeHex} from '../../modules/permission-registry/index.mjs';
 test('all 81 policies round trip',()=>{
  for(const R of '-QA') for(const W of '-QA') for(const X of '-QA') for(const D of '-QA'){
- const p={R,W,X,D}; assert.deepEqual(decodePolicy(encodePolicy(p)),p);
+ const p={R,W,X,D}; assert.deepEqual(decodePolicy(encodePolicy(p)),p);assert.deepEqual(decodeHex(encodeHex(p)),p);
  }
  assert.throws(()=>decodePolicy('RA WA XA DA extra'));
 });
@@ -74,4 +74,16 @@ test('nested resource configuration resolves from root, never expands parent',as
  assert.throws(()=>childId(parent,'..'));
  await r.set(parent,{R:'-',W:'-',X:'-',D:'-'});
  assert.equal((await r.operation(leaf,'R')).permission,'R-');
+});
+
+test('hex mask validation and compatibility',()=>{
+ let valid=0;
+ for(let i=0;i<256;i++){
+   const hex=i.toString(16).padStart(2,'0');
+   if((i>>4)&(i&15))assert.throws(()=>decodeHex(hex),/OVERLAPPING/);
+   else{assert.equal(encodeHex(decodeHex(hex)),hex.toUpperCase());valid++;}
+ }
+ assert.equal(valid,81);
+ assert.equal(encodeHex({R:'A',W:'Q',X:'A',D:'Q'}),'5A');
+ for(const value of ['F','000','gg',' 00','00\n',null])assert.throws(()=>decodeHex(value));
 });

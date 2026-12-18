@@ -1,4 +1,4 @@
-import {OPERATIONS} from './index.mjs';
+import {OPERATIONS,encodeHex,encodePolicy} from './index.mjs';
 const words={
  mountTitle:['掛載本地路徑','Mount local path','Monter un chemin local','ローカルパスをマウント','Montar ruta local','स्थानीय पथ माउंट'],
  mount:['掛載','Mount','Monter','マウント','Montar','माउंट'],
@@ -8,6 +8,8 @@ const words={
  list:['權限清單','Permission list','Autorisations','権限一覧','Permisos','अनुमतियाँ'],
  search:['搜尋','Search','Rechercher','検索','Buscar','खोज'],
  all:['恢復全部授權','Restore all access','Rétablir les accès','一括アクセス復元','Restaurar accesos','सभी पहुँच बहाल करें'],
+ unify:['統一權限設定','Set all permissions','Droits uniformes','一括権限設定','Unificar permisos','सभी अनुमतियाँ सेट करें'],
+ allMounted:['當前掛載的全部','All current mounts','Tous les montages actuels','現在の全マウント','Todos los montajes actuales','सभी वर्तमान माउंट'],
  remembered:['已記憶','Remembered','Mémorisés','記憶済み','Recordados','याद किए गए'],
  pending:['待恢復','Pending','En attente','保留中','Pendientes','लंबित'],
  recover:['恢復','Recover','Rétablir','復元','Recuperar','बहाल करें'],lost:['失效','Lost','Perdu','失効','Perdido','खो गया'],
@@ -36,7 +38,7 @@ function resourceIcon(kind){
 }
 const modes=['-','Q','A'];
 export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null}){
- let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[];const expanded=new Set(),descendants=new Map(),nodes=new Map();
+ let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[],autoProgress=null;const autoAttempted=new Set();const expanded=new Set(),descendants=new Map(),nodes=new Map();
  let saved={};try{if(viewKey)saved=JSON.parse(localStorage.getItem(viewKey)||'{}')||{};}catch{}
  for(const id of (Array.isArray(saved.expanded)?saved.expanded:[]).slice(0,256))if(typeof id==='string')expanded.add(id);
  // Cached list contains metadata only, never handles, content or granted state.
@@ -47,10 +49,17 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  let ready=false,restoring=false,scrollY=Number(saved.scroll)||0,anchor=saved.anchor;
 
  const root=document.createElement('div');root.className='permission-panel';host.append(root);
- root.innerHTML='<section data-role="mountArea"><div class="pp-line"><h2 data-word="mountTitle"></h2><button data-role="mount" data-word="mount"></button></div><div class="pp-line pp-toolbar"><small data-role="summary"></small><button data-role="all" data-word="all"></button></div><p data-role="status" aria-live="polite"></p></section><section><div class="pp-line"><h2 data-word="list"></h2><input data-role="search"></div><div data-role="rows"></div></section><dialog data-role="picker"><div class="pp-line"><b data-word="choose"></b><button class="pp-close" data-close="picker">×</button></div><div class="pp-choices"><button data-role="file"><span data-word="file"></span></button><button data-role="folder"><span data-word="folder"></span></button></div></dialog><dialog data-role="recover"><div class="pp-line"><b data-word="all"></b><button class="pp-close" data-close="recover">×</button></div><strong data-role="count"></strong><progress data-role="progress" max="1" value="0"></progress><p data-role="results" aria-live="polite"></p><button data-role="done" data-word="done"></button></dialog><dialog data-role="lost"><div class="pp-line"><b data-word="lost"></b><button class="pp-close" data-close="lost">×</button></div><p data-word="remount"></p></dialog><dialog data-role="editor"><div class="pp-line"><b data-word="edit"></b><button class="pp-close" data-close="editor">×</button></div><div class="pp-line"><span data-role="name"></span><button data-role="cycle"></button></div><div class="pp-cards" data-role="cards"></div><div class="pp-descriptions" data-role="descriptions"></div><div class="pp-save"><button data-role="cascade" data-word="cascade"></button><button data-role="save" data-word="save"></button></div></dialog>';
+ root.innerHTML='<section data-role="mountArea"><div class="pp-line"><h2 data-word="mountTitle"></h2><button data-role="mount" data-word="mount"></button></div><div class="pp-line pp-toolbar"><small data-role="summary"></small><div class="pp-batch"><button data-role="unify"><span data-word="unify"></span></button><button data-role="all"><span data-word="all"></span></button></div></div><div data-role="autoProgress" hidden><progress data-role="autoBar" max="1" value="0"></progress><small data-role="autoResult" aria-live="polite"></small></div><p data-role="status" aria-live="polite"></p></section><section><div class="pp-line"><h2 data-word="list"></h2><input data-role="search"></div><div data-role="rows"></div></section><dialog data-role="picker"><div class="pp-line"><b data-word="choose"></b><button class="pp-close" data-close="picker">×</button></div><div class="pp-choices"><button data-role="file"><span data-word="file"></span></button><button data-role="folder"><span data-word="folder"></span></button></div></dialog><dialog data-role="recover"><div class="pp-line"><b data-word="all"></b><button class="pp-close" data-close="recover">×</button></div><strong data-role="count"></strong><progress data-role="progress" max="1" value="0"></progress><p data-role="results" aria-live="polite"></p><button data-role="done" data-word="done"></button></dialog><dialog data-role="lost"><div class="pp-line"><b data-word="lost"></b><button class="pp-close" data-close="lost">×</button></div><p data-word="remount"></p></dialog><dialog data-role="editor"><div class="pp-line"><b data-word="edit"></b><button class="pp-close" data-close="editor">×</button></div><div class="pp-line"><span data-role="name"></span><button data-role="cycle"></button></div><div class="pp-hex" data-role="hex"></div><div class="pp-cards" data-role="cards"></div><div class="pp-descriptions" data-role="descriptions"></div><div class="pp-save"><button data-role="cascade" data-word="cascade"></button><button data-role="save" data-word="save"></button></div></dialog>';
  const $=id=>root.querySelector('[data-role="'+id+'"]');
  const t=k=>words[k]?.[lang]||words[k]?.[1]||k;
  const btn=(label,click)=>{const b=document.createElement('button');b.textContent=label;b.onclick=click;return b;};
+ function actionIcon(paths){
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+   svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
+   for(const d of paths){const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',d);svg.append(p);}return svg;
+ }
+ $('unify').prepend(actionIcon(['M4 6h16M4 12h16M4 18h16','M8 3v6M16 9v6M10 15v6']));
+ $('all').prepend(actionIcon(['M3 11a9 9 0 1 1 3 8M3 4v7h7']));
  $('file').prepend(resourceIcon('file'));$('folder').prepend(resourceIcon('folder'));
  $('search').value=typeof saved.query==='string'?saved.query:'';
  function visible(){return active&&root.isConnected&&root.getClientRects().length>0;}
@@ -82,11 +91,11 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    root.querySelectorAll('[data-word]').forEach(e=>e.textContent=t(e.dataset.word));
    root.querySelectorAll('[data-close]').forEach(e=>e.setAttribute('aria-label',t('close')));
    $('mount').title=t('pick');$('search').placeholder=t('search');
-   draw();if(editing)drawEdit();if(progress)drawProgress();
+   draw();if(editing)drawEdit();if(progress)drawProgress();if(autoProgress)drawAutoProgress();
  }
  function draw(){
    $('summary').textContent=t('remembered')+' '+rows.length+' · '+t('pending')+' '+rows.filter(r=>r.state!=='granted').length;
-   $('all').disabled=!rows.length||(busy&&!progress);$('mount').disabled=busy;
+   $('all').disabled=!rows.some(r=>r.state!=='granted')||busy;$('unify').disabled=!rows.length||busy||typeof registry.setAll!=='function';$('mount').disabled=busy;
    const q=$('search').value.toLowerCase(),list=$('rows'),ordered=[];
    const matches=x=>x.name.toLowerCase().includes(q)||(descendants.get(x.id)||[]).some(matches);
    function renderRow(r,depth){
@@ -116,7 +125,8 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
      n.toggle.style.visibility=folder&&typeof mounts.children==='function'?'visible':'hidden';
      n.toggle.textContent=open?'⌄':'›';n.toggle.disabled=busy;n.toggle.setAttribute('aria-expanded',String(open));n.toggle.setAttribute('aria-label',t(open?'collapse':'expand')+' '+r.name);
      n.name.textContent=r.name;n.name.title=r.name;
-     const code=r.state==='granted'?OPERATIONS.filter(op=>r.policy?.[op]&&r.policy[op]!=='-').map(op=>op+r.policy[op]).join(' ')||'—':t(r.state);
+     const code=r.state==='granted'&&r.policy?encodeHex(r.policy):t(r.state==='granted'?'recover':r.state);
+     n.tab.title=r.state==='granted'&&r.policy?encodePolicy(r.policy):code;n.tab.setAttribute('aria-label',code);
      if(n.tab.textContent!==code)n.tab.textContent=code;n.tab.disabled=busy;n.tab.dataset.state=r.state;
      n.remove.style.visibility=depth?'hidden':'visible';n.remove.disabled=busy;n.remove.setAttribute('aria-label',t('remove')+' '+r.name);
      ordered.push(n.row);
@@ -158,20 +168,28 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
      }
    }
    for(const r of updated)await refreshBranch(r);
-   if(active){rows=updated;draw();saveView();}
+   if(active){rows=updated;for(const id of autoAttempted)if(!rows.some(r=>r.id===id&&r.state==='recover'))autoAttempted.delete(id);draw();saveView();}
  }
  async function run(fn){if(busy||!active)return;busy=true;status(null);draw();try{await fn();}catch(e){if(e.name!=='AbortError'&&active)status('error');}finally{busy=false;if(active)draw();}}
  function drawProgress(){const p=progress;$('count').textContent=p.completed+' / '+p.total;$('progress').max=p.total||1;$('progress').value=p.completed;$('results').textContent=t(p.completed===p.total?'done':'running')+' · '+t('success')+' '+p.success+' · '+t('failed')+' '+p.failed;$('done').disabled=p.completed!==p.total;}
- async function recover(ids,retry){if(busy){if(progress&&!$('recover').open)$('recover').showModal();return;}await run(async()=>{
+ async function recover(ids,retry){if(busy)return;await run(async()=>{
    progress={total:ids?.length??rows.length,completed:0,success:0,failed:0};drawProgress();if(!$('recover').open)$('recover').showModal();
    const result=await mounts.recover(ids,p=>{if(active){progress=p;drawProgress();}});
    await reload();
    if(active&&retry&&result.failed){$('recover').close();$('lost').showModal();}
  });}
- function openEditor(r){editing=r;draft={...r.policy};$('cascade').hidden=r.kind!=='directory'||typeof registry.setCascade!=='function';$('name').textContent=r.name;drawEdit();$('editor').showModal();}
+ function openEditor(r){editing=r;draft={...r.policy};$('cascade').hidden=r.kind!=='directory'||typeof registry.setCascade!=='function';drawEdit();$('editor').showModal();}
+ async function openAll(){await run(async()=>{
+   const ids=(await mounts.list()).map(r=>r.id);if(!active||!ids.length)return;
+   const policy=await registry.minimum(ids);if(!active)return;
+   editing={ids};draft={...policy};$('cascade').hidden=true;drawEdit();$('editor').showModal();
+ });}
+ $('unify').onclick=openAll;
  function drawEdit(){
+   $('name').textContent=editing.ids?t('allMounted')+' ('+editing.ids.length+')':editing.name;
+   $('hex').textContent=encodeHex(draft);
    const next=(Math.min(...OPERATIONS.map(op=>modes.indexOf(draft[op])))+1)%3;
-   $('cycle').textContent=['DENY','ALL','AUTO'][next];$('cycle').setAttribute('aria-label',t(['deny','ask','auto'][next]));
+   $('cycle').textContent=['DENY','Q','AUTO'][next];$('cycle').setAttribute('aria-label',t(['deny','ask','auto'][next]));
    $('cycle').onclick=()=>{OPERATIONS.forEach(op=>draft[op]=modes[next]);drawEdit();};
    $('cards').replaceChildren();$('descriptions').replaceChildren();
    OPERATIONS.forEach((op,i)=>{
@@ -181,10 +199,15 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
      const d=document.createElement('span');d.textContent=op+draft[op]+' · '+desc;$('descriptions').append(d);
    });
  }
- async function save(cascade){await run(async()=>{if(cascade)await registry.setCascade(editing.id,draft);else await registry.set(editing.id,draft);$('editor').close();editing=null;await reload();});}
+ async function save(cascade){await run(async()=>{if(editing.ids){
+   const current=new Set((await mounts.list()).map(r=>r.id));
+   if(editing.ids.length!==current.size||!editing.ids.every(id=>current.has(id)))throw new Error('MOUNTS_CHANGED');
+   await registry.setAll(editing.ids,draft);
+ }else if(cascade)await registry.setCascade(editing.id,draft);else await registry.set(editing.id,draft);$('editor').close();editing=null;await reload();});}
  $('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
- $('search').oninput=()=>{draw();saveView(true);};$('all').onclick=()=>recover(null,false);
+ $('search').oninput=()=>{draw();saveView(true);};$('all').onclick=()=>recover(rows.filter(r=>r.state!=='granted').map(r=>r.id),false);
  $('done').onclick=()=>$('recover').close();
+ $('editor').addEventListener('close',()=>{editing=null;draft=null;});
  root.querySelectorAll('[data-close]').forEach(e=>e.onclick=()=>$(e.dataset.close).close());
  $('mount').onclick=()=>{
    if(typeof picker.showOpenFilePicker!=='function'&&typeof picker.showDirectoryPicker!=='function'){status('unsupported');return;}
@@ -195,10 +218,28 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  $('file').onclick=()=>choose('file');$('folder').onclick=()=>choose('folder');
  $('mountArea').ondragover=e=>e.preventDefault();
  $('mountArea').ondrop=e=>{e.preventDefault();if(busy)return;const pending=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&typeof i.getAsFileSystemHandle==='function').map(i=>i.getAsFileSystemHandle());if(!pending.length){status('unsupported');return;}run(async()=>{for(const h of await Promise.all(pending))if(h)await mounts.mount(h);await reload();});};
- const resume=()=>{if(visible()&&!busy)run(async()=>{await mounts.refresh();await reload();});};
- window.addEventListener('focus',resume);
- localize();await run(async()=>{await mounts.refresh();await reload();});
+ function drawAutoProgress(){
+   const p=autoProgress;$('autoBar').max=p.total||1;$('autoBar').value=p.completed;
+   $('autoResult').textContent=t('running')+' · '+p.completed+' / '+p.total;
+ }
+ async function refreshAndRecover(){
+   const refreshed=await mounts.refresh();if(!active)return;
+   const records=Array.isArray(refreshed)?refreshed:await mounts.list();
+   for(const id of autoAttempted)if(!records.some(r=>r.id===id&&r.state==='recover'))autoAttempted.delete(id);
+   const ids=records.filter(r=>r.state==='recover'&&!autoAttempted.has(r.id)).map(r=>r.id);
+   if(ids.length&&!root.querySelector('dialog[open]')){
+     ids.forEach(id=>autoAttempted.add(id));
+     autoProgress={total:ids.length,completed:0};$('autoProgress').hidden=false;drawAutoProgress();
+     try{await mounts.recover(ids,p=>{if(active){autoProgress=p;drawAutoProgress();}},{automatic:true});}
+     finally{autoProgress=null;$('autoProgress').hidden=true;}
+   }
+   await reload();
+ }
+ const resume=()=>{if(visible()&&!busy&&!root.querySelector('dialog[open]'))run(refreshAndRecover);};
+ const onVisibility=()=>{if(document.visibilityState==='visible')resume();};
+ window.addEventListener('focus',resume);document.addEventListener('visibilitychange',onVisibility);
+ localize();await run(refreshAndRecover);
  ready=true;restorePosition();saveView();
- return Object.freeze({setLanguage(i){lang=i;localize();},savePosition(){saveView(true);},restorePosition,dispose(){saveView(true);clearTimeout(scrollTimer);active=false;window.removeEventListener('scroll',scroll);window.removeEventListener('focus',resume);root.remove();}});
+ return Object.freeze({setLanguage(i){lang=i;localize();},savePosition(){saveView(true);},restorePosition(){restorePosition();resume();},dispose(){saveView(true);clearTimeout(scrollTimer);active=false;window.removeEventListener('scroll',scroll);window.removeEventListener('focus',resume);document.removeEventListener('visibilitychange',onVisibility);root.remove();}});
 }
 

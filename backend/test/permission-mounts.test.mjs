@@ -39,3 +39,26 @@ test('child listing returns entry metadata, not file handles or contents',async(
  assert.equal(children[0].kind,'file');
  assert.equal('handle' in children[0],false);
 });
+
+test('automatic recovery tries pending handles, preserves blocked ones, excludes lost and other actors',async()=>{
+ const list=[
+  ['a','remembered','recover','granted'],
+  ['a','blocked','recover','SecurityError'],
+  ['a','denied','recover','denied'],
+  ['a','missing','recover','NotFoundError'],
+  ['a','lost','lost','granted'],
+  ['b','other','recover','granted']
+ ].map(([actor,id,state,result])=>({actor,id,state,kind:'file',name:id,handle:{
+   queryPermission:async()=> 'prompt',
+   requestPermission:async()=>{attempts.push(id);if(result.endsWith('Error'))throw Object.assign(new Error(result),{name:result});return result;}
+ }}));
+ const attempts=[];
+ const store={list:a=>list.filter(r=>r.actor===a),put:()=>{}};
+ const registry=createMountRegistry({store,actorId:'a'});
+ const result=await registry.recover(null,()=>{},{automatic:true});
+ assert.deepEqual(attempts,['remembered','blocked','denied','missing']);
+ assert.deepEqual(result,{total:4,completed:4,success:1,failed:3});
+ assert.deepEqual((await registry.list()).map(r=>r.state),['granted','recover','recover','lost','lost']);
+ await registry.recover(['denied']);
+ assert.equal(list.find(r=>r.id==='denied').state,'lost');
+});
