@@ -26,3 +26,4 @@
 .permission-panel .pp-descriptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0;overflow-wrap:anywhere;font-size:12px}
 .permission-panel progress{display:block;width:100%;height:12px;accent-color:var(--fg);margin:14px 0}
 .permission-panel [data-role=save],.permission-panel [data-role=done]{width:100%}
+.permission-panel .pp-save{display:flex;gap:8px}.permission-panel .pp-save button{flex:1;min-width:0;overflow-wrap:anywhere}.permission-panel [hidden]{display:none!important}
