@@ -85,6 +85,9 @@ test('real callback distinguishes code exchange and ID token failures without lo
     ['token_exchange','http_rejected',()=>Response.json({
       error:'provider-private-unrecognized-code',error_description:'provider-private-description',
     },{status:400})],
+    ['token_exchange','redirect_blocked',()=>new Response(null,{
+      status:302,headers:{Location:'https://not-google.example/provider-private-redirect'},
+    })],
     ['token_exchange','timeout',()=>{throw new DOMException('provider-private-transport','TimeoutError')}],
     ['token_exchange','invalid_response',()=>new Response('provider-private-non-json')],
     ['id_token_verification','missing_token',()=>Response.json({access_token:'provider-private-access-token'})],
@@ -100,6 +103,7 @@ test('real callback distinguishes code exchange and ID token failures without lo
         fetches++;
         assert.equal(input,'https://oauth2.googleapis.com/token');
         assert.equal(request.method,'POST');
+        assert.equal(request.redirect,'manual');
         assert.equal(request.headers['Content-Type'],'application/x-www-form-urlencoded');
         const params=new URLSearchParams(request.body);
         assert.equal(params.get('code'),'fixture-code');

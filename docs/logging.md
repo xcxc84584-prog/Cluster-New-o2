@@ -14,10 +14,10 @@
 
 | error_code | attributes.failure_stage | 安全的次要診斷範例 |
 | --- | --- | --- |
-| `GOOGLE_TOKEN_EXCHANGE_FAILED` | `token_exchange` | `invalid_client`、`invalid_grant`、`timeout` 或 `http_rejected` |
+| `GOOGLE_TOKEN_EXCHANGE_FAILED` | `token_exchange` | `invalid_client`、`invalid_grant`、`timeout`、`http_rejected` 或 `redirect_blocked` |
 | `GOOGLE_ID_TOKEN_VERIFICATION_FAILED` | `id_token_verification` | `missing_token`、`claim_invalid`、`nonce_mismatch`、`signature_invalid` 或 `signing_key_unavailable` |
 
-以 `CHAIN_END` 查每次登入的終態；相同錯誤碼、`failure_stage` 和白名單內的 `failure_reason` 也會附在 `TASK_END`、`REQUEST_END`。既有 `GOOGLE_IDENTITY_REJECTED` 資料不能回溯分類。不需要新資料庫遷移。瀏覽器只收到同一個一般錯誤，不會看到診斷欄位。日誌不保存 Google 原始回應、`error_description`、錯誤堆疊、授權碼或 Token。
+以 `CHAIN_END` 查每次登入的終態；相同錯誤碼、`failure_stage` 和白名單內的 `failure_reason` 也會附在 `TASK_END`、`REQUEST_END`。既有 `GOOGLE_IDENTITY_REJECTED` 資料不能回溯分類。不需要新資料庫遷移。換碼不跟隨 HTTP 重新導向；任何 3xx 記為 `redirect_blocked`，不記 Location。瀏覽器只收到同一個一般錯誤，不會看到診斷欄位。日誌不保存 Google 原始回應、`error_description`、錯誤堆疊、授權碼或 Token。
 
 ## 之後接 V1.27 LOG UI
 

@@ -94,13 +94,18 @@ export async function exchangeGoogle(code,flow,env,{fetcher=fetch,verify=verifyG
   let response;
   try {
     response=await fetcher(TOKEN,{
-      method:'POST',redirect:'error',signal:AbortSignal.timeout(6500),
+      // This Worker's compatibility date predates redirect:'error'. 'manual'
+      // plus a rejected 3xx prevents forwarding the code or client secret.
+      method:'POST',redirect:'manual',signal:AbortSignal.timeout(6500),
       headers:{'Content-Type':'application/x-www-form-urlencoded','Accept':'application/json'},
       body:new URLSearchParams({code,code_verifier:flow.verifier,client_id:env.O2_GOOGLE_CLIENT_ID,
         client_secret:env.O2_GOOGLE_CLIENT_SECRET,redirect_uri:env.O2_ORIGIN+CALLBACK,grant_type:'authorization_code'}).toString()
     });
   } catch (error) {
     throw new GoogleAuthFailure(EXCHANGE_FAILED,error?.name==='TimeoutError'?'timeout':'transport');
+  }
+  if (response.status >= 300 && response.status < 400) {
+    throw new GoogleAuthFailure(EXCHANGE_FAILED,'redirect_blocked');
   }
   if (!response.ok) {
     let providerCode;
