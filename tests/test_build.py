@@ -30,6 +30,14 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(builder.api_origin('https://cluster-new-o2-api.demo.workers.dev/'),
                          'https://cluster-new-o2-api.demo.workers.dev')
 
+    def test_permission_assets_are_worker_only(self):
+        builder.build()
+        root=builder.ROOT
+        self.assertIn("Cluster New-o2</footer>",(root/"backend/dist/signin.html").read_text())
+        self.assertIn("v1</small>",(root/"backend/dist/workspace.html").read_text())
+        self.assertTrue((root/"backend/dist/assets/permission-registry/panel.mjs").is_file())
+        self.assertFalse((root/"pages-dist/assets/permission-registry").exists())
+
     def test_both_views_offer_only_google_and_guest(self):
         for static in (True,False):
             html = builder.render(static, "")
@@ -46,3 +54,4 @@ class BuildTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
