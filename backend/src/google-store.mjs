@@ -69,10 +69,14 @@ export function makeStore(sql) {
       const [visitor]=await query('SELECT * FROM cluster_o2_visitor.touch($1,$2)',[digest,POLICY.visitorSeconds]);
       return visitor ? {...visitor,visitor_id:String(visitor.visitor_id)} : null;
     },
-    async createVisitor(id,digest,life) {
-      const [row]=await query('SELECT * FROM cluster_o2_visitor.allocate($1,$2,$3)',[id,digest,life]);
+    async createVisitor(id,digest,life,device) {
+      const [row]=await query('SELECT * FROM cluster_o2_visitor.allocate_device($1,$2,$3,$4)',[id,digest,device,life]);
       if(!row) throw Error('Visitor allocation failed');
       return {...row,visitor_id:String(row.visitor_id)};
+    },
+    async bindVisitorDevice(session,device) {
+      const [row]=await query('SELECT cluster_o2_visitor.bind_device($1,$2) AS bound',[session,device]);
+      return row?.bound===true;
     },
     async systemLogs(digest) {
       return (await query('SELECT * FROM cluster_o2_log.mine($1,$2)',[digest,POLICY.logLimit])).map(r=>r.envelope);

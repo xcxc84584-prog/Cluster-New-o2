@@ -6,6 +6,7 @@ import {makeWorker} from '../../backend/src/index.mjs';
 
 let origin;
 const sessions=new Map();
+const devices=new Map();
 const events=[];
 const store={
   ready:async()=>true,
@@ -15,11 +16,16 @@ const store={
     events.push(...audit.events.map(e=>({...e,actor_id:id})));
   },
   session:async hash=>sessions.get(hash)??null,
-  createVisitor:async(id,hash)=>{
-    const visitor={id,name:'visitor(1)',kind:'visitor',visitor_id:'1'};
+  createVisitor:async(id,hash,life,device)=>{
+    const prior=devices.get(device);
+    if(prior)sessions.delete(prior.hash);
+    const visitor=prior?.visitor||{id,name:'visitor('+String(devices.size+1)+')',kind:'visitor',visitor_id:String(devices.size+1)};
+    devices.set(device,{visitor,hash});
+    id=visitor.id;
     sessions.set(hash,visitor);events.push({event_id:crypto.randomUUID(),timestamp_utc:new Date().toISOString(),actor_id:id,event_type:'VISITOR_SIGN_IN',category:'SECURITY',severity:'INFO',status:'SUCCESS',message:'Visitor signed in.',attributes:{}});
     return visitor;
   },
+  bindVisitorDevice:async(hash,device)=>{const visitor=sessions.get(hash);if(!visitor)return false;devices.set(device,{visitor,hash});return true;},
   systemLogs:async hash=>events.filter(e=>e.actor_id===sessions.get(hash)?.id),
 
   logout:async hash=>{ sessions.delete(hash); },

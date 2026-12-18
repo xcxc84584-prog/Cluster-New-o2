@@ -224,10 +224,16 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await client.query('RESET ROLE');
     const management=await readFile(new URL('../../db/003_management.sql',import.meta.url),'utf8');
     await client.query(management);await client.query(management);
+    const deviceMigration=await readFile(new URL('../../db/004_visitor_device.sql',import.meta.url),'utf8');
+    await client.query(deviceMigration);await client.query(deviceMigration);
     await client.query('SET ROLE cluster_o2_google_worker');
-    const guest=async()=>{
-      const r=await worker.fetch(post('/api/v1/auth/visitor'),env);assert.equal(r.status,200);
-      return {profile:(await r.json()).output,cookie:r.headers.get('Set-Cookie').split(';')[0]};
+    const guest=async(cookie='')=>{
+      const r=await worker.fetch(post('/api/v1/auth/visitor',cookie),env);assert.equal(r.status,200);
+      const issued=r.headers.getSetCookie();
+      const session=issued.find(x=>x.startsWith('__Host-cluster-o2=' )).split(';')[0];
+      const device=issued.find(x=>x.startsWith('__Host-cluster-o2-visitor-device=')).split(';')[0];
+      assert(issued.every(x=>x.includes('HttpOnly')&&x.includes('Secure')));
+      return {profile:(await r.json()).output,cookie:session+'; '+device,session,device};
     };
     assert.equal((await worker.fetch(post('/api/v1/auth/visitor','','https://other.test'),env)).status,403);
     const v1=await guest(),v2=await guest();
@@ -248,6 +254,22 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await client.query('RESET ROLE');
     const [compressed]= (await client.query("SELECT count(*)::int AS n,count(distinct body_id)::int AS bodies FROM cluster_o2_log.occurrences")).rows;
     assert.equal(compressed.n,4);assert.equal(compressed.bodies,2);
+    await client.query('SET ROLE cluster_o2_google_worker');
+    // Device-only cookie is not a Session and cannot read logs.
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',v2.device),env)).status,401);
+    assert.equal((await worker.fetch(post('/api/v1/log/system',v2.device),env)).status,401);
+    assert.equal((await worker.fetch(post('/api/v1/auth/logout',v2.cookie),env)).status,200);
+    assert.equal((await worker.fetch(post('/api/v1/auth/session',v2.session),env)).status,401);
+    const again=await guest(v2.device);
+    assert.deepEqual(again.profile,v2.profile);
+    assert.notEqual(again.session,v2.session);
+    assert.equal((await worker.fetch(post('/api/v1/log/system',v2.session),env)).status,401);
+    // Expired old generation's device cannot recover another visitor's ID/history.
+    const stale=await guest(v1.device);
+    assert.notEqual(stale.profile.id,v1.profile.id);
+    assert.notEqual(stale.profile.id,v3.profile.id);
+    assert.notEqual(stale.profile.visitor_id,v3.profile.visitor_id);
+    await client.query('RESET ROLE');
     // New OAuth audit uses compact storage, not the deliberately failing legacy table.
     await client.query('SET ROLE cluster_o2_google_worker');
     subject='compact-google';const compactFlow=await begin(worker);
