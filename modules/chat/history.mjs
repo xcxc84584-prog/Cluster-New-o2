@@ -27,7 +27,8 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
  const history = $('chatHistory'), menu = $('historyManage'), confirmation = $('historyConfirm');
  const tags = [], selected = new Set();
  let target, cursor, loading = false, complete = false, acting = false, mode = '', allCount = null, epoch = 0;
- const w = (key, n) => key === 'zipLimit' ? zipLimit[language()] : (words[language()] || words.en)[keys.indexOf(key)].replace('{n}', String(n ?? ''));
+ const tabBusy={zh:'聊天室正由另一個分頁使用。',en:'The chat is open in another tab.',fr:'Le chat est ouvert dans un autre onglet.',ja:'チャットは別のタブで使用中です。',es:'El chat está abierto en otra pestaña.',hi:'चैट दूसरे टैब में खुली है।'};
+ const w = (key, n) => key === 'tabBusy' ? tabBusy[language()] : key === 'zipLimit' ? zipLimit[language()] : (words[language()] || words.en)[keys.indexOf(key)].replace('{n}', String(n ?? ''));
  const say = key => { $('historyStatus').dataset.key = key || ''; $('historyStatus').textContent = key ? w(key) : ''; };
  const actionLabel = () => mode === 'delete' ? w('delete') : mode === 'download' ? w('download') + ' ZIP' : '';
  const visibleRows = () => Array.from(rows().querySelectorAll('.history-row'));
@@ -136,7 +137,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
    if (busy()) { notice('runningChat'); return; }
    acting = true; controls();
    try { if (!await openRoom(room.id)) throw Error('CHAT_OPEN_FAILED'); record('open', 'SUCCESS', 1); close(); }
-   catch { record('open', 'ERROR', 1); say('failed'); }
+   catch(e) { record('open', 'ERROR', 1); say(e.code==='CHAT_ROOM_BUSY'?'tabBusy':'failed'); }
    finally { acting = false; controls(); }
   };
   rows().append(button);
@@ -189,7 +190,12 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
    if (list.length < SIZE) complete = true;
    const y = rows().scrollTop;
    rows().querySelector('.history-more')?.remove();
-   for (const room of list) { append(room); first ||= rows().lastElementChild; cursor = room.cursor; }
+   const shown=new Set(visibleRows().map(row=>row.dataset.room));
+   for (const room of list) {
+    cursor=room.cursor;
+    if(shown.has(room.id))continue;
+    shown.add(room.id);append(room);first ||= rows().lastElementChild;
+   }
    if (!visibleRows().length) {
     const empty = document.createElement('div'); empty.className = 'history-empty'; empty.textContent = t('noChats'); rows().append(empty);
    }
@@ -292,7 +298,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
    confirmation.close(); endSelection(); say(op === 'delete' ? 'deleted' : 'downloaded');
   } catch (error) {
    record(op, 'ERROR', ids.length, run); confirmation.close();
-   say(error.code === 'CHAT_HISTORY_ZIP_TOO_LARGE' ? 'zipLimit' : 'failed');
+   say(error.code === 'CHAT_HISTORY_ZIP_TOO_LARGE' ? 'zipLimit' : error.code === 'CHAT_ROOM_BUSY' ? 'tabBusy' : 'failed');
   } finally {
    acting = false; controls();
    if (op === 'delete' && !mode) { reset({keepStatus:true}); $('historyClose').focus({preventScroll:true}); }

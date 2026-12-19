@@ -22,16 +22,35 @@ function describe(room) {
   fields: fields.filter(Boolean).map(v => text(v).toLowerCase()) };
 }
 
-export async function openChatStore(actor) {
+// Hold locks only for the current room; unrelated rooms and tabs can coexist.
+const tryLock = (name, mode = 'exclusive') => new Promise((resolve, reject) => {
  let release;
- const held = new Promise(resolve => { release = resolve; });
- const acquired = await new Promise((resolve, reject) => {
-  navigator.locks.request('cluster-o2-chat-writer:' + actor, { ifAvailable: true }, async lock => {
-   resolve(Boolean(lock)); if (lock) await held;
-  }).catch(reject);
- });
- if (!acquired) throw Error('CHAT_OPEN_IN_ANOTHER_TAB');
- let db;
+ const held = new Promise(done => { release = done; });
+ navigator.locks.request(name, { ifAvailable:true, mode }, async lock => {
+  if (!lock) { resolve(null); return; }
+  resolve(release);
+  await held;
+ }).catch(reject);
+});
+const fault = code => Object.assign(new Error(code), { code });
+
+export async function openChatStore(actor) {
+ // V15 used this same name exclusively for the entire actor. A shared guard
+ // allows new tabs to coexist but prevents older builds from writing blindly.
+ const guard = await tryLock('cluster-o2-chat-writer:' + actor, 'shared');
+ if (!guard) throw fault('CHAT_CLOSE_OLD_TAB');
+ const underMutation = fn => navigator.locks.request('cluster-o2-chat-mutation:' + actor, fn);
+ const claims = new Map();
+ const roomLock = id => 'cluster-o2-chat-room:' + JSON.stringify([actor, id]);
+ let db, closed = false;
+ const releaseRoom = id => { claims.get(id)?.(); claims.delete(id); };
+ const close = () => {
+  if (closed) return;
+  closed = true;
+  for (const id of claims.keys()) releaseRoom(id);
+  db?.close();
+  guard();
+ };
  try {
   const r = indexedDB.open('cluster-o2-chat-v1', 2);
   let abandoned = false;
@@ -47,7 +66,7 @@ export async function openChatStore(actor) {
    r.onerror = () => reject(r.error);
    r.onsuccess = () => { if (abandoned) r.result.close(); else resolve(r.result); };
   });
-  db.onversionchange = () => db.close();
+  db.onversionchange = close;
   const keyId = actor + ':key', legacyId = actor + ':data', pointerId = actor + ':current', credentialId = actor + ':credentials';
   const get = (store, id) => request(db.transaction(store).objectStore(store).get(id));
   const write = (names, apply) => {
@@ -56,11 +75,14 @@ export async function openChatStore(actor) {
    try { apply(name => tx.objectStore(name)); } catch (e) { tx.abort(); return done.catch(() => { throw e; }); }
    return done;
   };
-  let key = await get('actors', keyId);
-  if (!key) {
-   key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-   await write(['actors'], s => s('actors').put(key, keyId));
-  }
+  const key = await underMutation(async () => {
+   let value = await get('actors', keyId);
+   if (!value) {
+    value = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    await write(['actors'], s => s('actors').put(value, keyId));
+   }
+   return value;
+  });
   const seal = async (id, value) => {
    const iv = crypto.getRandomValues(new Uint8Array(12));
    const data = await crypto.subtle.encrypt({ name:'AES-GCM', iv, additionalData:enc.encode(id) }, key, enc.encode(JSON.stringify(value)));
@@ -94,20 +116,22 @@ export async function openChatStore(actor) {
     s('search').delete(id);
    }
   };
-  const legacy = await unseal(legacyId, await get('actors', legacyId));
-  if (legacy) {
-   // V14 encrypted all rooms in one record. Decode it once, then atomically
-   // install the split records and remove the superseded snapshot.
-   if (!Array.isArray(legacy.chats)) throw Error('INVALID_LEGACY_CHAT_STORE');
-   const entries = [];
-   for (const room of legacy.chats) entries.push(await prepare(room));
-   const pointer = await seal(pointerId, legacy.chatId || null);
-   await write(stores, s => {
-    for (const entry of entries) putRoom(s, entry);
-    s('actors').put(pointer, pointerId);
-    s('actors').delete(legacyId);
-   });
-  }
+  await underMutation(async () => {
+   const legacy = await unseal(legacyId, await get('actors', legacyId));
+   if (legacy) {
+    // V14 encrypted all rooms in one record. Decode it once, then atomically
+    // install the split records and remove the superseded snapshot.
+    if (!Array.isArray(legacy.chats)) throw Error('INVALID_LEGACY_CHAT_STORE');
+    const entries = [];
+    for (const room of legacy.chats) entries.push(await prepare(room));
+    const pointer = await seal(pointerId, legacy.chatId || null);
+    await write(stores, s => {
+     for (const entry of entries) putRoom(s, entry);
+     s('actors').put(pointer, pointerId);
+     s('actors').delete(legacyId);
+    });
+   }
+  });
   const summaries = async (after, max = 6) => {
    const range = IDBKeyRange.bound([actor], after || [actor, []], true, true);
    const index = db.transaction('history').objectStore('history').index('recent');
@@ -125,29 +149,79 @@ export async function openChatStore(actor) {
     ...await unseal(context('history', row.order[2]), row), cursor:row.order,
    })));
   };
+  const active = async () => unseal(pointerId, await get('actors', pointerId));
+  const read = async id => unseal(context('room', id), await get('rooms', roomKey(id)));
+  const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active: async () => unseal(pointerId, await get('actors', pointerId)),
-   read: async id => unseal(context('room', id), await get('rooms', roomKey(id))),
-   summaries,
+   active, read, summaries, close,
+   release: releaseRoom,
    terms: async id => unseal(context('search', id), await get('search', roomKey(id))),
-   async save(room) {
-    const [entry, pointer] = await Promise.all([prepare(room), seal(pointerId, room.id)]);
-    return write(stores, s => { putRoom(s, entry); s('actors').put(pointer, pointerId); });
+   async claim(id, { create = false } = {}) {
+    if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
+    if (claims.has(id)) throw fault('CHAT_ALREADY_CLAIMED');
+    const release = await tryLock(roomLock(id));
+    if (!release) return null;
+    try {
+     const room = await read(id);
+     if (closed || (create ? room !== null : room === null)) { release(); return null; }
+     const credential = (await readCredentials()).get(id);
+     if (closed) { release(); return null; }
+     claims.set(id, release);
+     return { room, credential:typeof credential === 'string' ? credential : null };
+    } catch (e) { release(); throw e; }
    },
-   async remove(ids, activeId, credentials) {
-    const [pointer, credential] = await Promise.all([seal(pointerId, activeId), seal(credentialId, credentials)]);
-    return write(stores, s => {
-     for (const id of ids) for (const name of ['rooms', 'history', 'search']) s(name).delete(roomKey(id));
-     s('actors').put(pointer, pointerId);
-     s('actors').put(credential, credentialId);
+   async save(room, { credential } = {}) {
+    const lease = claims.get(room.id);
+    if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
+    const entry = await prepare(room);
+    return underMutation(async () => {
+     if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
+     let sealedCredential;
+     if (credential !== undefined) {
+      const values = await readCredentials();
+      if (typeof credential === 'string' && credential) values.set(room.id, credential);
+      else if (credential === null) values.delete(room.id);
+      else throw fault('INVALID_CHAT_CREDENTIAL');
+      sealedCredential = await seal(credentialId, [...values]);
+     }
+     const pointer = await seal(pointerId, room.id);
+     if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
+     return write(stores, s => {
+      putRoom(s, entry);
+      s('actors').put(pointer, pointerId);
+      if (sealedCredential) s('actors').put(sealedCredential, credentialId);
+     });
     });
    },
-   loadCredentials: async () => unseal(credentialId, await get('actors', credentialId)),
-   async saveCredentials(values) {
-    const record = await seal(credentialId, values);
-    return write(['actors'], s => s('actors').put(record, credentialId));
+   async remove(ids) {
+    const chosen = new Set(ids), leases = [];
+    try {
+     for (const id of chosen) {
+      if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
+      if (claims.has(id)) continue;
+      const release = await tryLock(roomLock(id));
+      if (!release) throw fault('CHAT_ROOM_BUSY');
+      leases.push(release);
+     }
+     await underMutation(async () => {
+      if (closed) throw fault('CHAT_STORE_CLOSED');
+      const [current, values] = await Promise.all([active(), readCredentials()]);
+      for (const id of chosen) values.delete(id);
+      const [pointer, credential] = await Promise.all([
+       chosen.has(current) ? seal(pointerId, null) : null,
+       seal(credentialId, [...values]),
+      ]);
+      // Release owned rooms before the actor write lock is returned, so any
+      // queued save for a deleted room must fail its ownership check.
+      await write(stores, s => {
+       for (const id of chosen) for (const name of ['rooms', 'history', 'search']) s(name).delete(roomKey(id));
+       if (pointer) s('actors').put(pointer, pointerId);
+       s('actors').put(credential, credentialId);
+      });
+      for (const id of chosen) releaseRoom(id);
+     });
+    } finally { for (const release of leases) release(); }
    },
-   close() { db.close(); release(); },
   };
- } catch (e) { db?.close(); release(); throw e; }
+ } catch (e) { close(); throw e; }
 }

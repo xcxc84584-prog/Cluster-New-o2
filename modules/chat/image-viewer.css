@@ -1,0 +1,25 @@
+.civ{width:min(100%,960px);height:min(100%,780px);max-width:calc(100% - 20px);max-height:calc(100% - 20px);padding:0;overflow:hidden;border:1px solid var(--line);border-radius:18px;background:var(--bg);color:var(--ink)}
+.civ[open]{animation:none}
+.civ::backdrop{background:color-mix(in srgb,var(--ink) 45%,transparent)}
+.civ-panel{height:100%;display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.civ-header{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line)}
+.civ button{inline-size:44px;block-size:44px;min-inline-size:44px;min-block-size:44px;padding:0;display:grid;place-items:center;flex:none;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:10px}
+.civ button:hover:not(:disabled){background:var(--soft)}
+.civ button:disabled{opacity:.4}
+.civ button:active{transform:none}
+.civ-header strong,.civ-header small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.civ-header small,.civ-hint{color:var(--muted)}
+.civ-stage{position:relative;min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;touch-action:none;user-select:none;background:var(--surface)}
+.civ-image{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
+.civ-image img{display:block;min-width:0;min-height:0;will-change:transform;transform-origin:center;visibility:hidden}
+.civ-image img[data-ready]{visibility:visible}
+.civ-state{margin:0;position:relative;pointer-events:none}
+.civ-stage button{position:absolute;top:50%;translate:0 -50%;z-index:1}
+.civ-stage [data-civ=previous]{left:8px}
+.civ-stage [data-civ=next]{right:8px}
+.civ-stage button:disabled{visibility:hidden}
+.civ-footer{padding:4px 8px 8px;border-top:1px solid var(--line);text-align:center}
+.civ-controls{display:flex;align-items:center;justify-content:center;gap:8px}
+.civ-controls output{min-width:54px;font-variant-numeric:tabular-nums}
+.civ-hint{margin:0 0 4px;min-height:1.4em;font-size:clamp(11px,3vw,13px)}
+@media(max-width:550px){.civ{inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;border-radius:0;border:0}.civ-header{padding-top:max(8px,env(safe-area-inset-top))}.civ-footer{padding-bottom:max(8px,env(safe-area-inset-bottom))}}

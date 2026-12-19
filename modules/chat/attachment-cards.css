@@ -1,0 +1,25 @@
+.attachment-card{margin:5px 0;min-width:0;max-width:100%;text-align:start;white-space:normal}
+.attachment-row,.attachment-group{display:flex;align-items:center;gap:8px;min-width:0;min-height:62px;
+ border:1px solid var(--line);border-radius:12px;background:var(--surface);padding:7px 8px;width:100%;color:var(--ink)}
+.attachment-group{text-align:start}
+.attachment-meta{display:grid;gap:1px;flex:1;min-width:0}
+.attachment-meta strong,.attachment-meta small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attachment-meta strong{font-size:13px}.attachment-meta small,.attachment-summary{color:var(--muted);font-size:12px}
+.attachment-badge{--file-tint:#8999ae;position:relative;display:grid;place-items:center;width:32px;height:40px;flex:none;
+ clip-path:polygon(0 0,70% 0,100% 25%,100% 100%,0 100%);border-radius:3px;
+ background:var(--file-tint);color:#151a21;font-size:9px;font-weight:800;padding-top:7px}
+.attachment-badge::after{content:"";position:absolute;top:0;right:0;width:30%;height:25%;background:#0003;border-radius:0 0 0 2px}
+.attachment-badge[data-tone=red]{--file-tint:#ee9494}.attachment-badge[data-tone=blue]{--file-tint:#8db7e8}
+.attachment-badge[data-tone=green]{--file-tint:#86cda0}.attachment-badge[data-tone=orange]{--file-tint:#efad7e}
+.attachment-badge[data-tone=purple]{--file-tint:#bcace6}.attachment-badge[data-tone=gold]{--file-tint:#e4c276}
+.attachment-stack{display:grid;place-items:center;width:38px;flex:none}.attachment-stack svg{width:30px;height:30px}
+.attachment-arrow{display:grid;place-items:center;flex:none}.attachment-arrow svg{width:16px;height:16px}
+.attachment-button{display:grid;place-items:center;width:44px;height:44px;flex:none;padding:0;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.attachment-dialog[open]{display:flex;flex-direction:column;overflow:hidden;width:min(460px,calc(100% - 24px));max-height:88dvh}
+.attachment-dialog header .attachment-button{margin-inline-start:auto}.attachment-summary{margin:0 0 10px}
+.attachment-list{display:grid;gap:7px;overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px}
+#pending>.attachment-card{width:min(100%,360px)}
+.message>.attachment-card{width:min(360px,100%)}.message:has(>.attachment-card){min-width:min(240px,78%)}
+@media(max-width:360px){.attachment-row,.attachment-group{padding-inline:5px;gap:4px}.attachment-badge{width:28px;height:36px}}
+.attachment-image{display:block;padding:0;overflow:hidden;background:var(--surface);max-width:100%;margin:5px 0}
+.attachment-image img{display:block}

@@ -56,3 +56,9 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/history_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/image_viewer_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/attachment_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/chat_multitab.py
+        if: ${{ !cancelled() }}

@@ -85,12 +85,49 @@ addEventListener('storage',e=>{if(e.key?.startsWith('cluster-o2:oauth-channel:')
 addEventListener('online',recoverAgent);addEventListener('focus',recoverAgent);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAgent();});
 setInterval(recoverAgent,30000);
-function syncChatTheme(){const frame=$('chatFrame');if(!frame.getAttribute('src'))return;const palette=ClusterPalette.derive($('bg').value).vars;frame.contentWindow?.clusterChatTheme?.(+$('lang').value,palette);frame.style.setProperty('--chat-header',Math.ceil(document.querySelector('header').getBoundingClientRect().height)+'px');}
+let chatStartupEpoch=0,chatThemeStamp='',chatWatchdog,chatOldTab=false;
+const chatBootText=[['聊天室載入中','無法載入聊天室','重試'],['Loading chat','Could not load chat','Retry'],['Chargement du chat','Impossible de charger le chat','Réessayer'],['チャットを読み込み中','チャットを読み込めません','再試行'],['Cargando chat','No se pudo cargar el chat','Reintentar'],['चैट लोड हो रही है','चैट लोड नहीं हो सकी','फिर कोशिश करें']];
+const chatOldTabText=['請關閉或重新整理仍在使用舊版的聊天室分頁，再試一次。','Refresh or close older chat tabs, then retry.','Actualisez ou fermez les anciens onglets de chat, puis réessayez.','旧版のチャットタブを更新するか閉じて、再試行してください。','Actualiza o cierra las pestañas antiguas del chat y vuelve a intentarlo.','पुराने चैट टैब फिर लोड करें या बंद करें, फिर कोशिश करें।'];
+function syncChatTheme(){
+ const frame=$('chatFrame'),panel=$('chatWorkspace'),language=+$('lang').value,bg=$('bg').value;
+ const words=chatBootText[language]||chatBootText[1];
+ const label=panel.dataset.chatState==='error'&&chatOldTab?(chatOldTabText[language]||chatOldTabText[1]):words[panel.dataset.chatState==='error'?1:0];
+ if($('chatStartupText').textContent!==label)$('chatStartupText').textContent=label;
+ if($('chatRetry').textContent!==words[2])$('chatRetry').textContent=words[2];
+ if(!panel.hidden){
+  const height=Math.ceil(document.querySelector('header').getBoundingClientRect().height)+'px';
+  if(panel.style.getPropertyValue('--chat-header')!==height)panel.style.setProperty('--chat-header',height);
+ }
+ const stamp=language+':'+bg;
+ if(stamp!==chatThemeStamp&&frame.contentDocument?.body?.dataset.ready==='true'){
+  chatThemeStamp=stamp;
+  frame.contentWindow?.clusterChatTheme?.(language,ClusterPalette.derive(bg).vars);
+ }
+}
+function setChatStartup(state){
+ const frame=$('chatFrame'),panel=$('chatWorkspace'),visible=state==='ready';
+ panel.dataset.chatState=state;
+ panel.setAttribute('aria-busy',String(state==='loading'));
+ $('chatStartup').hidden=visible;$('chatRetry').hidden=state!=='error';
+ if(visible){frame.removeAttribute('aria-hidden');frame.removeAttribute('tabindex')}
+ else{frame.setAttribute('aria-hidden','true');frame.tabIndex=-1}
+ syncChatTheme();
+}
 async function chatRequest(body,signal){return fetch('/api/v1/chat',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,actorId:account?.id}),signal});}
-async function openChat(){
+function openChat(retry=false){
  const frame=$('chatFrame');if(!account)return;
- if(!frame.getAttribute('src')){
-  frame.addEventListener('load',async()=>{const init=frame.contentWindow?.clusterChatInit;if(!init)return;
+ if(frame.hasAttribute('src')&&!retry){syncChatTheme();return}
+ const epoch=++chatStartupEpoch;
+ chatThemeStamp='';chatOldTab=false;setChatStartup('loading');clearTimeout(chatWatchdog);
+ chatWatchdog=setTimeout(()=>{if(epoch===chatStartupEpoch){chatStartupEpoch++;frame.onload=null;setChatStartup('error')}},25000);
+ frame.onload=async()=>{
+  if(epoch!==chatStartupEpoch)return;
+  // Ignore the initial about:blank load if it was queued before setting src.
+  if(frame.contentWindow?.location.pathname!=='/assets/chat/panel.html')return;
+  frame.onload=null;
+  try{
+   const init=frame.contentWindow?.clusterChatInit;
+   if(!init)throw Error('CHAT_MODULE_UNAVAILABLE');
    await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,
     request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
     audit:event=>collector?.addEvent(event),
@@ -100,10 +137,19 @@ async function openChat(){
      await verify();if(!permissionWorkspace)await openModule(null,{preventDefault(){}});if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
      return permissionWorkspace.executeChatWps(command,verify);
     }});
-   syncChatTheme();
-  },{once:true});frame.src='/assets/chat/panel.html';
- }else syncChatTheme();
+   if(epoch!==chatStartupEpoch)return;
+   const chatData=frame.contentDocument?.body?.dataset;
+   if(chatData?.ready!=='true'){chatOldTab=chatData?.initError==='CHAT_CLOSE_OLD_TAB';throw Error('CHAT_STORAGE_UNAVAILABLE');}
+   // Apply the current palette and sizing before showing a single chat frame.
+   syncChatTheme();clearTimeout(chatWatchdog);setChatStartup('ready');
+  }catch{
+   if(epoch!==chatStartupEpoch)return;
+   clearTimeout(chatWatchdog);collector?.add('CHAT_INIT_FAILED','Chat initialization failed.');setChatStartup('error');
+  }
+ };
+ frame.src='/assets/chat/panel.html';
 }
+$('chatRetry').onclick=()=>openChat(true);
 $('chatNav').onclick=e=>{e.preventDefault();if(account)switchPage('chat')};
 $('lang').addEventListener('change',syncChatTheme);$('bg').addEventListener('input',syncChatTheme);new MutationObserver(syncChatTheme).observe(document.documentElement,{attributes:true,attributeFilter:['style']});addEventListener('resize',syncChatTheme);
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);
