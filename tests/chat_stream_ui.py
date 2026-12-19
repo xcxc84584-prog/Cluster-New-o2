@@ -1,0 +1,143 @@
+"""Chromium regression for bursty provider text and viewport stability.
+
+The OAuth/browser workspace is real; the provider is a controlled ReadableStream
+so that the test can scroll before allowing a sequence of further SSE bursts.
+"""
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = r"""(() => {
+ const perf={release:false,deltas:0,writes:0,packets:0};
+ window.streamFixture=perf;
+ const originalFetch=window.fetch.bind(window);
+ const put=IDBObjectStore.prototype.put;
+ IDBObjectStore.prototype.put=function(...args){
+  if(this.name==='rooms') window.top.streamFixture.writes++;
+  return put.apply(this,args);
+ };
+ window.fetch=(input,init)=>{
+  if(typeof input!=='string'||!input.endsWith('/api/v1/chat'))return originalFetch(input,init);
+  const body=JSON.parse(init.body);
+  if(body.op!=='stream')return Promise.resolve(Response.json({output:{used:0,limit:100000,modelId:'fixture-stream'}}));
+  const enc=new TextEncoder();
+  let timer;
+  const stream=new ReadableStream({
+   start(out){
+    const event=chunk=>'data: '+JSON.stringify(chunk)+'\n\n';
+    const delta=content=>event({choices:[{delta:{content}}]});
+    out.enqueue(enc.encode(delta(perf.header||'# Streaming fixture\n\n')));
+    const finish=()=>{clearInterval(timer);out.close()};
+    init.signal.addEventListener('abort',()=>{clearInterval(timer);try{out.error(init.signal.reason)}catch{}},{once:true});
+    timer=setInterval(()=>{
+     if(!perf.release)return;
+     let packet='';
+     for(let n=0;n<12&&perf.deltas<360;n++){
+      ++perf.deltas;
+      packet+=delta('row-'+perf.deltas+' alpha beta gamma delta epsilon. '+(perf.deltas%8===0?'\n\n':''));
+     }
+     if(perf.deltas>=360){
+      packet+=delta('\n\nCompleted tail: $x^2$.');
+      packet+=event({choices:[{delta:{},finish_reason:'stop'}],usage:{prompt_tokens:33,completion_tokens:44}});
+      packet+='data: [DONE]\n\n';
+     }
+     out.enqueue(enc.encode(packet));perf.packets++;
+     if(perf.deltas>=360)finish();
+    },22);
+   },
+   cancel(){clearInterval(timer)}
+  });
+  return Promise.resolve(new Response(stream,{headers:{'content-type':'text/event-stream'}}));
+ };
+})();"""
+
+
+def main():
+    with TemporaryDirectory() as temp, sync_playwright() as p:
+        key, cert = [str(Path(temp)/x) for x in ('key.pem','cert.pem')]
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1',
+                        '-subj','/CN=127.0.0.1','-keyout',key,'-out',cert],check=True,capture_output=True)
+        server = subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),key,cert],
+                                  stdout=subprocess.PIPE,text=True)
+        try:
+            origin = server.stdout.readline().strip()
+            browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            context = browser.new_context(ignore_https_errors=True,viewport={'width':375,'height':720},
+                                          is_mobile=True,has_touch=True)
+            context.add_init_script(FIXTURE)
+            page = context.new_page()
+            errors = []
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(origin+'/signin')
+            page.get_by_role('link',name='Google 登入').click()
+            page.wait_for_url(origin+'/cloud/workspace')
+            page.locator('#navToggle').click();page.locator('#chatNav').click()
+            f = page.frame_locator('#chatFrame')
+            expect(f.locator('body')).to_have_attribute('data-ready','true')
+            f.locator('#msg').fill('# Earlier message\n\n'+'\n\n'.join(
+                f'Paragraph {i}. This is intentional scrolling space.' for i in range(55)))
+            f.locator('#send').tap()
+            answer = f.locator('.msgrow:not(.self) .markdown')
+            expect(answer).to_contain_text('# Streaming fixture')
+            workspace = f.locator('#workspace')
+            workspace.evaluate("""w=>{
+              const user=w.querySelector('.self');
+              const response=w.querySelector('.msgrow:not(.self)');
+              w.scrollTop=52;
+              window.bench={user,response,top:w.scrollTop,removed:0,paint:0};
+              window.benchObserver=new MutationObserver(list=>{
+                for(const r of list){
+                  if(r.type==='characterData'&&response.contains(r.target))window.bench.paint++;
+                  if(Array.from(r.removedNodes).some(n=>n===user||n===response))window.bench.removed++;
+                }
+              });
+              window.benchObserver.observe(w,{subtree:true,childList:true,characterData:true});
+            }""")
+            assert workspace.evaluate('w=>w.scrollHeight-w.clientHeight-w.scrollTop > 300')
+            page.evaluate('()=>{streamFixture.release=true}')
+            expect(answer.locator('h1')).to_have_text('Streaming fixture',timeout=15000)
+            expect(answer.locator('math')).to_have_count(1)
+            expect(answer).to_contain_text('row-360')
+            expect(f.locator('#send')).to_have_attribute('aria-label','送出')
+            data = workspace.evaluate("""w=>({
+              sameUser:w.querySelector('.self')===bench.user,
+              sameAnswer:w.querySelector('.msgrow:not(.self)')===bench.response,
+              top:w.scrollTop,before:bench.top,removed:bench.removed,paint:bench.paint,
+              ...top.streamFixture
+            })""")
+            assert data['sameUser'] and data['sameAnswer'] and not data['removed'],data
+            assert abs(data['before']-data['top'])<=2,data
+            assert data['deltas']==360 and 0<data['paint']<=data['packets']+3,data
+            assert data['writes']<18,data
+            page.reload()
+            expect(f.locator('body')).to_have_attribute('data-ready','true')
+            expect(f.locator('.msgrow:not(.self) h1')).to_have_text('Streaming fixture')
+            expect(f.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail:')
+            # An orderly stop finalizes the already displayed Markdown locally.
+            page.evaluate("()=>{streamFixture.header='# Partial kept';}")
+            f.locator('#msg').fill('Request to stop')
+            f.locator('#send').tap()
+            partial=f.locator('.msgrow:not(.self) .markdown').last
+            expect(partial).to_contain_text('# Partial kept')
+            expect(f.locator('#send')).to_have_attribute('aria-label','停止')
+            writes=page.evaluate('()=>streamFixture.writes')
+            f.locator('#send').tap()
+            expect(partial.locator('h1')).to_have_text('Partial kept')
+            expect(f.locator('#notice')).to_contain_text('生成已停止')
+            page.wait_for_function('(count)=>streamFixture.writes>=count+2',arg=writes)
+            page.reload()
+            expect(f.locator('body')).to_have_attribute('data-ready','true')
+            expect(f.locator('.msgrow:not(.self) h1').last).to_have_text('Partial kept')
+            assert not errors,errors
+            print(f"{data['deltas']} deltas, {data['paint']} text paints, {data['writes']} room writes, scroll preserved")
+            browser.close()
+        finally:
+            server.terminate();server.wait()
+
+
+if __name__=='__main__':
+    main()
