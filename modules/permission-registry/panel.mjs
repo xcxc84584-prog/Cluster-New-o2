@@ -46,6 +46,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    if(!Array.isArray(pair)||typeof pair[0]!=='string'||!Array.isArray(pair[1]))continue;
    descendants.set(pair[0],pair[1].filter(r=>r&&typeof r.id==='string'&&typeof r.name==='string'&&['file','directory'].includes(r.kind)).slice(0,1000));
  }
+ let resumePending=false,resumeTimer=null,wasHidden=false;
  let ready=false,restoring=false,scrollY=Number(saved.scroll)||0,anchor=saved.anchor;
 
  const root=document.createElement('div');root.className='permission-panel';host.append(root);
@@ -63,6 +64,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  $('file').prepend(resourceIcon('file'));$('folder').prepend(resourceIcon('folder'));
  $('search').value=typeof saved.query==='string'?saved.query:'';
  function visible(){return active&&root.isConnected&&root.getClientRects().length>0;}
+ function foreground(){return visible()&&document.visibilityState!=='hidden';}
  function capture(){
    if(!ready||restoring||!visible())return;
    scrollY=window.scrollY;
@@ -109,7 +111,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
          expanded.add(item.id);
          if(item.state==='granted'){
            try{descendants.set(item.id,await loadChildren(item.id));}
-           catch{await mounts.refresh();await reload();return;}
+           catch{await mounts.refresh({shouldContinue:foreground});await reload();return;}
          }
          draw();saveView(true);
        }));toggle.className='pp-toggle';
@@ -152,25 +154,31 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
      const root=id.startsWith('child:')?(()=>{try{return JSON.parse(id.slice(6))[0];}catch{return null;}})():id;
      if(!rootIds.has(root))forgetBranch(id);
    }
+   let listingFailed=false;
    async function refreshBranch(r){
-     if(!expanded.has(r.id))return;
-     if(r.state==='granted'){
-       try{
-         const kids=await loadChildren(r.id),ids=new Set(kids.map(c=>c.id));
-         for(const old of descendants.get(r.id)||[])if(!ids.has(old.id))forgetBranch(old.id);
-         descendants.set(r.id,kids);
-       }catch{r.state='recover';}
-     }
-     // Keep last known metadata and expansion when native access is unavailable.
-     for(const child of descendants.get(r.id)||[]){
-       if(r.state!=='granted')child.state=r.state;
-       await refreshBranch(child);
+     if(!foreground()||!expanded.has(r.id)||r.state!=='granted')return;
+     try{
+       const kids=await loadChildren(r.id);
+       if(!foreground())return;
+       const ids=new Set(kids.map(c=>c.id));
+       for(const old of descendants.get(r.id)||[])if(!ids.has(old.id))forgetBranch(old.id);
+       descendants.set(r.id,kids);
+       for(const child of kids)await refreshBranch(child);
+     }catch{
+       // A stale child, interrupted directory iterator or background transition
+       // is not proof that the mounted root lost its native permission.
+       listingFailed=true;
      }
    }
    for(const r of updated)await refreshBranch(r);
+   if(listingFailed&&foreground()){
+     const verified=await mounts.refresh({shouldContinue:foreground});
+     const states=new Map((Array.isArray(verified)?verified:await mounts.list()).map(r=>[r.id,r.state]));
+     for(const r of updated)if(states.has(r.id))r.state=states.get(r.id);
+   }
    if(active){rows=updated;for(const id of autoAttempted)if(!rows.some(r=>r.id===id&&r.state==='recover'))autoAttempted.delete(id);draw();saveView();}
  }
- async function run(fn){if(busy||!active)return;busy=true;status(null);draw();try{await fn();}catch(e){if(e.name!=='AbortError'&&active)status('error');}finally{busy=false;if(active)draw();}}
+ async function run(fn){if(busy||!active)return;busy=true;status(null);draw();try{await fn();}catch(e){if(e.name!=='AbortError'&&active)status('error');}finally{busy=false;if(active){draw();scheduleResume();}}}
  function drawProgress(){const p=progress;$('count').textContent=p.completed+' / '+p.total;$('progress').max=p.total||1;$('progress').value=p.completed;$('results').textContent=t(p.completed===p.total?'done':'running')+' · '+t('success')+' '+p.success+' · '+t('failed')+' '+p.failed;$('done').disabled=p.completed!==p.total;}
  async function recover(ids,retry){if(busy)return;await run(async()=>{
    progress={total:ids?.length??rows.length,completed:0,success:0,failed:0};drawProgress();if(!$('recover').open)$('recover').showModal();
@@ -223,23 +231,36 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    $('autoResult').textContent=t('running')+' · '+p.completed+' / '+p.total;
  }
  async function refreshAndRecover(){
-   const refreshed=await mounts.refresh();if(!active)return;
+   if(!foreground())return;
+   const refreshed=await mounts.refresh({shouldContinue:foreground});if(!foreground())return;
    const records=Array.isArray(refreshed)?refreshed:await mounts.list();
    for(const id of autoAttempted)if(!records.some(r=>r.id===id&&r.state==='recover'))autoAttempted.delete(id);
    const ids=records.filter(r=>r.state==='recover'&&!autoAttempted.has(r.id)).map(r=>r.id);
-   if(ids.length&&!root.querySelector('dialog[open]')){
-     ids.forEach(id=>autoAttempted.add(id));
+   if(ids.length&&foreground()&&!root.querySelector('dialog[open]')){
      autoProgress={total:ids.length,completed:0};$('autoProgress').hidden=false;drawAutoProgress();
-     try{await mounts.recover(ids,p=>{if(active){autoProgress=p;drawAutoProgress();}},{automatic:true});}
-     finally{autoProgress=null;$('autoProgress').hidden=true;}
+     ids.forEach(id=>autoAttempted.add(id));
+     try{
+       await mounts.recover(ids,p=>{if(active){autoProgress=p;drawAutoProgress();}},{automatic:true,shouldContinue:foreground});
+     }finally{autoProgress=null;$('autoProgress').hidden=true;}
    }
-   await reload();
+   if(foreground())await reload();
  }
- const resume=()=>{if(visible()&&!busy&&!root.querySelector('dialog[open]'))run(refreshAndRecover);};
- const onVisibility=()=>{if(document.visibilityState==='visible')resume();};
- window.addEventListener('focus',resume);document.addEventListener('visibilitychange',onVisibility);
+ function scheduleResume(){
+   if(!resumePending||busy||resumeTimer!==null||!foreground()||root.querySelector('dialog[open]'))return;
+   resumeTimer=setTimeout(()=>{resumeTimer=null;if(!foreground()||busy||root.querySelector('dialog[open]'))return;resumePending=false;run(refreshAndRecover);},0);
+ }
+ function resume(newVisit=false){if(!foreground())return;if(newVisit===true)autoAttempted.clear();resumePending=true;scheduleResume();}
+ const onFocus=()=>resume();
+ const onVisibility=()=>{
+   if(document.visibilityState==='hidden'){wasHidden=true;saveView(true);return;}
+   // An actual background/foreground transition permits a new recovery attempt,
+   // but focus events caused by a native prompt do not restart the same batch.
+   const returned=wasHidden;wasHidden=false;resume(returned&&!busy);
+ };
+ window.addEventListener('focus',onFocus);document.addEventListener('visibilitychange',onVisibility);
+ root.querySelectorAll('dialog').forEach(d=>d.addEventListener('close',scheduleResume));
  localize();await run(refreshAndRecover);
  ready=true;restorePosition();saveView();
- return Object.freeze({setLanguage(i){lang=i;localize();},savePosition(){saveView(true);},restorePosition(){restorePosition();resume();},dispose(){saveView(true);clearTimeout(scrollTimer);active=false;window.removeEventListener('scroll',scroll);window.removeEventListener('focus',resume);document.removeEventListener('visibilitychange',onVisibility);root.remove();}});
+ return Object.freeze({setLanguage(i){lang=i;localize();},savePosition(){saveView(true);},restorePosition(){restorePosition();resume(true);},dispose(){saveView(true);clearTimeout(scrollTimer);clearTimeout(resumeTimer);active=false;window.removeEventListener('scroll',scroll);window.removeEventListener('focus',onFocus);document.removeEventListener('visibilitychange',onVisibility);root.remove();}});
 }
 
