@@ -81,3 +81,6 @@
 .wps-agent .wps-settings-actions button{height:100%;overflow-wrap:anywhere;white-space:normal}
 .wps-settings-faq[data-id=agentConfirm] h3,.wps-settings-faq[data-id=agentConfirm] p{overflow-wrap:anywhere}
 @media(max-width:380px){.wps-agent-row{gap:5px;padding:7px}.wps-agent-row button{font-size:11px}.wps-agent .wps-settings-actions button{font-size:12px}}
+
+.wps-panel .wps-history-delete{flex:0 0 40px;width:40px;padding:0;color:var(--fg);background:var(--bg);border:1px solid var(--border)}
+.wps-panel .wps-bar input,.wps-panel .wps-bar select{min-width:0}

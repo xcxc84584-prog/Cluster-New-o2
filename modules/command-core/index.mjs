@@ -11,12 +11,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
  async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null}={}){
   const id=crypto.randomUUID(),started=clock();let request,deadline=Infinity,mutating=false,permissionMs=0;
   const remoteDeadline=remoteBudgetMs==null?Infinity:started+Math.max(0,remoteBudgetMs);
+  const wallDeadline=remoteBudgetMs==null?Infinity:Date.now()+Math.max(0,remoteBudgetMs);
   const timing=()=>({permission_wait_ms:Math.round(permissionMs),execution_ms:Math.max(0,Math.round(clock()-started-permissionMs))});
   const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
    duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,...(remoteTiming||{}),...timing(),...extra}});
-  if(!active)return {id,status:'ERROR',error:'SESSION_CLOSED'};
-  if(busy)return {id,status:'ERROR',error:'COMMAND_BUSY'};
+  if(!active||busy){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   busy=true;const task={cancelled:false,mutation:false};currentTask=task;
   try{
    const settings=policy.read().settings;request=parse(text,settings.limitMiB);if(agentSession)request=Object.freeze({...request,agentSession});
@@ -24,7 +24,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
    const run=async()=>{
     let snapshot=policy.read();const revision=snapshot.revision;
     deadline=clock()+settings.timeoutSec*1000;
-    const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(task.cancelled)throw fail('CANCELLED');if(clock()>=remoteDeadline)throw fail('TASK_EXPIRED');if(clock()>=deadline)throw fail('TIMEOUT');};
+    const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(task.cancelled)throw fail('CANCELLED');if(clock()>=remoteDeadline||Date.now()>=wallDeadline)throw fail('TASK_EXPIRED');if(clock()>=deadline)throw fail('TIMEOUT');};
     check();if(verifyRemote)await verifyRemote();check();
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
@@ -34,6 +34,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
      if(!['once','always'].includes(decision))throw fail('COMMAND_DENIED');
      if(decision==='always'){snapshot=await policyLock(()=>policy.grant(request,revision));safeAudit({...event('STARTED'),event_type:'COMMAND_GRANT',category:'SECURITY',message:'Scoped command grant saved.'});}
      else approvedOnce=true;
+     safeAudit({...event('STARTED'),event_type:'COMMAND_APPROVED',category:'SECURITY',message:'Command approval accepted.',attributes:{source:'modules/command-core/index.mjs',decision}});
     }
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};

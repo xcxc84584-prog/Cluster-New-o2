@@ -1,3 +1,4 @@
+import {systemEvent} from './log-contract.mjs';
 import {oauthChallenge} from './mcp-oauth.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 import {APP_VERSION} from './core/main-core.mjs';
@@ -71,7 +72,7 @@ export async function agentRoute(request,env,db){
    if(cancelId!==undefined){
     if(!uuid(cancelId))return rpcError(-32602,'Invalid cancel task ID');
     const cancelled=await a.cancel(session.id,cancelId);
-    if(cancelled){taskLog('WPS_TASK_CANCELLED',cancelId);return result(terminal(cancelled,cancelId),true);}
+    if(cancelled){taskLog('WPS_TASK_CANCELLED',cancelId);await systemEvent(db,session.actor_id,'WPS_TASK_CANCELLED','CANCELLED',{task:cancelId});return result(terminal(cancelled,cancelId),true);}
     const row=await a.poll(session.id,cancelId);
     if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
     const ended=terminal(row,cancelId);
@@ -89,7 +90,7 @@ export async function agentRoute(request,env,db){
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
-   if(row){taskLog('WPS_TASK_QUEUED',id);return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:3000});}
+   if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:3000});}
    const busy=await a.busy(session.id);
    return result({status:'ERROR',error:busy?'COMMAND_BUSY':'SESSION_CHANGED',...(busy?{task_id:busy.id,active_state:busy.state,...timing(busy),poll_after_ms:3000}:{})});
   }
@@ -102,7 +103,7 @@ export async function agentRoute(request,env,db){
   if(input.op==='settings.update'){
    const x=input.settings,valid=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
    if(!x||!valid(x.session_minutes,5,1440)||!valid(x.task_seconds,30,1800)||!valid(x.json_mib,1,8))return err('INVALID_SETTINGS');
-   return ok(await a.setSettings(account.id,x));
+   const settings=await a.setSettings(account.id,x);await systemEvent(db,account.id,'WPS_SETTINGS_UPDATED','SUCCESS');return ok(settings);
   }
   const device=input.device??null,known=input.channels??[];
   if(device!==null&&!uuid(device)||!Array.isArray(known)||known.length>17||!known.every(uuid))return err('INVALID_DEVICE');
@@ -111,7 +112,8 @@ export async function agentRoute(request,env,db){
    const target=input.op==='agent.revoke'?input.id:null;
    if(input.op==='agent.revoke'&&!uuid(target))return err('INVALID_AGENT');
    const outcome=await a.revokeDevice(owner,account.id,device,known,target,input.op==='account.reset');
-   if(outcome!=='OK')return err(outcome,outcome==='AGENT_NOT_FOUND'?404:409);
+   if(outcome!=='OK'){await systemEvent(db,account.id,'WPS_AGENT_MANAGEMENT','ERROR',{error:outcome});return err(outcome,outcome==='AGENT_NOT_FOUND'?404:409);}
+   await systemEvent(db,account.id,'WPS_'+input.op.toUpperCase().replace('.','_'),'SUCCESS');
    console.info(JSON.stringify({event:'WPS_AGENT_MANAGEMENT',operation:input.op,at:new Date().toISOString()}));
    return ok({revoked:true});
   }
@@ -119,22 +121,22 @@ export async function agentRoute(request,env,db){
   if(input.op==='device.claim'&&device){
    const row=await a.claimDevice(owner,account.id,device,known);
    if(!row)return ok(null);
-   taskLog('WPS_TASK_CLAIMED',row.id);
+   taskLog('WPS_TASK_CLAIMED',row.id);await systemEvent(db,account.id,'WPS_TASK_CLAIMED','SUCCESS',{task:row.id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});
    return ok({id:row.id,session:row.session_id,channel:row.channel,json_mib:row.json_mib,...timing(row),claimed_at:row.claimed_at,session_expires_at:row.session_expires_at,server_now:row.server_now,command:await crypt(env,row.session_id,row.id,'request',row.request_cipher,true)});
   }
   const session=await a.browser(owner,account.id,input.channel,device);
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){
-   const row=await a.claim(session.id);if(row)taskLog('WPS_TASK_CLAIMED',row.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:session.expires_at,server_now:row.server_now??new Date().toISOString(),command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+   const row=await a.claim(session.id);if(row){taskLog('WPS_TASK_CLAIMED',row.id);await systemEvent(db,account.id,'WPS_TASK_CLAIMED','SUCCESS',{task:row.id});}return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:session.expires_at,server_now:row.server_now??new Date().toISOString(),command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
   }
   if(!uuid(input.id))return err('INVALID_TASK');
   if(input.op==='validate'){if(await a.validate(session.id,input.id))return ok(true);const row=await a.poll(session.id,input.id);return err(row?.expired?'TASK_EXPIRED':'TASK_CLOSED',403);}
   if(input.op==='phase'&&['WAITING_FOR_PERMISSION','RUNNING'].includes(input.phase)){
-   const row=await a.phase(session.id,input.id,input.phase);if(row)taskLog('WPS_TASK_PHASE',input.id,{phase:input.phase});return row?ok(true):err('TASK_CLOSED',409);
+   const row=await a.phase(session.id,input.id,input.phase);if(row){taskLog('WPS_TASK_PHASE',input.id,{phase:input.phase});await systemEvent(db,account.id,'WPS_TASK_'+input.phase,'SUCCESS',{task:input.id});}return row?ok(true):err('TASK_CLOSED',409);
   }
   if(input.op==='complete'&&input.result&&typeof input.result==='object'){
-   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));if(row)taskLog('WPS_TASK_COMPLETED',input.id);return row?ok(true):err('TASK_CLOSED',409);
+   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));if(row){taskLog('WPS_TASK_COMPLETED',input.id);const status=['SUCCESS','ERROR','DENIED','CANCELLED','UNKNOWN_OUTCOME'].includes(input.result.status)?input.result.status:'UNKNOWN_OUTCOME';await systemEvent(db,account.id,'WPS_TASK_COMPLETED',status,{task:input.id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});}return row?ok(true):err('TASK_CLOSED',409);
   }
   return err('INVALID_OPERATION');
  }catch{return err('AGENT_UNAVAILABLE',503);}

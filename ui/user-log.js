@@ -10,6 +10,15 @@ globalThis.createUserLog = function(actor) {
     return append(body);
   }
   function refresh(){if(!persisted)return;try {const raw=JSON.parse(localStorage.getItem(key)||'null');if(raw?.bodies&&raw?.events)state=raw;}catch{}}
+  function compact(events){
+    const used=[...new Set(events.map(e=>e.body))];
+    return {bodies:used.map(i=>state.bodies[i]),events:events.map(e=>({...e,body:used.indexOf(e.body)}))};
+  }
+  function remove(ids){
+    refresh();
+    const selected=new Set(ids),next=compact(state.events.filter(e=>!selected.has(e.event_id)));
+    try{localStorage.setItem(key,JSON.stringify(next));state=next;persisted=true;return true;}catch{return false;}
+  }
   function append(body) {
     // Refresh shared local history before appending. No command arguments or file bodies.
     refresh();
@@ -24,6 +33,6 @@ globalThis.createUserLog = function(actor) {
     try {localStorage.setItem(key,JSON.stringify(state));persisted=true;} catch {persisted=false;}return persisted;
   }
   function addEvent(fields){return append({schema_version:1,project_id:'cluster-new-o2',severity:fields.status==='ERROR'||fields.status==='UNKNOWN_OUTCOME'?'ERROR':'INFO',...fields});}
-  return {add,addEvent,read:()=>{refresh();return state.events.map(e=>({...state.bodies[e.body],event_id:e.event_id,timestamp_utc:e.timestamp_utc,actor_id:actor})).reverse();},
+  return {add,addEvent,remove,read:()=>{refresh();return state.events.map(e=>({...state.bodies[e.body],event_id:e.event_id,timestamp_utc:e.timestamp_utc,actor_id:actor})).reverse();},
     persisted:()=>persisted};
 };

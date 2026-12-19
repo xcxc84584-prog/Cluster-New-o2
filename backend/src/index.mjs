@@ -1,3 +1,4 @@
+import {systemEvent} from './log-contract.mjs';
 import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
 import {agentRoute} from './agent.mjs';
 import {configured,storeFor} from './google-store.mjs';
@@ -37,6 +38,7 @@ async function sessionAction(request,url,db) {
       const account=await db.session(hashed);
       const remembered=account?.kind==='visitor'?(await visitorCookies(request,db,token))[1]:null;
       await db.logout(hashed);
+      if(account?.kind!=='visitor')await systemEvent(db,account?.id,'GOOGLE_SIGN_OUT','SUCCESS',{category:'SECURITY',source:'backend/src/index.mjs'});
       return withCookies({revoked:true},[clear['Set-Cookie'],...(remembered?[remembered]:[])]);
 
     }

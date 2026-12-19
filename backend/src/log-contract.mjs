@@ -66,3 +66,13 @@ export function authEvents(flow, outcome, stage, reason) {
   add('CHAIN_END',{category:'SECURITY',status,severity,error_code,message,attributes:diagnostics});
   return events;
 }
+
+// Server-side only: callers supply verified actor IDs and fixed operation labels.
+export function systemEnvelope(actor,event,status,{task=null,category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs'}={}){
+  return {schema_version:1,project_id:PROJECT,plugin_id:'agent',task_id:event,event_id:crypto.randomUUID(),timestamp_utc:new Date().toISOString(),actor_id:actor,
+    event_type:event,operation_id:task,chain_run_id:task,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} )}};
+}
+export async function systemEvent(db,actor,event,status,detail={}){
+  if(!db?.recordSystemEvent||!actor)return;
+  try{await db.recordSystemEvent(systemEnvelope(actor,event,status,detail));}catch{console.error(JSON.stringify({event:'SYSTEM_AUDIT_WRITE_FAILED',operation:event,at:new Date().toISOString()}));}
+}
