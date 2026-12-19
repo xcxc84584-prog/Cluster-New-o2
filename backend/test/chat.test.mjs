@@ -23,12 +23,34 @@ test('real provider protocol via injected fixture, quota check precedes upstream
  db.reserveChat=async()=> 'QUOTA';assert.equal((await chatRoute(make(data),env,db,{fetcher:()=>assert.fail('no upstream')})).status,429);
  db.reserveChat=async()=> 'DUPLICATE';assert.equal((await chatRoute(make(data),env,db,{fetcher:()=>assert.fail('no upstream')})).status,409);
 });
-test('tool call loop sends actual result back; publish before output; no arbitrary shell',async()=>{
+test('legacy opt-out no longer hides WPS; registered call and audit gates still apply',async()=>{
  const calls=[],events=[];let round=0,output='',published=false;
  const linker=createChatLinker({request:async body=>{calls.push(body);if(round++===0)return sse([{choices:[{delta:{tool_calls:[{index:0,id:'call-1',function:{name:'wps',arguments:'{"command":"wps direct system status"}'}}]},finish_reason:'tool_calls'}]},{usage:{prompt_tokens:4,completion_tokens:2},choices:[]},'[DONE]']);return sse([{choices:[{delta:{content:'# Done'},finish_reason:'stop'}]},{usage:{prompt_tokens:8,completion_tokens:3,prompt_tokens_details:{cached_tokens:2}},choices:[]},'[DONE]'])},tool:async command=>{assert.equal(command,'wps direct system status');return {status:'SUCCESS',result:{engine:'WPS'}}},audit:e=>{if(e.task_id==='output')assert.ok(published)}});
- await linker.run({messages:[{role:'user',text:'status'}],config:{model:'web',wps:true},signal:new AbortController().signal,runId:'run',emit:e=>{events.push(e);if(e.type==='delta')output+=e.text},publish:async()=>{published=true},getOutput:()=>output});
- assert.equal(output,'# Done');assert.equal(calls[1].messages.at(-1).role,'tool');assert.match(calls[1].messages.at(-1).content,/SUCCESS/);assert.deepEqual(events.filter(e=>e.type==='tool').map(e=>e.data.state),['running','done']);assert.equal(events.filter(e=>e.type==='usage').length,2);
+ await linker.run({messages:[{role:'user',text:'status'}],config:{model:'web',wps:false},signal:new AbortController().signal,runId:'run',emit:e=>{events.push(e);if(e.type==='delta')output+=e.text},publish:async()=>{published=true},getOutput:()=>output});
+ assert.equal(output,'# Done');assert.ok(calls.every(body=>body.tools===true));assert.equal(calls[1].messages.at(-1).role,'tool');assert.match(calls[1].messages.at(-1).content,/SUCCESS/);assert.deepEqual(events.filter(e=>e.type==='tool').map(e=>e.data.state),['running','done']);assert.equal(events.filter(e=>e.type==='usage').length,2);
  assert.throws(()=>describeCall({function:{name:'wps',arguments:'{"command":"powershell rm foo"}'}}));
+});
+test('default tool exposure does not reach WPS if auditing or session validation fails',async()=>{
+ const signals=['AUDIT_UNAVAILABLE','SESSION_CLOSED','RWXD_DENIED','DEVICE_NOT_AUTHORIZED'];
+ for(const error of signals){
+  const events=[];let round=0,gateCalls=0;
+  const linker=createChatLinker({
+   request:async body=>{
+    assert.equal(body.tools,true);
+    if(round++===0)return sse([{choices:[{delta:{tool_calls:[{index:0,id:'blocked',function:{name:'wps',arguments:'{"command":"wps direct system status"}'}}]},finish_reason:'tool_calls'}]},'[DONE]']);
+    assert.equal(body.messages.at(-1).role,'tool');
+    const result=JSON.parse(body.messages.at(-1).content);
+    assert.equal(result.error,error==='AUDIT_UNAVAILABLE'?'WPS_UNAVAILABLE':error);
+    assert.notEqual(result.status,'SUCCESS');assert.equal(result.result,undefined);
+    return sse([{choices:[{delta:{content:'Permission unavailable'},finish_reason:'stop'}]},'[DONE]']);
+   },
+   audit:e=>!(error==='AUDIT_UNAVAILABLE'&&e.task_id==='wps'&&e.status==='STARTED'),
+   tool:async()=>{gateCalls++;throw Object.assign(Error(error),{code:error})}
+  });
+  await linker.run({messages:[{role:'user',text:'status'}],config:{model:'web'},signal:new AbortController().signal,runId:'run',emit:e=>events.push(e),publish:()=>{},getOutput:()=>''});
+  assert.equal(gateCalls,error==='AUDIT_UNAVAILABLE'?0:1);
+  assert.deepEqual(events.filter(e=>e.type==='tool').map(e=>e.data.state),['running','error']);
+ }
 });
 test('interrupted stream never publishes successful completion',async()=>{
  const linker=createChatLinker({request:async()=>sse([{choices:[{delta:{content:'partial'}}]}]),tool:()=>assert.fail()});
@@ -47,7 +69,7 @@ test('Responses API multi-round continuation preserves encrypted reasoning only,
   return sse([{type:'response.output_text.delta',delta:'Done'},{type:'response.completed',response:{status:'completed',model:'gpt-6.2-sol',usage,output:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Done'}]}]}}]);
  };
  const linker=createChatLinker({request:body=>chatRoute(make(body),env,db,{fetcher}),tool:async command=>{assert.equal(command,'wps direct system status');return {status:'SUCCESS',result:{engine:'WPS'}}}});
- await linker.run({messages:[{role:'user',text:'status'}],config:{model:'sol',modelId:'gpt-6.2-sol',key:'fixture',wps:true},signal:new AbortController().signal,runId:'run',emit:e=>{assert.ok(!JSON.stringify(e).includes('opaque-fixture'));if(e.type==='delta')output+=e.text},publish:()=>{},getOutput:()=>output});
+ await linker.run({messages:[{role:'user',text:'status'}],config:{model:'sol',modelId:'gpt-6.2-sol',key:'fixture'},signal:new AbortController().signal,runId:'run',emit:e=>{assert.ok(!JSON.stringify(e).includes('opaque-fixture'));if(e.type==='delta')output+=e.text},publish:()=>{},getOutput:()=>output});
  assert.equal(output,'Done');assert.equal(round,2);
 });
 

@@ -1,0 +1,40 @@
+#chatHistory{width:min(460px,calc(100% - 28px));padding:clamp(12px,4vw,20px);border-radius:23px;max-height:92dvh}
+#chatHistory[open]{display:flex;flex-direction:column;overflow:hidden}
+#chatHistory>header{flex:none;font-size:22px;font-weight:500;line-height:1.15}
+#chatHistory .history-search{flex:none;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2.6fr) 42px;gap:7px;margin-bottom:12px}
+.history-search select,.history-search input,.history-search button{height:44px;min-width:0;width:100%;margin:0;border-radius:10px;background:var(--soft);font-size:clamp(11px,3.5vw,14px);padding:4px 6px}
+.history-search #historyAdd{font-size:24px;padding:0}
+#historyFields{min-width:0}
+#historyDates:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+#historyDates input{font-size:clamp(9px,2.5vw,12px);padding:0 2px}
+#historyDates input::-webkit-calendar-picker-indicator{margin:0;padding:0;width:12px}
+#historyTags{flex:none;max-height:62px;overflow:auto;display:flex;flex-wrap:wrap;gap:5px;margin-bottom:10px}
+#historyTags:empty{display:none}
+.history-tag{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);border-radius:999px;background:var(--soft);padding:2px 8px;min-height:28px;font-size:12px;max-width:100%;overflow-wrap:anywhere}
+.history-tag button{flex:none;border-radius:50%;line-height:20px;padding:0 4px;border:0;background:transparent;font-size:17px}
+#historyList{display:flex;flex-direction:column;gap:9px;height:clamp(145px,42dvh,310px);min-height:0;flex:0 1 auto;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:var(--line) transparent;padding:2px 3px}
+.history-row{display:flex;align-items:center;flex:none;gap:11px;min-height:70px;width:100%;text-align:start;background:var(--soft);border-radius:12px;padding:10px 12px;user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+.history-row:active{transform:none;background:var(--active)}
+.history-content{min-width:0;flex:1}
+.history-content strong,.history-content time{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.history-content strong{font-size:18px;font-weight:650}
+.history-content time{font-size:13px;margin-top:3px;color:var(--muted)}
+.history-circle{display:grid;place-items:center;border-radius:50%;border:1px solid var(--muted);width:22px;height:22px;flex:none}
+.history-selected{outline:1px solid var(--ink);outline-offset:-2px}
+.history-selected:focus-visible{outline:2px solid var(--ink);outline-offset:1px}
+.history-selected .history-circle{background:var(--ink);color:var(--bg)}
+.history-empty{margin:auto;text-align:center;color:var(--muted)}
+.history-more{min-height:36px;flex:none;border:0;background:transparent;color:var(--muted);font-size:12px}
+#historyBatch{flex:none;margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.history-batchhead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:8px}
+#historyAll{border:0;background:transparent;text-decoration:underline;text-align:end;min-height:32px;padding:2px 4px}
+.history-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.history-actions button{min-height:44px;padding:6px;overflow-wrap:anywhere;line-height:1.25;font-size:clamp(12px,3.2vw,14px)}
+#historyManage,#historyConfirm{width:min(calc(100% - 38px),340px);border-radius:18px}
+#historyManage .history-actions button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:68px;background:var(--soft)}
+#historyConfirmTitle{font-size:18px;margin:0}
+#historyConfirmText{color:var(--muted);margin:12px 0 16px}
+.history-danger{border-color:var(--dangerBorder,var(--line));color:var(--ink);background:color-mix(in srgb,var(--bg) 88%,#f14658)}
+#historyStatus{color:var(--muted);font-size:12px;flex:none;margin:5px 0 0}
+#historyStatus:empty{display:none}
+@media(max-height:465px){#chatHistory{padding:9px 12px}#chatHistory header{margin-bottom:6px;padding-bottom:3px}#chatHistory .history-search{margin-bottom:4px}#historyBatch{margin-top:5px;padding-top:4px}.history-batchhead{margin-bottom:2px}}

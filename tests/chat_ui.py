@@ -23,6 +23,7 @@ def main():
                 if body['op']=='verify':
                     route.fulfill(json={'output':{'modelId':'fixture-model','quota':{'used':0,'limit':100000}}});return
                 stream_requests.append(body)
+                assert body['tools'] is True
                 if len(stream_requests)==1:
                     events=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'fixture-call','function':{'name':'wps','arguments':json.dumps({'command':'wps direct system status'})}}]},'finish_reason':'tool_calls'}]},{'usage':{'prompt_tokens':8,'completion_tokens':2},'choices':[]}]
                 elif len(stream_requests)==2:
@@ -48,6 +49,7 @@ def main():
             f.locator('#plus').click()
             f.locator('#msg').fill('# User\n**Markdown**');f.locator('#send').click()
             expect(f.locator('.self h1')).to_have_text('User')
+            assert not stream_requests
             f.locator('#msg').fill('draft content')
             # wait for encrypted persisted draft to finish writing
             page.wait_for_timeout(600);page.reload()
@@ -68,7 +70,9 @@ def main():
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f.locator('#plus').click();f.locator('#tools button').filter(has_text='Agent').click()
             f.locator('#tools button').filter(has_text='Model setup').click()
-            f.locator('#model').select_option('web');f.locator('#wpsEnabled').check();f.locator('#bind').click()
+            expect(f.locator('#config input[type=checkbox]')).to_have_count(0)
+            expect(f.locator('#config')).not_to_contain_text('WPS')
+            f.locator('#model').select_option('web');f.locator('#bind').click()
             expect(f.locator('#status')).to_contain_text('Verified')
             f.locator('#config [data-close=config]').first.click()
             f.locator('#msg').fill('WPS status');f.locator('#send').click()
@@ -97,7 +101,7 @@ def main():
             expect(f.locator('#historyList')).to_contain_text('No matching chats')
             f.locator('#historyTags button').last.click()
             expect(f.locator('#historyList button')).to_have_count(1)
-            f.locator('#chatHistory [data-close=chatHistory]').click()
+            f.locator('#historyClose').click()
             f.locator('#msg').fill('interrupt fixture');f.locator('#send').click()
             expect(f.locator('#notice')).to_contain_text('Model API error',timeout=10000)
             assert len(stream_requests)==3

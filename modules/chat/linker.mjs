@@ -11,13 +11,15 @@ export function createChatLinker({request,tool,audit=()=>true}){
    const contexts=[];const history=input.map(m=>({role:m.role==='assistant'?'assistant':'user',content:m.text}));
    for(let round=0;round<12;round++){
     signal.throwIfAborted();log('model','STARTED');
-    const response=await requestModel(request,config,history,config.wps,signal,contexts);
+    // The old per-room setting is intentionally ignored. The tool still runs only
+    // through the validated, actor-scoped WPS host and its permission/approval gates.
+    const response=await requestModel(request,config,history,true,signal,contexts);
     for await(const e of response.events){const {part,usage,model}=response.consume(e);if(part)emit({type:'delta',text:part});if(usage){emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-started),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached}})}}
     const result=response.result();log('model','SUCCESS');
     if(result.finish!=='tool_calls'){
      if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');return;
     }
-    if(!config.wps||!result.calls.length)throw Object.assign(Error('TOOLS_DISABLED'),{code:'TOOLS_DISABLED'});
+    if(!result.calls.length)throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});
     contexts.push(result.providerItems||[]);history.push({role:'assistant',content:result.text||null,tool_calls:result.calls});
     for(const call of result.calls){
      signal.throwIfAborted();if(!call.id||seen.has(call.id))throw Object.assign(Error('DUPLICATE_TOOL_CALL'),{code:'DUPLICATE_TOOL_CALL'});seen.add(call.id);
