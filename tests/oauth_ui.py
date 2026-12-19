@@ -30,6 +30,8 @@ def main():
                 page.on("response", lambda response: observed.append((response.status, urlsplit(response.url).path)))
                 page.goto(origin + "/signin")
                 expect(page).to_have_title("Cluster")
+                release=page.locator('meta[name="app-version"]').get_attribute("content")
+                assert release
                 login_palette = page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars")
                 page.get_by_role("link", name="Google 登入").click()
                 try:
@@ -41,7 +43,13 @@ def main():
                 assert page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars") == login_palette
                 expect(page.locator("#systemTab")).to_be_visible()
                 expect(page.locator("header [data-portal-host]")).to_have_count(0)
-                expect(page.locator("#sidebar .sidebrand")).to_have_text("Cluster v1")
+                expect(page.locator("#sidebar .brand-name")).to_have_text("Cluster")
+                expect(page.locator("#sidebar .brand-version")).to_have_text(release)
+                expect(page.locator('meta[name="app-version"]')).to_have_attribute("content",release)
+                assert context.request.get(origin+"/health").json()["version"]==release
+                expect(page.locator("#permissionNav")).to_have_attribute("aria-label","本地文件 權限與掛載")
+                expect(page.locator("#permissionNav .nav-primary")).to_have_text("本地文件")
+                expect(page.locator("#permissionNav .nav-secondary")).to_have_text("權限與掛載")
                 expect(page.locator("#userTab")).to_have_text("使用者日誌")
                 expect(page.locator("#systemTab")).to_have_text("系統日誌")
                 expect(page.locator("#profile")).to_contain_text("Browser Fixture")
@@ -95,6 +103,7 @@ def main():
                 expect(page.locator("#loadStatus")).to_have_text("Own system logs · Latest 250")
                 expect(page.locator("#settingsToggle")).to_have_attribute("aria-label", "Settings")
                 labels = [["使用者日誌","系統日誌"],["User log","System log"],["Journal utilisateur","Journal système"],["ユーザーログ","システムログ"],["Registro de usuario","Registro del sistema"],["उपयोगकर्ता लॉग","सिस्टम लॉग"]]
+                permission_labels = ['本地文件 權限與掛載','Local files — Permissions & mounts','Fichiers locaux — Droits et montages','ローカルファイル — 権限とマウント','Archivos locales — Permisos y montajes','स्थानीय फ़ाइलें — अनुमतियाँ और माउंट']
                 for index, language in [(2,"fr"),(3,"ja"),(4,"es"),(5,"hi"),(0,"zh-TW"),(1,"en")]:
                     page.locator("#settingsToggle").click()
                     page.locator("#languageOpen").click()
@@ -102,6 +111,11 @@ def main():
                     expect(page.locator("html")).to_have_attribute("lang", language)
                     expect(page.locator("#userTab")).to_have_text(labels[index][0])
                     expect(page.locator("#systemTab")).to_have_text(labels[index][1])
+                    expect(page.locator("#permissionNav")).to_have_attribute("aria-label",permission_labels[index])
+                    expect(page.locator("#sidebar .brand-version")).to_have_text(release)
+                    page.locator("#navToggle").click()
+                    assert page.locator("#permissionNav .nav-copy").evaluate("e=>e.scrollWidth<=e.clientWidth")
+                    page.keyboard.press("Escape")
                     expect(page).to_have_title("Cluster")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.locator("#navToggle").click()
@@ -128,6 +142,13 @@ def main():
                 expect(page.locator("#systemTab")).to_have_css("background-color", selected["selected"])
                 expect(page.locator("#systemTab")).to_have_css("color", selected["selected-fg"])
                 assert selected["selected"] not in (selected["fg"], selected["bg"])
+                expect(page.locator("#sidebar .brand-name")).to_have_css("color",selected["fg"])
+                expect(page.locator("#sidebar .brand-version")).to_have_css("color",selected["muted"])
+                page.locator("#navToggle").click()
+                page.locator("#permissionNav").click()
+                expect(page.locator("#permissionNav")).to_have_css("background-color",selected["selected"])
+                page.locator("#navToggle").click()
+                page.locator("#logNav").click()
                 page.locator("#settingsToggle").click()
                 page.locator("#languageOpen").click()
                 expect(page.locator('[data-lang-choice="1"]')).to_have_css("background-color", selected["selected"])
