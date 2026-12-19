@@ -35,6 +35,7 @@ import {renderMarkdown} from '/modules/chat/markdown-parser/task.mjs';
 let last='# Heading\\\\n\\\\nNeedle needle\\\\n\\\\n- [x] completed\\\\n- [ ] pending\\\\n\\\\n~~old~~ then https://example.com/path_(ok). and docs@example.com.\\\\n\\\\n$x^2$\\\\n\\\\n|A|B|\\\\n|---|---|\\\\n|1|2|\\\\n<img src=x onerror=alert(1)>';
 last=last.replaceAll(String.fromCharCode(92)+'n',String.fromCharCode(10));
 last+=__CALCULUS__;
+last+=String.fromCharCode(10)+__OUTLINE_FIXTURE__;
 let file={name:'Plan.md',size:123,version:1}, allowEdit=true;
 window.saved=[],window.downloads=[],window.fail=false;
 window.viewer=createMarkdownViewer({renderMarkdown,language:'en',
@@ -49,7 +50,10 @@ window.viewer=createMarkdownViewer({renderMarkdown,language:'en',
 document.querySelector('#launch').onclick=()=>viewer.open({file,text:last,editable:allowEdit});
 window.makeReadOnly=()=>{allowEdit=false};
 document.documentElement.dataset.ready='true';
-</script>""".replace("__CALCULUS__",json.dumps(CALCULUS))
+</script>""".replace("__CALCULUS__",json.dumps(CALCULUS)).replace("__OUTLINE_FIXTURE__",json.dumps(
+    "## Methods\n\nIntro.\n\n### Subsection\n\nContent.\n\n"
+    "## 微積分基本定理：用非常長的章節標題測試段落換行時的文字對齊和縮排\n\n"
+    + "\n\n".join(f"## Review section {i}" for i in range(1,22))))
 
 
 def main():
@@ -70,7 +74,7 @@ def main():
             expect(page.locator('#mdv-preview h1')).to_have_text('Heading')
             assert dialog.evaluate(FULL)
             assert page.locator('#mdv-close').evaluate(
-                'e=>e.offsetWidth===44&&e.offsetHeight===44&&getComputedStyle(e).borderRadius==="0px"')
+                'e=>e.offsetWidth===44&&e.offsetHeight===44&&getComputedStyle(e).borderRadius==="9px"')
             expect(page.locator('#mdv-preview math')).to_have_count(5)
             expect(page.locator('#mdv-preview .md-math-block')).to_have_count(2)
             expect(page.locator('#mdv-preview .md-math-punctuation')).to_have_text('。')
@@ -101,7 +105,43 @@ def main():
             expect(page.get_by_role('link',name='https://example.com/path_(ok)')).to_have_attribute('href','https://example.com/path_(ok)')
             expect(page.get_by_role('link',name='docs@example.com')).to_have_attribute('href','mailto:docs@example.com')
             page.locator('#mdv-toc').click()
-            expect(page.locator('#mdv-outline button')).to_have_text('Heading')
+            outline=page.locator('#mdv-outline')
+            expect(page.locator('#mdv-outline-title')).to_have_text('Outline')
+            jumps=outline.locator('.mdv-outline-jump')
+            expect(jumps.first).to_have_text('Heading')
+            methods=outline.get_by_role('button',name='Methods',exact=True).locator('xpath=preceding-sibling::button')
+            expect(methods).to_have_attribute('aria-expanded','true')
+            expect(outline.get_by_role('button',name='Subsection',exact=True)).to_be_visible()
+            methods.click()
+            expect(methods).to_have_attribute('aria-expanded','false')
+            expect(outline.get_by_role('button',name='Subsection',exact=True)).to_be_hidden()
+            page.locator('#mdv-outline-close').click()
+            expect(page.locator('#mdv-toc')).to_be_focused()
+            page.locator('#mdv-toc').click()
+            expect(methods).to_have_attribute('aria-expanded','false')
+            methods.click()
+            jumps.get_by_text('Subsection',exact=True).click()
+            expect(jumps.get_by_text('Subsection',exact=True)).to_have_attribute('aria-current','location')
+            expect(outline).to_be_visible()
+            page.set_viewport_size({'width':320,'height':570})
+            page.wait_for_function("""()=>{
+              const el=document.querySelector('#mdv-outline');
+              const box=el.getBoundingClientRect(),head=document.querySelector('.mdv-header').getBoundingClientRect();
+              const list=el.querySelector('#mdv-outline-list');
+              return box.left===0&&box.right===innerWidth&&Math.abs(box.top-head.bottom)<=1&&
+                box.bottom===innerHeight&&list.scrollHeight>list.clientHeight&&
+                list.scrollWidth<=list.clientWidth&&document.querySelector('#mdv-preview').inert;
+            }""")
+            wrapped=jumps.filter(has_text='微積分基本定理')
+            assert wrapped.evaluate('el=>el.offsetHeight>44&&el.scrollWidth<=el.clientWidth')
+            wrapped.click()
+            expect(outline).to_be_hidden()
+            expect(page.locator('#mdv-preview h2').filter(has_text='微積分基本定理')).to_be_focused()
+            page.set_viewport_size({'width':1280,'height':800})
+            page.locator('#mdv-toc').click()
+            page.keyboard.press('Escape')
+            expect(outline).to_be_hidden()
+            expect(dialog).to_be_visible()
             page.locator('#mdv-query').fill('needle')
             expect(page.locator('#mdv-preview mark')).to_have_count(2)
             page.locator('#mdv-next').click()
@@ -123,10 +163,20 @@ def main():
             assert page.evaluate('window.downloads') == [[2,'# New heading\n\nRevised content']]
             for lang, label in enumerate(['下載','Download','Télécharger','ダウンロード','Descargar','डाउनलोड']):
                 page.evaluate('(lang)=>viewer.setLanguage(lang)',lang)
-                expect(page.locator('#mdv-download')).to_have_text(label)
+                expect(page.locator('#mdv-download')).to_have_accessible_name(label)
             page.set_viewport_size({'width':320,'height':500})
-            assert dialog.evaluate('e=>e.scrollWidth<=e.clientWidth && e.getBoundingClientRect().bottom<=innerHeight')
-            page.locator('#mdv-outline button').click()
+            page.wait_for_function("""()=>{
+                const d=document.querySelector('dialog.mdv'),r=d.getBoundingClientRect();
+                return d.scrollWidth<=d.clientWidth&&Math.abs(r.width-innerWidth)<=1&&Math.abs(r.bottom-innerHeight)<=1;
+            }""")
+            assert dialog.evaluate("""el=>{
+                const buttons=[...el.querySelectorAll('.mdv-header button,.mdv-tools button,.mdv-bottom button')];
+                return buttons.filter(b=>!b.hidden).every(b=>b.offsetWidth===44&&b.offsetHeight===44&&
+                  getComputedStyle(b).borderRadius==='9px'&&b.querySelector('svg'))&&
+                  el.querySelector('#mdv-query').offsetHeight===44;
+            }""")
+            page.locator('#mdv-toc').click()
+            page.locator('#mdv-outline .mdv-outline-jump').get_by_text('New heading',exact=True).click()
             expect(page.locator('#mdv-outline')).to_be_hidden()
             page.locator('#mdv-mode').click()
             source.fill('# Draft')
