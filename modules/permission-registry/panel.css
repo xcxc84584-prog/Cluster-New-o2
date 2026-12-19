@@ -55,3 +55,5 @@
 .permission-panel .pp-hex{font:600 24px ui-monospace,monospace;margin:0 0 12px}
 .permission-panel [data-role=autoProgress] progress{margin:4px 0}
 @media(min-width:600px){.permission-panel .pp-toolbar small{flex:1 1 auto}}
+
+.permission-panel [data-role=cycle]{min-width:78px;flex:none;white-space:nowrap;font-size:12px;font-weight:600;letter-spacing:.02em;font-variant-numeric:tabular-nums}
