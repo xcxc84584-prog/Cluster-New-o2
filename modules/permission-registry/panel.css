@@ -59,3 +59,8 @@
 .permission-panel [data-role=cycle]{min-width:78px;flex:none;white-space:nowrap;font-size:12px;font-weight:600;letter-spacing:.02em;font-variant-numeric:tabular-nums}
 
 .permission-panel .pp-searchline{gap:8px}.permission-panel .pp-searchline input{flex:1;width:0;min-width:0;max-width:none}.permission-panel .pp-searchline button{display:flex;gap:5px;align-items:center;flex:none}.pp-searchline svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+.permission-panel .pp-batch,.permission-panel .pp-save{align-items:stretch}
+.permission-panel .pp-batch button,.permission-panel .pp-save button{min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.2}
+.permission-panel .pp-searchline button{max-width:48%;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:430px){.permission-panel .pp-batch button,.permission-panel .pp-save button,.permission-panel .pp-searchline button{font-size:clamp(11px,3.1vw,13px)}}

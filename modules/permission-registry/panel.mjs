@@ -94,7 +94,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  function localize(){
    root.querySelectorAll('[data-word]').forEach(e=>e.textContent=t(e.dataset.word));
    root.querySelectorAll('[data-close]').forEach(e=>e.setAttribute('aria-label',t('close')));
-   $('mount').title=t('pick');$('search').placeholder=t('search');
+   $('mount').title=t('pick');$('search').placeholder=t('search');$('search').setAttribute('aria-label',t('search'));$('autoBar').setAttribute('aria-label',t('running'));$('progress').setAttribute('aria-label',t('running'));
    draw();if(editing)drawEdit();if(progress)drawProgress();if(autoProgress)drawAutoProgress();
  }
  function draw(){

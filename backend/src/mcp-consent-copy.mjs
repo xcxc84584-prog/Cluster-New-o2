@@ -1,0 +1,85 @@
+/* Presentation only. Honor the browser language for standalone MCP consent pages. */
+const copy = {
+  "zh-TW": {
+    "title": "Cluster MCP 授權",
+    "signInTitle": "請先登入",
+    "signInHint": "請在新分頁登入 Cluster，再回到這裡重新整理以授權 MCP 連線。",
+    "signIn": "登入",
+    "authorizeTitle": "授權 Cluster WPS",
+    "application": "應用程式",
+    "redirect": "重新導向",
+    "permissionHint": "允許此用戶端在這個瀏覽器要求執行 WPS 命令。既有命令和 RWXD 權限檢查仍然適用。若已有代理工作階段，請先在 WPS 設定撤銷，再授權新用戶端。",
+    "allow": "授權",
+    "deny": "拒絕"
+  },
+  "en": {
+    "title": "Cluster MCP authorization",
+    "signInTitle": "Sign in first",
+    "signInHint": "Sign in to Cluster in a new tab, then return here and reload to authorize the MCP connection.",
+    "signIn": "Sign in",
+    "authorizeTitle": "Authorize Cluster WPS",
+    "application": "Application",
+    "redirect": "Redirect",
+    "permissionHint": "Allow this client to request WPS commands in this browser. Existing command and RWXD permission checks still apply. If a previous Agent Session exists, revoke it in WPS settings before authorizing a new client.",
+    "allow": "Authorize",
+    "deny": "Deny"
+  },
+  "fr": {
+    "title": "Autorisation MCP de Cluster",
+    "signInTitle": "Connectez-vous d’abord",
+    "signInHint": "Connectez-vous à Cluster dans un nouvel onglet, puis revenez ici et actualisez la page pour autoriser la connexion MCP.",
+    "signIn": "Se connecter",
+    "authorizeTitle": "Autoriser Cluster WPS",
+    "application": "Application",
+    "redirect": "Redirection",
+    "permissionHint": "Autorisez ce client à demander des commandes WPS dans ce navigateur. Les contrôles de commandes et de droits RWXD restent en vigueur. Si une session d’agent existe déjà, révoquez-la dans les paramètres WPS avant d’autoriser un nouveau client.",
+    "allow": "Autoriser",
+    "deny": "Refuser"
+  },
+  "ja": {
+    "title": "Cluster MCP の認証",
+    "signInTitle": "先にログインしてください",
+    "signInHint": "新しいタブで Cluster にログインし、このページに戻って再読み込みすると MCP 接続を承認できます。",
+    "signIn": "ログイン",
+    "authorizeTitle": "Cluster WPS を承認する",
+    "application": "アプリケーション",
+    "redirect": "リダイレクト先",
+    "permissionHint": "このクライアントに、現在のブラウザーで WPS コマンドを要求することを許可します。既存のコマンドおよび RWXD の権限チェックは引き続き適用されます。既存のエージェントセッションがあれば、新しいクライアントを承認する前に WPS 設定で取り消してください。",
+    "allow": "承認",
+    "deny": "拒否"
+  },
+  "es": {
+    "title": "Autorización de Cluster MCP",
+    "signInTitle": "Inicia sesión primero",
+    "signInHint": "Inicia sesión en Cluster en una pestaña nueva, vuelve aquí y recarga la página para autorizar la conexión MCP.",
+    "signIn": "Iniciar sesión",
+    "authorizeTitle": "Autorizar Cluster WPS",
+    "application": "Aplicación",
+    "redirect": "Redirección",
+    "permissionHint": "Permite que este cliente solicite comandos WPS en este navegador. Se siguen aplicando las comprobaciones de comandos y permisos RWXD. Si ya existe una sesión del agente, revócala en los ajustes de WPS antes de autorizar un cliente nuevo.",
+    "allow": "Autorizar",
+    "deny": "Denegar"
+  },
+  "hi": {
+    "title": "Cluster MCP प्राधिकरण",
+    "signInTitle": "पहले साइन इन करें",
+    "signInHint": "नए टैब में Cluster में साइन इन करें, फिर MCP कनेक्शन को अनुमति देने के लिए इस पेज को दोबारा लोड करें।",
+    "signIn": "साइन इन करें",
+    "authorizeTitle": "Cluster WPS को अनुमति दें",
+    "application": "ऐप्लिकेशन",
+    "redirect": "रीडायरेक्ट",
+    "permissionHint": "इस क्लाइंट को इस ब्राउज़र में WPS कमांड का अनुरोध करने दें। मौजूदा कमांड और RWXD अनुमति जाँच अब भी लागू हैं। अगर एजेंट सत्र पहले से है, तो नए क्लाइंट को अनुमति देने से पहले WPS सेटिंग में उसे रद्द करें।",
+    "allow": "अनुमति दें",
+    "deny": "अस्वीकार करें"
+  }
+};
+export function consentCopy(acceptLanguage) {
+ const supported=new Map([['zh','zh-TW'],['en','en'],['fr','fr'],['ja','ja'],['es','es'],['hi','hi']]);
+ const preferences=String(acceptLanguage||'').slice(0,512).split(',').map((entry)=>{
+  const [tag,...params]=entry.trim().split(';'), match=params.find(x=>x.trim().startsWith('q='));
+  const weight=match?Number(match.trim().slice(2)):1;
+  return {lang:supported.get(tag.toLowerCase().split('-')[0]),weight};
+ });
+ const lang=preferences.filter(x=>x.lang&&x.weight>0&&x.weight<=1).sort((a,b)=>b.weight-a.weight)[0]?.lang||'en';
+ return {lang,...copy[lang]};
+}

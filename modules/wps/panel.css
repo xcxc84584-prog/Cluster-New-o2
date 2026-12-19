@@ -44,3 +44,19 @@
 .wps-settings-faq details[open] summary::after{transform:rotate(90deg)}
 .wps-settings-faq details p{margin:0 2px 8px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
 .wps-settings-faq .wps-faq-done{width:100%;margin-top:12px}
+
+/* Equal tracks and shared row height; captions may wrap without moving controls to another row. */
+.wps-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:stretch}
+.wps-tabs button,.wps-actions button,.wps-settings-actions .wps-setting-control{line-height:1.2}
+.wps-settings-actions{align-items:stretch}
+.wps-settings-head .wps-settings-auth{min-width:0;flex:0 1 auto;justify-content:flex-end}
+.wps-settings-head .wps-setting-action{max-width:100%}
+.wps-record summary code{min-width:0;overflow-wrap:anywhere}
+@media(max-width:430px){.wps-tabs button,.wps-settings-head .wps-setting-action{font-size:clamp(11px,3.1vw,13px)}}
+
+/* Each visual row shares a label track, so localized labels never stagger its inputs. */
+@supports (grid-template-rows:subgrid){
+  .wps-settings-grid{align-items:stretch}
+  .wps-settings-grid>.wps-setting-field{grid-row:span 2;grid-template-rows:subgrid}
+  .wps-settings-grid>.wps-setting-field>.wps-setting-entry{align-self:start}
+}
