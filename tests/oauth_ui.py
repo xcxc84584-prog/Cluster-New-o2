@@ -54,6 +54,7 @@ def main():
                 expect(page.locator("#systemTab")).to_have_text("系統日誌")
                 expect(page.locator("#profile")).to_contain_text("Browser Fixture")
                 expect(page.locator("#rows")).to_contain_text("Workspace opened.")
+                page.locator("#navToggle").click()
                 page.locator("#permissionNav").click()
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#permissionWorkspace [data-role=mount]")).to_have_text("掛載")
@@ -61,8 +62,51 @@ def main():
                 page.reload()
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#logPage")).to_be_hidden()
+                page.locator("#navToggle").click()
                 page.locator("#logNav").click()
                 expect(page.locator("#logPage")).to_be_visible()
+                page.locator("#navToggle").click()
+                page.locator("#wpsNav").click()
+                panel=page.locator("#wpsHost .wps-panel")
+                expect(panel).to_be_visible()
+                expect(panel.locator(".wps-mode").first).to_have_text("AUTO")
+                panel.locator(".wps-cli summary").click()
+                panel.locator("[data-id=input]").fill("wps system status")
+                panel.locator("[data-id=run]").click()
+                expect(panel.locator("[data-id=output]")).to_contain_text("SUCCESS")
+                # Query approval is real: change the root rule, then run and deny.
+                panel.locator(".wps-mode").first.click()
+                panel.locator("[data-id=choices] button").filter(has_text="QUERY").click()
+                panel.locator("[data-id=cascade]").click()
+                expect(panel.locator(".wps-mode").first).to_have_text("QUERY")
+                panel.locator("[data-id=run]").click()
+                expect(panel.locator("[data-id=auth]")).to_be_visible()
+                expect(panel.locator("[data-id=always]")).to_be_visible()
+                panel.locator("[data-id=reject]").click()
+                expect(panel.locator("[data-id=output]")).to_contain_text("COMMAND_DENIED")
+                panel.locator(".wps-tabs [data-tab=logs]").click()
+                expect(panel.locator("[data-id=logs]")).to_contain_text("wps system status")
+                panel.locator(".wps-tabs [data-tab=settings]").click()
+                panel.locator("[data-id=help]").click()
+                expect(panel.locator(".wps-help p")).to_contain_text("Streaming")
+                assert page.evaluate("""async()=>{
+                  const {createWps}=await import('/assets/wps/index.mjs');
+                  const {createCommandCore}=await import('/assets/command-core/index.mjs');
+                  const dir=await navigator.storage.getDirectory();
+                  const root={kind:'directory',queryPermission:async()=> 'granted',
+                    getFileHandle:dir.getFileHandle.bind(dir),getDirectoryHandle:dir.getDirectoryHandle.bind(dir),
+                    removeEntry:dir.removeEntry.bind(dir),entries:dir.entries.bind(dir)};
+                  const engine=createWps({mounts:{capability:async()=>({handle:root,revision:'opfs-test',kind:'directory'})},permissions:{get:async()=>({R:'A',W:'A',X:'A',D:'A'})}});
+                  const core=createCommandCore({actorId:'opfs-browser-test',storage:localStorage,engine,approve:async()=> 'reject',audit:()=>true});
+                  const cmd=s=>core.execute(s);
+                  const w=await cmd('wps file write --resource opfs --path ci-test.txt --data "browser bytes"');
+                  const r=await cmd('wps file read --resource opfs --path ci-test.txt');
+                  const x=await cmd('wps file execute --resource opfs --path ci-test.txt --executor sha256');
+                  const d=await cmd('wps file delete --resource opfs --path ci-test.txt --confirm yes');
+                  return w.status==='SUCCESS'&&r.result?.text==='browser bytes'&&x.result?.sha256?.length===64&&d.status==='SUCCESS';
+                }""")
+                page.locator("#navToggle").click()
+                page.locator("#logNav").click()
                 page.locator("#systemTab").click()
                 expect(page.locator("#rows")).to_contain_text("Google sign-in completed.")
                 page.locator("#userTab").click()

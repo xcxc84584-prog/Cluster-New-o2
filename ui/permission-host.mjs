@@ -5,18 +5,26 @@ import {createMountRegistry} from './permission-registry/mounts.mjs';
 import {openMountStorage} from './permission-registry/mount-storage.mjs';
 import {mountPermissionPanel} from './permission-registry/panel.mjs';
 import {createPermissionBridge} from './permission-registry/bridge.mjs';
-export async function attachPermissionWorkspace(host,{account,language,onEvent=()=>{}}){
+import {createCommandCore} from './command-core/index.mjs';
+import {createWps} from './wps/index.mjs';
+import {mountWpsPanel} from './wps/panel.mjs';
+export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
- let store,memory,registry,mounts,bridge,panel;
- const dispose=()=>{panel?.dispose();bridge?.dispose();mounts?.dispose();registry?.dispose();memory?.close();store?.close();};
+ let store,memory,registry,mounts,bridge,panel,wps,core;
+ const dispose=()=>{core?.dispose();wps?.dispose();panel?.dispose();bridge?.dispose();mounts?.dispose();registry?.dispose();memory?.close();store?.close();};
  try{
    store=await openPermissionStorage();memory=await openMountStorage();
    registry=createPermissionRegistry({store,actorId});mounts=createMountRegistry({store:memory,actorId});
    bridge=createPermissionBridge(registry);
    panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId});
+   if(wpsHost&&collector){
+     core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
+       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event)});
+     wps=mountWpsPanel(wpsHost,{core,mounts,readLogs:collector.read,language});
+   }
    onEvent('PERMISSION_OPEN','Permission workspace opened.');
-   return Object.freeze({api:bridge.invoke,setLanguage:panel.setLanguage,savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+   return Object.freeze({api:bridge.invoke,setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 

@@ -61,6 +61,11 @@ def build():
             permission.mkdir(exist_ok=True)
             for name in ("index.mjs","resource-id.mjs","inheritance.mjs","storage.mjs","mounts.mjs","mount-storage.mjs","bridge.mjs","panel.mjs","panel.css"):
                 shutil.copyfile(ROOT/"modules"/"permission-registry"/name,permission/name)
+            for plugin,names in (("command-core",("registry.mjs","policy.mjs","linker.mjs","index.mjs")),("wps",("index.mjs","panel.mjs","panel.css"))):
+                target=out/"assets"/plugin
+                target.mkdir(exist_ok=True)
+                for name in names:
+                    shutil.copyfile(ROOT/"modules"/plugin/name,target/name)
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 

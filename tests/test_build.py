@@ -42,6 +42,9 @@ class BuildTests(unittest.TestCase):
         self.assertIn(f'class="brand-version">{version}</small>',(root/"backend/dist/workspace.html").read_text())
         self.assertTrue((root/"backend/dist/assets/permission-registry/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/permission-registry").exists())
+        self.assertTrue((root/"backend/dist/assets/command-core/index.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/wps/panel.mjs").is_file())
+        self.assertFalse((root/"pages-dist/assets/wps").exists())
 
     def test_both_views_offer_only_google_and_guest(self):
         for static in (True,False):
