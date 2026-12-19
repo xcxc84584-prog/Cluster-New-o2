@@ -100,6 +100,14 @@ def main():
             assert row.count()==1
             assert page.evaluate('fixture.autoAttempts()')==0
             page.evaluate('fixture.setListingError(false)')
+            before=page.evaluate('fixture.refreshes()')
+            page.evaluate("Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('focus'))")
+            page.wait_for_timeout(100)
+            assert page.evaluate('fixture.refreshes()')==before
+            page.evaluate("delete document.visibilityState;document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_function('(before)=>fixture.refreshes()>before',arg=before)
+            page.get_by_role('button',name='48').first.wait_for()
+            assert page.evaluate('fixture.autoAttempts()')==0
             page.evaluate("window.originalRow=[...document.querySelectorAll('.pp-row')].find(e=>e.textContent.includes('file 0'));window.fixture.setState('recover');window.dispatchEvent(new Event('focus'))")
             page.get_by_role('button',name='恢復',exact=True).first.wait_for()
             assert page.evaluate("window.originalRow.isConnected && window.originalRow===document.querySelectorAll('.pp-row')[1]")
