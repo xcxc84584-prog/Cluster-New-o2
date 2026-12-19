@@ -147,11 +147,14 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  }
  function position(){
   if(!dialog.open)return;
-  const v=viewportHost.visualViewport, y=viewportHost===window?0:window.frameElement.getBoundingClientRect().top;
-  const top=Math.min(innerHeight,Math.max(0,(v?.offsetTop||0)-y));
-  const bottom=Math.min(innerHeight,(v?.offsetTop||0)+(v?.height||viewportHost.innerHeight)-y);
-  dialog.style.setProperty('--mdv-visible-top',top+'px');
-  dialog.style.setProperty('--mdv-visible-height',Math.max(0,bottom-top)+'px');
+  const v=viewportHost.visualViewport;
+  const frame=viewportHost===window?{left:0,top:0}:window.frameElement.getBoundingClientRect();
+  const x=(v?.offsetLeft??0)-frame.left,y=(v?.offsetTop??0)-frame.top;
+  const left=Math.min(innerWidth,Math.max(0,x)),top=Math.min(innerHeight,Math.max(0,y));
+  const right=Math.min(innerWidth,x+(v?.width??viewportHost.innerWidth));
+  const bottom=Math.min(innerHeight,y+(v?.height??viewportHost.innerHeight));
+  const props={left,top,width:Math.max(0,right-left),height:Math.max(0,bottom-top)};
+  for(const [part,value] of Object.entries(props))dialog.style.setProperty('--mdv-visible-'+part,value+'px');
  }
  function watchPosition(active){
   const op=active?'addEventListener':'removeEventListener';

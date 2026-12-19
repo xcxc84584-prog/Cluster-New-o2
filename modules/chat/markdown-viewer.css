@@ -1,30 +1,40 @@
-/* Native Chat modal. The existing workspace and Chat scrims blur behind it. */
-dialog.mdv{box-sizing:border-box;position:fixed;inset:auto 0;margin:0 auto;top:calc(var(--mdv-visible-top,0px) + var(--mdv-visible-height,100dvh)/2);transform:translateY(-50%);width:min(1100px,calc(100% - 20px));max-width:none;height:min(880px,max(0px,calc(var(--mdv-visible-height,100dvh) - 20px)));max-height:none;padding:0;border-radius:17px;overflow:hidden;container-type:inline-size}
+/* Full visual viewport, including the space normally used by the workspace header. */
+@font-face{font-family:"STIX Two Math";src:url("./markdown-parser/fonts/stix-two-math.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
+dialog.mdv{box-sizing:border-box;position:fixed;inset:var(--mdv-visible-top,0px) auto auto var(--mdv-visible-left,0px);margin:0;width:var(--mdv-visible-width,100%);max-width:none;height:var(--mdv-visible-height,100dvh);max-height:none;padding:0;border:0;border-radius:0;overflow:hidden;container-type:inline-size;background:var(--bg);color:var(--ink)}
 dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;animation:none}
 .mdv *[hidden]{display:none!important}
-.mdv button,.mdv input[type=search]{min-height:42px;font:inherit;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink)}
+.mdv button,.mdv input[type=search]{min-height:44px;font:inherit;border:1px solid var(--line);border-radius:0;background:var(--surface);color:var(--ink)}
 .mdv button{cursor:pointer;padding:4px 10px}
 .mdv button:not(:disabled):hover{background:var(--soft)}
 .mdv button:disabled{opacity:.55;cursor:default}
 .mdv button:focus-visible,.mdv input:focus-visible,.mdv textarea:focus-visible{outline:2px solid var(--accent,var(--ink));outline-offset:-2px}
 .mdv-header,.mdv-tools,.mdv-bottom{display:flex;align-items:center;gap:8px;padding:8px 13px;background:var(--surface);min-width:0}
 .mdv-header,.mdv-tools{border-bottom:1px solid var(--line)}
+.mdv-header{padding-top:max(8px,env(safe-area-inset-top))}
+.mdv-bottom{padding-bottom:max(8px,env(safe-area-inset-bottom))}
 .mdv-meta{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
 .mdv-meta>div{min-width:0}
 .mdv-meta h2{margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:16px}
 .mdv-meta small,.mdv-readout{font-size:12px;color:var(--muted)}
-.mdv-tag{display:grid;place-items:center;width:38px;min-height:34px;flex:none;border:1px solid var(--line);border-radius:8px;background:var(--soft);font-weight:700}
-#mdv-close,#mdv-prev,#mdv-next{min-width:38px;padding:0}
+.mdv-tag{display:grid;place-items:center;width:38px;min-height:34px;flex:none;border:1px solid var(--line);border-radius:0;background:var(--soft);font-weight:700}
+#mdv-close,#mdv-prev,#mdv-next{flex:0 0 44px;width:44px;height:44px;min-width:44px;padding:0}
 #mdv-close{font-size:22px}
 #mdv-mode{max-width:36%;overflow-wrap:anywhere}
 #mdv-mode[aria-pressed=true],#mdv-toc[aria-expanded=true]{background:var(--soft);border-color:var(--ink)}
 #mdv-query{padding:4px 8px;flex:1 1 80px;width:0;min-width:0}
 .mdv-main{display:flex;min-width:0;min-height:0;position:relative}
 #mdv-outline{width:min(225px,65%);flex:none;overflow:auto;overscroll-behavior:contain;border-inline-end:1px solid var(--line);background:var(--surface);padding:10px 8px}
-#mdv-outline button{display:block;text-align:start;min-width:0;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;border-color:transparent;padding-inline-start:calc(6px + var(--mdv-level) * 6px)}
+#mdv-outline button{display:block;text-align:start;min-width:0;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-block-end:4px;padding-inline-start:calc(6px + var(--mdv-level) * 6px)}
 #mdv-outline p{margin:6px;color:var(--muted)}
 #mdv-preview,#mdv-source{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
-#mdv-preview{padding:clamp(12px,3%,28px) max(12px,calc((100% - 780px)/2));line-height:1.65;overflow-wrap:anywhere}
+#mdv-preview{padding:clamp(12px,3%,28px) max(12px,calc((100% - 820px)/2));font-size:clamp(15px,1.1vw + 9px,18px);line-height:1.8;overflow-wrap:anywhere}
+#mdv-preview math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math;color:inherit}
+#mdv-preview .md-math-block{max-inline-size:100%;overflow-x:auto;overscroll-behavior-inline:contain;margin:1em 0;padding-block:.15em}
+#mdv-preview .md-math-line{display:flex;align-items:baseline;gap:.18em;inline-size:max-content;max-inline-size:none;margin-inline:auto}
+#mdv-preview .md-math-line>math{flex:none;min-inline-size:0;inline-size:max-content;max-inline-size:none;font-size:1.1em}
+#mdv-preview .md-math-line:has(>code){width:auto;display:block;text-align:center}
+#mdv-preview .md-math-line>code{white-space:pre-wrap;overflow-wrap:anywhere}
+#mdv-preview .md-math-punctuation{flex:none}
 #mdv-preview img{max-width:100%;height:auto}
 #mdv-preview a{color:inherit;text-decoration:underline}
 #mdv-preview pre,#mdv-preview .mdtable{max-width:100%;overflow:auto}
@@ -32,7 +42,7 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;an
 #mdv-source{box-sizing:border-box;width:100%;height:auto;min-height:0;max-height:none;border:0;border-radius:0;resize:none;padding:14px;background:var(--bg);font:16px/1.55 ui-monospace,monospace;tab-size:4}
 .mdv-bottom{justify-content:space-between;border-top:1px solid var(--line);min-height:45px}
 .mdv-readout{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;overflow-wrap:anywhere}
-.mdv-confirm{position:absolute;z-index:4;inset:auto 8px 8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--line);border-radius:10px;background:var(--surface);box-shadow:0 4px 16px #0004}
+.mdv-confirm{position:absolute;z-index:4;inset:auto 8px 8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--line);border-radius:0;background:var(--surface);box-shadow:0 4px 16px #0004}
 .mdv-confirm span{flex:1 1 170px}
 .mdv-match{background:#ffdd83;color:#241802}
 .mdv-match[data-current]{outline:2px solid var(--ink);outline-offset:1px}
@@ -42,7 +52,6 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;an
 @container (max-width:395px){
  .mdv-header,.mdv-tools,.mdv-bottom{padding-inline:6px;gap:4px}
  .mdv button{padding-inline:5px;font-size:12px}
- #mdv-close,#mdv-prev,#mdv-next{min-width:30px}
  #mdv-query{font-size:16px}
  .mdv-tag{width:30px}
 }

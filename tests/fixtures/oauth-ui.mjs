@@ -46,7 +46,7 @@ const env={
     const path=new URL(request.url).pathname;
     if(!assets.has(path)&&!/^\/assets\/chat\/[a-z0-9/.-]+$/.test(path))return new Response(null,{status:404});
     const filename=new URL('../../backend/dist'+path,import.meta.url);
-    return new Response(await readFile(filename),{headers:{'Content-Type':/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'text/html'}});
+    return new Response(await readFile(filename),{headers:{'Content-Type':/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.woff2')?'font/woff2':path.endsWith('.svg')?'image/svg+xml':'text/html'}});
   }}
 };
 const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));

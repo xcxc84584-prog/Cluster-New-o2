@@ -107,12 +107,24 @@ function syncChatTheme(){
 }
 // A native modal inside an iframe cannot cover or block the parent workspace chrome.
 let chatModalObserver;
+let chatDocumentScroll=null;
 function syncChatModal(){
  const panel=$('chatWorkspace'),frame=$('chatFrame'),sidebar=$('sidebar');
- const open=currentPage==='chat'&&panel.dataset.chatState==='ready'&&
-  Boolean(frame.contentDocument?.querySelector('dialog:modal'));
+ const doc=currentPage==='chat'&&panel.dataset.chatState==='ready'?frame.contentDocument:null;
+ const open=Boolean(doc?.querySelector('dialog:modal'));
+ const full=Boolean(doc?.querySelector('dialog.mdv:modal'));
+ const wasFull=document.body.hasAttribute('data-chat-document');
+ if(full&&!wasFull){
+  const viewport=doc.getElementById('workspace');
+  chatDocumentScroll=viewport?{viewport,top:viewport.scrollTop}:null;
+ }
  document.body.toggleAttribute('data-chat-modal',open);
- $('chatOuterScrim').hidden=!open;
+ document.body.toggleAttribute('data-chat-document',full);
+ if(!full&&wasFull){
+  const old=chatDocumentScroll;chatDocumentScroll=null;
+  if(old?.viewport.isConnected&&doc===old.viewport.ownerDocument)old.viewport.scrollTop=old.top;
+ }
+ $('chatOuterScrim').hidden=!open||full;
  document.querySelector('body > header').inert=open;
  sidebar.inert=open||!sidebar.classList.contains('open');
 }

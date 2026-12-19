@@ -1,7 +1,7 @@
 import katex from './vendor/katex-0.19.1.mjs';
 
 // Preserve unsupported source and keep untrusted, bounded TeX in native MathML.
-// The engine is served by this app; no MathJax/KaTeX CDN or web fonts are needed.
+// The engine is served by this app; no remote renderer is needed.
 const cache=new Map();
 const MAX_CACHED=64;
 export function mathNode(source,display=false,literalSource=null){
