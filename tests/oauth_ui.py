@@ -153,8 +153,8 @@ def main():
                         return Math.max(...b.map(x=>x.height))-Math.min(...b.map(x=>x.height))<=1&&
                           Math.max(...b.map(x=>x.width))-Math.min(...b.map(x=>x.width))<=1&&e.scrollWidth<=e.clientWidth
                     }""")
-                    assert settings.locator(".wps-settings-actions").evaluate(
-                        "e=>Math.abs(e.children[0].offsetHeight-e.children[1].offsetHeight)<=1")
+                    assert settings.locator(".wps-settings-actions:visible").evaluate_all(
+                        "xs=>xs.every(e=>Math.abs(e.children[0].offsetHeight-e.children[1].offsetHeight)<=1)")
                     assert settings.locator(".wps-settings-grid").evaluate("""e=>{
                         const inputs=[...e.querySelectorAll('input')].map(n=>n.getBoundingClientRect().top);
                         return inputs.every((y,i)=>i%2===0||Math.abs(y-inputs[i-1])<=1)

@@ -117,7 +117,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  const locales=['zh-TW','en','fr','ja','es','hi'];
  const stateText={AGENT_UNAVAILABLE:'agentUnavailable',MOUNT_LOST:'mountUnavailable',BROWSER_PERMISSION_REQUIRED:'writeNotGranted',COMMIT_IN_PROGRESS:'commitInProgress',TASK_ALREADY_CLAIMED:'taskClaimed',granted:'writeGranted',denied:'writeNotGranted',prompt:'writeNotGranted'};
- let noticeValue='',agentRows=[],agentError=true,agentTimer,agentLoading=false,managementBusy=false,confirmAction=null;
+ let noticeValue='',agentRows=[],agentError=true,agentTimer,agentLoading=false,agentRevision=0,managementBusy=false,confirmAction=null;
  function showNotice(){const code=noticeValue;const key=stateText[code];$('notice').textContent=!code?'':key?(t(key)+(/^[A-Z_]+$/.test(code)?' · '+code:'')):/^[A-Z][A-Z0-9_]*$|Error$/.test(code)?t('operationError')+' · '+code:Object.hasOwn(words,code)?t(code):code;}
  function notice(v){noticeValue=String(v??'');showNotice();}
  async function runSafe(fn){try{await fn();}catch(e){notice(e.code||'ERROR');}}
@@ -230,7 +230,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  }
  async function refreshAgents(){
   clearTimeout(agentTimer);if(disposed||tab!=='settings'||agentLoading||!agent)return;
-  agentLoading=true;try{agentRows=await agent.list();agentError=false;}catch{agentError=true;}finally{agentLoading=false;if(!disposed){showAgent();if(tab==='settings')agentTimer=setTimeout(refreshAgents,15000);}}
+  agentLoading=true;const revision=agentRevision;try{const rows=await agent.list();if(revision===agentRevision){agentRows=rows;agentError=false;}}catch{if(revision===agentRevision)agentError=true;}finally{agentLoading=false;if(!disposed){showAgent();if(tab==='settings')agentTimer=setTimeout(refreshAgents,revision===agentRevision?15000:0);}}
  }
  function askManagement(kind,row){
   confirmAction={kind,row};
@@ -246,9 +246,10 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
    if(kind==='one')await agent.revokeOne(row.id);
    else if(kind==='device')await agent.revoke();
    else {await agent.resetAccount();await core.setSettings({limitMiB:8,timeoutSec:30});$('resetSettings').click();remoteReady=false;await loadSettings();}
+   agentRevision++;agentRows=kind==='one'?agentRows.filter(x=>x.id!==row.id):[];agentError=false;
    $('agentConfirm').close();notice('saved');
   }catch(e){$('agentConfirm').close();notice(e.code||'ERROR');}
-  finally{managementBusy=false;$('agentApply').disabled=false;$('agentCancel').disabled=false;await refreshAgents();}
+  finally{managementBusy=false;$('agentApply').disabled=false;$('agentCancel').disabled=false;showAgent();await refreshAgents();}
  };
  $('agentConfirm').oncancel=e=>{if(managementBusy)e.preventDefault();};
  const remoteKeys=['session_minutes','task_seconds','json_mib'];
