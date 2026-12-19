@@ -27,9 +27,11 @@ SEED = """async () => {
  const time='2026-12-19T12:00:00Z';
  const pdf={name:'old evidence.pdf',type:'application/pdf',size:750000,
   data:'data:application/pdf;base64,'+'AAAA'.repeat(250000)};
+ const note='# Saved note';
+ const md={name:'old note.md',type:'text/markdown',size:note.length,data:'data:text/markdown;base64,'+btoa(note)};
  const messages=Array.from({length:55},(_,i)=>({
   role:'user',format:'md',time,text:'Fixture message '+String(i+1).padStart(2,'0'),favorite:i===0,
-  files:i===0?[pdf]:[],
+  files:i===0?[pdf,md]:[],
  }));
  const content={id,customName:'Paging fixture',time,draft:'restored draft',pending:[],
   usage:[],bound:{model:'none'},messages,archivedRuns:[],run:null};
@@ -115,10 +117,19 @@ def main():
             expect(rows.last).to_contain_text('Fixture message 55')
             assert body.evaluate('()=>pageReads.files') == 0
 
-            with tab.expect_download() as download:
-                rows.first.locator('.attachment-button').first.click()
-            assert Path(download.value.path()).stat().st_size == 750000
+            rows.first.locator('.attachment-group').click()
+            attachments=frame.locator('.attachment-list .attachment-row')
+            expect(attachments).to_have_count(2)
+            expect(attachments.filter(has_text='old evidence.pdf').locator('button')).to_have_count(0)
+            assert body.evaluate('()=>pageReads.files') == 0
+            attachments.filter(has_text='old note.md').locator('.attachment-button').click()
+            expect(frame.locator('#mdv-preview h1')).to_have_text('Saved note')
+            # Viewing a paged-in Markdown file reads only that file, not the PDF.
             assert body.evaluate('()=>pageReads.files') == 1
+            with tab.expect_download() as download:
+                frame.locator('#mdv-download').click()
+            assert Path(download.value.path()).read_bytes() == b'# Saved note'
+            assert body.evaluate('()=>pageReads.files') == 2
             tab.reload()
             expect(body).to_have_attribute('data-ready','true',timeout=10000)
             expect(frame.locator('#msg')).to_have_value('changed with earlier messages unloaded')
