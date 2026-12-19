@@ -220,10 +220,17 @@ def main():
                 def call(args):
                     return json.loads(rpc("tools/call",{"name":"wps","arguments":args})["content"][0]["text"])
                 assert call({"command":"wps s file read --resource fake"})["error"]=="MODE_NOT_IMPLEMENTED"
+                # Leave WPS and reload: the authenticated execution channel must resume
+                # from the log page, without needing a manual navigation.
+                page.locator("#navToggle").click()
+                page.locator("#logNav").click()
+                page.reload()
+                expect(page.locator("#logPage")).to_be_visible()
                 task=call({"command":"wps d system status"})
                 assert task["status"]=="QUEUED"
                 expect(panel.locator("[data-id=auth]")).to_be_visible()
                 expect(panel.locator("[data-id=authinfo]")).to_contain_text("MCP")
+                assert call({"cancel_task_id":task["task_id"]})["error"]=="TASK_ALREADY_CLAIMED"
                 panel.locator("[data-id=once]").click()
                 for _ in range(40):
                     result=call({"task_id":task["task_id"]})
@@ -231,6 +238,7 @@ def main():
                     page.wait_for_timeout(250)
                 assert result["result"]["engine"]=="WPS"
                 assert result["timing"]["claimed_at"] and result["timing"]["execution_ms"]>=0
+                panel.locator(".wps-tabs [data-tab=settings]").click()
                 panel.locator("[data-id=revoke]").click()
                 expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401

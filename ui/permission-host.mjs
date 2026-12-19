@@ -22,7 +22,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>{onApproval();return wps.authorization(detail);},audit:event=>collector.addEvent(event)});
-     agent=createAgentBridge(account,core);
+     agent=createAgentBridge(account,core,onEvent);
      wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,language});
    }
    onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');

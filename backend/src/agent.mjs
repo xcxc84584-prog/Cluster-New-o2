@@ -20,8 +20,19 @@ async function crypt(env,session,id,kind,value,decrypt=false){
  const iv=crypto.getRandomValues(new Uint8Array(12)),data=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},key,encoder.encode(JSON.stringify(value))));
  const all=new Uint8Array(iv.length+data.length);all.set(iv);all.set(data,12);let str='';for(let i=0;i<all.length;i+=8192)str+=String.fromCharCode(...all.subarray(i,i+8192));return btoa(str);
 }
-const timing=row=>({created_at:row.created_at??null,expires_at:row.expires_at??null,age_ms:row.created_at?Math.max(0,Date.now()-new Date(row.created_at).getTime()):null});
-const tool={name:'wps',description:'Execute registered WPS Direct commands in the authenticated browser. Submit command or poll task_id; never executes native shell. Stream/Collab reserved.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'}},oneOf:[{required:['command']},{required:['task_id']}],additionalProperties:false}};
+const timing=row=>({created_at:row.created_at??null,expires_at:row.expires_at??null,age_ms:row.created_at?Math.max(0,new Date(row.server_now??Date.now()).getTime()-new Date(row.created_at).getTime()):null});
+// Deliberately omit commands, file paths, credentials and payloads from server logs.
+export const taskLog=(event,id,detail={})=>console.info(JSON.stringify({event,task_id:id,at:new Date().toISOString(),...detail}));
+const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
+const tool={name:'wps',description:'Execute registered WPS Direct commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},oneOf:[{required:['command']},{required:['task_id']},{required:['cancel_task_id']}],additionalProperties:false}};
+function terminal(row,id){
+ const marker=row.result_cipher;
+ const base={task_id:id,...timing(row)};
+ if(marker==='terminal:CANCELLED')return {...base,status:'CANCELLED',error:'TASK_CANCELLED'};
+ if(marker==='terminal:EXPIRED')return {...base,status:'EXPIRED',error:'TASK_EXPIRED',wait_reason:'REMOTE_TASK_TTL_EXPIRED'};
+ if(marker==='terminal:UNKNOWN_OUTCOME'||(row.expired&&(!marker||marker.startsWith('phase:'))))return {...base,status:'UNKNOWN_OUTCOME',error:'TASK_EXPIRED',wait_reason:'REMOTE_TASK_TTL_EXPIRED'};
+ return null;
+}
 export async function agentRoute(request,env,db){
  const url=new URL(request.url),mcp=url.pathname==='/mcp';
  if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
@@ -43,19 +54,33 @@ export async function agentRoute(request,env,db){
    if(msg.method==='tools/list')return rpc({tools:[tool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
    if(msg.params?.name!=='wps')return rpcError(-32602,'Unknown tool');
-   const args=msg.params.arguments, result=o=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED'].includes(o.status)});
-   if(!args||Object.keys(args).length!==1)return rpcError(-32602,'Provide command or task_id');
+   const args=msg.params.arguments, result=(o,cancelSucceeded=false)=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:!cancelSucceeded&&['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED','EXPIRED'].includes(o.status)});
+   if(!args||Object.keys(args).length!==1)return rpcError(-32602,'Provide command, task_id, or cancel_task_id');
+   const cancelId=args.cancel_task_id??(typeof args.command==='string'?args.command.match(cancelCommand)?.[1]:undefined);
+   if(cancelId!==undefined){
+    if(!uuid(cancelId))return rpcError(-32602,'Invalid cancel task ID');
+    const cancelled=await a.cancel(session.id,cancelId);
+    if(cancelled){taskLog('WPS_TASK_CANCELLED',cancelId);return result(terminal(cancelled,cancelId),true);}
+    const row=await a.poll(session.id,cancelId);
+    if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
+    const ended=terminal(row,cancelId);
+    if(ended)return result(ended,ended.status==='CANCELLED');
+    return result({status:'ERROR',task_id:cancelId,error:row.state==='CLAIMED'?'TASK_ALREADY_CLAIMED':'TASK_CLOSED'});
+   }
    if(uuid(args.task_id)){
     const row=await a.poll(session.id,args.task_id);if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
+    const ended=terminal(row,args.task_id);if(ended)return result(ended);
     if(row.state==='DONE'&&row.result_cipher&&!row.result_cipher.startsWith('phase:'))return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
-    if(row.expired)return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_EXPIRED',...timing(row),wait_reason:'REMOTE_TASK_TTL_EXPIRED'});
+    if(row.state==='DONE')return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_RESULT_UNAVAILABLE',...timing(row)});
     const phase=row.state==='CLAIMED'&&row.result_cipher==='phase:WAITING_FOR_PERMISSION'?'WAITING_FOR_PERMISSION':row.state==='CLAIMED'&&row.result_cipher==='phase:RUNNING'?'RUNNING':row.state;
-    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':'UNVERIFIED'});
+    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
-   return result(row?{status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:'UNVERIFIED'}:{status:'ERROR',error:'COMMAND_BUSY'});
+   if(row){taskLog('WPS_TASK_QUEUED',id);return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:'UNVERIFIED',poll_after_ms:3000});}
+   const busy=await a.busy(session.id);
+   return result({status:'ERROR',error:busy?'COMMAND_BUSY':'SESSION_CHANGED',...(busy?{task_id:busy.id,active_state:busy.state,...timing(busy),poll_after_ms:3000}:{})});
   }
   const token=sessionToken(request);if(!token)return err('AUTH_REQUIRED',401);
   const owner=await digest(token),account=await db.session(owner);if(!account)return err('AUTH_REQUIRED',401);
@@ -73,15 +98,15 @@ export async function agentRoute(request,env,db){
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){
-   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:session.expires_at,server_now:new Date().toISOString(),command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+   const row=await a.claim(session.id);if(row)taskLog('WPS_TASK_CLAIMED',row.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:session.expires_at,server_now:row.server_now??new Date().toISOString(),command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
   }
   if(!uuid(input.id))return err('INVALID_TASK');
   if(input.op==='validate'){if(await a.validate(session.id,input.id))return ok(true);const row=await a.poll(session.id,input.id);return err(row?.expired?'TASK_EXPIRED':'TASK_CLOSED',403);}
   if(input.op==='phase'&&['WAITING_FOR_PERMISSION','RUNNING'].includes(input.phase)){
-   return await a.phase(session.id,input.id,input.phase)?ok(true):err('TASK_CLOSED',409);
+   const row=await a.phase(session.id,input.id,input.phase);if(row)taskLog('WPS_TASK_PHASE',input.id,{phase:input.phase});return row?ok(true):err('TASK_CLOSED',409);
   }
   if(input.op==='complete'&&input.result&&typeof input.result==='object'){
-   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));return row?ok(true):err('TASK_CLOSED',409);
+   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));if(row)taskLog('WPS_TASK_COMPLETED',input.id);return row?ok(true):err('TASK_CLOSED',409);
   }
   return err('INVALID_OPERATION');
  }catch{return err('AGENT_UNAVAILABLE',503);}
