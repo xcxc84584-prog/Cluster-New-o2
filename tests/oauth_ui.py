@@ -220,6 +220,7 @@ def main():
                     if result["status"]=="SUCCESS": break
                     page.wait_for_timeout(250)
                 assert result["result"]["engine"]=="WPS"
+                assert result["timing"]["claimed_at"] and result["timing"]["execution_ms"]>=0
                 panel.locator("[data-id=revoke]").click()
                 expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
@@ -238,11 +239,12 @@ def main():
                   const engine=createWps({mounts:{capability:async()=>({handle:root,revision:'opfs-test',kind:'directory'})},permissions:{get:async()=>({R:'A',W:'A',X:'A',D:'A'})}});
                   const core=createCommandCore({actorId:'opfs-browser-test',storage:localStorage,engine,approve:async()=> 'reject',audit:()=>true});
                   const cmd=s=>core.execute(s);
+                  const c=await cmd('wps file create --resource opfs --path ci-test.txt');
                   const w=await cmd('wps file write --resource opfs --path ci-test.txt --data "browser bytes"');
                   const r=await cmd('wps file read --resource opfs --path ci-test.txt');
                   const x=await cmd('wps file execute --resource opfs --path ci-test.txt --executor sha256');
                   const d=await cmd('wps file delete --resource opfs --path ci-test.txt --confirm yes');
-                  return w.status==='SUCCESS'&&r.result?.text==='browser bytes'&&x.result?.sha256?.length===64&&d.status==='SUCCESS';
+                  return c.status==='SUCCESS'&&w.status==='SUCCESS'&&r.result?.text==='browser bytes'&&x.result?.sha256?.length===64&&d.status==='SUCCESS';
                 }""")
                 page.locator("#navToggle").click()
                 page.locator("#logNav").click()

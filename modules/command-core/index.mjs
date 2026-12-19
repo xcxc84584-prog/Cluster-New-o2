@@ -8,11 +8,11 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
  let active=true,busy=false,currentTask=null;
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
  function safeAudit(fields){if(audit(fields)===false)throw fail('AUDIT_UNAVAILABLE');}
- async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null}={}){
+ async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null}={}){
   const id=crypto.randomUUID(),started=clock();let request,deadline=Infinity,mutating=false;
   const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
-   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,...extra}});
+   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,...(remoteTiming||{}),...extra}});
   if(!active)return {id,status:'ERROR',error:'SESSION_CLOSED'};
   if(busy)return {id,status:'ERROR',error:'COMMAND_BUSY'};
   busy=true;const task={cancelled:false,mutation:false};currentTask=task;
@@ -38,7 +38,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
     guard();
     const result=await linker.invoke(request,{guard,settings,verifyRemote,approve:async detail=>{
      guard();const choice=await approve({...detail,id,actorId,agentSession,request,deadlineMs:Math.max(0,deadline-clock())});guard();
-     return choice==='once';},markMutation(){guard();mutating=true;task.mutation=true;}});
+     return choice==='once';},markMutation(){guard();mutating=true;task.mutation=true;},markRolledBack(){mutating=false;task.mutation=false;}});
     // Never label an already committed operation cancelled solely because the deadline elapsed.
     if(!mutating)guard();
     return result;

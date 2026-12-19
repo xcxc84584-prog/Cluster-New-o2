@@ -8,22 +8,22 @@ const storage=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(
 const locks={request:async(_,opts,fn)=>fn({})};
 const policy=(p='A')=>({R:p,W:p,X:p,D:p});
 const errorCode=code=>({code});
-function fixture(){
- let body='hello',revision='one',native='granted',rights=policy(),removed=false,exists=true,stamp=1,abort=0;
- let beforeWrite=()=>{},requests=[],logs=[],approval='once';
+function fixture({initialExists=true}={}){
+ let body='hello',revision='one',native='granted',rights=policy(),removed=false,exists=initialExists,stamp=1,abort=0;
+ let beforeWrite=()=>{},requests=[],logs=[],approval='once',nativeRequest=()=>native,permissionCalls=0;
  const f={kind:'file',name:'test.txt',isSameEntry:async other=>other===f,
   getFile:async()=>{const b=new Blob([body]);return {size:b.size,lastModified:stamp,arrayBuffer:()=>b.arrayBuffer()};},
   createWritable:async()=>{let data;return {write:async v=>{data=v;beforeWrite();},close:async()=>{body=new TextDecoder().decode(data);stamp++;},abort:async()=>abort++};}};
- const dir={kind:'directory',name:'root',queryPermission:async()=>native,
-  getFileHandle:async(name,opts)=>{if(name!=='test.txt')throw Object.assign(Error(),{name:'NotFoundError'});if(!exists&&!opts?.create)throw Object.assign(Error(),{name:'NotFoundError'});exists=true;return f;},
+ const dir={kind:'directory',name:'root',queryPermission:async()=>native,requestPermission:async()=>{permissionCalls++;return nativeRequest();},
+  getFileHandle:async(name,opts)=>{if(name!=='test.txt')throw Object.assign(Error(),{name:'NotFoundError'});if(!exists&&!opts?.create)throw Object.assign(Error(),{name:'NotFoundError'});if(!exists){exists=true;body='';stamp++;}return f;},
   getDirectoryHandle:async()=>{throw Object.assign(Error(),{name:'NotFoundError'});},
   removeEntry:async()=>{removed=true;exists=false;},
   async *entries(){if(exists)yield ['test.txt',f];}};
  const mounts={capability:async id=>{if(id!=='root')throw Error('MOUNT_LOST');return {handle:dir,revision,kind:'directory'};},list:async()=>[{id:'root',kind:'directory'}]};
  const engine=createWps({permissions:{get:async()=>rights},mounts});
  const store=storage();
- const core=createCommandCore({actorId:'actor',storage:store,engine,approve:async r=>{requests.push(r);return approval;},audit:e=>{logs.push(e);return true;},locks});
- return {core,store,requests,logs,get body(){return body;},get removed(){return removed;},get abort(){return abort;},rights:p=>rights=p,native:s=>native=s,revision:s=>revision=s,approval:a=>approval=a,beforeWrite:fn=>beforeWrite=fn};
+ const core=createCommandCore({actorId:'actor',storage:store,engine,approve:async r=>{requests.push(r);if(r.kind==='browser'&&approval==='once')return await r.requestPermission()==='granted'?'once':'reject';return approval;},audit:e=>{logs.push(e);return true;},locks});
+ return {core,store,requests,logs,get body(){return body;},get exists(){return exists;},get permissionCalls(){return permissionCalls;},nativeRequest:fn=>nativeRequest=()=>{const result=fn();native=result;return result;},get removed(){return removed;},get abort(){return abort;},rights:p=>rights=p,native:s=>native=s,revision:s=>revision=s,approval:a=>approval=a,beforeWrite:fn=>beforeWrite=fn};
 }
 test('registry drives CLI, rejects unknown, duplicate flags, traversal and oversized Direct data',()=>{
  assert.equal(parse('wps file read --resource root --path "hello world.txt"').args.path,'hello world.txt');
@@ -111,4 +111,39 @@ test('V3 rules migrate without broadening and persist on edit',()=>{
  assert.equal(p.effective('wps direct file read'),'DENY');assert.equal(p.effective('wps direct system status'),'QUERY');
  assert.equal(p.effective('wps stream'),'AUTO');p.setRule('wps direct system status','AUTO');
  assert.equal(JSON.parse(s.getItem(p.key)).schema,4);
+});
+
+const createCmd='wps direct file create --resource root --path test.txt';
+test('Create requires WX, refuses overwrite, Write requires an existing file',async()=>{
+ const f=fixture({initialExists:false});
+ assert.throws(()=>parse('wps direct file create --resource root'),errorCode('INVALID_ARGUMENT'));
+ assert.equal((await f.core.execute('wps file write --resource root --path test.txt --data fail')).error,'FILE_NOT_FOUND');
+ for(const key of ['W','X']){
+  f.rights({...policy(),[key]:'-'});
+  assert.equal((await f.core.execute(createCmd)).error,'RWXD_DENIED');assert.equal(f.exists,false);
+ }
+ f.rights({...policy(),R:'-',D:'-'});
+ assert.equal((await f.core.execute(createCmd)).status,'SUCCESS');assert.equal(f.body,'');
+ assert.equal((await f.core.execute(createCmd+' --data overwrite')).error,'FILE_ALREADY_EXISTS');assert.equal(f.body,'');
+ assert.equal((await f.core.execute('wps file write --resource root --path test.txt --data updated')).status,'SUCCESS');
+ assert.equal(f.body,'updated');
+});
+test('Create data encoding and compensating rollback on write failure',async()=>{
+ const f=fixture({initialExists:false});
+ f.beforeWrite(()=>{throw Error('write failed');});
+ const result=await f.core.execute(createCmd+' --data payload');
+ assert.equal(result.status,'ERROR');assert.equal(f.exists,false);assert.equal(f.abort,1);
+ f.beforeWrite(()=>{});
+ assert.equal((await f.core.execute(createCmd+' --data aGVsbG8= --encoding base64')).status,'SUCCESS');
+ assert.equal(f.body,'hello');
+});
+test('recover native readwrite automatically or via approval; no RWXD bypass',async()=>{
+ const f=fixture({initialExists:false});f.native('prompt');
+ f.nativeRequest(()=>f.permissionCalls===1?'prompt':'granted');
+ assert.equal((await f.core.execute(createCmd)).status,'SUCCESS');
+ assert.equal(f.requests[0].kind,'browser');assert.equal(f.permissionCalls,2);
+ const denied=fixture({initialExists:false});denied.native('denied');denied.approval('reject');
+ assert.equal((await denied.core.execute(createCmd)).error,'BROWSER_PERMISSION_REQUIRED');assert.equal(denied.exists,false);
+ denied.rights({...policy(),X:'-'});let count=denied.permissionCalls;
+ assert.equal((await denied.core.execute(createCmd)).error,'RWXD_DENIED');assert.equal(denied.permissionCalls,count);
 });

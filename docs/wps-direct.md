@@ -11,7 +11,7 @@ LPS, MCP remote transport and MB–TB Streaming are deliberately **not implement
 | Command | Parameters | Notes |
 |---|---|---|
 | `wps file read` | `--resource ID [--path relative] [--encoding utf8\|base64]` | File or child, direct limit |
-| `wps file write` | `--resource ID [--path relative] --data "..." [--encoding utf8\|base64]` | UTF-8 default; base64 binary; overwrite or create child |
+| `wps file write` | `--resource ID [--path relative] --data "..." [--encoding utf8\|base64]` | UTF-8 default; base64 binary; update existing file only (W) |
 | `wps file execute` | `--resource ID [--path relative] --executor sha256` | R and X |
 | `wps file delete` | `--resource ID --path relative --confirm yes` | D, single file under mounted folder; no recursive removal |
 | `wps fold list` | `--resource ID [--path relative]` | R; bounded listing |
@@ -35,3 +35,11 @@ Obtain mount IDs from the WPS CLI or its mounted-resource selector. The separate
 V11 reference: compact command tree, AUTO/QUERY/DENY listing, cascade editor, square X buttons, three command authorization choices, registry-derived Markdown download, real execution history and Direct help. The WPS CLI is collapsed by default; management is mobile-first. The existing global palette and six languages are reused. Sidebar is one overlay at all widths, controlled by its upper-left button; the edge only resizes. Refresh closes all folds.
 
 Unit tests use controlled file-handle fixtures and assert parser, inherited policy, file IO, independent RWXD, mount revision checks, scoped approvals, audit failure, and unknown outcome. Build and browser workflow test authentic workspace navigation and actual command dispatch. A physical local filesystem/OS permission prompt requires manual browser acceptance testing.
+
+## V6: Create and MCP recovery
+
+`wps direct file create --resource ID --path relative [--data text] [--encoding utf8|base64]` requires both W and X on the effective target and parent. Missing data creates an empty file; existing names return FILE_ALREADY_EXISTS. File write no longer creates files (FILE_NOT_FOUND). Inheritance is resolved from the current ancestor rules, without persisting a separate ACL. Native read/write permission is requested when necessary; if the browser needs a gesture, use the native permission prompt in the existing authorization dialog. Native denial is distinct from RWXD_DENIED.
+
+The browser FSA API has no atomic exclusive name creation or crash-safe create-with-data primitive. WPS serializes tasks per actor, checks for existing names immediately before creation, writes through a temporary writable stream, and compensates by removing only the same unchanged empty entry on recoverable failure. External filesystem races or interrupted/uncertain rollback are not guaranteed atomic; inspect UNKNOWN_OUTCOME before retrying.
+
+MCP polling exposes queue/claim waiting reasons and task age/expiry without asserting that an unclaimed browser is online. Completed calls record claim time, queue time, execution duration and remote expiry. The configurable local command timeout (default 30s) is independent of remote TTL (default 360s), session TTL (60min), MCP JSON maximum (8 MiB) and local Direct maximum (64 MiB). No SQL migration is needed.
