@@ -1,0 +1,136 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {artifactCliRegistry,createArtifactCli,parseArtifactCommand} from '../../modules/artifact/cli.mjs';
+import {MAX_MARKDOWN_BYTES} from '../../modules/artifact/markdown.mjs';
+const mem=()=>{
+ let value=null,fail=false;
+ return {load:async()=>structuredClone(value),save:async next=>{if(fail){fail=false;throw Error('fixture store failure');}value=structuredClone(next);},fail:()=>{fail=true;}};
+};
+const fixture=(options={})=>{
+ const store=options.store??mem(), events=[];
+ const cli=createArtifactCli({actorId:'actorA',roomId:'roomA',store,authorize:async()=>true,audit:event=>events.push(event),...options});
+ const run=(cmd,extra={})=>cli.run({source:'web',command:'artifact md '+cmd,...extra});
+ return {run,cli,store,events};
+};
+
+test('Markdown registry, localized descriptors, and strict argument grammar',()=>{
+ assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md']);
+ assert.equal(artifactCliRegistry.commands.length,9);
+ for(const entry of artifactCliRegistry.commands)for(const lang of ['zh','en','fr','ja','es','hi'])assert.ok(entry.description[lang]);
+ assert.equal(parseArtifactCommand('artifact md create --name "雙語 README.md"').params.name,'雙語 README.md');
+ for(const invalid of [
+  'wps d file read --name x','artifact md create --name a.md --name b.md',
+  'artifact md create --path a.md','artifact md create --name "open.md',
+  'artifact md create --name a.md; rm','artifact md delete --id ""','artifact md create --name "x.md"more',
+  'artifact md create --name '+ 'z'.repeat(1100),
+ ])assert.throws(()=>parseArtifactCommand(invalid),invalid);
+});
+
+test('external or agent-session-labelled Artifact requests do not reach authorization or storage',async()=>{
+ let calls=0;
+ const {run,store}=fixture({authorize:async()=>{calls++;return true;}});
+ const command='create --name test.md';
+ for(const input of [{source:'mcp'},{source:'external'},{source:'web',agentSession:'remote-session'}]){
+  const result=await run(command,input);
+  assert.equal(result.error.code,'ARTIFACT_INVALID_REQUEST');
+ }
+ assert.equal(calls,0);assert.equal(await store.load(),null);
+ assert.equal((await run(command)).status,'SUCCESS');
+});
+
+test('commit, export, re-edit, reload and delete keep exact UTF-8 bytes',async()=>{
+ let exported;
+ const {run,store,events}=fixture({exportAttachment:async item=>{exported=item;}});
+ const created=await run('create --name "Architecture.md"');
+ assert.equal(created.artifact.state,'DRAFT');
+ const id=created.artifact_id, arg=' --id '+id;
+ const first='# 架構 🧰\r\n',more='\r\n**中文**\n';
+ assert.equal((await run('write'+arg+' --content-ref content_001',{content:{ref:'content_001',text:first}})).status,'SUCCESS');
+ assert.equal((await run('append'+arg+' --content-ref content_inline',{content:more})).status,'SUCCESS');
+ assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+ assert.equal((await run('export'+arg+' --target chat')).error.code,'ARTIFACT_COMMIT_REQUIRED');
+ const validated=await run('validate'+arg);
+ assert.equal(validated.artifact.state,'VALIDATING');
+ const committed=await run('commit'+arg+' --if-revision '+validated.artifact.draft_revision);
+ assert.equal(committed.artifact.state,'READY');assert.equal(committed.version,1);
+ assert.equal(committed.size,Buffer.byteLength(first+more));assert.equal(committed.sha256.length,64);
+ assert.equal((await run('commit'+arg)).version,1);
+ assert.equal((await run('export'+arg+' --target chat',{messageId:'message1'})).artifact.state,'EXPORTED');
+ assert.equal(exported.text,first+more);assert.equal(exported.sha256,committed.sha256);
+ assert.equal(exported.request.messageId,'message1');
+ assert.equal((await fixture({store}).run('read'+arg)).content,first+more);
+ assert.equal((await run('write'+arg+' --content-ref content_inline --if-version 0',{content:'stale'})).error.code,'ARTIFACT_VERSION_CONFLICT');
+ await run('write'+arg+' --content-ref content_inline --if-version 1',{content:'# Updated'});
+ await run('validate'+arg);
+ assert.equal((await run('commit'+arg)).version,2);
+ assert.equal((await run('delete'+arg)).artifact.state,'DELETED');
+ assert.equal((await run('read'+arg)).error.code,'ARTIFACT_NOT_FOUND');
+ assert.equal((await fixture().run('inspect'+arg)).error.code,'ARTIFACT_NOT_FOUND');
+ assert.ok(!JSON.stringify(events).includes('Architecture.md'));
+ assert.ok(!JSON.stringify(events).includes('架構'));
+ assert.ok(events.every(e=>e.category==='EC'&&e.attributes.source_channel==='web'));
+ for(let i=0;i<events.length;i+=2)assert.equal(events[i].operation_id,events[i+1].operation_id);
+});
+
+test('idempotency survives dispatcher restart and guards cannot be bypassed by replay',async()=>{
+ const store=mem(), request={source:'chat',taskId:'taskA',callId:'provider-01',messageId:'message-a'};
+ const a=fixture({store});
+ const result=await a.run('create --name test.md',request);
+ const b=fixture({store});
+ const replay=await b.run('create --name test.md',request);
+ assert.equal(replay.artifact_id,result.artifact_id);
+ assert.equal((await store.load()).docs.length,1);
+ assert.equal((await b.run('create --name changed.md',request)).error.code,'ARTIFACT_REQUEST_CONFLICT');
+ assert.equal((await fixture({store,authorize:async()=>false}).run('create --name test.md',request)).error.code,'ARTIFACT_DENIED');
+ const abort=new AbortController();abort.abort();
+ assert.equal((await b.run('create --name cancelled.md',{signal:abort.signal})).error.code,'ARTIFACT_CANCELLED');
+ const denied=fixture({store,authorize:async()=>()=>{throw Object.assign(Error('changed'),{code:'POLICY_CHANGED'});}});
+ assert.equal((await denied.run('create --name revoked.md')).error.code,'POLICY_CHANGED');
+ assert.equal((await store.load()).docs.length,1);
+});
+
+test('unsafe names, external content refs, encoding and payload bounds fail without state mutation',async()=>{
+ const {run,store}=fixture();
+ for(const name of ['../test.md','foo/bar.md','https://example.com/a.md','CON.md','bad.jpg']){
+  assert.equal((await run('create --name "'+name+'"')).error.code,'ARTIFACT_INVALID_NAME');
+ }
+ const id=(await run('create --name test.md')).artifact_id;
+ const write=(ref,content)=>run('write --id '+id+' --content-ref "'+ref+'"',{content});
+ assert.equal((await write('https://localhost/file','x')).error.code,'ARTIFACT_INVALID_ARGUMENTS');
+ assert.equal((await write('content_1','x')).error.code,'ARTIFACT_CONTENT_REF_INVALID');
+ assert.equal((await write('content_1',{ref:'content_2',text:'x'})).error.code,'ARTIFACT_CONTENT_REF_INVALID');
+ assert.equal((await write('content_inline','你'.repeat(MAX_MARKDOWN_BYTES/2))).error.code,'ARTIFACT_TOO_LARGE');
+ assert.equal((await write('content_inline','\ud800')).error.code,'ARTIFACT_INVALID_MARKDOWN');
+ assert.equal((await store.load()).docs[0].draft,'');
+});
+
+test('storage interruption and export failure are recoverable without partial commit',async()=>{
+ const store=mem(), files=new Map();let failExport=true;
+ const {run}=fixture({store,exportAttachment:async item=>{
+  if(failExport){failExport=false;throw Error('fixture upload failure');}
+  files.set(item.request.messageId+item.artifact_id+item.version,item.text);
+ }});
+ const id=(await run('create --name recovery.md')).artifact_id, arg=' --id '+id;
+ await run('write'+arg+' --content-ref content_inline',{content:'# complete'});
+ await run('validate'+arg);
+ store.fail();
+ assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_STORAGE_FAILED');
+ assert.equal((await run('inspect'+arg)).version,0);
+ assert.equal((await run('commit'+arg)).version,1);
+ const exportOp={source:'chat',callId:'export-call',taskId:'task1',messageId:'msg1'};
+ assert.equal((await run('export'+arg+' --target chat',exportOp)).error.code,'ARTIFACT_EXPORT_FAILED');
+ assert.equal((await run('inspect'+arg)).artifact.state,'FAILED');
+ store.fail(); // The file callback may have succeeded; it must tolerate a replay.
+ assert.equal((await run('export'+arg+' --target chat',exportOp)).error.code,'ARTIFACT_STORAGE_FAILED');
+ assert.equal((await run('export'+arg+' --target chat',exportOp)).artifact.state,'EXPORTED');
+ assert.deepEqual([...files.values()],['# complete']);
+});
+
+test('serialized parallel dispatch and bounded task calls',async()=>{
+ const {run,store}=fixture();
+ const req={source:'chat',taskId:'buildDoc',callId:'one'};
+ const [a,b]=await Promise.all([run('create --name single.md',req),run('create --name single.md',req)]);
+ assert.equal(a.artifact_id,b.artifact_id);assert.equal((await store.load()).docs.length,1);
+ for(let i=0;i<31;i++)assert.equal((await run('inspect --id '+a.artifact_id,{...req,callId:'read-'+i})).status,'SUCCESS');
+ assert.equal((await run('read --id '+a.artifact_id,{...req,callId:'overflow'})).error.code,'ARTIFACT_TOOL_LIMIT');
+});

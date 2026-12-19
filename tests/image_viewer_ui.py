@@ -45,6 +45,12 @@ def main():
         expect(page.locator('.civ-image img[data-ready]')).to_have_attribute('alt','one.jpg')
         expect(stage.locator('button')).to_have_count(0)
         assert page.locator('.civ button').evaluate_all("bs=>bs.every(b=>b.offsetWidth===44&&b.offsetHeight===44)")
+        # Exercise the touch buttons before mixing Playwright's gesture stream
+        # with low-level CDP multi-touch input.
+        page.locator('[data-civ=plus]').tap()
+        expect(page.locator('.civ output')).not_to_have_text('100%')
+        page.locator('[data-civ=fit]').tap()
+        expect(page.locator('.civ output')).to_have_text('100%')
         cdp = context.new_cdp_session(page)
         r = stage.bounding_box()
         x, y = int(r['width']/2+r['x']), int(r['height']/2+r['y'])
@@ -76,7 +82,9 @@ def main():
         assert before[0] > 2 and abs(after[0]-before[0]) < .03, (before,after)
         assert after[1] >= before[1]+27 and after[2] >= before[2]+24, (before,after)
         expect(page.locator('.civ-header strong')).to_have_text('two.png')
-        page.locator('[data-civ=fit]').tap()
+        # CDP and Playwright can retain different touch-gesture state after a
+        # pinch. Activate this independent check with a mouse click.
+        page.locator('[data-civ=fit]').click()
         expect(page.locator('.civ output')).to_have_text('100%')
         for loc,title in [('zh','圖片檢視器'),('en','Image viewer'),('fr','Visionneuse'),('ja','画像ビューア'),('es','Visor de imágenes'),('hi','चित्र दर्शक')]:
             page.evaluate("loc=>{window.locale=loc;viewer.localize()}",loc)

@@ -1,5 +1,9 @@
-import {nodes,lineage,commandFor,canonical,DEFAULTS,LIMITS,fail} from './registry.mjs';
+import {nodes,lineage,registeredCommandFor,canonical,DEFAULTS,LIMITS,fail} from './registry.mjs';
 const modes=['AUTO','QUERY','DENY'];
+// Inactive Artifact plugin rules are retained, never authorized; removing a plugin
+// from the registry must not invalidate existing WPS preferences.
+const recognizedRule=id=>nodes.includes(id)||/^artifact(?: [a-z0-9_-]+){0,2}$/.test(id);
+const recognizedGrant=id=>Boolean(registeredCommandFor(id))||/^artifact(?: [a-z0-9_-]+){2}$/.test(id);
 const validSettings=s=>s&&Object.keys(DEFAULTS).every(k=>Number.isInteger(s[k])&&s[k]>=1&&s[k]<=LIMITS[k]);
 export function createPolicy({storage,actorId}){
  const key='cluster-o2:commands:'+actorId;
@@ -16,7 +20,7 @@ export function createPolicy({storage,actorId}){
     for(const [k,v] of Object.entries(s.rules)){const id=canonical(k);if(Object.hasOwn(mapped,id))throw Error();mapped[id]=v;}
     s.rules=mapped;s.grants=s.grants.map(g=>({...g,command:canonical(g.command)}));s.schema=4;
    }else if(s.schema!==4)throw Error();
-   if(!Number.isSafeInteger(s.revision)||s.revision<0||!s.rules||Array.isArray(s.rules)||Object.entries(s.rules).some(([k,v])=>!nodes.includes(k)||!modes.includes(v))||!Array.isArray(s.grants)||s.grants.some(g=>!commandFor(g.command)||typeof g.scope!=='string')||!validSettings(s.settings))throw Error();
+   if(!Number.isSafeInteger(s.revision)||s.revision<0||!s.rules||Array.isArray(s.rules)||Object.entries(s.rules).some(([k,v])=>!recognizedRule(k)||!modes.includes(v))||!Array.isArray(s.grants)||s.grants.some(g=>!recognizedGrant(g.command)||typeof g.scope!=='string')||!validSettings(s.settings))throw Error();
    return s;
   }catch{throw fail('POLICY_UNAVAILABLE');}
  }
@@ -27,7 +31,7 @@ export function createPolicy({storage,actorId}){
   return a.includes('DENY')?'DENY':a.at(-1)||'AUTO';
  }
  // An always grant is scoped to the command, mount, path and executor; payload size is still enforced.
- const scope=r=>JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
+ const scope=r=>r.command.startsWith('artifact ')?JSON.stringify(['artifact',r.source,r.args.room,r.args.id??null,r.agentSession??null]):JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
  function allowed(r,s=read()){const state=effective(r.command,s);return state==='AUTO'||state==='QUERY'&&s.grants.some(g=>g.command===r.command&&g.scope===scope(r));}
  function setRule(id,mode,cascade=false){
   id=canonical(id);if(!nodes.includes(id)||!modes.includes(mode))throw fail('INVALID_ARGUMENT');

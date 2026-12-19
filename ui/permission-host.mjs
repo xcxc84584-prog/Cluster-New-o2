@@ -9,7 +9,7 @@ import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {createWps} from './wps/index.mjs';
 import {mountWpsPanel} from './wps/panel.mjs';
-export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,onApproval=()=>{},onProgress=()=>{},onEvent=()=>{}}){
+export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,executeArtifact,onApproval=()=>{},onProgress=()=>{},onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
  let store,memory,registry,mounts,bridge,panel,wps,core,agent;
@@ -23,10 +23,10 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>{onApproval();return wps.authorization(detail);},audit:event=>collector.addEvent(event)});
      agent=createAgentBridge(account,core,onEvent);
-     wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,removeLogs:collector.remove,language});
+     wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,removeLogs:collector.remove,executeArtifact,language});
    }
    onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');
-   return Object.freeze({api:bridge.invoke,executeChatWps(command,verifyRemote){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+   return Object.freeze({api:bridge.invoke,authorizeArtifact(context,verify){if(!core)throw Error("ARTIFACT_UNAVAILABLE");return core.authorizeArtifact(context,{verify,signal:context.signal});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 

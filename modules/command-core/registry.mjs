@@ -1,3 +1,4 @@
+import {artifactCliRegistry} from '../artifact/cli.mjs';
 // Main definitions: one registry drives parsing, UI and export. No shell expansion.
 export const DEFAULTS=Object.freeze({limitMiB:8,timeoutSec:30});
 export const LIMITS=Object.freeze({limitMiB:64,timeoutSec:300});
@@ -39,10 +40,19 @@ export function canonical(id){
 }
 export const commandFor=id=>COMMANDS.find(c=>c.id===canonical(id));
 export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
-export const nodes=Object.freeze([...new Set([...COMMANDS.flatMap(c=>lineage(c.id)),'wps stream','wps collab'])]);
+// The catalog is compiled from each registered plugin; WPS's parser remains WPS-only.
+export const ARTIFACT_ROOTS=Object.freeze(artifactCliRegistry.nodes.map(spec=>Object.freeze({...spec,id:spec.path})));
+export const UI_COMMANDS=Object.freeze([...COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
+export const registeredCommandFor=id=>UI_COMMANDS.find(c=>c.id===canonical(id));
+export const nodes=Object.freeze([...new Set([...UI_COMMANDS.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
+const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
+export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
 export const fail=code=>Object.assign(new Error(code),{code});
-export function usage(c){return [c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-export const exportCommands=()=>['# Cluster WPS Direct CLI','',...COMMANDS.flatMap(c=>['## '+c.id,c.description[0],'','`'+usage(c)+'`','']), 'Modes: direct (d), stream (s, reserved), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.'].join('\n');
+export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
+const directNotes=Object.freeze(['Modes: direct (d), stream (s, reserved), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
+const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),'','`'+usage(c)+'`','']);
+export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
+export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB){
  if(typeof text!=='string'||text.length>maxMiB*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;

@@ -90,6 +90,20 @@ export async function openChatStore(actor) {
    return JSON.parse(dec.decode(bytes));
   };
   const roomKey = id => [actor, id];
+  const artifactKey = id => JSON.stringify(['artifact.v1', actor, id]);
+  function artifactStore(id) {
+   const lease=claims.get(id), assertOwner=()=>{
+    if(!lease||closed||claims.get(id)!==lease)throw fault('CHAT_ROOM_NOT_OWNED');
+   };
+   return Object.freeze({
+    async load(){assertOwner();const k=artifactKey(id),value=await unseal(k,await get('actors',k));assertOwner();return value;},
+    async save(state,guard=()=>{}){
+     assertOwner();
+     const k=artifactKey(id),value=await seal(k,state);
+     return underMutation(()=>{assertOwner();guard();return write(['actors'],s=>s('actors').put(value,k));});
+    },
+   });
+  }
   const context = (kind, id) => JSON.stringify([kind, actor, id]);
   const sliceRange = (id, before) => IDBKeyRange.bound([actor,id], before === undefined ? [actor,id,[]] : [actor,id,before], true,true);
   const messageKey = (id, seq) => [actor,id,seq], fileKey = (id, ref) => [actor,id,ref];
@@ -203,6 +217,15 @@ export async function openChatStore(actor) {
    const keepFile = new Set([...pending,...rendered.flatMap(m=>m.files)].map(f=>f._file));
    const fileDeletes=[];
    for(const f of prior?.pending||[])if(!keepFile.has(f._file))fileDeletes.push(f._file);
+   for(const [seq,_,encoded] of entries){
+    if(!prior||seq>=prior._nextSeq)continue;
+    const next=JSON.parse(encoded);
+    if(!next.files.some(f=>f.artifactId))continue;
+    const previous=await openMessage(id,seq,await readRecord(id,seq));
+    for(const old of previous?.files||[]){
+     if(old.artifactId&&!keepFile.has(old._file)&&next.files.some(f=>f.artifactId===old.artifactId))fileDeletes.push(old._file);
+    }
+   }
    for(const seq of removed){
     const old=await openMessage(id,seq,await readRecord(id,seq));
     for(const f of old?.files||[])if(!keepFile.has(f._file))fileDeletes.push(f._file);
@@ -307,7 +330,7 @@ export async function openChatStore(actor) {
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, allMessages, hydrate,
+   active, read, summaries, close, page, file, allMessages, hydrate, artifactStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
@@ -398,6 +421,7 @@ export async function openChatStore(actor) {
       // queued save for a deleted room must fail its ownership check.
       await write(stores, s => {
        for(const id of chosen){
+        s('actors').delete(artifactKey(id));
         for(const name of ['rooms','history','search'])s(name).delete(roomKey(id));
         for(const name of ['messagePages','fileBodies'])s(name).delete(sliceRange(id));
        }

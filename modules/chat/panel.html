@@ -25,7 +25,7 @@ dialog{width:min(420px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 #messageOps .opgrid .tool{height:auto;min-height:58px;padding:6px 1px;gap:5px;line-height:1.35;justify-content:center;overflow:visible;font-size:clamp(9px,2.8vw,12px)}
 #messageOps .opgrid .tool svg{width:20px;height:20px;flex-shrink:0}
 #messageOps .opgrid .tool span{display:block;flex:none;min-height:1.35em;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
-</style><style>.compose{position:relative}.runlog{margin:12px 0;max-width:600px;font-size:13px}.runhead{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:6px}.runhead span:nth-child(2){flex:1}.runhead svg,.runrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.runrows{border-left:1px solid var(--line);margin-left:14px;padding-left:12px}.runrow{display:flex;align-items:center;gap:8px;padding:6px 0}.runrow div{flex:1;min-width:0}.runrow small{display:block;color:var(--muted);overflow-wrap:anywhere}.runrow.running svg{animation:toolpulse .8s ease-in-out infinite alternate}.runrow.running[data-op=SEARCH] svg{animation:scan .8s ease-in-out infinite alternate}.runrow.running[data-op=USE] svg,.runrow.running[data-op=UPDATE] svg{animation:tilt .7s ease-in-out infinite alternate}.runrow.running[data-op=DELETE] svg{animation:shrink .7s ease-in-out infinite alternate}@keyframes toolpulse{to{opacity:.4}}@keyframes scan{to{transform:translateX(4px)}}@keyframes tilt{to{transform:rotate(18deg)}}@keyframes shrink{to{transform:scale(.7);opacity:.4}}</style><style>.compose[hidden],.pending[hidden]{display:none!important}.markdown{white-space:pre-wrap;overflow-wrap:anywhere}.markdown h1,.markdown h2,.markdown h3{font-size:1.15em;margin:.45em 0}.markdown pre{white-space:pre;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}.markdown blockquote{border-left:3px solid var(--line);margin:4px 0;padding-left:8px}.markdown ul,.markdown ol{padding-left:1.5em;margin:4px 0}.mdtable{overflow-x:auto}.mdtable table{border-collapse:collapse}.mdtable td,.mdtable th{border:1px solid var(--line);padding:5px}.markdown a{color:inherit;text-decoration:underline}</style><style>[hidden]{display:none!important}.markdown pre{max-width:100%}.markdown img{max-width:100%} .markdown h4,.markdown h5,.markdown h6{margin:.5em 0}.runrow.error{color:var(--error)} .stats strong{overflow-wrap:anywhere}.field span{overflow-wrap:anywhere}</style><style>.md-code{position:relative}.md-copy{display:block;margin-left:auto;padding:3px 8px;font-size:11px}.md-token{font-weight:700;color:var(--accent)}.md-string{text-decoration:underline dotted;color:var(--ink)}.md-comment{color:var(--muted);font-weight:400;font-style:italic}.md-number{font-style:italic}.markdown math{max-width:100%;overflow:auto}.markdown{min-width:0}</style><link rel="stylesheet" href="./history.css"><link rel="stylesheet" href="./attachment-cards.css"><link rel="stylesheet" href="./image-viewer.css"><style>
+</style><style>.compose{position:relative}.runlog{margin:12px 0;max-width:600px;font-size:13px}.runhead{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:6px}.runhead span:nth-child(2){flex:1}.runhead svg,.runrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.runrows{border-left:1px solid var(--line);margin-left:14px;padding-left:12px}.runrow{display:flex;align-items:center;gap:8px;padding:6px 0}.runrow div{flex:1;min-width:0}.runrow small{display:block;color:var(--muted);overflow-wrap:anywhere}.runrow.running svg{animation:toolpulse .8s ease-in-out infinite alternate}.runrow.running[data-op=SEARCH] svg{animation:scan .8s ease-in-out infinite alternate}.runrow.running[data-op=USE] svg,.runrow.running[data-op=UPDATE] svg{animation:tilt .7s ease-in-out infinite alternate}.runrow.running[data-op=DELETE] svg{animation:shrink .7s ease-in-out infinite alternate}@keyframes toolpulse{to{opacity:.4}}@keyframes scan{to{transform:translateX(4px)}}@keyframes tilt{to{transform:rotate(18deg)}}@keyframes shrink{to{transform:scale(.7);opacity:.4}}</style><style>.compose[hidden],.pending[hidden]{display:none!important}.markdown{white-space:pre-wrap;overflow-wrap:anywhere}.markdown h1,.markdown h2,.markdown h3{font-size:1.15em;margin:.45em 0}.markdown pre{white-space:pre;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}.markdown blockquote{border-left:3px solid var(--line);margin:4px 0;padding-left:8px}.markdown ul,.markdown ol{padding-left:1.5em;margin:4px 0}.mdtable{overflow-x:auto}.mdtable table{border-collapse:collapse}.mdtable td,.mdtable th{border:1px solid var(--line);padding:5px}.markdown a{color:inherit;text-decoration:underline}</style><style>[hidden]{display:none!important}.markdown pre{max-width:100%}.markdown img{max-width:100%} .markdown h4,.markdown h5,.markdown h6{margin:.5em 0}.runrow.error{color:var(--error)} .stats strong{overflow-wrap:anywhere}.field span{overflow-wrap:anywhere}</style><style>.md-code{position:relative}.md-copy{display:block;margin-left:auto;padding:3px 8px;font-size:11px}.md-token{font-weight:700;color:var(--accent)}.md-string{text-decoration:underline dotted;color:var(--ink)}.md-comment{color:var(--muted);font-weight:400;font-style:italic}.md-number{font-style:italic}.markdown math{max-width:100%;overflow:auto}.markdown{min-width:0}</style><link rel="stylesheet" href="./history.css"><link rel="stylesheet" href="./markdown-viewer.css"><link rel="stylesheet" href="./attachment-cards.css"><link rel="stylesheet" href="./image-viewer.css"><style>
 /* Only the source scrolls: title and actions stay in the visible viewport. */
 #editDialog{--edit-gap:clamp(8px,2vw,16px);position:fixed;inset:auto 0;margin:0 auto;
  top:calc(var(--edit-visible-top,0px) + var(--edit-visible-height,100dvh)/2);
@@ -115,6 +115,9 @@ import {createChatLinker} from "./linker.mjs";
 import {createChatHistory} from "./history.mjs";
 import {createAttachmentCards} from "./attachment-cards.mjs";
 import {isViewableImage,createImageViewer} from "./image-viewer.mjs";
+import {createMarkdownViewer} from "./markdown-viewer.mjs";
+import {artifactDigest} from "../artifact/markdown.mjs";
+import {createChatArtifacts,isMarkdownFile,markdownText} from "./artifact-host.mjs";
 import {openChatStore} from "./storage.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
@@ -137,7 +140,7 @@ function button(i,label,fn,cls=''){const b=document.createElement('button');b.cl
 function renderMenu(animation=false){$('shell').classList.toggle('open',open);$('shell').inert=!open;$('plus').setAttribute('aria-expanded',String(open));$('plus').setAttribute('aria-label',t(open?'collapse':'expand'));const entries=sets()[menu];$('tools').style.setProperty('--count',entries.length);$('tools').replaceChildren(...entries.map(([i,k,a])=>{const b=button(i,t(k),()=>action(a),'tool'+(a==='view:'+view?' active':''));if(a.startsWith('view:'))b.setAttribute('aria-pressed',String(a==='view:'+view));return b}));if(animation){$('tools').classList.remove('switching');void $('tools').offsetWidth;$('tools').classList.add('switching')}}
 function action(a){if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){view='chat';syncChatName();renderMessages()}renderMenu(true);return}if(a.startsWith('view:')){view=a.slice(5);menu='chat';open=true;syncChatName();renderMenu(true);renderMessages();if(view!=='chat')void loadLibrary();return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!running&&!sending)$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
 function setNotice(k=''){$('notice').textContent=k?t(k):''}
-function localize(){localizeMessageEditor();document.documentElement.lang=lang==='zh'?'zh-Hant':lang;document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelectorAll('.close').forEach(e=>{e.innerHTML=icon('close');e.setAttribute('aria-label',t('close'))});$('msg').placeholder=t('placeholder');$('msg').setAttribute('aria-label',t('placeholder'));$('key').placeholder='API KEY';$('send').setAttribute('aria-label',t('send'));$('billDownload').innerHTML=icon('download');$('billDownload').append(document.createTextNode(t('download')));renderMenu();renderUsage();renderMessages();renderBinding();renderRange();$('historyButton').innerHTML=icon('history');$('historyButton').title=t('chatHistory');$('historyButton').setAttribute('aria-label',t('chatHistory'));$('newChat').innerHTML=icon('newChat');$('newChat').setAttribute('aria-label',t('newChat'));$('newChat').title=t('newChat');syncChatName();$('model').options[1].textContent=t('webModel');$('model').options[0].textContent=ops().none;historyUI.localize();imageViewer.localize();attachmentCards.localize();renderPending();syncModel()}
+function localize(){localizeMessageEditor();document.documentElement.lang=lang==='zh'?'zh-Hant':lang;document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelectorAll('.close').forEach(e=>{e.innerHTML=icon('close');e.setAttribute('aria-label',t('close'))});$('msg').placeholder=t('placeholder');$('msg').setAttribute('aria-label',t('placeholder'));$('key').placeholder='API KEY';$('send').setAttribute('aria-label',t('send'));$('billDownload').innerHTML=icon('download');$('billDownload').append(document.createTextNode(t('download')));renderMenu();renderUsage();renderMessages();renderBinding();renderRange();$('historyButton').innerHTML=icon('history');$('historyButton').title=t('chatHistory');$('historyButton').setAttribute('aria-label',t('chatHistory'));$('newChat').innerHTML=icon('newChat');$('newChat').setAttribute('aria-label',t('newChat'));$('newChat').title=t('newChat');syncChatName();$('model').options[1].textContent=t('webModel');$('model').options[0].textContent=ops().none;historyUI.localize();imageViewer.localize();markdownViewer.setLanguage(lang);attachmentCards.localize();renderPending();syncModel()}
 $('plus').innerHTML=icon('plus');$('send').innerHTML=icon('send');$('plus').onclick=()=>{open=!open;if(!open)menu='main';renderMenu()};document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$ (b.dataset.close).close());
 function resize(){const m=$('msg'),probe=m.cloneNode();probe.removeAttribute('id');probe.removeAttribute('aria-label');probe.classList.add('measure');probe.style.width=m.offsetWidth+'px';probe.value=m.value;document.body.append(probe);m.style.height=Math.max(46,Math.min(140,probe.scrollHeight+2))+'px';probe.remove();$('send').classList.toggle('ready',!!m.value.trim()||pending.length>0)}
 let composerResizeFrame=null;
@@ -155,22 +158,32 @@ function renderPending(){
 $('attachInput').onchange=async()=>{if(!ready||hasWork()){$('attachInput').value='';return}fileIO=true;try{for(const f of $('attachInput').files){if(f.size>20*1024*1024||pending.reduce((n,f)=>n+f.size,0)+f.size>32*1024*1024)throw Error();const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)});pending.push({name:f.name,type:f.type,size:f.size,data})}setNotice()}catch{setNotice('error')}finally{fileIO=false;$('attachInput').value='';renderPending();saveChat()}};
 function send(){const value=$('msg').value;if(!value.trim()&&!pending.length)return;messages.push({role:'user',format:'md',text:value,files:pending,time:new Date().toISOString(),favorite:false});pending=[];syncChatName();$('msg').value='';view='chat';renderPending();renderMessages();renderMenu();setNotice();$('workspace').scrollTop=$('workspace').scrollHeight}$('send').onclick=send;
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-async function fileDownload(f){
- try{
-  f=await loadFile(f);
-  const comma=f.data.indexOf(',');if(comma<0)throw Error();
-  const raw=atob(f.data.slice(comma+1));if(raw.length!==f.size)throw Error();
-  download(new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/octet-stream'}),f.name);
- }catch{setNotice('error')}
+async function downloadExactFile(f){
+ f=await loadFile(f);
+ const comma=f.data.indexOf(',');if(comma<0)throw Error();
+ const raw=atob(f.data.slice(comma+1));if(raw.length!==f.size)throw Error();
+ download(new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/octet-stream'}),f.name);
 }
-const loadFile=f=>typeof f.data==='string'?f:store.file(chatId,f);
+async function fileDownload(f){try{await downloadExactFile(f);}catch{setNotice('error');}}
+const loadFile=async f=>typeof f.data==='string'?f:store.file(chatId,f);
 const imageViewer=createImageViewer({language:()=>lang,download,load:loadFile});
 const previewable=new WeakMap();
-function canPreview(file){
+function canPreviewImage(file){
  if(!previewable.has(file))previewable.set(file,file._file && !file.data ? file._viewable===true : isViewableImage(file));
  return previewable.get(file)
 }
-function preview(files,index){if(!selectionMode)imageViewer.open(files,index)}
+function canPreview(file){return isMarkdownFile(file)||canPreviewImage(file)}
+const markdownViewer=createMarkdownViewer({renderMarkdown:renderMD,download:downloadExactFile,save:saveMarkdownAttachment,language:lang});
+function preview(files,index){
+ if(selectionMode||!files[index])return;
+ const file=files[index];
+ if(!isMarkdownFile(file)){imageViewer.open(files,index);return;}
+ const room=chatId;
+ void loadFile(file).then(full=>{
+  if(disposed||room!==chatId)return;
+  markdownViewer.open({file,text:markdownText(full),editable:!hasWork()&&messages.some(m=>m.files?.includes(file))});
+ }).catch(()=>setNotice('error'));
+}
 const attachmentCards=createAttachmentCards({language:()=>lang,icon,canPreview,preview,save:fileDownload,remove(file){
  if(!ready||hasWork())return false;
  const i=pending.indexOf(file);if(i<0)return false;
@@ -182,14 +195,14 @@ function renderMessages(){
  document.querySelector('.compose').hidden=view!=='chat';$('pending').hidden=view!=='chat';
  thumbnailObserver.disconnect();w.replaceChildren();w.setAttribute('aria-label',t(view));
  if(view==='images'){
-  const files=messages.flatMap(m=>m.files).filter(f=>canPreview(f)&&matchesLibrary(f.name));
+  const files=messages.flatMap(m=>m.files).filter(f=>canPreviewImage(f)&&matchesLibrary(f.name));
   if(!files.length)return;
   const grid=document.createElement('div');grid.className='gallery';
   files.forEach((file,index)=>grid.append(imageTile(file,()=>preview(files,index))));
   w.append(grid);return;
  }
  if(view==='docs'){
-  messages.flatMap(m=>m.files).filter(f=>!canPreview(f)&&matchesLibrary(f.name+' '+(f.type||'')))
+  messages.flatMap(m=>m.files).filter(f=>!canPreviewImage(f)&&matchesLibrary(f.name+' '+(f.type||'')))
    .forEach(f=>w.append(attachmentCards.render([f])));
   return;
  }
@@ -219,7 +232,7 @@ function appendMessageRow(w,m,roomFiles){
   }
   if(m.files.length){
    const attachments=document.createElement('div');attachments.className='message-attachments';
-   if(m.files.length===1&&canPreview(m.files[0])&&!selectionMode){
+   if(m.files.length===1&&canPreviewImage(m.files[0])&&!selectionMode){
     const file=m.files[0];attachments.append(imageTile(file,()=>preview(roomFiles,roomFiles.indexOf(file)),'attachment-image'));
    }else attachments.append(attachmentCards.render(m.files,{readonly:!!selectionMode}));
    content.append(attachments);
@@ -373,6 +386,7 @@ async function flushChat(){
  if(!ready||storageFailed)throw Object.assign(Error('STORAGE_ERROR'),{code:'STORAGE_ERROR'});
 }
 async function reserveChat(id){
+ artifactContext=null;
  const nextId=id||crypto.randomUUID(),claim=await store.claim(nextId,{create:!id});
  return claim?{id:nextId,...claim}:null;
 }
@@ -640,8 +654,9 @@ send=async function(){
  const answer={role:'assistant',format:'md',text:'',files:[],time:new Date().toISOString(),favorite:false,runId};
  const paint=streamPaint={answer,added:false,frame:null,row:null,body:null,node:null,pending:'',runChanged:false};
  const addAnswer=()=>{if(!paint.added){messages.push(answer);paint.added=true}};
+ const artifactTarget={id:runId,choose:()=>answer,attach:addAnswer};
  try{
- await linker.run({messages:source,config,signal:controller.signal,runId,emit:event=>{
+ await linker.run({messages:source,config,signal:controller.signal,runId,artifact:options=>artifactsForRoom(id).run(options,artifactTarget),emit:event=>{
   if(disposed||chatId!==id)return;
   if(event.type==='tool'){
    if(event.data?.state==='running')collapsed=false;
@@ -672,6 +687,10 @@ send=async function(){
   running=false;collapsed=true;controller=null;
   if(log.state!==1)saveChat();
   finishStreamPaint(paint);
+  if(!disposed&&answer.files.length&&view==='chat'){
+   const w=$('workspace'),follow=followsTail(w),top=w.scrollTop;
+   renderMessages();w.scrollTop=follow?w.scrollHeight:top;
+  }
   if(!disposed){$('send').innerHTML=icon('send');$('send').setAttribute('aria-label',t('send'))}
  }
 };
@@ -690,6 +709,88 @@ for(const [l,hint] of Object.entries({
  es:'Al guardar, estos ajustes se aplican a chats nuevos. La clave queda cifrada en este navegador.',
  hi:'सहेजने पर यह नई चैट की सेटिंग बनेगी। कुंजी इस ब्राउज़र में एन्क्रिप्ट होकर सहेजी जाती है।',
 }))dict[l].modelMemoryHint=hint;
+let artifactContext;
+const artifactFail=code=>Object.assign(new Error(code),{code});
+const artifactError=code=>({status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code}});
+function artifactsForRoom(room){
+ if(!ready||disposed||storageFailed||room!==chatId)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
+ if(artifactContext?.room===room)return artifactContext.cli;
+ const cli=createChatArtifacts({actorId:host.actor,roomId:room,store:store.artifactStore(room),
+  authorize:ctx=>host.authorizeArtifact(ctx),audit:event=>host.audit(event),
+  publish:async(target,next,guard)=>{
+   guard();
+   if(disposed||room!==chatId)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
+   const msg=target.choose(next);
+   const at=target.original?msg.files.indexOf(target.original):
+    msg.files.findIndex(f=>f.artifactId===next.artifactId);
+   if(target.original&&at<0)throw artifactFail('ARTIFACT_ATTACHMENT_CHANGED');
+   if(at>=0&&msg.files[at].artifactId===next.artifactId&&msg.files[at].artifactVersion===next.artifactVersion){
+    target.updated=msg.files[at];return;
+   }
+   if(at>=0)msg.files.splice(at,1,next);else msg.files.push(next);
+   target.updated=next;target.attach();saveChat();await flushChat();
+  },
+ });
+ artifactContext={room,cli};return cli;
+}
+const pendingMarkdownEdits=new WeakMap();
+async function saveMarkdownAttachment(file,value){
+ if(!ready||hasWork()||storageFailed)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
+ const msg=messages.find(m=>m.files?.includes(file));if(!msg)throw artifactFail('ARTIFACT_ATTACHMENT_CHANGED');
+ const taskId=crypto.randomUUID(),target={id:msg.runId||'message:'+String(msg._seq),choose:()=>msg,attach:()=>{},original:file};
+ const cli=artifactsForRoom(chatId);
+ async function run(command,content){
+  const result=await cli.run({command,content,source:'web',taskId,callId:crypto.randomUUID()},target);
+  if(result.status!=='SUCCESS')throw artifactFail(result.error?.code||'ARTIFACT_SAVE_FAILED');
+  return result;
+ }
+ fileIO=true;
+ try{
+  await flushChat();
+  let id=file.artifactId||pendingMarkdownEdits.get(file);
+  if(!id){
+   const name=file.name.replace(/\.markdown$/i,'.md');
+   id=(await run('artifact md create --name '+JSON.stringify(name))).artifact_id;
+   pendingMarkdownEdits.set(file,id);
+  }
+  const version=file.artifactVersion||0;
+  let wrote;
+  try{wrote=await run('artifact md write --id '+id+' --if-version '+version+' --content-ref content_inline',value);}
+  catch(e){
+   if(e.code!=='ARTIFACT_VERSION_CONFLICT')throw e;
+   // A previous commit may have succeeded while publishing its card failed.
+   // Resume only that exact edit; never overwrite a different committed version.
+   const current=(await run('artifact md inspect --id '+id)).artifact;
+   if(current.version!==version+1||current.committed_sha256!==(await artifactDigest(value)).sha256||
+     !['READY','EXPORTED','FAILED'].includes(current.state))throw e;
+  }
+  if(wrote){
+   const guard=' --if-revision '+wrote.artifact.draft_revision;
+   await run('artifact md validate --id '+id+guard);
+   await run('artifact md commit --id '+id+guard);
+  }
+  await run('artifact md export --id '+id+' --target chat');
+  pendingMarkdownEdits.delete(file);renderMessages();return target.updated;
+ }finally{fileIO=false;}
+}
+window.clusterArtifactWeb=async function(options){
+ if(!ready||disposed||hasWork()||storageFailed)return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
+ const room=chatId,cli=artifactsForRoom(room),taskId=crypto.randomUUID();
+ let created;
+ const target={id:'web:'+room,choose(file){
+  return messages.find(m=>m.artifactWeb===file.artifactId)||
+   (created={role:'assistant',format:'md',text:'',files:[],time:new Date().toISOString(),favorite:false,artifactWeb:file.artifactId});
+ },attach(){if(created&&!messages.includes(created))messages.push(created);}};
+ fileIO=true;
+ try{
+  await flushChat();
+  const result=await cli.run({command:options.command,content:options.content,signal:options.signal,
+   source:'web',taskId,callId:taskId},target);
+  if(target.updated){renderMessages();syncChatName();}
+  return result;
+ }catch(e){return artifactError(e.code||'ARTIFACT_UNAVAILABLE');}
+ finally{fileIO=false;}
+};
 window.clusterChatInit=async function(init){
  if(host)return;host=init;linker=createChatLinker({request:async(...args)=>{await flushChat();return host.request(...args)},tool:async(...args)=>{await flushChat();return host.tool(...args)},audit:host.audit});
  try{
@@ -723,7 +824,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- disposed=true;controller?.abort();secrets.clear();imageViewer.dispose();attachmentCards.dispose();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
+ disposed=true;controller?.abort();secrets.clear();imageViewer.dispose();markdownViewer.dispose();attachmentCards.dispose();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
  return saving.finally(()=>store?.close());
 };
 localize();

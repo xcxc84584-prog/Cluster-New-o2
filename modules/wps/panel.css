@@ -84,3 +84,7 @@
 
 .wps-panel .wps-history-delete{flex:0 0 40px;width:40px;padding:0;color:var(--fg);background:var(--bg);border:1px solid var(--border)}
 .wps-panel .wps-bar input,.wps-panel .wps-bar select{min-width:0}
+
+.wps-cli-payload{display:grid;gap:6px;min-width:0}
+.wps-cli-payload label{font-size:12px;color:var(--muted)}
+.wps-cli-payload textarea{min-height:90px}

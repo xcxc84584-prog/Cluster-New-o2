@@ -74,3 +74,9 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/chat_responsive_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/artifact_command_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/markdown_viewer_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/artifact_chat_ui.py
+        if: ${{ !cancelled() }}

@@ -1,6 +1,10 @@
-import {COMMANDS,usage,exportCommands} from '../command-core/registry.mjs';
+import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
+ artifactContent:['Markdown 內容（另行傳送，不放進命令）','Markdown content (sent separately from the command)','Contenu Markdown (envoyé hors commande)','Markdown の内容（コマンドとは別送）','Contenido Markdown (enviado aparte del comando)','Markdown सामग्री (कमांड से अलग भेजी जाती है)'],
+ artifactOpenChat:['請先開啟要操作的聊天室，再回到網頁命令功能。','Open the target chat room before returning to Web commands.','Ouvrez la conversation cible avant de revenir aux commandes web.','対象のチャットルームを開いてから Web コマンドに戻ってください。','Abre la sala de chat antes de volver a los comandos web.','वेब कमांड पर लौटने से पहले लक्षित चैट कक्ष खोलें।'],
+ artifactRoom:['聊天室','Chat room','Conversation','チャットルーム','Sala de chat','चैट कक्ष'],
+ artifactId:['文件 ID','Artifact ID','ID du document','文書 ID','ID de documento','दस्तावेज़ ID'],
  deviceAgents:['當前裝置已綁定 Agent 列表','Agents linked to this device','Agents liés à cet appareil','この端末の連携 Agent','Agentes de este dispositivo','इस डिवाइस से जुड़े एजेंट'],
  deviceRevoke:['撤銷該裝置所有 Agent','Revoke all device agents','Révoquer tous les agents','端末の全 Agent を解除','Revocar agentes del dispositivo','डिवाइस के सभी एजेंट रद्द करें'],
  accountReset:['恢復帳號初始狀態','Reset account WPS','Réinitialiser le compte WPS','アカウントの WPS を初期化','Restablecer cuenta WPS','खाते का WPS रीसेट करें'],
@@ -106,18 +110,20 @@ Object.assign(words,{deleteHistory:['刪除執行紀錄','Delete history','Suppr
 const icons={trash:'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7',faq:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01',close:'M6 6l12 12 M18 6L6 18',copy:'M8 8h12v12H8z M16 8V4H4v12h4',save:'M4 3h13l3 3v15H4z M8 3v7h8V3 M8 21v-7h8v7',revoke:'M6 12h12 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18',tree:'M3 4h6v6H3z M6 10v10h9 M6 14h9 M15 12h6v4h-6z M15 18h6v4h-6z',logs:'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5',settings:'M3 6h18 M3 12h18 M3 18h18 M8 3v6 M16 9v6 M10 15v6',terminal:'M3 4h18v16H3z M7 8l4 4-4 4 M14 16h4',folder:'M3 6h7l2 3h9v11H3z',refresh:'M20 8a8 8 0 1 0 0 8 M20 3v5h-5',download:'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',AUTO:'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',DENY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M6 6l12 12',QUERY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01'};
 function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');p.setAttribute('d',icons[k]);svg.append(p);return svg;}
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
-export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,language=0}){
+export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0}){
  let lang=language,tab='tree',draft,target,pending=null,disposed=false;
- const open=new Set(['wps','wps direct',...COMMANDS.map(c=>c.id.split(' ').slice(0,3).join(' '))]),details=new Set();
+ const open=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1))),details=new Set();
+ const leaf=new Map(UI_COMMANDS.map(c=>[c.id,c])),branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
+ const locale=()=>['zh','en','fr','ja','es','hi'][lang]||'en';
  const t=k=>words[k]?.[lang]||k;
  const statusName=k=>logStatuses[k]?.[lang]||k;
- const desc=c=>c.description[[1,0,2,3,4,5][lang]??0];
+ const desc=c=>commandDescription(c,locale());
  const root=el('div',undefined,'wps-panel');host.append(root);
- root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-bar"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select><button type="button" data-id="deleteHistory" class="wps-history-delete"></button></div><div data-id="logs"></div><dialog data-id="deleteHistoryDialog" class="wps-settings-faq"><h3 data-word="deleteHistory"></h3><p data-id="deleteHistoryMessage"></p><div class="wps-actions"><button type="button" data-id="deleteHistoryCancel" data-word="cancel" autofocus></button><button type="button" data-id="deleteHistoryConfirm" data-word="confirm"></button></div></dialog></section><section data-tab="settings" class="wps-settings-tab" hidden><form data-id="settings" class="wps-settings" aria-labelledby="wps-settings-title"><div class="wps-settings-head"><h3 id="wps-settings-title" data-word="mcp"></h3><div class="wps-settings-auth"><span data-word="authLabel" class="wps-sr"></span><span class="wps-settings-badge" data-word="autoAuth"></span><button type="button" class="wps-setting-control wps-setting-action" data-id="faqOpen" aria-haspopup="dialog" aria-controls="wps-faq-dialog"><span data-word="faq"></span></button></div></div><div class="wps-setting-field"><label for="wps-endpoint">MCP URL</label><div class="wps-setting-urlrow"><input type="text" id="wps-endpoint" data-id="mcpurl" class="wps-url" readonly spellcheck="false"><button type="button" class="wps-setting-control wps-setting-icon" data-id="copyurl"></button></div></div><div class="wps-settings-grid"><div class="wps-setting-field"><label for="wps-session"><span data-word="sessionMinutes"></span> <small>(min)</small></label><div class="wps-setting-entry"><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required></div></div><div class="wps-setting-field"><label for="wps-task"><span data-word="taskSeconds"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required></div></div><div class="wps-setting-field"><label for="wps-json"><span data-word="jsonLimit"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required></div></div><div class="wps-setting-field"><label for="wps-direct"><span data-word="directShort"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required></div></div><div class="wps-setting-field"><label for="wps-timeout"><span data-word="timeoutShort"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required></div></div><div class="wps-setting-field"><span id="wps-parallel-label"><span data-word="parallel"></span> <small>(<span data-word="faqTasksUnit"></span>)</small></span><div class="wps-setting-entry"><input type="text" value="1" readonly aria-labelledby="wps-parallel-label"></div></div></div><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="resetSettings"><span data-word="resetSettings"></span></button><button type="submit" class="wps-setting-control wps-setting-action" data-id="saveSettings"><span data-word="save"></span></button></div></form><div class="wps-agent"><div class="wps-settings-status"><b data-word="deviceAgents"></b><small data-id="agentcount"></small></div><div class="wps-agent-list" data-id="agentlist"></div><p class="wps-sr" data-id="agentstatus" role="status"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="revoke"><span data-word="deviceRevoke"></span></button><button type="button" class="wps-setting-control wps-setting-action" data-id="accountReset"><span data-word="accountReset"></span></button></div></div><dialog data-id="agentConfirm" class="wps-settings-faq" aria-labelledby="wps-agent-confirm-title"><h3 id="wps-agent-confirm-title" data-id="agentConfirmTitle"></h3><p data-id="agentConfirmHelp"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="agentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="agentApply" data-word="confirm"></button></div></dialog><dialog id="wps-faq-dialog" class="wps-settings-faq" data-id="faqDialog" aria-labelledby="wps-faq-title"><div class="wps-faq-head"><h3 id="wps-faq-title" data-word="faq"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="faqClose" autofocus></button></div><div class="wps-faq-list"><details><summary data-word="faqEndpoint"></summary><p data-word="urlHelp"></p></details><details><summary data-word="faqAuthentication"></summary><p data-word="authHelp"></p></details><details><summary data-word="faqLifetimes"></summary><p data-word="sessionHelp"></p><p data-word="taskHelp"></p></details><details><summary data-word="faqCapacity"></summary><p data-word="jsonHelp"></p><p data-word="faqDirectRange"></p><p data-word="explain"></p></details><details><summary data-word="faqExecution"></summary><p data-word="parallelHelp"></p><p data-word="timeoutHelp"></p></details><details><summary data-word="faqConnection"></summary><p data-word="faqConnectionHelp"></p></details></div><button type="button" class="wps-setting-control wps-faq-done" data-id="faqDone" data-word="faqDone"></button></dialog></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
+ root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-cli-payload" data-id="payloadRow" hidden><label for="wps-artifact-content" data-word="artifactContent"></label><textarea id="wps-artifact-content" data-id="payload" rows="4" spellcheck="false"></textarea></div><div class="wps-bar" data-id="mountControls"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select><button type="button" data-id="deleteHistory" class="wps-history-delete"></button></div><div data-id="logs"></div><dialog data-id="deleteHistoryDialog" class="wps-settings-faq"><h3 data-word="deleteHistory"></h3><p data-id="deleteHistoryMessage"></p><div class="wps-actions"><button type="button" data-id="deleteHistoryCancel" data-word="cancel" autofocus></button><button type="button" data-id="deleteHistoryConfirm" data-word="confirm"></button></div></dialog></section><section data-tab="settings" class="wps-settings-tab" hidden><form data-id="settings" class="wps-settings" aria-labelledby="wps-settings-title"><div class="wps-settings-head"><h3 id="wps-settings-title" data-word="mcp"></h3><div class="wps-settings-auth"><span data-word="authLabel" class="wps-sr"></span><span class="wps-settings-badge" data-word="autoAuth"></span><button type="button" class="wps-setting-control wps-setting-action" data-id="faqOpen" aria-haspopup="dialog" aria-controls="wps-faq-dialog"><span data-word="faq"></span></button></div></div><div class="wps-setting-field"><label for="wps-endpoint">MCP URL</label><div class="wps-setting-urlrow"><input type="text" id="wps-endpoint" data-id="mcpurl" class="wps-url" readonly spellcheck="false"><button type="button" class="wps-setting-control wps-setting-icon" data-id="copyurl"></button></div></div><div class="wps-settings-grid"><div class="wps-setting-field"><label for="wps-session"><span data-word="sessionMinutes"></span> <small>(min)</small></label><div class="wps-setting-entry"><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required></div></div><div class="wps-setting-field"><label for="wps-task"><span data-word="taskSeconds"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required></div></div><div class="wps-setting-field"><label for="wps-json"><span data-word="jsonLimit"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required></div></div><div class="wps-setting-field"><label for="wps-direct"><span data-word="directShort"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required></div></div><div class="wps-setting-field"><label for="wps-timeout"><span data-word="timeoutShort"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required></div></div><div class="wps-setting-field"><span id="wps-parallel-label"><span data-word="parallel"></span> <small>(<span data-word="faqTasksUnit"></span>)</small></span><div class="wps-setting-entry"><input type="text" value="1" readonly aria-labelledby="wps-parallel-label"></div></div></div><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="resetSettings"><span data-word="resetSettings"></span></button><button type="submit" class="wps-setting-control wps-setting-action" data-id="saveSettings"><span data-word="save"></span></button></div></form><div class="wps-agent"><div class="wps-settings-status"><b data-word="deviceAgents"></b><small data-id="agentcount"></small></div><div class="wps-agent-list" data-id="agentlist"></div><p class="wps-sr" data-id="agentstatus" role="status"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="revoke"><span data-word="deviceRevoke"></span></button><button type="button" class="wps-setting-control wps-setting-action" data-id="accountReset"><span data-word="accountReset"></span></button></div></div><dialog data-id="agentConfirm" class="wps-settings-faq" aria-labelledby="wps-agent-confirm-title"><h3 id="wps-agent-confirm-title" data-id="agentConfirmTitle"></h3><p data-id="agentConfirmHelp"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="agentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="agentApply" data-word="confirm"></button></div></dialog><dialog id="wps-faq-dialog" class="wps-settings-faq" data-id="faqDialog" aria-labelledby="wps-faq-title"><div class="wps-faq-head"><h3 id="wps-faq-title" data-word="faq"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="faqClose" autofocus></button></div><div class="wps-faq-list"><details><summary data-word="faqEndpoint"></summary><p data-word="urlHelp"></p></details><details><summary data-word="faqAuthentication"></summary><p data-word="authHelp"></p></details><details><summary data-word="faqLifetimes"></summary><p data-word="sessionHelp"></p><p data-word="taskHelp"></p></details><details><summary data-word="faqCapacity"></summary><p data-word="jsonHelp"></p><p data-word="faqDirectRange"></p><p data-word="explain"></p></details><details><summary data-word="faqExecution"></summary><p data-word="parallelHelp"></p><p data-word="timeoutHelp"></p></details><details><summary data-word="faqConnection"></summary><p data-word="faqConnectionHelp"></p></details></div><button type="button" class="wps-setting-control wps-faq-done" data-id="faqDone" data-word="faqDone"></button></dialog></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
  const $=id=>root.querySelector('[data-id="'+id+'"]');
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  const locales=['zh-TW','en','fr','ja','es','hi'];
- const stateText={AGENT_UNAVAILABLE:'agentUnavailable',MOUNT_LOST:'mountUnavailable',BROWSER_PERMISSION_REQUIRED:'writeNotGranted',COMMIT_IN_PROGRESS:'commitInProgress',TASK_ALREADY_CLAIMED:'taskClaimed',granted:'writeGranted',denied:'writeNotGranted',prompt:'writeNotGranted'};
+ const stateText={ARTIFACT_OPEN_CHAT_FIRST:'artifactOpenChat',AGENT_UNAVAILABLE:'agentUnavailable',MOUNT_LOST:'mountUnavailable',BROWSER_PERMISSION_REQUIRED:'writeNotGranted',COMMIT_IN_PROGRESS:'commitInProgress',TASK_ALREADY_CLAIMED:'taskClaimed',granted:'writeGranted',denied:'writeNotGranted',prompt:'writeNotGranted'};
  let noticeValue='',agentRows=[],agentError=true,agentTimer,agentLoading=false,agentRevision=0,managementBusy=false,confirmAction=null;
  function showNotice(){const code=noticeValue;const key=stateText[code];$('notice').textContent=!code?'':key?(t(key)+(/^[A-Z_]+$/.test(code)?' · '+code:'')):/^[A-Z][A-Z0-9_]*$|Error$/.test(code)?t('operationError')+' · '+code:Object.hasOwn(words,code)?t(code):code;}
  function notice(v){noticeValue=String(v??'');showNotice();}
@@ -125,31 +131,36 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,langua
  function labelButton(id,k,glyph){const short=['refresh','unify','download'].includes(k);$(id).replaceChildren(icon(glyph),el('span',t(short?k+'Short':k)));if(short){$(id).title=t(k);$(id).setAttribute('aria-label',t(k));}}
  function select(id,values){const s=$(id),old=s.value;s.replaceChildren(...values.map(([v,txt])=>{const o=el('option',txt);o.value=v;return o;}));s.value=values.some(([v])=>v===old)?old:values[0][0];}
  function renderTree(){
-  const state=core.state(),q=$('search').value.toLowerCase(),filter=$('state').value;
-  const matched=COMMANDS.filter(c=>(!q||(c.id+' '+desc(c)+' '+usage(c)).toLowerCase().includes(q))&&(!filter||core.effective(c.id,state)===filter));
-  const list=$('tree');list.replaceChildren();
-  function row(id,level,label,kind,extra){
-   const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);
-   const b=btn(label,()=>{const set=level===3?details:open;set.has(id)?set.delete(id):set.add(id);renderTree();},kind);
-   b.className='wps-name';b.setAttribute('aria-expanded',String(level===3?details.has(id):open.has(id)));if(extra)b.append(el('small',extra));
+  const state=core.state(),q=$('search').value.trim().toLocaleLowerCase(),filter=$('state').value;
+  const matched=UI_COMMANDS.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).map(id=>branches.has(id)?desc(branches.get(id)):'')].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.id,state)===filter));
+  const list=$('tree'),hierarchy=new Map();list.replaceChildren();
+  for(const command of matched){
+   let parent='';
+   for(const id of lineage(command.id)){
+    if(!hierarchy.has(parent))hierarchy.set(parent,new Set());
+    hierarchy.get(parent).add(id);parent=id;
+   }
+  }
+  function row(id,level){
+   const isLeaf=leaf.has(id),set=isLeaf?details:open;
+   const expanded=set.has(id)||(!isLeaf&&Boolean(q||filter));
+   const descriptor=leaf.get(id)||branches.get(id);
+   const segment=id.split(' ').at(-1),label=id==='wps direct'?'Direct (d)':segment;
+   const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);r.dataset.command=id;
+   const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
+   b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
    const mode=core.effective(id,state),p=btn(mode,()=>edit(id));p.className='wps-mode';p.dataset.mode=mode;p.title=t(mode);
    const count=state.grants.filter(g=>g.command===id).length;if(count){p.title+=' · '+t('scoped')+': '+count;p.append(el('small',' · '+count));}
    r.append(b,p);list.append(r);
-  }
-  row('wps',0,'wps','terminal');
-  if(open.has('wps')||q||filter){
-   row('wps direct',1,'Direct (d)','folder');
-   if(open.has('wps direct')||q||filter)for(const father of [...new Set(matched.map(c=>c.id.split(' ')[2]))]){
-    const prefix='wps direct '+father;row(prefix,2,(open.has(prefix)?'⌄ ':'› ')+father,'folder');
-    if(open.has(prefix)||q||filter)for(const c of matched.filter(c=>c.id.startsWith(prefix+' '))){
-     row(c.id,3,(details.has(c.id)?'⌄ ':'› ')+c.id.split(' ')[3],undefined,desc(c));
-     if(details.has(c.id))list.append(el('code',usage(c),'wps-usage'));
-    }
+   if(expanded&&isLeaf)list.append(el('code',usage(descriptor),'wps-usage'));
+   if(expanded&&!isLeaf){
+    for(const child of hierarchy.get(id)||[])row(child,level+1);
+    if(id==='wps'&&!q&&!filter)for(const [name,alias] of [['Stream','s'],['Collab','c']]){const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',1);r.append(el('span',name+' ('+alias+')'),el('small',t('reserved')));list.append(r);}
    }
-   if(!q&&!filter)for(const [name,alias] of [['Stream','s'],['Collab','c']]){const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',1);r.append(el('span',name+' ('+alias+')'),el('small',t('reserved')));list.append(r);}
   }
+  for(const id of hierarchy.get('')||[])row(id,0);
  }
- function edit(id){target=id;draft=core.effective(id);$('editpath').textContent=id;$('cascade').hidden=id.split(' ').length===4;$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
+ function edit(id){target=id;draft=core.effective(id);$('editpath').textContent=id;$('cascade').hidden=leaf.has(id);$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
  function renderChoices(){
   $('choices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
  }
@@ -157,17 +168,19 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,langua
  let deletable=[];
  function renderLogs(){
   deletable=[];
-  const q=$('logsearch').value.toLowerCase(),f=$('filter').value,l=$('logs');l.replaceChildren();
-  const events=readLogs().filter(e=>e.event_type==='COMMAND_START'||e.event_type==='COMMAND_END');
+  const q=$('logsearch').value.trim().toLowerCase(),f=$('filter').value,l=$('logs');
+  const opened=new Set([...l.querySelectorAll('details[open]')].map(d=>d.dataset.operation));l.replaceChildren();
+  const events=readLogs().filter(e=>['COMMAND_START','COMMAND_END','ARTIFACT_START','ARTIFACT_END'].includes(e.event_type));
   const seen=new Set();
   for(const e of events){
    if(seen.has(e.operation_id))continue;seen.add(e.operation_id);
-   const status=e.status==='STARTED'?'STARTED / UNKNOWN':e.status;
-   if(f&&status!==f||q&&!((e.attributes?.command||'')+' '+e.operation_id).toLowerCase().includes(q))continue;
-   if(e.event_type==='COMMAND_END')deletable.push(...events.filter(x=>x.operation_id===e.operation_id).map(x=>x.event_id));
-   const d=el('details',undefined,'wps-record'),s=el('summary');
+   const artifact=e.event_type.startsWith('ARTIFACT_'),denied=['ARTIFACT_DENIED','COMMAND_DENIED','APPROVAL_DENIED','POLICY_CHANGED'];
+   const status=e.status==='STARTED'?'STARTED / UNKNOWN':artifact&&denied.includes(e.error_code)?'DENIED':artifact&&['CANCELLED','ARTIFACT_CANCELLED'].includes(e.error_code)?'CANCELLED':e.status;
+   if(f&&status!==f||q&&!([e.attributes?.command,e.operation_id,e.attributes?.artifact_id,e.task_id,e.attributes?.source_channel].join(' ')).toLowerCase().includes(q))continue;
+   if(e.event_type==='COMMAND_END'||e.event_type==='ARTIFACT_END')deletable.push(...events.filter(x=>x.operation_id===e.operation_id).map(x=>x.event_id));
+   const d=el('details',undefined,'wps-record'),s=el('summary');d.dataset.operation=e.operation_id;d.open=opened.has(e.operation_id);
    s.append(el('time',new Date(e.timestamp_utc).toLocaleTimeString(locales[lang]||'en')),el('code',e.attributes?.command||'—'),el('span',statusName(status)));s.lastElementChild.title=status;
-   d.append(s,el('pre',JSON.stringify({task:e.operation_id,status,error:e.error_code,duration_ms:e.duration_ms,source:e.attributes?.source,bytes:e.attributes?.bytes,remote_task_id:e.attributes?.remote_task_id,queued_at:e.attributes?.queued_at,claimed_at:e.attributes?.claimed_at,queue_ms:e.attributes?.queue_ms,permission_wait_ms:e.attributes?.permission_wait_ms,execution_ms:e.attributes?.execution_ms,remote_expires_at:e.attributes?.remote_expires_at,browser_connection:e.attributes?.browser_connection},null,2)));l.append(d);
+   d.append(s,el('pre',JSON.stringify({time:e.timestamp_utc,task:e.task_id||e.operation_id,command_id:e.command_id,operation_id:e.operation_id,actor_id:e.actor_id,source_channel:e.attributes?.source_channel,artifact_id:e.attributes?.artifact_id,status,error:e.error_code,duration_ms:e.duration_ms,source:e.attributes?.source,location:e.attributes?.location||e.attributes?.source,bytes:e.attributes?.bytes,remote_task_id:e.attributes?.remote_task_id,queued_at:e.attributes?.queued_at,claimed_at:e.attributes?.claimed_at,queue_ms:e.attributes?.queue_ms,permission_wait_ms:e.attributes?.permission_wait_ms,execution_ms:e.attributes?.execution_ms,remote_expires_at:e.attributes?.remote_expires_at,browser_connection:e.attributes?.browser_connection},null,2)));l.append(d);
   }
   $('deleteHistory').disabled=!removeLogs||!deletable.length;
   if(!l.children.length)l.append(el('p',t('empty')));
@@ -198,13 +211,15 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,langua
   if(disposed||pending)return Promise.resolve('reject');
   $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
   $('authcmd').textContent=detail.request.command;
-  const args=detail.request.args,rows=[['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
+  const args=detail.request.args,artifact=detail.kind==='artifact-command';
+  const rows=artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
+   [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(args.executor)rows.push(['executor',args.executor]);
   if(args.encoding)rows.push(['encoding',args.encoding]);
   if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
   $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;return [label,el('dd',v)];}));
-  $('always').hidden=detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
+  $('always').hidden=!artifact&&detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
   return new Promise(resolve=>{const timer=setTimeout(()=>finish('reject'),Math.max(0,detail.deadlineMs));pending={resolve,timer,requestPermission:detail.requestPermission};$('auth').showModal();});
  }
  function finish(choice){if(!pending)return;const p=pending;pending=null;clearTimeout(p.timer);$('auth').close();p.resolve(choice);}
@@ -216,9 +231,9 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,langua
  };$('always').onclick=()=>finish('always');$('auth').oncancel=e=>{e.preventDefault();finish('reject');};
  $('close').onclick=()=>$('editor').close();$('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
  $('search').oninput=$('state').onchange=()=>runSafe(renderTree);
- $('refresh').onclick=()=>{open.clear();details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
+ $('refresh').onclick=()=>{open.clear();for(const c of UI_COMMANDS)for(const id of lineage(c.id).slice(0,-1))open.add(id);details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
  $('unify').onclick=()=>runSafe(()=>edit('wps'));
- $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommands()],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-wps-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommandCatalog(locale())],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  function showAgent(){
   $('agentstatus').textContent=agentError?t('agentUnavailable'):agentRows.length?t('agentSession'):t('waiting');
   $('agentcount').textContent=agentError?'—':String(agentRows.length);
@@ -278,11 +293,45 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,langua
  $('saveSettings').disabled=true;
  $('resetSettings').onclick=()=>{for(const [k,v] of Object.entries({session_minutes:60,task_seconds:360,json_mib:8,limit:8,timeout:30}))$(k).value=v;};
  $('settings').onsubmit=e=>{e.preventDefault();if(!remoteReady)return;runSafe(async()=>{await agent.setSettings(Object.fromEntries(remoteKeys.map(k=>[k,+$(k).value])));await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice('saved');});};
- $('cancel').onclick=()=>{if(core.cancel()){$('cancel').disabled=true;}else notice('COMMIT_IN_PROGRESS');};
- $('form').onsubmit=async e=>{e.preventDefault();$('run').disabled=true;$('cancel').hidden=false;$('cancel').disabled=false;$('output').hidden=true;try{const result=await core.execute($('input').value);$('output').textContent=JSON.stringify(result,null,2);$('output').hidden=false;renderTree();}finally{$('run').disabled=false;$('cancel').hidden=true;}};
+ let artifactRun=null;
+ const artifactInput=()=>/^\s*artifact(?:\s|$)/.test($('input').value);
+ const payloadCommand=()=>leaf.get($('input').value.trim().split(/\s+/,3).join(' '))?.required?.includes('content-ref');
+ function syncInput(){
+  const artifact=artifactInput();
+  $('payloadRow').hidden=!artifact||!payloadCommand();$('mountControls').hidden=artifact;
+ }
+ $('input').oninput=syncInput;
+ $('cancel').onclick=()=>{if(artifactRun){artifactRun.abort();$('cancel').disabled=true;}else if(core.cancel()){$('cancel').disabled=true;}else notice('COMMIT_IN_PROGRESS');};
+ $('form').onsubmit=async e=>{
+  e.preventDefault();if($('run').disabled)return;
+  $('run').disabled=true;$('cancel').hidden=false;$('cancel').disabled=false;$('output').hidden=true;
+  try{
+   let command=$('input').value;
+   let result;
+   if(artifactInput()){
+    artifactRun=new AbortController();
+    if(!executeArtifact)result={status:'ERROR',error:'ARTIFACT_UNAVAILABLE'};
+    else {
+     let content;
+     if(!$('payloadRow').hidden){
+      const ref=command.match(/(?:^|\s)--content-ref\s+(?:"(content_[a-zA-Z0-9_-]+)"|'(content_[a-zA-Z0-9_-]+)'|(content_[a-zA-Z0-9_-]+))(?=\s|$)/);
+      if(!ref&&!/(?:^|\s)--content-ref(?:\s|$)/.test(command))command+=' --content-ref content_inline';
+      content=ref?{ref:ref[1]||ref[2]||ref[3],text:$('payload').value}:$('payload').value;
+     }
+     result=await executeArtifact({command,content,signal:artifactRun.signal});
+    }
+    if(result?.status==='SUCCESS'){$('payload').value='';notice('');}
+    else if(result?.error?.code==='ARTIFACT_OPEN_CHAT_FIRST')notice(result.error.code);
+   }else result=await core.execute(command);
+   $('output').textContent=JSON.stringify(result,null,2);$('output').hidden=false;renderTree();
+  }catch(error){notice(error?.code||(artifactRun?.signal.aborted?'CANCELLED':'ERROR'));}
+  finally{artifactRun=null;$('run').disabled=false;$('cancel').hidden=true;}
+ };
  $('mounts').onchange=()=>{const id=$('mounts').value;if(id&&(!$('input').value||$('input').value==='wps system status'))$('input').value='wps fold list --resource '+JSON.stringify(id);};
  $('native').onclick=async()=>{try{if(!$('mounts').value)return;notice(await mounts.requestWrite($('mounts').value));}catch(e){notice(e.code||e.name||'ERROR');}};
  root.querySelector('.wps-cli').ontoggle=()=>{if(root.querySelector('.wps-cli').open)reloadMounts();};
- localize();
- return Object.freeze({authorization,setLanguage(i){lang=i;localize();},refresh(){reloadMounts();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;clearTimeout(agentTimer);finish('reject');root.remove();}});
+ const policyChanged=e=>{if(e.key===core.policyStorageKey)runSafe(renderTree);};
+ window.addEventListener('storage',policyChanged);
+ syncInput();localize();
+ return Object.freeze({authorization,refreshHistory(){if(tab==='logs')renderLogs();},setLanguage(i){lang=i;localize();},refresh(){reloadMounts();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;window.removeEventListener('storage',policyChanged);artifactRun?.abort();clearTimeout(agentTimer);finish('reject');root.remove();}});
 }
