@@ -44,7 +44,8 @@ def main():
                 page.mouse.move(0,0)
                 for color in ('#141414','#f5f5f5','#7642a5'):
                     page.evaluate('(color)=>{document.getElementById("bg").value=color;document.getElementById("bg").dispatchEvent(new Event("input"));}',color)
-                    assert page.evaluate('''() => {
+                    # Colors are transitioned after changing the palette and removing hover.
+                    page.wait_for_function('''() => {
                       const a=getComputedStyle(document.getElementById('export')),b=getComputedStyle(document.getElementById('deleteResults'));
                       return a.color===b.color&&a.backgroundColor===b.backgroundColor&&a.borderColor===b.borderColor;
                     }''')

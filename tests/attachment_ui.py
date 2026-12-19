@@ -97,6 +97,8 @@ def main():
             assert last.locator('.attachment-row').evaluate("e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'")
             for image in files[:2]:
                 f.locator('#attachInput').set_input_files([image])
+                # FileReader completes asynchronously before the composer can send.
+                expect(f.locator('#pending .attachment-meta strong')).to_have_text(image['name'])
                 f.locator('#send').tap()
                 last=f.locator('.msgrow.self').last
                 expect(last.locator('.attachment-image img')).to_have_attribute('alt',image['name'])

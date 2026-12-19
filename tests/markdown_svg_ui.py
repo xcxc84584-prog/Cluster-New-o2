@@ -63,6 +63,21 @@ def main():
 $$
 \frac{x_1+y^2}{2}
 $$
+\[
+\operatorname{tr}(\Sigma)=\sum_{i=1}^{p}\lambda_i.
+\]
+\[
+r_i=\frac{\lambda_i}{\sum_{j=1}^{p}\lambda_j}.
+\]
+\[
+R_k
+=
+\frac{\displaystyle\sum_{i=1}^{k}\lambda_i}
+{\displaystyle\sum_{j=1}^{p}\lambda_j}.
+\]
+\[
+\begin{bmatrix}1&2\\3&4\end{bmatrix}
+\]
 不支援的寫法 \(\unknown{x}\) 照原樣顯示。
 
 \[
@@ -72,14 +87,42 @@ $$
           const root=document.querySelector('#output');root.replaceChildren();
           renderMarkdown(root,source);
         }""",equation)
-        expect(page.locator('math')).to_have_count(5)
-        expect(page.locator('.md-math-block math')).to_have_count(2)
-        expect(page.locator('.md-math-block').first.locator('math')).to_contain_text('𝔼')
-        expect(page.locator('.md-math-block').first.locator('math')).to_contain_text('𝖳')
-        expect(page.locator('.md-math-block').first.locator('mo[stretchy=true]')).to_have_count(2)
-        expect(page.locator('mfrac')).to_have_count(1)
+        expect(page.locator('math')).to_have_count(9)
+        expect(page.locator('.md-math-block math')).to_have_count(6)
+        expect(page.locator('.md-math-block').first.locator('mi[mathvariant=double-struck]').first).to_have_text('E')
+        expect(page.locator('.md-math-block').first.locator('mi[mathvariant=sans-serif]')).to_have_text('T')
+        expect(page.locator('.md-math-block').first.locator('mo[fence=true]')).to_have_count(2)
+        expect(page.locator('mfrac')).to_have_count(3)
+        expect(page.locator('.md-math-block').nth(2).locator('mi', has_text='tr')).to_have_count(1)
+        expect(page.locator('.md-math-block').nth(4).locator('mfrac mstyle[displaystyle=true] munderover')).to_have_count(2)
+        expect(page.locator('.md-math-block').nth(5).locator('mtable mtr')).to_have_count(2)
         expect(page.locator('code')).to_have_text(r"\(\unknown{x}\)")
         expect(page.locator('h1')).to_have_text('Delimiter must not swallow this heading')
+        syntax = r"""$5, $10 and backslash-escaped \$12 remain text.
+`$x$`
+
+~~~
+\[x_0\]
+~~~
+
+\\[
+\sum_{i=1}^{p}\lambda_i
+\\]
+
+\(\href{https://invalid.example/nothing}{x}\)
+"""
+        page.evaluate("""async source=>{
+          const {renderMarkdown}=await import('/modules/chat/markdown-parser/task.mjs');
+          const root=document.querySelector('#output');root.replaceChildren();
+          renderMarkdown(root,source);
+        }""",syntax)
+        expect(page.locator('.md-math-block math')).to_have_count(1)
+        expect(page.locator('.md-math-block munderover')).to_have_count(1)
+        expect(page.locator('#output')).to_contain_text('$5, $10')
+        expect(page.locator('#output code').first).to_have_text('$x$')
+        expect(page.locator('#output pre code')).to_have_text(r'\[x_0\]')
+        expect(page.locator('#output a, #output [href], #output img')).to_have_count(0)
+        assert remote == [],remote
         browser.close()
 
 

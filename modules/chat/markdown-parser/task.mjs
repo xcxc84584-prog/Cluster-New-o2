@@ -10,9 +10,11 @@ function highlight(code,text){
 }
 function inline(el,str,depth=0){
  if(depth>8){el.append(document.createTextNode(str));return}
- const rx=/(!?\[[^\]\n]+\]\((?:https?:\/\/|data:image\/(?:png|jpeg|gif|webp);base64,|data:image\/svg\+xml(?:;charset=utf-8)?(?:;base64)?,)[^\s)]+\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\$[^$\n]+\$|\\\([^\n]+?\\\))/g;
+ // Code spans, links and escaped delimiters are recognized before inline math.
+ const rx=/(!?\[[^\]\n]+\]\((?:https?:\/\/|data:image\/(?:png|jpeg|gif|webp);base64,|data:image\/svg\+xml(?:;charset=utf-8)?(?:;base64)?,)[^\s)]+\)|(?<!`)(?<ticks>`+)(?!`)[^\n]*?(?<!`)\k<ticks>(?!`)|\\\\|\\\$|\*\*[^*]+\*\*|\*[^*]+\*|(?<!\$)\$(?![\s$])(?:\\.|[^$\n\\])+?(?<!\s)\$(?![\d$])|\\\((?:\\(?!\)).|[^\n\\])+?\\\))/g;
  let last=0;for(const m of str.matchAll(rx)){el.append(document.createTextNode(str.slice(last,m.index)));const v=m[0];let n;
- if(v[0]==='`')n=element('code',v.slice(1,-1));
+ if(m.groups.ticks)n=element('code',v.slice(m.groups.ticks.length,-m.groups.ticks.length));
+ else if(v==='\\\\'||v==='\\$')n=document.createTextNode(v);
  else if(v.startsWith('**')){n=element('strong');inline(n,v.slice(2,-2),depth+1)}
  else if(v[0]==='*'){n=element('em');inline(n,v.slice(1,-1),depth+1)}
  else if(v[0]==='$'||v.startsWith('\\('))n=mathNode(v[0]==='$'?v.slice(1,-1):v.slice(2,-2),false,v);
@@ -23,12 +25,35 @@ function inline(el,str,depth=0){
  }else if(/^https?:\/\//.test(url)){n=element('a',a[2]);n.href=url;n.target='_blank';n.rel='noopener noreferrer'}else n=element('span',v)}
  el.append(n);last=m.index+v.length}el.append(document.createTextNode(str.slice(last)));
 }
+const fenceOpen=/^ {0,3}(`{3,}|~{3,})(.*)$/;
+const mathOpen=/^ {0,3}(\$\$(?!\$)|\\\[|\\\\\[[ \t]*$)/;
+function displayMath(lines,start,opening){
+ const marker=opening[1],doubled=marker.startsWith('\\\\'),close=marker==='$$'?'$$':doubled?'\\\\]':'\\]';
+ const parts=[lines[start].slice(opening[0].length)];let length=parts[0].length;
+ for(let i=start;i<lines.length&&length<=4100;i++){
+  const last=parts.at(-1).trimEnd();
+  if(last.endsWith(close)&&!(marker==='$$'&&last.endsWith('$$$'))){
+   const raw=lines.slice(start,i+1).join('\n');
+   parts[parts.length-1]=last.slice(0,-close.length);
+   return {end:i,tex:parts.join('\n').trim(),raw};
+  }
+  const next=lines[i+1];
+  if(next===undefined||fenceOpen.test(next)||/^ {0,3}#{1,6} /.test(next))break;
+  // A double-escaped exported display marker is recognized only on its own line.
+  if(doubled&&next.trimEnd().endsWith(close)&&next.trim()!==close)break;
+  if((doubled||marker!=='$$')&&mathOpen.test(next))break;
+  parts.push(next);length+=next.length+1;
+ }
+ return null;
+}
 export function renderMarkdown(root,source){
  const lines=String(source||'').replace(/\r\n/g,'\n').split('\n');
  for(let i=0;i<lines.length;i++){let l=lines[i],n;
-  if(l.startsWith('```')){
-   const type=l.slice(3).trim().toLowerCase(),buf=[];
-   while(++i<lines.length&&!lines[i].startsWith('```'))buf.push(lines[i]);
+  const fence=l.match(fenceOpen),opening=l.match(mathOpen);
+  if(fence){
+   const [_,marks,info]=fence,type=info.trim().toLowerCase(),buf=[];
+   const closing=new RegExp('^ {0,3}'+marks[0]+'{'+marks.length+',}[ \\t]*$');
+   while(++i<lines.length&&!closing.test(lines[i]))buf.push(lines[i]);
    const raw=buf.join('\n'),diagram=type==='svg'&&i<lines.length?svgImage(raw):null;
    if(diagram)n=diagram;
    else {
@@ -37,18 +62,11 @@ export function renderMarkdown(root,source){
     highlight(code,raw);pre.append(code);n=element('div');n.className='md-code';n.append(copy,pre);
    }
   }
-  else if(/^ {0,3}(?:\$\$|\\\[)/.test(l)){
-   const open=l.trimStart(),close=open.startsWith('$$')?'$$':'\\]';
-   const parts=[open.slice(2)];
-   let end=i,length=parts[0].length;
-   while(length<=4100&&!parts.at(-1).trimEnd().endsWith(close)&&end+1<lines.length){
-    if(lines[end+1].startsWith('```'))break;
-    parts.push(lines[++end]);length+=parts.at(-1).length+1;
-   }
-   if(length<=4100&&parts.at(-1).trimEnd().endsWith(close)){
+  else if(opening){
+   const formula=displayMath(lines,i,opening);
+   if(formula){
     n=element('div');n.className='md-math-block';
-    n.append(mathNode(parts.join('\n').trimEnd().slice(0,-2),true,lines.slice(i,end+1).join('\n')));
-    i=end;
+    n.append(mathNode(formula.tex,true,formula.raw));i=formula.end;
    }else n=element('p',l);
   }
   else if(/^ {0,3}<svg(?=[\s/>])/i.test(l)){
@@ -68,7 +86,7 @@ export function renderMarkdown(root,source){
     if(j===i&&/\/>(?:\s*)$/.test(row)){
      n=svgImage(row);break;
     }
-    if(j!==i&&(/^ {0,3}<svg(?=[\s/>])/i.test(row)||row.startsWith('```')))break;
+    if(j!==i&&(/^ {0,3}<svg(?=[\s/>])/i.test(row)||fenceOpen.test(row)))break;
     linesSvg.push(row);length+=row.length+1;j++;
    }
    if(!n)n=element('div',l);
