@@ -36,8 +36,10 @@ dialog{width:min(420px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 </footer>
 <dialog id="config"><header><span class="heading-icon" data-icon="agent"></span><span data-t="config"></span><button class="iconbtn close" data-close="config"></button></header>
   <label class="field"><span data-t="model"></span><select id="model"><option value="none">不使用模型</option><option value="web">網頁提供模型</option><option value="luna">GPT-6 Luna</option><option value="sol">GPT-6.2 Sol</option></select></label>
-  <label class="field"><span data-t="modelId"></span><input id="modelId" readonly autocomplete="off" spellcheck="false"></label><label class="field" id="keyRow"><span>API KEY</span><input id="key" type="password" autocomplete="off" spellcheck="false"></label>
+  <label class="field"><span data-t="modelReplies"></span><input type="checkbox" id="modelReplies" aria-describedby="modelMemoryHint" style="width:auto;justify-self:start"></label>
+  <label class="field"><span data-t="modelId"></span><input id="modelId" readonly autocomplete="off" spellcheck="false"></label><label class="field" id="keyRow"><span>API KEY</span><input id="key" type="password" aria-describedby="modelMemoryHint" autocomplete="off" spellcheck="false"></label>
   <div id="quota" class="stats"><div style="grid-column:1/-1"><small id="quotaLabel"></small><strong id="quotaValue"></strong><progress id="quotaProgress" value="0" max="10000"></progress><small id="quotaRemaining"></small></div></div><div class="muted" id="binding"></div><div class="notice" id="status" role="status"></div>
+  <p class="muted" id="modelMemoryHint" data-t="modelMemoryHint"></p>
   <div class="bottom"><button data-close="config" data-t="cancel"></button><button id="bind" data-t="bind" disabled></button></div>
 </dialog>
 <dialog id="usage"><header><span class="heading-icon" data-icon="usage"></span><span data-t="usageTitle"></span><button class="iconbtn close" data-close="usage"></button></header>
@@ -122,14 +124,57 @@ const attachmentCards=createAttachmentCards({language:()=>lang,icon,canPreview,p
  const i=pending.indexOf(file);if(i<0)return false;
  pending.splice(i,1);renderPending();saveChat();return true;
 }});
-function renderMessages(){const w=$('workspace');document.querySelector('.compose').hidden=view!=='chat';$('pending').hidden=view!=='chat';w.replaceChildren();w.setAttribute('aria-label',t(view));if(view==='images'){const files=messages.flatMap(m=>m.files).filter(f=>canPreview(f)&&matchesLibrary(f.name));if(files.length){const grid=document.createElement('div');grid.className='gallery';files.forEach(f=>{const b=document.createElement('button'),img=document.createElement('img');img.src=f.data;img.alt=f.name;img.loading='lazy';img.decoding='async';b.onclick=()=>preview(files,files.indexOf(f));b.append(img);grid.append(b)});w.append(grid)}return}if(view==='docs'){messages.flatMap(m=>m.files).filter(f=>!canPreview(f)&&matchesLibrary(f.name+' '+(f.type||''))).forEach(f=>w.append(attachmentCards.render([f])));return}messages.filter(m=>selectionMode||view!=='favorites'||(m.favorite&&matchesLibrary(m.text))).forEach(m=>{const row=document.createElement('div');row.dataset.runId=m.runId||'';row.className='msgrow'+(m.role==='assistant'?'':' self');const a=document.createElement('article');a.className='message';const text=document.createElement('div');text.className="markdown";renderMD(text,m.text);a.append(text);if(m.files.length){
- if(m.files.length===1&&canPreview(m.files[0])&&!selectionMode){
-  const f=m.files[0],b=document.createElement('button'),img=new Image();
-  b.className='attachment-image';b.type='button';img.src=f.data;img.alt=f.name;img.loading='lazy';img.decoding='async';
-  b.append(img);b.onclick=()=>preview(messages.flatMap(m=>m.files),messages.flatMap(m=>m.files).indexOf(f));a.append(b);
+function renderMessages(){
+ const w=$('workspace');
+ document.querySelector('.compose').hidden=view!=='chat';$('pending').hidden=view!=='chat';
+ w.replaceChildren();w.setAttribute('aria-label',t(view));
+ if(view==='images'){
+  const files=messages.flatMap(m=>m.files).filter(f=>canPreview(f)&&matchesLibrary(f.name));
+  if(!files.length)return;
+  const grid=document.createElement('div');grid.className='gallery';
+  files.forEach((file,index)=>grid.append(imageTile(file,()=>preview(files,index))));
+  w.append(grid);return;
  }
- a.append(attachmentCards.render(m.files,{readonly:!!selectionMode}));
-}const tm=document.createElement('span');tm.className='msgtime';tm.textContent=new Date(m.time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false});if(selectionMode){const p=document.createElement('button');p.className='pick'+(selected.has(m)?' on':'');p.textContent=selected.has(m)?'✓':'';p.setAttribute('aria-label',ops().select);row.append(p);row.onclick=e=>{e.preventDefault();e.stopPropagation();selected.has(m)?selected.delete(m):selected.add(m);renderMessages();renderSelection()};row.addEventListener('click',e=>{if(e.target.closest('button')&&!e.target.closest('.pick'))e.stopImmediatePropagation()},true)}else bindHold(a,m);if(m.role==='assistant')row.append(a,tm);else row.append(tm,a);w.append(row)})}
+ if(view==='docs'){
+  messages.flatMap(m=>m.files).filter(f=>!canPreview(f)&&matchesLibrary(f.name+' '+(f.type||'')))
+   .forEach(f=>w.append(attachmentCards.render([f])));
+  return;
+ }
+ const visible=messages.filter(m=>selectionMode||view!=='favorites'||(m.favorite&&matchesLibrary(m.text)));
+ const roomFiles=messages.flatMap(m=>m.files);
+ for(const m of visible){
+  const row=document.createElement('div'), content=document.createElement('div');
+  row.dataset.runId=m.runId||'';row.className='msgrow'+(m.role==='assistant'?'':' self');content.className='message-content';
+  if(m.text?.trim()){
+   const bubble=document.createElement('article'),text=document.createElement('div');
+   bubble.className='message';text.className='markdown';renderMD(text,m.text);
+   bubble.append(text);content.append(bubble);
+  }
+  if(m.files.length){
+   const attachments=document.createElement('div');attachments.className='message-attachments';
+   if(m.files.length===1&&canPreview(m.files[0])&&!selectionMode){
+    const file=m.files[0];attachments.append(imageTile(file,()=>preview(roomFiles,roomFiles.indexOf(file)),'attachment-image'));
+   }
+   attachments.append(attachmentCards.render(m.files,{readonly:!!selectionMode}));
+   content.append(attachments);
+  }
+  const time=document.createElement('span');time.className='msgtime';
+  time.textContent=new Date(m.time).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit',hour12:false});
+  if(selectionMode){
+   const pick=document.createElement('button');pick.className='pick'+(selected.has(m)?' on':'');
+   pick.textContent=selected.has(m)?'✓':'';pick.setAttribute('aria-label',ops().select);row.append(pick);
+   row.onclick=e=>{e.preventDefault();e.stopPropagation();selected.has(m)?selected.delete(m):selected.add(m);renderMessages();renderSelection()};
+   row.addEventListener('click',e=>{if(e.target.closest('button')&&!e.target.closest('.pick'))e.stopImmediatePropagation()},true);
+  }else bindHold(content,m);
+  if(m.role==='assistant')row.append(content,time);else row.append(time,content);
+  w.append(row);
+ }
+}
+function imageTile(file,onOpen,className=''){
+ const button=document.createElement('button'),img=document.createElement('img');
+ button.type='button';button.className=className;img.src=file.data;img.alt=file.name;img.loading='lazy';img.decoding='async';
+ button.append(img);button.onclick=onOpen;return button;
+}
 paths.newChat='M11 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6 M9 15l1-4 8-8 3 3-8 8z M18 9v6 M15 12h6';
 let customName='';const libraryQueries={images:'',docs:'',favorites:''};function matchesLibrary(value){return String(value||'').toLowerCase().includes((libraryQueries[view]||'').toLowerCase())}function syncChatName(){const e=$('chatName');if(view!=='chat'){e.placeholder=t('searchChat');e.setAttribute('aria-label',t('searchChat'));e.value=libraryQueries[view]||'';return;}e.placeholder=t('newChat');e.setAttribute('aria-label',t('newChat'));e.value=customName||messages.find(m=>m.role==='user'&&m.text.trim())?.text.trim().split(/\n/)[0]||'';}
 $('chatName').addEventListener('change',()=>{if(view!=='chat')return;customName=$('chatName').value.trim();syncChatName();saveChat()});$('chatName').addEventListener('input',()=>{if(view!=='chat'){libraryQueries[view]=$('chatName').value;renderMessages()}});$('chatName').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}});
@@ -161,7 +206,7 @@ function restoreChat(c,reservation){
  roomState=c;
  chatId=reservation.id;
  rememberTabRoom(c?chatId:'');
- messages=c?.messages||[];bound=c?.bound||{model:'web'};
+ messages=c?.messages||[];bound=c ? (c.bound||{model:'web'}) : (reservation.modelPreference||{model:'web'});
  customName=c?.customName||'';pending=c?.pending||[];$('msg').value=c?.draft||'';
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
  if(c?.run){runs[chatId]=c.run;if(c.run.state===0){c.run.state=2;c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
@@ -214,17 +259,24 @@ const historyUI=createChatHistory({
  }
 });
 let webModelId='';
-function renderBinding(){$('binding').textContent=t('bound')+'：'+(bound.model==='none'?ops().none:bound.model==='web'?(webModelId||bound.modelId||t('webModel')):bound.modelId||t('webModel'))+(bound.model!=='none'&&bound.model!=='web'?(secrets.has(chatId)?' · ••••':' · '+t('rebind')):'')}
-function syncModel(){const model=$('model').value,custom=['luna','sol'].includes(model);if(custom)$('modelId').value=model==='luna'?'gpt-6-luna':'gpt-6.2-sol';$('keyRow').hidden=!custom;$('modelId').closest('label').hidden=!custom;$('quota').hidden=model!=='web';$('bind').disabled=custom&&(!$('key').value.trim()||!$('modelId').value.trim());$('quotaLabel').textContent=t('dailyQuota');}
-function openConfig(){if(hasWork()){setNotice('runningChat');return}$('model').value=bound.model;$('modelId').value=bound.modelId||'';$('key').value='';$('status').textContent='';syncModel();renderBinding();$('config').showModal();if(bound.model==='web')refreshQuota()}
+const savedModelKey=model=>model===bound.model ? (secrets.get(chatId)||'') : '';
+function renderBinding(){$('binding').textContent=t('bound')+'：'+(bound.model==='none'?ops().none:bound.model==='web'?(webModelId||bound.modelId||t('webModel')):bound.modelId||t('webModel'))+(bound.model!=='none'&&bound.model!=='web'?(secrets.has(chatId)?' · ••••':' · '+t('rebind')):'')+(bound.model!=='none'&&bound.replies===false?' · '+t('modelRepliesOff'):'')}
+function syncModel(){const model=$('model').value,custom=['luna','sol'].includes(model);if(custom)$('modelId').value=model==='luna'?'gpt-6-luna':'gpt-6.2-sol';$('keyRow').hidden=!custom;$('modelId').closest('label').hidden=!custom;$('quota').hidden=model!=='web';$('modelReplies').disabled=model==='none'||configuring;$('bind').disabled=configuring||(custom&&(!$('key').value.trim()&&!savedModelKey(model)));$('quotaLabel').textContent=t('dailyQuota');}
+function openConfig(){if(hasWork()){setNotice('runningChat');return}$('model').value=bound.model;$('modelReplies').checked=bound.model==='none'||bound.replies!==false;$('modelId').value=bound.modelId||'';$('key').value='';$('status').textContent='';syncModel();renderBinding();$('config').showModal();if(bound.model==='web')refreshQuota()}
 async function refreshQuota(){try{const q=await host.quota();webModelId=q.modelId||webModelId;renderBinding();$('quotaValue').textContent=q.used+' / '+q.limit;$('quotaProgress').max=q.limit;$('quotaProgress').value=q.used;$('quotaRemaining').textContent=t('remaining')+' '+Math.max(0,q.limit-q.used)}catch{$('quotaValue').textContent='—';$('quotaRemaining').textContent='—'}}
 $('key').oninput=$('modelId').oninput=syncModel;$('model').onchange=()=>{$('key').value='';syncModel();if($('model').value==='web')refreshQuota()};
-$('bind').onclick=async()=>{if(!ready||running||sending||configuring)return;configuring=true;const model=$('model').value,key=$('key').value.trim(),modelId=$('modelId').value.trim(),id=chatId;$('bind').disabled=true;try{
- const result=model==='none'?{}:await host.verify({model,modelId,key});
+$('bind').onclick=async()=>{if(!ready||hasWork()||storageFailed)return;configuring=true;
+ const model=$('model').value,entered=$('key').value.trim(),key=entered||savedModelKey(model),modelId=$('modelId').value.trim(),id=chatId,replies=model!=='none'&&$('modelReplies').checked;
+ const custom=['luna','sol'].includes(model);
+ $('bind').disabled=true;
+ try{
+ if(custom&&!key)throw Object.assign(Error('KEY_REQUIRED'),{code:'KEY_REQUIRED'});
+ const unchanged=model===bound.model&&!entered&&!!bound.modelId&&(!custom||bound.modelId===modelId);
+ const result=model==='none'?{}:unchanged?{modelId:bound.modelId}:await host.verify({model,modelId,key});
  if(id!==chatId)return;
- const before=bound,credential=['luna','sol'].includes(model)?key:null;
- bound={...bound,model,modelId:result.modelId||''};
- saveChat({credential});
+ const before=bound,credential=custom?key:null;
+ bound={...bound,model,modelId:result.modelId||'',replies};
+ saveChat({credential,rememberModel:true});
  try{await flushChat()}catch(e){bound=before;throw e}
  if(credential)secrets.set(id,credential);else secrets.delete(id);
  if(model==='web')webModelId=result.modelId||webModelId;
@@ -250,7 +302,7 @@ function exportZIP(){download(packZip('cluster-chat.json',enc.encode(JSON.string
 function unpack(b){const d=new DataView(b.buffer,b.byteOffset,b.byteLength);if(b.length<52||d.getUint32(0,true)!==0x04034b50||d.getUint16(8,true)!==0||d.getUint16(6,true)!==0)throw Error();const len=d.getUint32(18,true),nl=d.getUint16(26,true),extra=d.getUint16(28,true),start=30+nl+extra;if(start+len>b.length||dec.decode(b.slice(30,30+nl))!=='cluster-chat.json')throw Error();const content=b.slice(start,start+len);if(crc32(content)!==d.getUint32(14,true))throw Error();const j=JSON.parse(dec.decode(content));if(j.format!=='cluster-chat-v6'||!Array.isArray(j.messages))throw Error();return j.messages.map(m=>{if(typeof m.text!=='string'||typeof m.time!=='string'||!Number.isFinite(Date.parse(m.time))||!Array.isArray(m.files))throw Error();return {role:m.role==='assistant'?'assistant':'user',format:'md',text:m.text,time:m.time,favorite:m.favorite===true,files:m.files.map(f=>{if(typeof f.name!=='string'||typeof f.type!=='string'||!Number.isFinite(f.size)||f.size<0||typeof f.data!=='string'||!/^data:[^,]*;base64,[A-Za-z0-9+/=]*$/.test(f.data))throw Error();return {name:f.name,type:f.type,size:f.size,data:f.data}})}})}
 $('zipInput').onchange=async()=>{if(!ready||hasWork()){$('zipInput').value='';return}fileIO=true;try{const f=$('zipInput').files[0];if(!f)return;if(f.size>100*1024*1024)throw Error();const imported=unpack(new Uint8Array(await f.arrayBuffer()));messages.push(...imported);saveChat();view='chat';renderMessages();setNotice('imported')}catch{setNotice('error')}finally{fileIO=false;$('zipInput').value=''}};
 
-const opWords={zh:['不使用模型','訊息操作','編輯','刪除','下載','收藏','複製','取消','全選','確認刪除？','儲存','選取'],en:['No model','Message actions','Edit','Delete','Download','Favorite','Copy','Cancel','Select all','Confirm deletion?','Save','Select'],fr:['Sans modèle','Actions','Modifier','Supprimer','Télécharger','Favori','Copier','Annuler','Tout sélectionner','Confirmer ?','Enregistrer','Sélectionner'],ja:['モデルなし','操作','編集','削除','保存','お気に入り','コピー','取消','全選択','削除しますか？','保存','選択'],es:['Sin modelo','Acciones','Editar','Eliminar','Descargar','Favorito','Copiar','Cancelar','Seleccionar todo','¿Eliminar?','Guardar','Seleccionar'],hi:['बिना मॉडल','संदेश','संपादित','हटाएँ','डाउनलोड','पसंदीदा','कॉपी','रद्द','सभी','हटाएँ?','सहेजें','चुनें']};function ops(){return Object.fromEntries(['none','title','edit','del','down','fav','copy','cancel','all','confirm','save','select'].map((k,i)=>[k,(opWords[lang]||opWords.en)[i]]))}let selectionMode='',selected=new Set(),target=null,held=false;Object.assign(paths,{edit:'M4 20h4L20 8l-4-4L4 16z',trash:'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',copy:'M8 8h12v12H8z M4 16V4h12',check:'m4 12 5 5L20 6'});function bindHold(a,m){let timer,x,y;const stop=()=>clearTimeout(timer);a.onpointerdown=e=>{held=false;stop();if(e.target.closest('button,a,input'))return;x=e.clientX;y=e.clientY;timer=setTimeout(()=>{held=true;showOps(m)},480)};a.onpointermove=e=>{if(Math.hypot(e.clientX-x,e.clientY-y)>9)stop()};a.onpointerup=a.onpointercancel=a.onpointerleave=stop;a.oncontextmenu=e=>{if(e.target.closest('button,a,input'))return;e.preventDefault();stop();showOps(m)};a.addEventListener('click',e=>{if(held){e.preventDefault();e.stopImmediatePropagation();held=false}},true)}function showOps(m){if(running||sending){setNotice('runningChat');return}target=m;const o=ops();$('opTitle').textContent=o.title;const actions=[['edit',o.edit,()=>{$('editTitle').textContent=o.edit;$('editText').value=m.text;$('editSave').textContent=o.save;$('editDialog').showModal()}],['trash',o.del,()=>beginSelect('del',m)],['download',o.down,()=>beginSelect('down',m)],['favorite',o.fav,()=>{m.favorite=!m.favorite;saveChat();renderMessages()}],['copy',o.copy,()=>navigator.clipboard?.writeText(m.text)]];$('opGrid').replaceChildren(...actions.filter((_,i)=>![0,4].includes(i)||!!m.text).map(([i,k,fn])=>button(i,k,()=>{$('messageOps').close();fn()},'tool')));$('opGrid').style.setProperty('--op-count',$('opGrid').childElementCount);if(!$('messageOps').open)$('messageOps').showModal()}$('editSave').onclick=()=>{if(target)target.text=$('editText').value;$('editDialog').close();renderMessages();saveChat()};function beginSelect(mode,m){selectionMode=mode;selected=new Set([m]);view='chat';renderMessages();renderSelection()}function endSelect(){selectionMode='';selected.clear();renderSelection();renderMessages()}function renderSelection(){const bar=$('selection'),o=ops();bar.hidden=!selectionMode;document.querySelector('.footer').classList.toggle('selecting',!!selectionMode);bar.replaceChildren();if(!selectionMode)return;const cancel=document.createElement('button'),all=document.createElement('button'),commit=document.createElement('button');cancel.textContent=o.cancel;cancel.onclick=endSelect;all.textContent=o.all;all.onclick=()=>{selected=selected.size===messages.length?new Set():new Set(messages);renderMessages();renderSelection()};commit.className='commit'+(selectionMode==='del'?' danger':'');commit.textContent=o[selectionMode]+' ('+selected.size+')';commit.disabled=!selected.size;commit.onclick=()=>{if(selectionMode==='del'){if(!confirm(o.confirm))return;for(let i=messages.length-1;i>=0;i--)if(selected.has(messages[i]))messages.splice(i,1);saveChat()}else{const chosen=messages.filter(m=>selected.has(m));download(packZip('cluster-chat.json',enc.encode(JSON.stringify({format:'cluster-chat-v6',messages:chosen}))),'Cluster-Selected.zip')}endSelect()};bar.append(cancel,all,commit)}
+const opWords={zh:['不使用模型','訊息操作','編輯','刪除','下載','收藏','複製','取消','全選','確認刪除？','儲存','選取'],en:['No model','Message actions','Edit','Delete','Download','Favorite','Copy','Cancel','Select all','Confirm deletion?','Save','Select'],fr:['Sans modèle','Actions','Modifier','Supprimer','Télécharger','Favori','Copier','Annuler','Tout sélectionner','Confirmer ?','Enregistrer','Sélectionner'],ja:['モデルなし','操作','編集','削除','保存','お気に入り','コピー','取消','全選択','削除しますか？','保存','選択'],es:['Sin modelo','Acciones','Editar','Eliminar','Descargar','Favorito','Copiar','Cancelar','Seleccionar todo','¿Eliminar?','Guardar','Seleccionar'],hi:['बिना मॉडल','संदेश','संपादित','हटाएँ','डाउनलोड','पसंदीदा','कॉपी','रद्द','सभी','हटाएँ?','सहेजें','चुनें']};function ops(){return Object.fromEntries(['none','title','edit','del','down','fav','copy','cancel','all','confirm','save','select'].map((k,i)=>[k,(opWords[lang]||opWords.en)[i]]))}let selectionMode='',selected=new Set(),target=null,held=false;Object.assign(paths,{edit:'M4 20h4L20 8l-4-4L4 16z',trash:'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',copy:'M8 8h12v12H8z M4 16V4h12',check:'m4 12 5 5L20 6'});function bindHold(a,m){let timer,x,y;const stop=()=>clearTimeout(timer);a.onpointerdown=e=>{held=false;stop();if(e.target.closest('button,a,input')&&!e.target.closest('.attachment-group,.attachment-image'))return;x=e.clientX;y=e.clientY;timer=setTimeout(()=>{held=true;showOps(m)},480)};a.onpointermove=e=>{if(Math.hypot(e.clientX-x,e.clientY-y)>9)stop()};a.onpointerup=a.onpointercancel=a.onpointerleave=stop;a.oncontextmenu=e=>{if(e.target.closest('button,a,input')&&!e.target.closest('.attachment-group,.attachment-image'))return;e.preventDefault();stop();showOps(m)};a.addEventListener('click',e=>{if(held){e.preventDefault();e.stopImmediatePropagation();held=false}},true)}function showOps(m){if(running||sending){setNotice('runningChat');return}target=m;const o=ops();$('opTitle').textContent=o.title;const actions=[['edit',o.edit,()=>{$('editTitle').textContent=o.edit;$('editText').value=m.text;$('editSave').textContent=o.save;$('editDialog').showModal()}],['trash',o.del,()=>beginSelect('del',m)],['download',o.down,()=>beginSelect('down',m)],['favorite',o.fav,()=>{m.favorite=!m.favorite;saveChat();renderMessages()}],['copy',o.copy,()=>navigator.clipboard?.writeText(m.text)]];$('opGrid').replaceChildren(...actions.filter((_,i)=>![0,4].includes(i)||!!m.text).map(([i,k,fn])=>button(i,k,()=>{$('messageOps').close();fn()},'tool')));$('opGrid').style.setProperty('--op-count',$('opGrid').childElementCount);if(!$('messageOps').open)$('messageOps').showModal()}$('editSave').onclick=()=>{if(target)target.text=$('editText').value;$('editDialog').close();renderMessages();saveChat()};function beginSelect(mode,m){selectionMode=mode;selected=new Set([m]);view='chat';renderMessages();renderSelection()}function endSelect(){selectionMode='';selected.clear();renderSelection();renderMessages()}function renderSelection(){const bar=$('selection'),o=ops();bar.hidden=!selectionMode;document.querySelector('.footer').classList.toggle('selecting',!!selectionMode);bar.replaceChildren();if(!selectionMode)return;const cancel=document.createElement('button'),all=document.createElement('button'),commit=document.createElement('button');cancel.textContent=o.cancel;cancel.onclick=endSelect;all.textContent=o.all;all.onclick=()=>{selected=selected.size===messages.length?new Set():new Set(messages);renderMessages();renderSelection()};commit.className='commit'+(selectionMode==='del'?' danger':'');commit.textContent=o[selectionMode]+' ('+selected.size+')';commit.disabled=!selected.size;commit.onclick=()=>{if(selectionMode==='del'){if(!confirm(o.confirm))return;for(let i=messages.length-1;i>=0;i--)if(selected.has(messages[i]))messages.splice(i,1);saveChat()}else{const chosen=messages.filter(m=>selected.has(m));download(packZip('cluster-chat.json',enc.encode(JSON.stringify({format:'cluster-chat-v6',messages:chosen}))),'Cluster-Selected.zip')}endSelect()};bar.append(cancel,all,commit)}
 
 
 let runGeneration=0,running=false,log=null,collapsed=false;
@@ -275,7 +327,7 @@ send=async function(){
  if(running){controller.abort();return}
  if(!ready||storageFailed||sending||configuring||switching||fileIO)return;
  const before=messages.length;originalSend();if(messages.length===before)return;sending=true;saveChat();await saving;sending=false;
- if(storageFailed||bound.model==='none')return;
+ if(storageFailed||bound.model==='none'||bound.replies===false)return;
  if(['luna','sol'].includes(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
  if(sourceHasAttachments(messages)){setNotice('attachmentsLocal');return}
  const id=chatId,config={...bound,key:secrets.get(id)||''},source=messages.slice(),runId=crypto.randomUUID();controller=new AbortController();running=true;
@@ -295,6 +347,17 @@ $('send').onclick=send;
 const labels={zh:['實際 API 模型 ID','驗證成功','需要重新綁定金鑰','模型 API 錯誤','儲存失敗，停止送出','附件僅保存本地，未傳給模型','停止','生成已停止','請先完成當前任務','每日額度','本聊天室累計用量'],en:['Actual API model ID','Verified','Rebind API key','Model API error','Storage failed; sending stopped','Attachments are local only, not sent','Stop','Generation stopped','Finish current task first','Daily quota','Total usage for this chat'],fr:['ID réel du modèle API','Vérifié','Relier la clé API','Erreur API','Échec du stockage','Pièces jointes locales uniquement','Arrêter','Génération arrêtée','Terminer la tâche en cours','Quota quotidien','Usage total du chat'],ja:['実際のAPIモデルID','検証済み','APIキーを再設定','モデルAPIエラー','保存失敗・送信停止','添付はローカルのみ','停止','生成を停止','現在のタスクを完了してください','日次上限','チャット合計使用量'],es:['ID real del modelo API','Verificado','Vincular clave API','Error de API','Error de almacenamiento','Adjuntos solo locales','Detener','Generación detenida','Termina la tarea actual','Cuota diaria','Uso total del chat'],hi:['वास्तविक API मॉडल ID','सत्यापित','API कुंजी फिर जोड़ें','मॉडल API त्रुटि','भंडारण विफल','अटैचमेंट केवल स्थानीय','रोकें','निर्माण रुका','पहले मौजूदा कार्य पूरा करें','दैनिक सीमा','चैट का कुल उपयोग']};
 for(const [l,v] of Object.entries(labels))Object.assign(dict[l],Object.fromEntries(['modelId','verified','rebind','apiError','storageError','attachmentsLocal','stop','stopped','runningChat','dailyQuota','totalDescription'].map((k,i)=>[k,v[i]])));
 for(const [l,text] of Object.entries({zh:'先前的聊天室目前無法開啟，這裡已開啟新聊天。',en:'The previous chat is unavailable. A new chat is ready here.',fr:'Le chat précédent est indisponible. Vous pouvez démarrer un nouveau chat ici.',ja:'前のチャットを開けません。ここでは新しいチャットを開始できます。',es:'El chat anterior no está disponible. Aquí puedes iniciar uno nuevo.',hi:'पिछली चैट उपलब्ध नहीं है। यहाँ नई चैट शुरू करें।'}))dict[l].roomInOtherTab=text;
+for(const [l,[modelReplies,modelRepliesOff]] of Object.entries({
+ zh:['模型回覆','已暫停回覆'],en:['Model replies','Replies paused'],fr:['Réponses du modèle','Réponses suspendues'],ja:['モデルの返信','返信を一時停止中'],es:['Respuestas del modelo','Respuestas en pausa'],hi:['मॉडल के जवाब','जवाब रुके हैं'],
+}))Object.assign(dict[l],{modelReplies,modelRepliesOff});
+for(const [l,hint] of Object.entries({
+ zh:'儲存後，新聊天會沿用此設定。金鑰只加密保存在此瀏覽器。',
+ en:'Saving sets the default for new chats. The key is stored encrypted in this browser.',
+ fr:'La sauvegarde définit les réglages des nouveaux chats. La clé est chiffrée dans ce navigateur.',
+ ja:'保存すると新しいチャットの既定値になります。キーはこのブラウザーに暗号化して保存します。',
+ es:'Al guardar, estos ajustes se aplican a chats nuevos. La clave queda cifrada en este navegador.',
+ hi:'सहेजने पर यह नई चैट की सेटिंग बनेगी। कुंजी इस ब्राउज़र में एन्क्रिप्ट होकर सहेजी जाती है।',
+}))dict[l].modelMemoryHint=hint;
 window.clusterChatInit=async function(init){
  if(host)return;host=init;linker=createChatLinker({request:async(...args)=>{await saving;if(storageFailed)throw Object.assign(Error('STORAGE_ERROR'),{code:'STORAGE_ERROR'});return host.request(...args)},tool:async(...args)=>{await saving;if(storageFailed)throw Error('STORAGE_ERROR');return host.tool(...args)},audit:host.audit});
  try{

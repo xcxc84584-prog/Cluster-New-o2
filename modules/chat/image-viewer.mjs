@@ -64,16 +64,16 @@ function asBlob(file, checked) {
  return new Blob(parts,{type:checked.mime});
 }
 const words={
- zh:['關閉','上一張','下一張','縮小','放大','重置縮放','下載','載入中…','無法顯示圖片','左右滑動切換・雙指縮放','雙指縮放・拖曳移動圖片','圖片檢視器'],
- en:['Close','Previous image','Next image','Zoom out','Zoom in','Reset zoom','Download','Loading…','Unable to display image','Swipe to browse · Pinch to zoom','Pinch to zoom · Drag to pan','Image viewer'],
- fr:['Fermer','Image précédente','Image suivante','Réduire','Agrandir','Réinitialiser le zoom','Télécharger','Chargement…','Impossible d’afficher l’image','Glisser pour changer · Pincer pour zoomer','Pincer pour zoomer · Glisser pour déplacer','Visionneuse'],
- ja:['閉じる','前の画像','次の画像','縮小','拡大','倍率をリセット','ダウンロード','読み込み中…','画像を表示できません','左右にスワイプ・ピンチで拡大','ピンチで拡大・ドラッグで移動','画像ビューア'],
- es:['Cerrar','Imagen anterior','Imagen siguiente','Alejar','Acercar','Restablecer zoom','Descargar','Cargando…','No se puede mostrar la imagen','Desliza para cambiar · Pellizca para ampliar','Pellizca para ampliar · Arrastra para mover','Visor de imágenes'],
- hi:['बंद करें','पिछला चित्र','अगला चित्र','ज़ूम घटाएँ','ज़ूम बढ़ाएँ','ज़ूम रीसेट करें','डाउनलोड','लोड हो रहा है…','चित्र नहीं दिख सका','बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','चित्र दर्शक'],
+ zh:['關閉','縮小','放大','重置縮放','下載','載入中…','無法顯示圖片','左右滑動切換・雙指縮放','雙指縮放・拖曳移動圖片','圖片檢視器'],
+ en:['Close','Zoom out','Zoom in','Reset zoom','Download','Loading…','Unable to display image','Swipe to browse · Pinch to zoom','Pinch to zoom · Drag to pan','Image viewer'],
+ fr:['Fermer','Réduire','Agrandir','Réinitialiser le zoom','Télécharger','Chargement…','Impossible d’afficher l’image','Glisser pour changer · Pincer pour zoomer','Pincer pour zoomer · Glisser pour déplacer','Visionneuse'],
+ ja:['閉じる','縮小','拡大','倍率をリセット','ダウンロード','読み込み中…','画像を表示できません','左右にスワイプ・ピンチで拡大','ピンチで拡大・ドラッグで移動','画像ビューア'],
+ es:['Cerrar','Alejar','Acercar','Restablecer zoom','Descargar','Cargando…','No se puede mostrar la imagen','Desliza para cambiar · Pellizca para ampliar','Pellizca para ampliar · Arrastra para mover','Visor de imágenes'],
+ hi:['बंद करें','ज़ूम घटाएँ','ज़ूम बढ़ाएँ','ज़ूम रीसेट करें','डाउनलोड','लोड हो रहा है…','चित्र नहीं दिख सका','बदलने के लिए स्वाइप करें · ज़ूम के लिए पिंच करें','ज़ूम के लिए पिंच करें · हिलाने के लिए खींचें','चित्र दर्शक'],
 };
-const keys=['close','previous','next','minus','plus','fit','download','loading','failed','browse','pan','title'];
+const keys=['close','minus','plus','fit','download','loading','failed','browse','pan','title'];
 const glyph={
- close:'M6 6l12 12M18 6 6 18',previous:'m15 6-6 6 6 6',next:'m9 6 6 6-6 6',minus:'M5 12h14',
+ close:'M6 6l12 12M18 6 6 18',minus:'M5 12h14',
  plus:'M5 12h14M12 5v14',fit:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
 };
 const limit=(v,min,max)=>Math.min(max,Math.max(min,v));
@@ -85,7 +85,7 @@ export function anchorZoom(base,next,from,to=from) {
 export function createImageViewer({language,download}) {
  const dialog=document.createElement('dialog');
  dialog.className='civ';
- dialog.innerHTML=`<div class="civ-panel"><div class="civ-header"><button type="button" data-civ="close" autofocus></button><div class="civ-title"><strong></strong><small></small></div><button type="button" data-civ="download"></button></div><div class="civ-stage"><div class="civ-image"></div><p class="civ-state" role="status"></p><button type="button" data-civ="previous"></button><button type="button" data-civ="next"></button></div><div class="civ-footer"><p class="civ-hint"></p><div class="civ-controls"><button type="button" data-civ="minus"></button><output>100%</output><button type="button" data-civ="plus"></button><button type="button" data-civ="fit"></button></div></div></div>`;
+ dialog.innerHTML=`<div class="civ-panel"><div class="civ-header"><button type="button" data-civ="close" autofocus></button><div class="civ-title"><strong></strong><small></small></div><button type="button" data-civ="download"></button></div><div class="civ-stage"><div class="civ-image"></div><p class="civ-state" role="status"></p></div><div class="civ-footer"><p class="civ-hint"></p><div class="civ-controls"><button type="button" data-civ="minus"></button><output>100%</output><button type="button" data-civ="plus"></button><button type="button" data-civ="fit"></button></div></div></div>`;
  document.body.append(dialog);
  const $=s=>dialog.querySelector(s), stage=$('.civ-stage'), holder=$('.civ-image'), status=$('.civ-state');
  const buttons=Object.fromEntries([...dialog.querySelectorAll('[data-civ]')].map(b=>[b.dataset.civ,b]));
@@ -139,8 +139,6 @@ export function createImageViewer({language,download}) {
   const token=generation, entry=current();
   $('strong').textContent=entry.file.name; $('strong').title=entry.file.name;
   $('small').textContent=(index+1)+' / '+entries.length+' · '+(entry.checked.mime==='image/png'?'PNG':'JPG');
-  buttons.previous.disabled=index===0;buttons.next.disabled=index===entries.length-1;
-  if(buttons.previous===document.activeElement&&buttons.previous.disabled||buttons.next===document.activeElement&&buttons.next.disabled)buttons.close.focus();
   localize();
   requestAnimationFrame(()=>{
    if(!dialog.open||token!==generation)return;
@@ -161,7 +159,7 @@ export function createImageViewer({language,download}) {
   if (!valid()) return;
   pose=anchorZoom(pose,scale,p);paint();
  }
- const actions={close:()=>dialog.close(),previous:()=>navigate(-1),next:()=>navigate(1),minus:()=>zoom(pose.scale/1.35),
+ const actions={close:()=>dialog.close(),minus:()=>zoom(pose.scale/1.35),
   plus:()=>zoom(pose.scale*1.35),fit:()=>zoom(1),download:()=>{if(blob&&!state)download(blob,current().file.name)}};
  for(const [key,b] of Object.entries(buttons))b.onclick=actions[key];
  function relative(e) {
@@ -203,7 +201,7 @@ export function createImageViewer({language,download}) {
  stage.addEventListener('wheel',e=>{if(e.target.closest('button')||!valid())return;e.preventDefault();zoom(pose.scale*Math.exp(-e.deltaY*.002),relative(e));},{passive:false});
  stage.addEventListener('dblclick',e=>{if(!e.target.closest('button'))zoom(pose.scale>1?1:2.5,relative(e));});
  dialog.addEventListener('keydown',e=>{
-  const fn={ArrowLeft:actions.previous,ArrowRight:actions.next,'+':actions.plus,'=':actions.plus,'-':actions.minus,'0':actions.fit}[e.key];
+  const fn={'+':actions.plus,'=':actions.plus,'-':actions.minus,'0':actions.fit}[e.key];
   if(fn){e.preventDefault();fn();}
  });
  dialog.addEventListener('close',()=>{
