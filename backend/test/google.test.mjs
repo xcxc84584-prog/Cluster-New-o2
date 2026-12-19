@@ -268,7 +268,9 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+old.access_token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),env)).status,401);
     const rpc=async(method,params={})=>worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+agent.token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),env);
     const call=async args=>JSON.parse((await (await rpc('tools/call',{name:'wps',arguments:args})).json()).result.content[0].text);
-    assert.deepEqual((await (await rpc('tools/list')).json()).result.tools.map(t=>t.name),['wps']);
+    assert.deepEqual((await (await rpc('tools/list')).json()).result.tools.map(t=>t.name),['wps','artifact_cli']);
+    const ungranted=await (await rpc('tools/call',{name:'artifact_cli',arguments:{command:'artifact md create --name Denied.md'}})).json();
+    assert.equal(ungranted.error.code,-32602);
     assert.equal((await call({command:'wps collab file read --resource x'})).error,'MODE_NOT_IMPLEMENTED');
     const cancelled=await call({command:'wps direct system status'});
     assert.equal((await call({command:'wps direct task cancel --task-id '+cancelled.task_id+' --force'})).status,'CANCELLED');

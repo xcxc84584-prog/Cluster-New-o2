@@ -126,9 +126,12 @@ def main():
             # Changing room removes this tab's grant from its claim set.
             old=chat.locator("body").evaluate("el=>el.ownerDocument.defaultView.clusterArtifactBindingContext().roomId")
             chat.locator("#newChat").click()
+            # Room switching finishes only after its encrypted claim/save.
+            page.wait_for_function("""old=>{
+                const context=document.querySelector('#chatFrame')?.contentWindow?.clusterArtifactBindingContext?.();
+                return context && context.roomId!==old;
+            }""",arg=old)
             chat.locator("#chatName").fill("Second fixture room");chat.locator("#chatName").press("Enter")
-            new=chat.locator("body").evaluate("el=>el.ownerDocument.defaultView.clusterArtifactBindingContext().roomId")
-            assert new!=old
             queued=invoke(primary,{"grant":grant,"command":f"artifact md delete --id {artifact}","request_id":str(uuid4())})
             if queued["status"]=="QUEUED":
                 page.wait_for_timeout(1700)

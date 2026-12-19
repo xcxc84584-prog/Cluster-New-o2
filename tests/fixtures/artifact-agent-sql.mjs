@@ -1,5 +1,6 @@
 // DB fixture shared by CI's PostgreSQL and ad-hoc local PG runs.
 import assert from 'node:assert/strict';
+import {systemEnvelope} from '../../backend/src/log-contract.mjs';
 import {agentStore} from '../../backend/src/agent-store.mjs';
 export async function checkArtifactQueueSql(query){
  const actor=crypto.randomUUID(),session=crypto.randomUUID(),device=crypto.randomUUID(),
@@ -34,6 +35,11 @@ export async function checkArtifactQueueSql(query){
   const wps=crypto.randomUUID();
   assert.equal((await a.enqueue(session,wps,'legacy-encrypted-wps')).id,wps);
   assert.equal((await a.claim(session)).id,wps);
+  // Artifact events satisfy the production append-only event contract.
+  const event=systemEnvelope(actor,'ARTIFACT_TASK_COMPLETED','SUCCESS',{task:id});
+  assert.equal(event.trace_id,id);
+  await query('INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) VALUES($1,$2,$3)',
+   [event.event_id,event.timestamp_utc,JSON.stringify(event)]);
  }finally{
   await query('RESET ROLE',[]);
   await query('DELETE FROM cluster_o2_agent.sessions WHERE id=$1',[session]);
