@@ -8,11 +8,11 @@
 | Visitor allocation | Workspace and refresh | Existing lifecycle records |
 | WPS parse, execution, command policy and settings | Existing command start/end, grants; add busy and closed rejection | Remote task queue, claim, permission phase, completion, cancellation, expiry; settings and management |
 | Local mount/permission changes | Add action outcomes (no file paths or bodies) | Not uploaded; local USER boundary retained |
-| OAuth MCP | Browser connection/claim/disconnect | Consent allow/deny; token-exchange/refresh still console diagnostics |
+| OAuth MCP | Browser connection/claim/disconnect | Consent allow/deny and successful token issue/refresh; rejected token requests remain console diagnostics |
 | HTTP | Workspace API response or failure | Selected task transitions with HTTP route/status; not full per-request tracing |
 | Network / background wake | Agent disconnected/reconnect, bounded validation retry | Validated claimed-task heartbeat |
 
-System event rows are appended to the existing INSERT-only events table, with actor IDs from validated credentials. No migration is required when V10 schema is installed. No raw commands, file bodies, tokens, or OAuth query strings are uploaded by these additions. Audit persistence is best-effort for new MCP events; an unavailable DB emits a fixed console diagnostic, rather than misreport an already committed task. The account's existing scoped system-log read remains unchanged; no system-log deletion API is introduced. All logs are not exhaustive: unauthenticated traffic, token exchange/refresh, idle polls and browser events while the OS is suspended are not durable per-request logs.
+System event rows are appended to the existing INSERT-only events table, with actor IDs from validated credentials. No migration is required when V10 schema is installed. No raw commands, file bodies, tokens, or OAuth query strings are uploaded by these additions. Audit persistence is best-effort for new MCP events; an unavailable DB emits a fixed console diagnostic, rather than misreport an already committed task. The account's existing scoped system-log read remains unchanged; no system-log deletion API is introduced. All logs are not exhaustive: unauthenticated traffic, rejected token exchange/refresh, idle polls and browser events while the OS is suspended are not durable per-request logs.
 
 ## Deletion
 - Workspace deletes only the exact event IDs in the current filtered snapshot, including across pages; local account only, with confirmation.

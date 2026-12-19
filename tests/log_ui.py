@@ -29,6 +29,8 @@ def main():
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), (width,locale)
                     assert page.locator('.listhead .tools').evaluate('e=>e.scrollWidth<=e.clientWidth'), (width,locale)
                 page.locator('#deleteResults').click()
+                expect(page.locator('#logDeleteDialog')).to_be_visible()
+                page.locator('#logDeleteConfirm').click()
                 expect(page.locator('#rows')).not_to_contain_text('Fixture HTTP error')
                 page.locator('#typeQuery').select_option('')
                 expect(page.locator('#rows')).to_contain_text('Fixture retained')

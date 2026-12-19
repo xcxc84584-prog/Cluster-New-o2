@@ -105,6 +105,7 @@ export async function oauthRoute(request,env,db,{fetcher=fetch}={}){
     row=await a.refresh(await digest(p.refresh_token),internal,accessHash,refreshHash);
    }else return error('unsupported_grant_type');
    oauthEvent(p.grant_type,row?'success':'invalid_grant');
+   if(row&&db.recordSystemEvent){try{const session=await a.agent(accessHash);await systemEvent(db,session?.actor_id,p.grant_type==='refresh_token'?'MCP_TOKEN_REFRESHED':'MCP_TOKEN_ISSUED','SUCCESS',{source:'backend/src/mcp-oauth.mjs',category:'HTTP',route:'/oauth/token',method:'POST',httpStatus:200});}catch{console.error(JSON.stringify({event:'SYSTEM_AUDIT_WRITE_FAILED',operation:'MCP_TOKEN_LIFECYCLE'}));}}
    return row?json({access_token:access,refresh_token:refresh,token_type:'Bearer',expires_in:row.seconds,scope}):error('invalid_grant');
   }
   return error('invalid_request',405);

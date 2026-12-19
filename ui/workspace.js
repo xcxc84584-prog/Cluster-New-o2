@@ -153,11 +153,21 @@ async function load(next=scope){
  }catch{if(run===revision)showStatus('loadError')}
  finally{progress.finish();if(run===revision)$('refresh').disabled=false}
 }
+let deleteSnapshot=null;
 $('deleteResults').onclick=()=>{
  render();if(!logLoaded||scope!=='user'||!collector)return;
  const ids=filtered.map(e=>e.event_id).filter(Boolean);
- if(!ids.length||!confirm(tr('deleteConfirm')+' ('+ids.length+')'))return;
- if(!collector.remove(ids)){showStatus('deleteError');return;}
+ if(!ids.length)return;
+ deleteSnapshot={ids,owner:account.id};
+ $('logDeleteMessage').textContent=tr('deleteConfirm')+' ('+ids.length+')';
+ $('logDeleteDialog').showModal();
+};
+for(const id of ['logDeleteClose','logDeleteCancel'])$(id).onclick=()=>$('logDeleteDialog').close();
+$('logDeleteDialog').addEventListener('close',()=>{deleteSnapshot=null;});
+$('logDeleteConfirm').onclick=()=>{
+ const snapshot=deleteSnapshot;$('logDeleteDialog').close();
+ if(!snapshot||scope!=='user'||snapshot.owner!==account?.id)return;
+ if(!collector.remove(snapshot.ids)){showStatus('deleteError');return;}
  permissionWorkspace?.refreshWps();void load('user');
 };
 $('userTab').onclick=()=>{collector?.add('LOG_SCOPE_USER','User log opened.');load('user')};
