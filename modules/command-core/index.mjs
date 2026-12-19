@@ -75,7 +75,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
  }
  // The Artifact engine supplies a trusted, already-scoped invocation. No mount
  // permissions or WPS grants are accepted here; AUTO still verifies the caller.
- async function authorizeArtifact(context,{verify,signal}={}){
+ async function authorizeArtifact(context,{verify,signal,onPhase}={}){
   const {commandId,source,roomId,artifactId,taskId,operationId,agentSession}=context;
   const spec=UI_COMMANDS.find(c=>c.commandId===commandId&&c.id.startsWith('artifact '));
   if(!spec)throw fail('UNKNOWN_COMMAND');
@@ -90,6 +90,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
   if(policy.effective(spec.id,snapshot)==='DENY')throw fail('COMMAND_DENIED');
   if(!policy.allowed(request,snapshot)){
    const revision=snapshot.revision;
+   await onPhase?.('WAITING_FOR_PERMISSION');
    const decision=await approve({kind:'artifact-command',request,id,actorId,agentSession,deadlineMs:Math.max(0,deadline-clock())});
    check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
    if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
@@ -105,7 +106,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
    if(s.revision!==snapshot.revision||policy.effective(spec.id,s)==='DENY'||(!once&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');
    return true;
   };
-  guard();return guard;
+  guard();await onPhase?.('RUNNING');guard();return guard;
  }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
  async function setSettings(settings){return policyLock(()=>{const s=policy.settings(settings);safeAudit({plugin_id:'command-core',task_id:'settings.update',category:'SECURITY',event_type:'SETTINGS_UPDATED',status:'SUCCESS',message:'Command settings updated.',attributes:{source:'modules/command-core/policy.mjs',revision:s.revision}});return s;});}

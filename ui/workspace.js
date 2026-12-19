@@ -76,7 +76,14 @@ async function openModule(page,e){
    if(typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
     return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
    return execute(options);
-  },onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
+  },artifactBindingContext:()=>$('chatWorkspace').dataset.chatState==='ready'?
+   $('chatFrame').contentWindow?.clusterArtifactBindingContext?.():null,
+   executeArtifactRemote:options=>{
+    const execute=$('chatFrame').contentWindow?.clusterArtifactMcp;
+    if(typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
+     return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
+    return execute(options);
+   },onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
  if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();}
  }catch{collector?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
 }
@@ -157,17 +164,23 @@ function openChat(retry=false){
      if(event.plugin_id==='artifact')permissionWorkspace?.refreshArtifactHistory();
      return ok;
     },
-    authorizeArtifact:async detail=>{
+    authorizeArtifact:async (detail,remote)=>{
      const actor=account?.id,initialPage=currentPage;
+     if(detail.source==='mcp'&&(typeof remote?.verifyRemote!=='function'||typeof remote?.checkBinding!=='function'))
+      throw Object.assign(Error('ARTIFACT_DENIED'),{code:'ARTIFACT_DENIED'});
      if(!actor||detail.actorId!==JSON.stringify([account.kind||'google',actor]))throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      const verify=async()=>{
       detail.signal?.throwIfAborted();
+      if(detail.source==='mcp')await remote.verifyRemote();
       const session=await api('auth/session');
       if(account?.id!==actor||session.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      };
      if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
      if(!permissionWorkspace)throw Object.assign(Error('ARTIFACT_UNAVAILABLE'),{code:'ARTIFACT_UNAVAILABLE'});
-     try{return await permissionWorkspace.authorizeArtifact(detail,verify);}
+     try{
+      const guard=await permissionWorkspace.authorizeArtifact(detail,verify,remote?.onPhase);
+      return detail.source==='mcp'?()=>{remote.checkBinding();return guard();}:guard;
+     }
      finally{if(initialPage==='chat'&&currentPage==='wps')switchPage('chat');}
     },
     tool:async(command,signal)=>{

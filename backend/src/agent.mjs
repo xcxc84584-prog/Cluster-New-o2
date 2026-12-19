@@ -3,6 +3,7 @@ import {oauthChallenge} from './mcp-oauth.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 import {APP_VERSION} from './core/main-core.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
+import {artifactMcpTool,artifactInvocation,artifactTaskId,artifactCipher,artifactCipherParts,isArtifactCipher,artifactUUID,artifactRoom,issueArtifactGrant,verifyArtifactGrant} from './artifact-grant.mjs';
 const MAX=8*1024*1024, encoder=new TextEncoder(), decoder=new TextDecoder();
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const response=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -36,6 +37,82 @@ function terminal(row,id){
  if(marker==='terminal:UNKNOWN_OUTCOME'||(row.expired&&(!marker||marker.startsWith('phase:'))))return {...base,status:'UNKNOWN_OUTCOME',error:'TASK_EXPIRED',wait_reason:'REMOTE_TASK_TTL_EXPIRED'};
  return null;
 }
+async function openArtifactTask(env,session,id,cipher){
+ const parts=artifactCipherParts(cipher);
+ if(!parts)throw Error('ARTIFACT_TASK_INVALID');
+ const value=await crypt(env,session,id,'artifact-request',parts[2],true);
+ if(value?.kind!=='artifact-v1'||value.scope?.grantId!==parts[1]||value.scope?.sessionId!==session)throw Error('ARTIFACT_TASK_INVALID');
+ return value;
+}
+async function pendingResult(env,session,row,id,artifact=false){
+ const ended=terminal(row,id);if(ended)return ended;
+ if(row.state==='DONE'&&row.result_cipher&&!row.result_cipher.startsWith('phase:'))return {...await crypt(env,session.id,id,artifact?'artifact-result':'result',row.result_cipher,true),task_id:id};
+ if(row.state==='DONE')return {status:'UNKNOWN_OUTCOME',task_id:id,error:'TASK_RESULT_UNAVAILABLE',...timing(row)};
+ const phase=row.state==='CLAIMED'&&row.result_cipher==='phase:WAITING_FOR_PERMISSION'?'WAITING_FOR_PERMISSION':row.state==='CLAIMED'&&row.result_cipher==='phase:RUNNING'?'RUNNING':row.state;
+ return {status:phase,task_id:id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000};
+}
+async function artifactMcp(args,session,a,env,db,result,rpcError){
+ const err=code=>result({status:'ERROR',error:{code}});
+ if(!args||typeof args!=='object'||Array.isArray(args)||!Object.hasOwn(args,'grant')||
+  Object.keys(args).some(k=>!['grant','command','content','task_id','cancel_task_id','request_id'].includes(k)))return rpcError(-32602,'Invalid Artifact CLI arguments');
+ let scope;try{scope=await verifyArtifactGrant(env,args.grant,session)}catch{return err('ARTIFACT_GRANT_INVALID');}
+ const match=async(row,id)=>{
+  if(!isArtifactCipher(row?.request_cipher))return null;
+  const task=await openArtifactTask(env,session.id,id,row.request_cipher);
+  return task.scope.grantId===scope.grantId&&task.scope.roomId===scope.roomId?task:null;
+ };
+ if(Object.hasOwn(args,'cancel_task_id')){
+  const id=args.cancel_task_id;
+  if(!artifactUUID(id)||Object.keys(args).length!==2)return rpcError(-32602,'Invalid Artifact task ID');
+  const row=await a.poll(session.id,id);
+  if(!await match(row,id))return err('TASK_NOT_FOUND');
+  if(row.state==='DONE'&&row.result_cipher==='terminal:CANCELLED')return result(terminal(row,id),true);
+  if(row.state==='DONE'||row.expired)return err('TASK_CLOSED');
+  const cancelled=await a.cancel(session.id,id);
+  if(!cancelled)return err('TASK_ALREADY_CLAIMED');
+  taskLog('ARTIFACT_TASK_CANCELLED',id);await systemEvent(db,session.actor_id,'ARTIFACT_TASK_CANCELLED','CANCELLED',{task:id});
+  return result(terminal(cancelled,id),true);
+ }
+ if(Object.hasOwn(args,'task_id')){
+  if(!artifactUUID(args.task_id)||Object.keys(args).length!==2)return rpcError(-32602,'Invalid Artifact task ID');
+  const row=await a.poll(session.id,args.task_id);
+  if(!await match(row,args.task_id))return err('TASK_NOT_FOUND');
+  return result(await pendingResult(env,session,row,args.task_id,true));
+ }
+ if(args.request_id!==undefined&&!artifactUUID(args.request_id))return rpcError(-32602,'Invalid Artifact request ID');
+ let work;try{work=artifactInvocation(args.command,args.content)}catch(e){return err(e.artifactCode||e.message||'INVALID_ARGUMENT')}
+ const id=await artifactTaskId(session.id,scope.grantId,args.request_id);
+ const typed={kind:'artifact-v1',scope,work};
+ const cipher=artifactCipher(scope.grantId,await crypt(env,session.id,id,'artifact-request',typed));
+ const row=await a.enqueue(session.id,id,cipher,scope.expiresAt);
+ if(row){
+  taskLog('ARTIFACT_TASK_QUEUED',id);
+  await systemEvent(db,session.actor_id,'ARTIFACT_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});
+  return result(await pendingResult(env,session,row,id,true));
+ }
+ if(args.request_id!==undefined){
+  const previous=await a.poll(session.id,id), task=await match(previous,id);
+  if(task){
+   if(task.work.command!==work.command||task.work.content!==work.content)return err('ARTIFACT_REQUEST_CONFLICT');
+   return result(await pendingResult(env,session,previous,id,true));
+  }
+ }
+ const busy=await a.busy(session.id);
+ return err(busy?'COMMAND_BUSY':'SESSION_CHANGED');
+}
+async function browserClaim(env,db,account,row,session,channel,device,grantIds){
+ if(!row)return ok(null);
+ const id=row.id,info={id,session,channel,json_mib:row.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:row.session_expires_at,server_now:row.server_now??new Date().toISOString()};
+ if(isArtifactCipher(row.request_cipher)){
+  const {work,scope}=await openArtifactTask(env,session,id,row.request_cipher);
+  if(scope.actorId!==account.id||scope.channel!==channel||scope.device!==device||!grantIds.includes(scope.grantId)||scope.expiresAt<=Date.now())return err('ARTIFACT_TASK_SCOPE_DENIED',403);
+  taskLog('ARTIFACT_TASK_CLAIMED',id);
+  await systemEvent(db,account.id,'ARTIFACT_TASK_CLAIMED','SUCCESS',{task:id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});
+  return ok({...info,artifact:{...work,roomId:scope.roomId,grantId:scope.grantId,expiresAt:scope.expiresAt}});
+ }
+ taskLog('WPS_TASK_CLAIMED',id);await systemEvent(db,account.id,'WPS_TASK_CLAIMED','SUCCESS',{task:id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});
+ return ok({...info,command:await crypt(env,session,id,'request',row.request_cipher,true)});
+}
 export async function agentRoute(request,env,db){
  const url=new URL(request.url),mcp=url.pathname==='/mcp';
  if(!mcp&&request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
@@ -63,14 +140,16 @@ export async function agentRoute(request,env,db){
    if(msg.id===undefined)return new Response(null,{status:202});
    if(msg.method==='initialize')return rpc({protocolVersion:protocols.has(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:APP_VERSION}});
    if(msg.method==='ping')return rpc({});
-   if(msg.method==='tools/list')return rpc({tools:[tool]});
+   if(msg.method==='tools/list')return rpc({tools:[tool,artifactMcpTool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
+   const args=msg.params?.arguments, result=(o,cancelSucceeded=false)=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:!cancelSucceeded&&['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED','EXPIRED'].includes(o.status)});
+   if(msg.params?.name==='artifact_cli')return await artifactMcp(args,session,a,env,db,result,rpcError);
    if(msg.params?.name!=='wps')return rpcError(-32602,'Unknown tool');
-   const args=msg.params.arguments, result=(o,cancelSucceeded=false)=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:!cancelSucceeded&&['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED','EXPIRED'].includes(o.status)});
    if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==1)return rpcError(-32602,'Provide command, task_id, or cancel_task_id');
    const cancelId=args.cancel_task_id??(typeof args.command==='string'?args.command.match(cancelCommand)?.[1]:undefined);
    if(cancelId!==undefined){
     if(!uuid(cancelId))return rpcError(-32602,'Invalid cancel task ID');
+    if(isArtifactCipher((await a.poll(session.id,cancelId))?.request_cipher))return result({status:'ERROR',error:'TASK_NOT_FOUND'});
     const cancelled=await a.cancel(session.id,cancelId);
     if(cancelled){taskLog('WPS_TASK_CANCELLED',cancelId);await systemEvent(db,session.actor_id,'WPS_TASK_CANCELLED','CANCELLED',{task:cancelId});return result(terminal(cancelled,cancelId),true);}
     const row=await a.poll(session.id,cancelId);
@@ -80,12 +159,9 @@ export async function agentRoute(request,env,db){
     return result({status:'ERROR',task_id:cancelId,error:row.state==='CLAIMED'?'TASK_ALREADY_CLAIMED':'TASK_CLOSED'});
    }
    if(uuid(args.task_id)){
-    const row=await a.poll(session.id,args.task_id);if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
-    const ended=terminal(row,args.task_id);if(ended)return result(ended);
-    if(row.state==='DONE'&&row.result_cipher&&!row.result_cipher.startsWith('phase:'))return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
-    if(row.state==='DONE')return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_RESULT_UNAVAILABLE',...timing(row)});
-    const phase=row.state==='CLAIMED'&&row.result_cipher==='phase:WAITING_FOR_PERMISSION'?'WAITING_FOR_PERMISSION':row.state==='CLAIMED'&&row.result_cipher==='phase:RUNNING'?'RUNNING':row.state;
-    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
+    const row=await a.poll(session.id,args.task_id);
+    if(!row||isArtifactCipher(row.request_cipher))return result({status:'ERROR',error:'TASK_NOT_FOUND'});
+    return result(await pendingResult(env,session,row,args.task_id));
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
@@ -118,25 +194,40 @@ export async function agentRoute(request,env,db){
    return ok({revoked:true});
   }
   if(input.op==='revoke'){const outcome=await a.revoke(owner,account.id,input.channel);return outcome&&outcome!=='OK'?err(outcome,409):ok({revoked:true});}
+  if(input.op==='artifact.grant'){
+   if(!artifactUUID(device)||!artifactUUID(input.channel)||!artifactUUID(input.sessionId)||!artifactRoom(input.roomId))return err('ARTIFACT_GRANT_INVALID');
+   const selected=await a.artifactBrowser(account.id,input.channel,device,input.sessionId);
+   if(!selected||selected.id!==input.sessionId)return err('ARTIFACT_GRANT_DENIED',403);
+   return ok(await issueArtifactGrant(env,{actorId:account.id,sessionId:selected.id,channel:input.channel,device,roomId:input.roomId,sessionExpiresAt:selected.expires_at}));
+  }
+  const grantIds=input.artifactGrantIds??[];
+  if(!Array.isArray(grantIds)||grantIds.length>32||!grantIds.every(artifactUUID))return err('ARTIFACT_GRANT_INVALID');
   if(input.op==='device.claim'&&device){
-   const row=await a.claimDevice(owner,account.id,device,known);
-   if(!row)return ok(null);
-   taskLog('WPS_TASK_CLAIMED',row.id);await systemEvent(db,account.id,'WPS_TASK_CLAIMED','SUCCESS',{task:row.id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});
-   return ok({id:row.id,session:row.session_id,channel:row.channel,json_mib:row.json_mib,...timing(row),claimed_at:row.claimed_at,session_expires_at:row.session_expires_at,server_now:row.server_now,command:await crypt(env,row.session_id,row.id,'request',row.request_cipher,true)});
+   const row=await a.claimDevice(owner,account.id,device,known,grantIds);
+   return await browserClaim(env,db,account,row,row?.session_id,row?.channel,device,grantIds);
   }
   const session=await a.browser(owner,account.id,input.channel,device);
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){
-   const row=await a.claim(session.id);if(row){taskLog('WPS_TASK_CLAIMED',row.id);await systemEvent(db,account.id,'WPS_TASK_CLAIMED','SUCCESS',{task:row.id});}return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:session.expires_at,server_now:row.server_now??new Date().toISOString(),command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+   const row=await a.claim(session.id,device?grantIds:[]);
+   return await browserClaim(env,db,account,row&&{...row,json_mib:session.json_mib,session_expires_at:session.expires_at},session.id,input.channel,device,grantIds);
   }
   if(!uuid(input.id))return err('INVALID_TASK');
+  const row=await a.poll(session.id,input.id);
+  const artifact=isArtifactCipher(row?.request_cipher);
+  if(artifact){
+   const {scope}=await openArtifactTask(env,session.id,input.id,row.request_cipher);
+   if(scope.actorId!==account.id||scope.device!==device||scope.channel!==input.channel||scope.roomId!==input.artifactRoomId||scope.grantId!==input.artifactGrantId)return err('ARTIFACT_TASK_SCOPE_DENIED',403);
+   if(scope.expiresAt<=Date.now()||row.expired)return err('TASK_EXPIRED',403);
+  }else if(input.artifactGrantId!==undefined||input.artifactRoomId!==undefined)return err('ARTIFACT_TASK_SCOPE_DENIED',403);
+  const eventPrefix=artifact?'ARTIFACT':'WPS';
   if(input.op==='validate'){if(await a.validate(session.id,input.id))return ok(true);const row=await a.poll(session.id,input.id);return err(row?.expired?'TASK_EXPIRED':'TASK_CLOSED',403);}
   if(input.op==='phase'&&['WAITING_FOR_PERMISSION','RUNNING'].includes(input.phase)){
-   const row=await a.phase(session.id,input.id,input.phase);if(row){taskLog('WPS_TASK_PHASE',input.id,{phase:input.phase});await systemEvent(db,account.id,'WPS_TASK_'+input.phase,'SUCCESS',{task:input.id});}return row?ok(true):err('TASK_CLOSED',409);
+   const row=await a.phase(session.id,input.id,input.phase);if(row){taskLog(eventPrefix+'_TASK_PHASE',input.id,{phase:input.phase});await systemEvent(db,account.id,eventPrefix+'_TASK_'+input.phase,'SUCCESS',{task:input.id});}return row?ok(true):err('TASK_CLOSED',409);
   }
   if(input.op==='complete'&&input.result&&typeof input.result==='object'){
-   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));if(row){taskLog('WPS_TASK_COMPLETED',input.id);const status=['SUCCESS','ERROR','DENIED','CANCELLED','UNKNOWN_OUTCOME'].includes(input.result.status)?input.result.status:'UNKNOWN_OUTCOME';await systemEvent(db,account.id,'WPS_TASK_COMPLETED',status,{task:input.id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});}return row?ok(true):err('TASK_CLOSED',409);
+   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,artifact?'artifact-result':'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));if(row){taskLog(eventPrefix+'_TASK_COMPLETED',input.id);const status=['SUCCESS','ERROR','DENIED','CANCELLED','UNKNOWN_OUTCOME'].includes(input.result.status)?input.result.status:'UNKNOWN_OUTCOME';await systemEvent(db,account.id,eventPrefix+'_TASK_COMPLETED',status,{task:input.id,category:'HTTP',route:'/api/v1/agent',method:'POST',httpStatus:200});}return row?ok(true):err('TASK_CLOSED',409);
   }
   return err('INVALID_OPERATION');
  }catch{return err('AGENT_UNAVAILABLE',503);}

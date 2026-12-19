@@ -382,3 +382,16 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
 
   } finally {await client.end()}
 });
+
+test('real PostgreSQL: Artifact queue reuses production grants, pins claims, and clamps task expiry',
+  {skip:!process.env.O2_TEST_PG_URL},async()=>{
+  const client=new Client({connectionString:process.env.O2_TEST_PG_URL});
+  await client.connect();
+  try {
+    for(const path of ['001_google','002_google_audit','003_management','004_visitor_device','005_agent_session','006_mcp_oauth','007_agent_devices']){
+      await client.query(await readFile(new URL('../../db/'+path+'.sql',import.meta.url),'utf8'));
+    }
+    const {checkArtifactQueueSql}=await import('../../tests/fixtures/artifact-agent-sql.mjs');
+    await checkArtifactQueueSql((sql,args)=>client.query(sql,args).then(r=>r.rows));
+  } finally {await client.end()}
+});

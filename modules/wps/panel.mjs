@@ -1,6 +1,27 @@
 import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
+ artifactGrant:['Artifact 房間授權','Artifact room access','Accès Artifact à une conversation','Artifact ルームのアクセス','Acceso de Artifact a una sala','Artifact कक्ष की पहुँच'],
+ artifactAllow:['建立短期授權','Issue temporary grant','Créer un accès temporaire','一時アクセスを発行','Crear permiso temporal','अस्थायी अनुमति जारी करें'],
+ artifactSession:['連線 Agent','Connected agent','Agent connecté','接続済みエージェント','Agente conectado','कनेक्टेड एजेंट'],
+ artifactChooseAgent:['選擇連線 Agent','Select a connected agent','Choisir un agent connecté','接続済みエージェントを選択','Elige un agente conectado','कनेक्टेड एजेंट चुनें'],
+ artifactGrantEmpty:['沒有有效的 Artifact 房間授權。','No active Artifact room grants.','Aucun accès Artifact actif.','有効な Artifact のルームアクセスはありません。','No hay permisos activos de Artifact.','कोई सक्रिय Artifact कक्ष अनुमति नहीं है।'],
+ artifactGrantScope:['僅限目前分頁的指定聊天室；切換聊天室或關閉分頁即失效。','Only for the selected room in this tab. Switching rooms or closing the tab ends access.','Limité à cette conversation et à cet onglet. Changer de conversation ou fermer l’onglet coupe l’accès.','このタブの指定ルームのみ。ルームの切替やタブを閉じると失効します。','Solo para la sala seleccionada en esta pestaña. Cambiar de sala o cerrar la pestaña anula el acceso.','केवल इस टैब के चुने गए कक्ष के लिए। कक्ष बदलने या टैब बंद करने पर पहुँच समाप्त हो जाती है।'],
+ artifactGrantConsent:['授權選定 Agent 透過 artifact_cli 讀取、建立、修改、匯出或刪除此聊天室的 Artifact 文件。命令權限仍有效；此授權不是 OAuth 權杖，也不允許存取本機掛載。','Allow the selected agent to read, create, change, export, or delete Artifact documents in this room through artifact_cli. Command permissions still apply. This is not an OAuth token and does not allow access to mounted files.','Autorise cet agent à lire, créer, modifier, exporter ou supprimer les documents Artifact de cette conversation via artifact_cli. Les permissions de commande restent actives. Ce n’est pas un jeton OAuth et aucun fichier monté n’est accessible.','選択したエージェントが artifact_cli で、このルームの Artifact 文書を読み取り、作成、変更、出力、削除できます。コマンド権限は引き続き適用されます。OAuth トークンではなく、マウントファイルにアクセスできません。','Permite que el agente lea, cree, cambie, exporte o elimine documentos Artifact de esta sala con artifact_cli. Se aplican los permisos de comando. No es un token OAuth ni da acceso a archivos montados.','चुना एजेंट artifact_cli से इस कक्ष के Artifact दस्तावेज़ पढ़, बना, बदल, निर्यात या हटा सकता है। कमांड अनुमतियाँ लागू रहती हैं। यह OAuth टोकन नहीं है और माउंट की गई फ़ाइलों तक पहुँच नहीं देता।'],
+ artifactGrantPass:['只將這組憑證作為 artifact_cli 的 grant 參數傳給選定 Agent。關閉後不再顯示。','Share this only with the selected agent as the grant argument to artifact_cli. It will not be shown again after closing.','Transmettez ce code uniquement à l’agent sélectionné dans le paramètre grant de artifact_cli. Il ne sera plus affiché une fois fermé.','選択したエージェントの artifact_cli の grant 引数にだけこのコードを渡してください。閉じると再表示されません。','Comparte este código solo con el agente elegido como parámetro grant de artifact_cli. No volverá a mostrarse al cerrar.','यह कोड केवल चुने एजेंट को artifact_cli के grant पैरामीटर के रूप में दें। बंद करने के बाद यह फिर नहीं दिखेगा।'],
+ artifactGrantSecret:['房間授權憑證','Room grant secret','Code d’accès à la conversation','ルームアクセスコード','Código de acceso a la sala','कक्ष अनुमति कोड'],
+ artifactGrantCopy:['複製授權憑證','Copy grant','Copier le code','アクセスコードをコピー','Copiar código','अनुमति कोड कॉपी करें'],
+ artifactGrantCopied:['已複製。','Copied.','Copié.','コピーしました。','Copiado.','कॉपी किया गया।'],
+ artifactGrantCopyFailed:['無法複製。可顯示憑證後手動複製。','Could not copy. Reveal the grant to copy it manually.','Copie impossible. Affichez le code pour le copier manuellement.','コピーできません。コードを表示して手動でコピーしてください。','No se pudo copiar. Muestra el código para copiarlo manualmente.','कॉपी नहीं हो सका। कोड दिखाकर स्वयं कॉपी करें।'],
+ artifactGrantShow:['顯示','Reveal','Afficher','表示','Mostrar','दिखाएँ'],
+ artifactGrantHide:['隱藏','Hide','Masquer','非表示','Ocultar','छिपाएँ'],
+ artifactGrantExpires:['有效期限','Expires','Expiration','有効期限','Caduca','समाप्ति'],
+ artifactGrantSeconds:['最長 {n} 秒','Up to {n} seconds','Jusqu’à {n} secondes','最大 {n} 秒','Hasta {n} segundos','अधिकतम {n} सेकंड'],
+ artifactGrantRevoke:['撤銷授權','Revoke grant','Révoquer l’accès','アクセスを取り消す','Revocar permiso','अनुमति रद्द करें'],
+ artifactGrantRevokeHelp:['選定 Agent 將失去這項 Artifact 房間授權，不影響 WPS 或其他房間。','The selected agent loses this Artifact room access. WPS and other rooms are unaffected.','L’agent perd cet accès Artifact. WPS et les autres conversations ne sont pas affectés.','選択したエージェントのこの Artifact アクセスを取り消します。WPS や他のルームには影響しません。','El agente pierde este acceso de Artifact. No afecta a WPS ni a otras salas.','चुने एजेंट की इस Artifact कक्ष तक पहुँच हटेगी। WPS या अन्य कक्ष प्रभावित नहीं होंगे।'],
+ artifactGrantChanged:['目前聊天室或 Agent 已變更，請重新確認。','The active room or agent changed. Confirm again.','La conversation ou l’agent actif a changé. Confirmez de nouveau.','ルームまたはエージェントが変更されました。再確認してください。','La sala o el agente activo ha cambiado. Confirma de nuevo.','सक्रिय कक्ष या एजेंट बदल गया है। फिर पुष्टि करें।'],
+ artifactGrantIssueFailed:['無法建立房間授權。','Could not issue room access.','Impossible de créer cet accès.','ルームアクセスを発行できませんでした。','No se pudo crear el acceso a la sala.','कक्ष की अनुमति जारी नहीं हो सकी।'],
+ artifactGrantRevokeFailed:['無法撤銷房間授權。','Could not revoke room access.','Impossible de révoquer cet accès.','ルームアクセスを取り消せませんでした。','No se pudo revocar el acceso a la sala.','कक्ष की अनुमति रद्द नहीं हो सकी।'],
  artifactContent:['Markdown 內容（另行傳送，不放進命令）','Markdown content (sent separately from the command)','Contenu Markdown (envoyé hors commande)','Markdown の内容（コマンドとは別送）','Contenido Markdown (enviado aparte del comando)','Markdown सामग्री (कमांड से अलग भेजी जाती है)'],
  artifactOpenChat:['請先開啟要操作的聊天室，再回到網頁命令功能。','Open the target chat room before returning to Web commands.','Ouvrez la conversation cible avant de revenir aux commandes web.','対象のチャットルームを開いてから Web コマンドに戻ってください。','Abre la sala de chat antes de volver a los comandos web.','वेब कमांड पर लौटने से पहले लक्षित चैट कक्ष खोलें।'],
  artifactRoom:['聊天室','Chat room','Conversation','チャットルーム','Sala de chat','चैट कक्ष'],
@@ -110,7 +131,7 @@ Object.assign(words,{deleteHistory:['刪除執行紀錄','Delete history','Suppr
 const icons={trash:'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7',faq:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01',close:'M6 6l12 12 M18 6L6 18',copy:'M8 8h12v12H8z M16 8V4H4v12h4',save:'M4 3h13l3 3v15H4z M8 3v7h8V3 M8 21v-7h8v7',revoke:'M6 12h12 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18',tree:'M3 4h6v6H3z M6 10v10h9 M6 14h9 M15 12h6v4h-6z M15 18h6v4h-6z',logs:'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5',settings:'M3 6h18 M3 12h18 M3 18h18 M8 3v6 M16 9v6 M10 15v6',terminal:'M3 4h18v16H3z M7 8l4 4-4 4 M14 16h4',folder:'M3 6h7l2 3h9v11H3z',refresh:'M20 8a8 8 0 1 0 0 8 M20 3v5h-5',download:'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',AUTO:'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',DENY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M6 6l12 12',QUERY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01'};
 function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');p.setAttribute('d',icons[k]);svg.append(p);return svg;}
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
-export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0}){
+export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,artifactBindingContext,issueArtifactBinding,revokeArtifactBinding,listArtifactBindings,language=0}){
  let lang=language,tab='tree',draft,target,pending=null,disposed=false;
  const open=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1))),details=new Set();
  const leaf=new Map(UI_COMMANDS.map(c=>[c.id,c])),branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
@@ -119,7 +140,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  const statusName=k=>logStatuses[k]?.[lang]||k;
  const desc=c=>commandDescription(c,locale());
  const root=el('div',undefined,'wps-panel');host.append(root);
- root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-cli-payload" data-id="payloadRow" hidden><label for="wps-artifact-content" data-word="artifactContent"></label><textarea id="wps-artifact-content" data-id="payload" rows="4" spellcheck="false"></textarea></div><div class="wps-bar" data-id="mountControls"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select><button type="button" data-id="deleteHistory" class="wps-history-delete"></button></div><div data-id="logs"></div><dialog data-id="deleteHistoryDialog" class="wps-settings-faq"><h3 data-word="deleteHistory"></h3><p data-id="deleteHistoryMessage"></p><div class="wps-actions"><button type="button" data-id="deleteHistoryCancel" data-word="cancel" autofocus></button><button type="button" data-id="deleteHistoryConfirm" data-word="confirm"></button></div></dialog></section><section data-tab="settings" class="wps-settings-tab" hidden><form data-id="settings" class="wps-settings" aria-labelledby="wps-settings-title"><div class="wps-settings-head"><h3 id="wps-settings-title" data-word="mcp"></h3><div class="wps-settings-auth"><span data-word="authLabel" class="wps-sr"></span><span class="wps-settings-badge" data-word="autoAuth"></span><button type="button" class="wps-setting-control wps-setting-action" data-id="faqOpen" aria-haspopup="dialog" aria-controls="wps-faq-dialog"><span data-word="faq"></span></button></div></div><div class="wps-setting-field"><label for="wps-endpoint">MCP URL</label><div class="wps-setting-urlrow"><input type="text" id="wps-endpoint" data-id="mcpurl" class="wps-url" readonly spellcheck="false"><button type="button" class="wps-setting-control wps-setting-icon" data-id="copyurl"></button></div></div><div class="wps-settings-grid"><div class="wps-setting-field"><label for="wps-session"><span data-word="sessionMinutes"></span> <small>(min)</small></label><div class="wps-setting-entry"><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required></div></div><div class="wps-setting-field"><label for="wps-task"><span data-word="taskSeconds"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required></div></div><div class="wps-setting-field"><label for="wps-json"><span data-word="jsonLimit"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required></div></div><div class="wps-setting-field"><label for="wps-direct"><span data-word="directShort"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required></div></div><div class="wps-setting-field"><label for="wps-timeout"><span data-word="timeoutShort"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required></div></div><div class="wps-setting-field"><span id="wps-parallel-label"><span data-word="parallel"></span> <small>(<span data-word="faqTasksUnit"></span>)</small></span><div class="wps-setting-entry"><input type="text" value="1" readonly aria-labelledby="wps-parallel-label"></div></div></div><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="resetSettings"><span data-word="resetSettings"></span></button><button type="submit" class="wps-setting-control wps-setting-action" data-id="saveSettings"><span data-word="save"></span></button></div></form><div class="wps-agent"><div class="wps-settings-status"><b data-word="deviceAgents"></b><small data-id="agentcount"></small></div><div class="wps-agent-list" data-id="agentlist"></div><p class="wps-sr" data-id="agentstatus" role="status"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="revoke"><span data-word="deviceRevoke"></span></button><button type="button" class="wps-setting-control wps-setting-action" data-id="accountReset"><span data-word="accountReset"></span></button></div></div><dialog data-id="agentConfirm" class="wps-settings-faq" aria-labelledby="wps-agent-confirm-title"><h3 id="wps-agent-confirm-title" data-id="agentConfirmTitle"></h3><p data-id="agentConfirmHelp"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="agentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="agentApply" data-word="confirm"></button></div></dialog><dialog id="wps-faq-dialog" class="wps-settings-faq" data-id="faqDialog" aria-labelledby="wps-faq-title"><div class="wps-faq-head"><h3 id="wps-faq-title" data-word="faq"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="faqClose" autofocus></button></div><div class="wps-faq-list"><details><summary data-word="faqEndpoint"></summary><p data-word="urlHelp"></p></details><details><summary data-word="faqAuthentication"></summary><p data-word="authHelp"></p></details><details><summary data-word="faqLifetimes"></summary><p data-word="sessionHelp"></p><p data-word="taskHelp"></p></details><details><summary data-word="faqCapacity"></summary><p data-word="jsonHelp"></p><p data-word="faqDirectRange"></p><p data-word="explain"></p></details><details><summary data-word="faqExecution"></summary><p data-word="parallelHelp"></p><p data-word="timeoutHelp"></p></details><details><summary data-word="faqConnection"></summary><p data-word="faqConnectionHelp"></p></details></div><button type="button" class="wps-setting-control wps-faq-done" data-id="faqDone" data-word="faqDone"></button></dialog></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
+ root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-cli-payload" data-id="payloadRow" hidden><label for="wps-artifact-content" data-word="artifactContent"></label><textarea id="wps-artifact-content" data-id="payload" rows="4" spellcheck="false"></textarea></div><div class="wps-bar" data-id="mountControls"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select><button type="button" data-id="deleteHistory" class="wps-history-delete"></button></div><div data-id="logs"></div><dialog data-id="deleteHistoryDialog" class="wps-settings-faq"><h3 data-word="deleteHistory"></h3><p data-id="deleteHistoryMessage"></p><div class="wps-actions"><button type="button" data-id="deleteHistoryCancel" data-word="cancel" autofocus></button><button type="button" data-id="deleteHistoryConfirm" data-word="confirm"></button></div></dialog></section><section data-tab="settings" class="wps-settings-tab" hidden><form data-id="settings" class="wps-settings" aria-labelledby="wps-settings-title"><div class="wps-settings-head"><h3 id="wps-settings-title" data-word="mcp"></h3><div class="wps-settings-auth"><span data-word="authLabel" class="wps-sr"></span><span class="wps-settings-badge" data-word="autoAuth"></span><button type="button" class="wps-setting-control wps-setting-action" data-id="faqOpen" aria-haspopup="dialog" aria-controls="wps-faq-dialog"><span data-word="faq"></span></button></div></div><div class="wps-setting-field"><label for="wps-endpoint">MCP URL</label><div class="wps-setting-urlrow"><input type="text" id="wps-endpoint" data-id="mcpurl" class="wps-url" readonly spellcheck="false"><button type="button" class="wps-setting-control wps-setting-icon" data-id="copyurl"></button></div></div><div class="wps-settings-grid"><div class="wps-setting-field"><label for="wps-session"><span data-word="sessionMinutes"></span> <small>(min)</small></label><div class="wps-setting-entry"><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required></div></div><div class="wps-setting-field"><label for="wps-task"><span data-word="taskSeconds"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required></div></div><div class="wps-setting-field"><label for="wps-json"><span data-word="jsonLimit"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required></div></div><div class="wps-setting-field"><label for="wps-direct"><span data-word="directShort"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required></div></div><div class="wps-setting-field"><label for="wps-timeout"><span data-word="timeoutShort"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required></div></div><div class="wps-setting-field"><span id="wps-parallel-label"><span data-word="parallel"></span> <small>(<span data-word="faqTasksUnit"></span>)</small></span><div class="wps-setting-entry"><input type="text" value="1" readonly aria-labelledby="wps-parallel-label"></div></div></div><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="resetSettings"><span data-word="resetSettings"></span></button><button type="submit" class="wps-setting-control wps-setting-action" data-id="saveSettings"><span data-word="save"></span></button></div></form><div class="wps-agent"><div class="wps-settings-status"><b data-word="deviceAgents"></b><small data-id="agentcount"></small></div><div class="wps-agent-list" data-id="agentlist"></div><p class="wps-sr" data-id="agentstatus" role="status"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="revoke"><span data-word="deviceRevoke"></span></button><button type="button" class="wps-setting-control wps-setting-action" data-id="accountReset"><span data-word="accountReset"></span></button></div></div><div class="wps-artifact-bindings" data-id="artifactBindings" hidden><div class="wps-settings-status"><b data-word="artifactGrant"></b></div><p data-word="artifactGrantScope"></p><p data-id="artifactRoomNeeded" data-word="artifactOpenChat" hidden></p><div class="wps-setting-field"><label for="wps-artifact-session" data-word="artifactSession"></label><div class="wps-artifact-binding-controls"><select id="wps-artifact-session" data-id="artifactSession"></select><button type="button" class="wps-setting-control" data-id="artifactAsk" data-word="artifactAllow"></button></div></div><div class="wps-agent-list" data-id="artifactBindingList"></div><p data-id="artifactBindingStatus" role="status" hidden></p></div><dialog data-id="artifactConsent" class="wps-settings-faq" aria-labelledby="wps-artifact-consent-title"><h3 id="wps-artifact-consent-title" data-id="artifactConsentTitle"></h3><dl data-id="artifactConsentScope"></dl><p data-id="artifactConsentText"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="artifactConsentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="artifactConsentConfirm" data-word="confirm"></button></div></dialog><dialog data-id="artifactSecret" class="wps-settings-faq" aria-labelledby="wps-artifact-secret-title"><h3 id="wps-artifact-secret-title" data-word="artifactGrantSecret"></h3><p data-word="artifactGrantPass"></p><p data-id="artifactSecretExpiry"></p><input type="password" data-id="artifactGrantValue" readonly autocomplete="off" spellcheck="false"><p data-id="artifactSecretStatus" role="status"></p><div class="wps-artifact-secret-actions"><button type="button" class="wps-setting-control" data-id="artifactReveal" data-word="artifactGrantShow" aria-pressed="false"></button><button type="button" class="wps-setting-control" data-id="artifactCopy" data-word="artifactGrantCopy"></button><button type="button" class="wps-setting-control" data-id="artifactDone" data-word="close" autofocus></button></div></dialog><dialog data-id="agentConfirm" class="wps-settings-faq" aria-labelledby="wps-agent-confirm-title"><h3 id="wps-agent-confirm-title" data-id="agentConfirmTitle"></h3><p data-id="agentConfirmHelp"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="agentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="agentApply" data-word="confirm"></button></div></dialog><dialog id="wps-faq-dialog" class="wps-settings-faq" data-id="faqDialog" aria-labelledby="wps-faq-title"><div class="wps-faq-head"><h3 id="wps-faq-title" data-word="faq"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="faqClose" autofocus></button></div><div class="wps-faq-list"><details><summary data-word="faqEndpoint"></summary><p data-word="urlHelp"></p></details><details><summary data-word="faqAuthentication"></summary><p data-word="authHelp"></p></details><details><summary data-word="faqLifetimes"></summary><p data-word="sessionHelp"></p><p data-word="taskHelp"></p></details><details><summary data-word="faqCapacity"></summary><p data-word="jsonHelp"></p><p data-word="faqDirectRange"></p><p data-word="explain"></p></details><details><summary data-word="faqExecution"></summary><p data-word="parallelHelp"></p><p data-word="timeoutHelp"></p></details><details><summary data-word="faqConnection"></summary><p data-word="faqConnectionHelp"></p></details></div><button type="button" class="wps-setting-control wps-faq-done" data-id="faqDone" data-word="faqDone"></button></dialog></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
  const $=id=>root.querySelector('[data-id="'+id+'"]');
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  const locales=['zh-TW','en','fr','ja','es','hi'];
@@ -188,7 +209,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  function renderTab(){
   for(const b of root.querySelectorAll('.wps-tabs button'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
   for(const p of root.querySelectorAll('section[data-tab]'))p.hidden=p.dataset.tab!==tab;
-  if(tab==='logs')renderLogs();clearTimeout(agentTimer);if(tab==='settings'&&agent){refreshAgents();loadSettings();}
+  if(tab==='logs')renderLogs();clearTimeout(agentTimer);if(tab==='settings'&&agent){refreshAgents();loadSettings();}else clearArtifactSecret();
  }
  async function reloadMounts(){
   try{const rows=await mounts.list();select('mounts',[['',t('choose')],...rows.map(r=>[r.id,r.name+' · '+r.id])]);}catch{notice('MOUNT_LOST');}
@@ -205,7 +226,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   $('filter').setAttribute('aria-label',t('logStatus'));
   $('deleteHistory').replaceChildren(icon('trash'));$('deleteHistory').title=t('deleteHistory');$('deleteHistory').setAttribute('aria-label',t('deleteHistory'));
   select('filter',[['',t('all')],...Object.keys(logStatuses).map(k=>[k,statusName(k)])]);
-  renderTree();renderTab();reloadMounts();showAgent();showNotice();
+  $('artifactGrantValue').setAttribute('aria-label',t('artifactGrantSecret'));renderTree();renderTab();reloadMounts();showAgent();showArtifactBindings();showNotice();
  }
  function authorization(detail){
   if(disposed||pending)return Promise.resolve('reject');
@@ -251,7 +272,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  }
  async function refreshAgents(){
   clearTimeout(agentTimer);if(disposed||tab!=='settings'||agentLoading||!agent)return;
-  agentLoading=true;const revision=agentRevision;try{const rows=await agent.list();if(revision===agentRevision){agentRows=rows;agentError=false;}}catch{if(revision===agentRevision)agentError=true;}finally{agentLoading=false;if(!disposed){showAgent();if(tab==='settings')agentTimer=setTimeout(refreshAgents,revision===agentRevision?15000:0);}}
+  agentLoading=true;const revision=agentRevision;try{const rows=await agent.list();if(revision===agentRevision){agentRows=rows;agentError=false;}}catch{if(revision===agentRevision)agentError=true;}finally{agentLoading=false;if(!disposed){showAgent();showArtifactBindings();if(tab==='settings')agentTimer=setTimeout(refreshAgents,revision===agentRevision?15000:0);}}
  }
  function askManagement(kind,row){
   confirmAction={kind,row};
@@ -273,6 +294,115 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   finally{managementBusy=false;$('agentApply').disabled=false;$('agentCancel').disabled=false;showAgent();await refreshAgents();}
  };
  $('agentConfirm').oncancel=e=>{if(managementBusy)e.preventDefault();};
+ const artifactBindingsEnabled=Boolean(agent&&artifactBindingContext&&issueArtifactBinding&&revokeArtifactBinding&&listArtifactBindings);
+ let artifactBindingBusy=false,artifactConsent=null,artifactSecretTimer=0,artifactBindingStatus='',artifactSecretId=null;
+ const dateLabel=value=>{const time=new Date(value);return Number.isFinite(+time)?time.toLocaleString(locales[lang]||'en'):'—';};
+ const roomOf=value=>value?.roomId??value?.room_id??value?.room;
+ function artifactContext(){
+  if(!artifactBindingsEnabled)return null;
+  try{const value=artifactBindingContext();return typeof roomOf(value)==='string'&&roomOf(value)?value:null;}catch{return null;}
+ }
+ function artifactMeta(){
+  if(!artifactBindingsEnabled)return [];
+  try{return listArtifactBindings().filter(item=>typeof item?.binding_id==='string'&&Date.parse(item.expires_at)>Date.now());}catch{return [];}
+ }
+ function usableArtifactAgents(){return agentError?[]:agentRows.filter(row=>typeof row.id==='string'&&typeof row.channel==='string'&&Date.parse(row.expires_at)>Date.now());}
+ function consentScope(room,agentText,expiry){
+  $('artifactConsentScope').replaceChildren(...[['artifactRoom',room],['artifactSession',agentText],['artifactGrantExpires',expiry]].flatMap(([key,value])=>[el('dt',t(key)),el('dd',value)]));
+ }
+ function showArtifactBindings(){
+  if(!artifactBindingsEnabled)return;
+  $('artifactBindings').hidden=false;
+  const room=artifactContext(),rows=usableArtifactAgents();
+  $('artifactRoomNeeded').hidden=!!room;
+  select('artifactSession',[['',t('artifactChooseAgent')],...rows.map(row=>[row.id,row.name+' · '+row.id.slice(-8)])]);
+  $('artifactAsk').disabled=artifactBindingBusy||!room||!$('artifactSession').value;
+  const list=$('artifactBindingList'),items=artifactMeta();
+  if(artifactSecretId&&!items.some(item=>item.binding_id===artifactSecretId))clearArtifactSecret();
+  list.replaceChildren();
+  if(!items.length)list.append(el('p',t('artifactGrantEmpty'),'wps-agent-empty'));
+  for(const item of items){
+   const row=el('div',undefined,'wps-artifact-binding-row'),info=el('div',undefined,'wps-agent-identity');
+   const sessionId=item.session_id??item.sessionId;
+   const name=agentRows.find(row=>row.id===sessionId)?.name||sessionId?.slice(-8)||'—';
+   const title=item.title||item.room_title||(roomOf(item)===roomOf(room)?room?.title:null)||roomOf(item)||t('artifactRoom');
+   info.append(el('strong',String(title)),el('small',name),el('small',t('artifactGrantExpires')+': '+dateLabel(item.expires_at)));
+   const button=btn(t('artifactGrantRevoke'),()=>{
+    artifactConsent={kind:'revoke',id:item.binding_id};
+    $('artifactConsentTitle').textContent=t('artifactGrantRevoke');
+    $('artifactConsentText').textContent=t('artifactGrantRevokeHelp');
+    consentScope(String(title),name,dateLabel(item.expires_at));
+    $('artifactConsent').showModal();
+   },'revoke');
+   button.className='wps-setting-control';button.disabled=artifactBindingBusy;
+   row.append(info,button);list.append(row);
+  }
+  $('artifactBindingStatus').textContent=artifactBindingStatus?t(artifactBindingStatus):'';
+  $('artifactBindingStatus').hidden=!artifactBindingStatus;
+ }
+ function clearArtifactSecret(){
+  clearTimeout(artifactSecretTimer);artifactSecretId=null;$('artifactGrantValue').value='';$('artifactGrantValue').type='password';
+  $('artifactReveal').dataset.word='artifactGrantShow';$('artifactReveal').textContent=t('artifactGrantShow');$('artifactReveal').setAttribute('aria-pressed','false');
+  $('artifactSecretStatus').textContent='';$('artifactSecretExpiry').textContent='';
+  if($('artifactSecret').open)$('artifactSecret').close();
+ }
+ $('artifactSession').onchange=showArtifactBindings;
+ $('artifactAsk').onclick=()=>{
+  if(artifactBindingBusy)return;
+  const room=artifactContext(),row=usableArtifactAgents().find(row=>row.id===$('artifactSession').value);
+  if(!room||!row)return;
+  const limit=Number(room.ttlSeconds??room.ttl_seconds??room.maxTtlSeconds);
+  if(!Number.isFinite(limit)||limit<=0){artifactBindingStatus='artifactGrantChanged';showArtifactBindings();return;}
+  artifactConsent={kind:'issue',roomId:roomOf(room),sessionId:row.id,channel:row.channel};
+  $('artifactConsentTitle').textContent=t('artifactAllow');
+  $('artifactConsentText').textContent=t('artifactGrantConsent');
+  consentScope(room.title||t('artifactRoom'),row.name+' · '+row.id.slice(-8),t('artifactGrantSeconds').replace('{n}',String(limit)));
+  $('artifactConsent').showModal();
+ };
+ $('artifactConsent').onclose=()=>{if(!$('artifactConsent').open)artifactConsent=null;};
+ $('artifactConsent').oncancel=e=>{if(artifactBindingBusy)e.preventDefault();};
+ $('artifactConsentCancel').onclick=()=>$('artifactConsent').close();
+ $('artifactConsentConfirm').onclick=async()=>{
+  if(artifactBindingBusy||!artifactConsent)return;
+  const request=artifactConsent;artifactBindingBusy=true;
+  $('artifactConsentConfirm').disabled=$('artifactConsentCancel').disabled=true;
+  artifactBindingStatus='';showArtifactBindings();
+  try{
+   if(request.kind==='revoke'){await revokeArtifactBinding(request.id);$('artifactConsent').close();return;}
+   const row=usableArtifactAgents().find(row=>row.id===request.sessionId&&row.channel===request.channel);
+   if(!row||roomOf(artifactContext())!==request.roomId){artifactBindingStatus='artifactGrantChanged';$('artifactConsent').close();return;}
+   const grant=await issueArtifactBinding({sessionId:request.sessionId,channel:request.channel,roomId:request.roomId});
+   $('artifactConsent').close();
+   const expiry=Date.parse(grant?.expires_at);
+   if(disposed||tab!=='settings'||roomOf(artifactContext())!==request.roomId||(roomOf(grant)&&roomOf(grant)!==request.roomId)||typeof grant?.binding_id!=='string'||typeof grant?.grant!=='string'||!grant.grant||!(expiry>Date.now())){
+    if(typeof grant?.binding_id==='string')try{await revokeArtifactBinding(grant.binding_id);}catch{}
+    artifactBindingStatus='artifactGrantChanged';return;
+   }
+   clearArtifactSecret();artifactSecretId=grant.binding_id;$('artifactGrantValue').value=grant.grant;
+   $('artifactSecretExpiry').textContent=t('artifactGrantExpires')+': '+dateLabel(grant.expires_at);
+   $('artifactSecret').showModal();artifactSecretTimer=setTimeout(clearArtifactSecret,Math.max(0,expiry-Date.now()));
+  }catch{
+   if($('artifactConsent').open)$('artifactConsent').close();
+   artifactBindingStatus=request.kind==='issue'?'artifactGrantIssueFailed':'artifactGrantRevokeFailed';
+  }finally{
+   artifactBindingBusy=false;$('artifactConsentConfirm').disabled=$('artifactConsentCancel').disabled=false;
+   if(!disposed)showArtifactBindings();
+  }
+ };
+ $('artifactReveal').onclick=()=>{
+  const field=$('artifactGrantValue'),pressed=field.type==='password';
+  if(!field.value)return;
+  field.type=pressed?'text':'password';$('artifactReveal').dataset.word=pressed?'artifactGrantHide':'artifactGrantShow';
+  $('artifactReveal').textContent=t($('artifactReveal').dataset.word);$('artifactReveal').setAttribute('aria-pressed',String(pressed));
+ };
+ $('artifactCopy').onclick=async()=>{
+  const value=$('artifactGrantValue').value;if(!$('artifactSecret').open||!value)return;
+  try{await navigator.clipboard.writeText(value);if($('artifactSecret').open)$('artifactSecretStatus').textContent=t('artifactGrantCopied');}
+  catch{if($('artifactSecret').open)$('artifactSecretStatus').textContent=t('artifactGrantCopyFailed');}
+ };
+ $('artifactDone').onclick=clearArtifactSecret;
+ $('artifactSecret').oncancel=e=>{e.preventDefault();clearArtifactSecret();};
+ $('artifactSecret').onclose=()=>{if(!$('artifactSecret').open)clearArtifactSecret();};
  const remoteKeys=['session_minutes','task_seconds','json_mib'];
  let remoteReady=false,remoteLoading=false;
  async function loadSettings(){if(remoteLoading||remoteReady)return;remoteLoading=true;try{const x=await agent.settings();for(const k of remoteKeys)$(k).value=x[k];remoteReady=true;$('saveSettings').disabled=false;}catch{remoteReady=false;$('saveSettings').disabled=true;notice('AGENT_UNAVAILABLE');}finally{remoteLoading=false;}}
@@ -333,5 +463,5 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  const policyChanged=e=>{if(e.key===core.policyStorageKey)runSafe(renderTree);};
  window.addEventListener('storage',policyChanged);
  syncInput();localize();
- return Object.freeze({authorization,refreshHistory(){if(tab==='logs')renderLogs();},setLanguage(i){lang=i;localize();},refresh(){reloadMounts();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;window.removeEventListener('storage',policyChanged);artifactRun?.abort();clearTimeout(agentTimer);finish('reject');root.remove();}});
+ return Object.freeze({authorization,refreshHistory(){if(tab==='logs')renderLogs();},setLanguage(i){lang=i;localize();},refresh(){reloadMounts();showArtifactBindings();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;clearArtifactSecret();window.removeEventListener('storage',policyChanged);artifactRun?.abort();clearTimeout(agentTimer);finish('reject');root.remove();}});
 }

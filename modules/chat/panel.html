@@ -391,6 +391,7 @@ async function reserveChat(id){
  return claim?{id:nextId,...claim}:null;
 }
 function restoreChat(c,reservation){
+ artifactRoomLease=crypto.randomUUID();
  secrets.clear();
  if(reservation.credential)secrets.set(reservation.id,reservation.credential);
  delete usageLedger[chatId];delete runs[chatId];delete archivedRuns[chatId];
@@ -709,14 +710,14 @@ for(const [l,hint] of Object.entries({
  es:'Al guardar, estos ajustes se aplican a chats nuevos. La clave queda cifrada en este navegador.',
  hi:'सहेजने पर यह नई चैट की सेटिंग बनेगी। कुंजी इस ब्राउज़र में एन्क्रिप्ट होकर सहेजी जाती है।',
 }))dict[l].modelMemoryHint=hint;
-let artifactContext;
+let artifactContext,artifactRoomLease;
 const artifactFail=code=>Object.assign(new Error(code),{code});
 const artifactError=code=>({status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code}});
 function artifactsForRoom(room){
  if(!ready||disposed||storageFailed||room!==chatId)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
  if(artifactContext?.room===room)return artifactContext.cli;
  const cli=createChatArtifacts({actorId:host.actor,roomId:room,store:store.artifactStore(room),
-  authorize:ctx=>host.authorizeArtifact(ctx),audit:event=>host.audit(event),
+  authorize:(ctx,remote)=>host.authorizeArtifact(ctx,remote),audit:event=>host.audit(event),
   publish:async(target,next,guard)=>{
    guard();
    if(disposed||room!==chatId)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
@@ -773,9 +774,13 @@ async function saveMarkdownAttachment(file,value){
   pendingMarkdownEdits.delete(file);renderMessages();return target.updated;
  }finally{fileIO=false;}
 }
-window.clusterArtifactWeb=async function(options){
+window.clusterArtifactBindingContext=()=>ready&&!disposed&&!storageFailed&&!switching&&artifactRoomLease?
+ {roomId:chatId,title:customName||roomState?._title?.title||messages.find(m=>m.role==='user'&&m.text.trim())?.text.trim().split(/\n/)[0]||t('newChat'),
+  lease:artifactRoomLease,ttlSeconds:300}:null;
+async function runArtifactFromWorkspace(options,remote){
+ if(remote&&options.roomId!==chatId)return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
  if(!ready||disposed||hasWork()||storageFailed)return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
- const room=chatId,cli=artifactsForRoom(room),taskId=crypto.randomUUID();
+ const room=chatId,cli=artifactsForRoom(room),taskId=remote?options.taskId:crypto.randomUUID();
  let created;
  const target={id:'web:'+room,choose(file){
   return messages.find(m=>m.artifactWeb===file.artifactId)||
@@ -784,13 +789,17 @@ window.clusterArtifactWeb=async function(options){
  fileIO=true;
  try{
   await flushChat();
-  const result=await cli.run({command:options.command,content:options.content,signal:options.signal,
-   source:'web',taskId,callId:taskId},target);
+  if(remote)options.checkBinding();
+  const result=await cli.run({command:options.command,content:options.content??undefined,signal:options.signal,
+   source:remote?'mcp':'web',agentSession:remote?options.agentSession:undefined,
+   remote:remote?options:undefined,taskId,callId:taskId},target);
   if(target.updated){renderMessages();syncChatName();}
   return result;
  }catch(e){return artifactError(e.code||'ARTIFACT_UNAVAILABLE');}
  finally{fileIO=false;}
-};
+}
+window.clusterArtifactWeb=options=>runArtifactFromWorkspace(options,false);
+window.clusterArtifactMcp=options=>runArtifactFromWorkspace(options,true);
 window.clusterChatInit=async function(init){
  if(host)return;host=init;linker=createChatLinker({request:async(...args)=>{await flushChat();return host.request(...args)},tool:async(...args)=>{await flushChat();return host.tool(...args)},audit:host.audit});
  try{
