@@ -52,6 +52,7 @@ const env={
 const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));
 const server=createServer({key,cert},async (req,res)=>{
   try {
+    if(req.url.startsWith('/__fixture/client-callback?')){res.writeHead(200,{'Content-Type':'text/plain'});res.end('Authorized');return;}
     if(req.url==='/__fixture/audit'){
       res.writeHead(200,{'Content-Type':'application/json'});
       res.end(JSON.stringify({events:events.map(x=>[x.event_type,x.status]),sessions:sessions.size}));

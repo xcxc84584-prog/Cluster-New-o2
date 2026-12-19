@@ -1,5 +1,28 @@
 import {COMMANDS,usage,exportCommands} from '../command-core/registry.mjs';
 const words={
+ refreshShort:['刷新','Refresh','Actualiser','更新','Recargar','रीफ़्रेश'],
+ unifyShort:['權限','Rights','Droits','権限','Permisos','अधिकार'],
+ downloadShort:['下載','Download','Télécharger','取得','Descargar','डाउनलोड'],
+ copyUrl:['複製','Copy','Copier','コピー','Copiar','कॉपी'],
+ mcp:['MCP 設定','MCP settings','Réglages MCP','MCP 設定','Ajustes MCP','MCP सेटिंग्स'],
+ autoAuth:['自動驗證','Automatic','Automatique','自動認証','Automática','स्वचालित'],
+ authLabel:['驗證方式','Authorization','Autorisation','認証方式','Autorización','प्रमाणीकरण'],
+ authHelp:['OAuth 自動授權：首次連接須同意；客戶端自動取得與更新憑證。','OAuth: consent once; the client obtains and refreshes credentials.','OAuth : consentement initial, jetons renouvelés automatiquement.','OAuth：初回承認後、クライアントがトークンを更新。','OAuth: consentimiento inicial y renovación automática.','OAuth: पहली बार सहमति, टोकन स्वतः नवीनीकृत।'],
+ urlHelp:['唯一 MCP 入口，可複製完整網址。','MCP endpoint; copy its full URL.','Point MCP, URL complète copiable.','MCP 接続先。URL をコピー可能。','Punto MCP, URL copiable.','MCP पता, पूरा URL कॉपी करें।'],
+ sessionMinutes:['Session 期限','Session TTL','Durée session','セッション期限','Duración sesión','सत्र अवधि'],
+ sessionHelp:['新 Session 的有效期限；5–1440 分鐘。','New session lifetime: 5–1440 minutes.','Durée : 5–1440 minutes.','新規セッション：5–1440分。','Duración: 5–1440 minutos.','नया सत्र: 5–1440 मिनट।'],
+ taskSeconds:['任務期限','Task TTL','Durée tâche','タスク期限','Duración tarea','कार्य अवधि'],
+ taskHelp:['新任務有效期限；30–1800 秒，逾期不自動回滾文件。','New task lifetime: 30–1800 seconds; expiry does not roll back writes.','30–1800 s ; pas de restauration automatique.','30–1800秒。期限切れでも書込は復元しない。','30–1800 s; no revierte escrituras.','30–1800 सेकंड; लिखाई वापस नहीं होती।'],
+ parallel:['並行上限','Parallel limit','Limite parallèle','同時実行上限','Límite paralelo','समांतर सीमा'],
+ parallelHelp:['目前只允許一項執行中任務，避免同一文件操作互相干擾。','One active task; protects against overlapping file operations.','Une tâche active pour éviter les conflits.','同時に1件。ファイル操作の競合を防止。','Una tarea activa; evita conflictos.','एक सक्रिय कार्य, फ़ाइल टकराव रोकता है।'],
+ jsonLimit:['MCP 傳輸上限','MCP JSON limit','Limite JSON MCP','MCP JSON 上限','Límite JSON MCP','MCP JSON सीमा'],
+ jsonHelp:['單次 MCP 請求 JSON 上限：1–8 MiB，含編碼開銷。','Request JSON: 1–8 MiB including encoding.','JSON : 1–8 Mio, encodage inclus.','JSON 要求：1–8 MiB、符号化込み。','JSON: 1–8 MiB con codificación.','JSON अनुरोध: 1–8 MiB, एन्कोडिंग सहित।'],
+ directShort:['Direct 容量','Direct limit','Limite Direct','Direct 上限','Límite Direct','Direct सीमा'],
+ timeoutShort:['命令逾時','Command timeout','Délai commande','コマンド期限','Tiempo comando','कमांड समय'],
+ timeoutHelp:['本地命令最長等待時間（1–300 秒）。','Local command timeout: 1–300 seconds.','Délai local : 1–300 s.','ローカルコマンド：1–300秒。','Tiempo local: 1–300 s.','स्थानीय कमांड: 1–300 सेकंड।'],
+ resetSettings:['恢復預設','Reset defaults','Valeurs par défaut','初期値','Restablecer','डिफ़ॉल्ट'],
+ waiting:['尚未授權','Not authorized','Non autorisé','未承認','Sin autorización','अधिकृत नहीं'],
+
  issue:['建立 Agent Session','Create Agent Session','Créer une session Agent','Agent Session を作成','Crear sesión Agent','Agent सत्र बनाएँ'],
  revoke:['撤銷','Revoke','Révoquer','取り消す','Revocar','रद्द करें'],
  copy:['複製憑證','Copy token','Copier le jeton','トークンをコピー','Copiar token','टोकन कॉपी करें'],
@@ -50,12 +73,12 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  const t=k=>words[k]?.[lang]||k;
  const desc=c=>c.description[[1,0,2,3,4,5][lang]??0];
  const root=el('div',undefined,'wps-panel');host.append(root);
- root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-bar"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select></div><div data-id="logs"></div></section><section data-tab="settings" hidden><form data-id="settings"><label><span data-word="limit"></span><input data-id="limit" type="number" min="1" max="64" required></label><details class="wps-help"><summary data-id="help"></summary><p data-word="explain"></p></details><label><span data-word="timeout"></span><input data-id="timeout" type="number" min="1" max="300" required></label><button data-word="save"></button></form><div class="wps-agent"><b>Agent Session · MCP</b><code>/mcp</code><div class="wps-actions"><button data-id="issue" data-word="issue"></button><button data-id="revoke" data-word="revoke"></button></div><p data-id="agentstatus" role="status"></p><input data-id="agenttoken" readonly hidden aria-label="Agent Session Token"><button data-id="copy" data-word="copy" hidden></button></div></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
+ root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-bar"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select></div><div data-id="logs"></div></section><section data-tab="settings" hidden><form data-id="settings" class="wps-settings"><b data-word="mcp"></b><div class="wps-param"><span>MCP URL</span><button type="button" data-id="copyurl"></button><button type="button" class="wps-q" data-help="urlHelp">?</button></div><code data-id="mcpurl" class="wps-url"></code><p data-help-text="urlHelp" hidden></p><div class="wps-param"><span data-word="authLabel"></span><span data-word="autoAuth"></span><button type="button" class="wps-q" data-help="authHelp">?</button></div><p data-help-text="authHelp" hidden></p><div class="wps-param"><label for="wps-session" data-word="sessionMinutes"></label><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required><small>min</small><button type="button" class="wps-q" data-help="sessionHelp">?</button></div><p data-help-text="sessionHelp" hidden></p><div class="wps-param"><label for="wps-task" data-word="taskSeconds"></label><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required><small>sec</small><button type="button" class="wps-q" data-help="taskHelp">?</button></div><p data-help-text="taskHelp" hidden></p><div class="wps-param"><span data-word="parallel"></span><span>1</span><button type="button" class="wps-q" data-help="parallelHelp">?</button></div><p data-help-text="parallelHelp" hidden></p><div class="wps-param"><label for="wps-json" data-word="jsonLimit"></label><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required><small>MiB</small><button type="button" class="wps-q" data-help="jsonHelp">?</button></div><p data-help-text="jsonHelp" hidden></p><div class="wps-param"><label for="wps-direct" data-word="directShort"></label><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required><small>MiB</small><button type="button" class="wps-q" data-help="explain">?</button></div><p data-help-text="explain" hidden></p><div class="wps-param"><label for="wps-timeout" data-word="timeoutShort"></label><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required><small>sec</small><button type="button" class="wps-q" data-help="timeoutHelp">?</button></div><p data-help-text="timeoutHelp" hidden></p><div class="wps-actions"><button type="button" data-id="resetSettings" data-word="resetSettings"></button><button data-id="saveSettings" data-word="save"></button></div></form><div class="wps-agent"><div class="wps-param"><p data-id="agentstatus" role="status"></p><button data-id="revoke" data-word="revoke"></button></div></div></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
  const $=id=>root.querySelector('[data-id="'+id+'"]');
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  function notice(v){$('notice').textContent=v;}
  async function runSafe(fn){try{await fn();}catch(e){notice(e.code||'ERROR');}}
- function labelButton(id,k,glyph){$(id).replaceChildren(icon(glyph),document.createTextNode(t(k)));}
+ function labelButton(id,k,glyph){const short=['refresh','unify','download'].includes(k);$(id).replaceChildren(icon(glyph),el('span',t(short?k+'Short':k)));if(short){$(id).title=t(k);$(id).setAttribute('aria-label',t(k));}}
  function select(id,values){const s=$(id),old=s.value;s.replaceChildren(...values.map(([v,txt])=>{const o=el('option',txt);o.value=v;return o;}));s.value=values.some(([v])=>v===old)?old:values[0][0];}
  function renderTree(){
   const state=core.state(),q=$('search').value.toLowerCase(),filter=$('state').value;
@@ -104,7 +127,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  function renderTab(){
   for(const b of root.querySelectorAll('.wps-tabs button'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
   for(const p of root.querySelectorAll('section[data-tab]'))p.hidden=p.dataset.tab!==tab;
-  if(tab==='logs')renderLogs();if(tab==='settings'&&agent)agent.status().then(agentInfo).catch(()=>{$('agentstatus').textContent='AGENT_UNAVAILABLE';});
+  if(tab==='logs')renderLogs();if(tab==='settings'&&agent){agent.status().then(agentInfo).catch(()=>{$('agentstatus').textContent='AGENT_UNAVAILABLE';});loadSettings();}
  }
  async function reloadMounts(){
   try{const rows=await mounts.list();select('mounts',[['',t('choose')],...rows.map(r=>[r.id,r.name+' · '+r.id])]);}catch{notice('MOUNT_LOST');}
@@ -112,10 +135,11 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  function localize(){
   root.querySelectorAll('[data-word]').forEach(x=>x.textContent=t(x.dataset.word));
   root.querySelector('.wps-tabs').replaceChildren(...['tree','logs','settings'].map(k=>{const b=btn(t(k),()=>{tab=k;renderTab();notice('');},k);b.dataset.tab=k;return b;}));
-  for(const [id,k,glyph] of [['refresh','refresh','refresh'],['unify','unify','settings'],['download','download','download'],['help','help','QUERY']])labelButton(id,k,glyph);
+  for(const [id,k,glyph] of [['refresh','refresh','refresh'],['unify','unify','settings'],['download','download','download']])labelButton(id,k,glyph);
   for(const id of ['search','logsearch']){$(id).placeholder=t(id);$(id).setAttribute('aria-label',t(id));}
   for(const id of ['close','rejectX'])$(id).setAttribute('aria-label',t('close'));
   $('input').setAttribute('aria-label',t('cli'));$('mounts').setAttribute('aria-label',t('mounted'));
+  root.querySelectorAll('[data-help]').forEach(b=>{b.setAttribute('aria-label',t(b.dataset.help));b.title=t(b.dataset.help);});root.querySelectorAll('[data-help-text]').forEach(p=>p.textContent=t(p.dataset.helpText));$('copyurl').textContent=t('copyUrl');$('state').setAttribute('aria-label',t('all'));
   select('state',[['',t('all')],...['AUTO','QUERY','DENY'].map(k=>[k,t(k)])]);
   select('filter',[['',t('all')],...['SUCCESS','DENIED','ERROR','CANCELLED','UNKNOWN_OUTCOME','STARTED / UNKNOWN'].map(k=>[k,k])]);
   renderTree();renderTab();reloadMounts();
@@ -140,14 +164,20 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  $('refresh').onclick=()=>{open.clear();details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
  $('unify').onclick=()=>runSafe(()=>edit('wps'));
  $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommands()],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-wps-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
- function agentInfo(row){$('agentstatus').textContent=row?'Agent Session · '+new Date(row.expires_at).toLocaleString():'—';}
- $('issue').onclick=()=>runSafe(async()=>{const row=await agent.issue();agentInfo(row);$('agenttoken').value=row.token;$('agenttoken').hidden=$('copy').hidden=false;});
- $('revoke').onclick=()=>runSafe(async()=>{await agent.revoke();$('agenttoken').value='';$('agenttoken').hidden=$('copy').hidden=true;agentInfo(null);});
- $('copy').onclick=()=>runSafe(()=>navigator.clipboard.writeText($('agenttoken').value));
+ function agentInfo(row){$('agentstatus').textContent=row?'Agent Session · '+new Date(row.expires_at).toLocaleString():t('waiting');}
+ const remoteKeys=['session_minutes','task_seconds','json_mib'];
+ let remoteReady=false,remoteLoading=false;
+ async function loadSettings(){if(remoteLoading||remoteReady)return;remoteLoading=true;try{const x=await agent.settings();for(const k of remoteKeys)$(k).value=x[k];remoteReady=true;$('saveSettings').disabled=false;}catch{remoteReady=false;$('saveSettings').disabled=true;notice('AGENT_UNAVAILABLE');}finally{remoteLoading=false;}}
+ $('mcpurl').textContent=location.origin+'/mcp';$('mcpurl').title=$('mcpurl').textContent;
+ $('copyurl').onclick=()=>runSafe(()=>navigator.clipboard.writeText($('mcpurl').textContent));
+ root.querySelectorAll('[data-help]').forEach(b=>{b.setAttribute('aria-expanded','false');b.onclick=()=>{const p=root.querySelector('[data-help-text="'+b.dataset.help+'"]');p.hidden=!p.hidden;b.setAttribute('aria-expanded',String(!p.hidden));};});
+ $('revoke').onclick=()=>runSafe(async()=>{await agent.revoke();agentInfo(null);});
  if(!agent)root.querySelector('.wps-agent').hidden=true;
  $('filter').onchange=$('logsearch').oninput=renderLogs;
  const settings=core.state().settings;$('limit').value=settings.limitMiB;$('timeout').value=settings.timeoutSec;
- $('settings').onsubmit=e=>{e.preventDefault();runSafe(async()=>{await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice(t('saved'));});};
+ $('saveSettings').disabled=true;
+ $('resetSettings').onclick=()=>{for(const [k,v] of Object.entries({session_minutes:60,task_seconds:360,json_mib:8,limit:8,timeout:30}))$(k).value=v;};
+ $('settings').onsubmit=e=>{e.preventDefault();if(!remoteReady)return;runSafe(async()=>{await agent.setSettings(Object.fromEntries(remoteKeys.map(k=>[k,+$(k).value])));await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice(t('saved'));});};
  $('cancel').onclick=()=>{if(core.cancel()){$('cancel').disabled=true;}else notice('COMMIT_IN_PROGRESS');};
  $('form').onsubmit=async e=>{e.preventDefault();$('run').disabled=true;$('cancel').hidden=false;$('cancel').disabled=false;$('output').hidden=true;try{const result=await core.execute($('input').value);$('output').textContent=JSON.stringify(result,null,2);$('output').hidden=false;renderTree();}finally{$('run').disabled=false;$('cancel').hidden=true;}};
  $('mounts').onchange=()=>{const id=$('mounts').value;if(id&&(!$('input').value||$('input').value==='wps system status'))$('input').value='wps fold list --resource '+JSON.stringify(id);};
