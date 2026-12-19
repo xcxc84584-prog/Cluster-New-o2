@@ -21,6 +21,19 @@ def main():
             browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
             ctx = browser.new_context(ignore_https_errors=True, viewport={'width':320,'height':690}, has_touch=True,
                                       is_mobile=True, accept_downloads=True)
+            ctx.add_init_script("""(()=>{
+                if(location.pathname!=='/assets/chat/panel.html') return;
+                window.fixtureMessageCommits=0;
+                const put=IDBObjectStore.prototype.put;
+                const tracked=new WeakSet();
+                IDBObjectStore.prototype.put=function(...args){
+                    if(this.name==='messagePages'&&this.transaction.db.name==='cluster-o2-chat-v1'&&!tracked.has(this.transaction)){
+                        tracked.add(this.transaction);
+                        this.transaction.addEventListener('complete',()=>fixtureMessageCommits++,{once:true});
+                    }
+                    return put.apply(this,args);
+                };
+            })()""")
             page = ctx.new_page()
             errors = []
             page.on('pageerror',lambda err:errors.append(str(err)))
@@ -41,6 +54,13 @@ def main():
             expect(page.locator('#chatStartup')).to_be_hidden()
             expect(page.locator('#chatFrame')).to_be_visible()
             page.unroute('**/assets/chat/image-viewer.mjs')
+            def send_committed():
+                # A send paints its row before the IndexedDB transaction finishes.
+                # Wait for the actual commit before adding another attachment.
+                before=f.locator('body').evaluate('el=>el.ownerDocument.defaultView.fixtureMessageCommits')
+                f.locator('#send').tap()
+                page.wait_for_function(
+                    'n=>document.querySelector("#chatFrame").contentWindow.fixtureMessageCommits>n',arg=before)
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             payloads = page.evaluate("""()=>['image/jpeg','image/png'].map(type=>{
                 const c=document.createElement('canvas');c.width=200;c.height=120;
@@ -61,7 +81,7 @@ def main():
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(3)
             f.locator('.attachment-dialog header button').tap()
             f.locator('#msg').fill('Separate text bubble')
-            f.locator('#send').tap()
+            send_committed()
             expect(f.locator('.message .markdown')).to_have_text('Separate text bubble')
             expect(f.locator('.message .attachment-card')).to_have_count(0)
             expect(f.locator('.message-content > .message + .message-attachments .attachment-group')).to_contain_text('3 files')
@@ -90,7 +110,7 @@ def main():
             f.locator('.attachment-dialog header button').tap()
             f.locator('#attachInput').set_input_files(files[-2:-1])
             expect(f.locator('#pending .attachment-row')).to_have_count(1)
-            f.locator('#send').tap()
+            send_committed()
             last=f.locator('.msgrow.self').last
             expect(last.locator('.message')).to_have_count(0)
             expect(last.locator('.message-attachments .attachment-row')).to_have_count(1)
@@ -99,7 +119,7 @@ def main():
                 f.locator('#attachInput').set_input_files([image])
                 # FileReader completes asynchronously before the composer can send.
                 expect(f.locator('#pending .attachment-meta strong')).to_have_text(image['name'])
-                f.locator('#send').tap()
+                send_committed()
                 last=f.locator('.msgrow.self').last
                 expect(last.locator('.attachment-image img')).to_have_attribute('alt',image['name'])
                 expect(last.locator('.attachment-card, .attachment-badge')).to_have_count(0)
