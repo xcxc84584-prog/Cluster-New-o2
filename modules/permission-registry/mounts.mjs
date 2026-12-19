@@ -39,6 +39,8 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
       throw new TypeError('INVALID_HANDLE');
     busy=true;
     try{
+      // Probe native write access without prompting; directory picker already requests readwrite.
+      try{await handle.queryPermission({mode:'readwrite'});}catch{/* read-only mount remains valid */}
       for(const row of await rows()){
         if(await handle.isSameEntry(row.handle)){
           row.handle=handle;row.handleRevision=crypto.randomUUID();row.state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
@@ -58,7 +60,7 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
       for(const row of await rows()){
         if(!shouldContinue())break;
         const previous=row.state;let next;
-        try{const granted=await row.handle.queryPermission({mode:'read'})==='granted';next=granted?'granted':previous==='lost'?'lost':'recover';}
+        try{const granted=await row.handle.queryPermission({mode:'read'})==='granted';next=granted?'granted':previous==='lost'?'lost':'recover';if(granted)try{await row.handle.queryPermission({mode:'readwrite'});}catch{/* read remains granted */}}
         catch(error){next=error?.name==='NotFoundError'||previous==='lost'?'lost':'recover';}
         // Do not persist results of permission probes interrupted by backgrounding.
         if(!shouldContinue())break;

@@ -19,6 +19,7 @@ export function memoryAgent(owners){
   async poll(s,id){const t=tasks.get(id);return live(sessions.get(s))&&t?.session===s?t:null;},
   async claim(s){const t=[...tasks.values()].find(t=>t.session===s&&t.state==='QUEUED');if(!t||!live(sessions.get(s)))return null;t.state='CLAIMED';t.claimed_at=new Date().toISOString();return t;},
   async validate(s,id){const t=tasks.get(id);return live(sessions.get(s))&&t?.session===s&&t.state==='CLAIMED'?t:null;},
+  async phase(s,id,phase){const t=await this.validate(s,id);if(!t)return null;t.result_cipher='phase:'+phase;return t;},
   async complete(s,id,cipher){const t=tasks.get(id);if(!live(sessions.get(s))||t?.session!==s||t.state!=='CLAIMED')return null;t.result_cipher=cipher;t.state='DONE';return t;}
  };
 }

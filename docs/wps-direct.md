@@ -43,3 +43,23 @@ Unit tests use controlled file-handle fixtures and assert parser, inherited poli
 The browser FSA API has no atomic exclusive name creation or crash-safe create-with-data primitive. WPS serializes tasks per actor, checks for existing names immediately before creation, writes through a temporary writable stream, and compensates by removing only the same unchanged empty entry on recoverable failure. External filesystem races or interrupted/uncertain rollback are not guaranteed atomic; inspect UNKNOWN_OUTCOME before retrying.
 
 MCP polling exposes queue/claim waiting reasons and task age/expiry without asserting that an unclaimed browser is online. Completed calls record claim time, queue time, execution duration and remote expiry. The configurable local command timeout (default 30s) is independent of remote TTL (default 360s), session TTL (60min), MCP JSON maximum (8 MiB) and local Direct maximum (64 MiB). No SQL migration is needed.
+
+## V7: browser permission wait and desktop layout
+
+The desktop WPS workspace now uses available width; settings retain all existing
+controls and palette, with three columns on desktop and the original mobile layout.
+Writable directory mounts use the browser picker readwrite mode; mount and restore
+probe native permissions without starting background write authorization. If a
+mutation requires authorization, WPS uses its existing approval dialog and requests
+native access only on a user click.
+
+MCP polling reports WAITING_FOR_PERMISSION (USER_BROWSER_PERMISSION_REQUIRED)
+while that dialog is pending, then RUNNING. The underlying database task stays
+CLAIMED, preserving the single active task constraint without a schema migration.
+The execution deadline excludes permission waiting, but task/session expiry is
+still enforced, including a fresh authorization check before mutation. A completed
+task is never re-executed; only result delivery is retried. Unknown mutation
+outcomes must be verified by a subsequent read/list rather than replayed.
+Server-side completion timestamps and separate permission_wait_ms, execution_ms,
+and queue_ms avoid browser wall-clock skew. Native DOM errors use symbolic codes.
+Browser-native security prompts may still occur; they cannot be bypassed by RWXD.

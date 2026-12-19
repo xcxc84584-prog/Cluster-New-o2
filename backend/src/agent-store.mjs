@@ -30,6 +30,7 @@ export function agentStore(query){
   poll(session,id){return first(`SELECT t.state,t.result_cipher,t.created_at,t.expires_at,t.expires_at<=now() AS expired FROM ${tasks} t JOIN ${sessions} s ON s.id=t.session_id WHERE t.session_id=$1 AND t.id=$2 AND ${active}`,[session,id]);},
   claim(session){return first(`UPDATE ${tasks} SET state='CLAIMED' WHERE id=(SELECT t.id FROM ${tasks} t JOIN ${sessions} s ON s.id=t.session_id WHERE t.session_id=$1 AND t.state='QUEUED' AND t.expires_at>now() AND ${active} ORDER BY t.created_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED) RETURNING id,request_cipher,created_at,expires_at,now() AS claimed_at`,[session]);},
   validate(session,id){return first(`SELECT t.id FROM ${tasks} t JOIN ${sessions} s ON s.id=t.session_id WHERE t.session_id=$1 AND t.id=$2 AND t.state='CLAIMED' AND t.expires_at>now() AND ${active}`,[session,id]);},
+  phase(session,id,phase){return first(`UPDATE ${tasks} t SET result_cipher=$3 FROM ${sessions} s WHERE t.session_id=$1 AND t.id=$2 AND t.state='CLAIMED' AND t.expires_at>now() AND s.id=t.session_id AND ${active} RETURNING t.id`,[session,id,'phase:'+phase]);},
   complete(session,id,cipher){return first(`UPDATE ${tasks} t SET state='DONE',result_cipher=$3 FROM ${sessions} s WHERE t.session_id=$1 AND t.id=$2 AND t.state='CLAIMED' AND t.expires_at>now() AND s.id=t.session_id AND ${active} RETURNING t.id`,[session,id,cipher]);}
  };
 }

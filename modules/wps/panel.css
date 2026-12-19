@@ -60,3 +60,10 @@
   .wps-settings-grid>.wps-setting-field{grid-row:span 2;grid-template-rows:subgrid}
   .wps-settings-grid>.wps-setting-field>.wps-setting-entry{align-self:start}
 }
+
+/* Keep the original controls and palette; use the full desktop workspace. */
+@media(min-width:851px){
+  #wpsWorkspace{max-width:none;padding-inline:clamp(16px,2vw,32px)}
+  .wps-panel .wps-settings-tab{max-width:none;margin-inline:0;padding:16px}
+  .wps-settings-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 16px}
+}

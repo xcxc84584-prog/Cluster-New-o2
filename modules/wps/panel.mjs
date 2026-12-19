@@ -45,7 +45,7 @@ const words={
  jsonHelp:['單次 MCP 請求 JSON 上限：1–8 MiB，含編碼開銷。','Request JSON: 1–8 MiB including encoding.','JSON : 1–8 Mio, encodage inclus.','JSON 要求：1–8 MiB、符号化込み。','JSON: 1–8 MiB con codificación.','JSON अनुरोध: 1–8 MiB, एन्कोडिंग सहित।'],
  directShort:['Direct 容量','Direct limit','Limite Direct','Direct 上限','Límite Direct','Direct सीमा'],
  timeoutShort:['命令逾時','Command timeout','Délai commande','コマンド期限','Tiempo comando','कमांड समय'],
- timeoutHelp:['本地命令最長等待時間（1–300 秒）。','Local command timeout: 1–300 seconds.','Délai local : 1–300 s.','ローカルコマンド：1–300秒。','Tiempo local: 1–300 s.','स्थानीय कमांड: 1–300 सेकंड।'],
+ timeoutHelp:['命令執行期限（1–300 秒），不計瀏覽器授權等待；遠端任務仍受有效期限限制。','Execution timeout (1–300 s), excluding browser permission wait; remote expiry still applies.','Délai d’exécution (1–300 s), hors attente d’autorisation du navigateur ; l’expiration distante reste applicable.','実行期限（1–300秒）。ブラウザーの許可待ちは除外しますが、リモートタスクの期限は有効です。','Tiempo de ejecución (1–300 s), sin contar la espera de permiso del navegador; se mantiene el vencimiento remoto.','निष्पादन समय सीमा (1–300 सेकंड); ब्राउज़र अनुमति की प्रतीक्षा अलग है, दूरस्थ कार्य की समाप्ति सीमा लागू रहती है।'],
  resetSettings:['恢復預設','Reset defaults','Valeurs par défaut','初期値','Restablecer','डिफ़ॉल्ट'],
  waiting:['尚未授權','Not authorized','Non autorisé','未承認','Sin autorización','अधिकृत नहीं'],
 
@@ -151,7 +151,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
    if(f&&status!==f||q&&!((e.attributes?.command||'')+' '+e.operation_id).toLowerCase().includes(q))continue;
    const d=el('details',undefined,'wps-record'),s=el('summary');
    s.append(el('time',new Date(e.timestamp_utc).toLocaleTimeString(locales[lang]||'en')),el('code',e.attributes?.command||'—'),el('span',statusName(status)));s.lastElementChild.title=status;
-   d.append(s,el('pre',JSON.stringify({task:e.operation_id,status,error:e.error_code,duration_ms:e.duration_ms,source:e.attributes?.source,bytes:e.attributes?.bytes,remote_task_id:e.attributes?.remote_task_id,queued_at:e.attributes?.queued_at,claimed_at:e.attributes?.claimed_at,queue_ms:e.attributes?.queue_ms,remote_expires_at:e.attributes?.remote_expires_at,browser_connection:e.attributes?.browser_connection},null,2)));l.append(d);
+   d.append(s,el('pre',JSON.stringify({task:e.operation_id,status,error:e.error_code,duration_ms:e.duration_ms,source:e.attributes?.source,bytes:e.attributes?.bytes,remote_task_id:e.attributes?.remote_task_id,queued_at:e.attributes?.queued_at,claimed_at:e.attributes?.claimed_at,queue_ms:e.attributes?.queue_ms,permission_wait_ms:e.attributes?.permission_wait_ms,execution_ms:e.attributes?.execution_ms,remote_expires_at:e.attributes?.remote_expires_at,browser_connection:e.attributes?.browser_connection},null,2)));l.append(d);
   }
   if(!l.children.length)l.append(el('p',t('empty')));
  }
