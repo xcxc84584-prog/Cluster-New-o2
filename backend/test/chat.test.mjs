@@ -6,7 +6,7 @@ import {describeCall} from '../../modules/chat/wps-linker.mjs';
 const actor={id:crypto.randomUUID(),kind:'visitor'};
 const env={O2_CHAT_WEB_MODEL:'fixture-model',O2_CHAT_WEB_KEY:'fixture-key'};
 const url='https://cluster.test/api/v1/chat';
-const make=(body,origin='https://cluster.test',cookie='__Host-cluster-o2='+ 'A'.repeat(43))=>new Request(url,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(body)});
+const make=(body,origin='https://cluster.test',cookie='__Host-cluster-o2='+ 'A'.repeat(43))=>new Request(url,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({actorId:actor.id,...body})});
 const sse=events=>new Response(events.map(e=>'data: '+(typeof e==='string'?e:JSON.stringify(e))+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
 const data={op:'stream',model:'web',requestId:crypto.randomUUID(),messages:[{role:'user',content:'Hello'}],tools:false};
 test('requires origin and session and rejects fake model verification',async()=>{
@@ -49,4 +49,25 @@ test('Responses API multi-round continuation preserves encrypted reasoning only,
  const linker=createChatLinker({request:body=>chatRoute(make(body),env,db,{fetcher}),tool:async command=>{assert.equal(command,'wps direct system status');return {status:'SUCCESS',result:{engine:'WPS'}}}});
  await linker.run({messages:[{role:'user',text:'status'}],config:{model:'sol',modelId:'gpt-6.2-sol',key:'fixture',wps:true},signal:new AbortController().signal,runId:'run',emit:e=>{assert.ok(!JSON.stringify(e).includes('opaque-fixture'));if(e.type==='delta')output+=e.text},publish:()=>{},getOutput:()=>output});
  assert.equal(output,'Done');assert.equal(round,2);
+});
+
+test('web defaults to documented Luna; canonical Worker secret wins; missing key fails closed',async()=>{
+ const db={session:async()=>actor,chatUsage:async()=>2};let hits=0;
+ const verify=make({op:'verify',model:'web'});
+ const denied=await chatRoute(make({op:'quota',actorId:crypto.randomUUID()}),{},db);assert.equal(denied.status,403);
+ const r=await chatRoute(verify,{OPENAI_API_KEY:'primary',O2_CHAT_WEB_KEY:'legacy'},db,{fetcher:async(url,o)=>{hits++;assert.equal(url,'https://api.openai.com/v1/models/gpt-6-luna');assert.equal(o.headers.Authorization,'Bearer primary');return Response.json({id:'gpt-6-luna'})}});
+ assert.equal(r.status,200);assert.equal((await r.json()).output.modelId,'gpt-6-luna');assert.equal(hits,1);
+ const absent=await chatRoute(make(data),{},db,{fetcher:()=>assert.fail('must not contact upstream')});assert.equal(absent.status,503);assert.equal((await absent.json()).error.code,'WEB_MODEL_UNAVAILABLE');
+ const q=await chatRoute(make({op:'quota'}),{},db);assert.deepEqual((await q.json()).output,{limit:10000,used:2,modelId:'gpt-6-luna',configured:false});
+ const member={...db,session:async()=>({...actor,kind:'google'})};
+ const m=await chatRoute(make({op:'quota'}),{OPENAI_API_KEY:'secret'},member);assert.deepEqual((await m.json()).output,{limit:100000,used:2,modelId:'gpt-6-luna',configured:true});
+});
+
+test('WPS authorization failure and malformed tool calls return error event, no false success',async()=>{
+ const {invokeWPSTool}=await import('../../modules/chat/wps-linker.mjs');
+ const events=[],signal=new AbortController().signal,call={id:'deny',function:{name:'wps',arguments:JSON.stringify({command:'wps direct mount list'})}};
+ const result=await invokeWPSTool(call,async()=>({status:'DENIED',error:'RWXD_DENIED'}),e=>events.push(e),signal);
+ assert.equal(result.status,'DENIED');assert.deepEqual(events.map(e=>e.data.state),['running','error']);assert.equal(events.at(-1).data.error,'RWXD_DENIED');
+ const invalid=await invokeWPSTool({...call,id:'invalid',function:{name:'wps',arguments:'{"command":"shell anything"}'}},()=>assert.fail('must not execute'),e=>events.push(e),signal);
+ assert.equal(invalid.error,'INVALID_TOOL_ARGUMENT');assert.equal(events.at(-1).data.state,'error');
 });

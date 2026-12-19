@@ -1,7 +1,11 @@
 import {sessionToken,digest} from '../google-oauth.mjs';
 import {systemEvent} from '../log-contract.mjs';
 import {CHAT_POLICY} from '../core/main-core.mjs';
-const {maxBodyBytes,maxCompletion,guestLimit,memberLimit}=CHAT_POLICY;
+const {maxBodyBytes,maxCompletion,guestLimit,memberLimit,defaultWebModel}=CHAT_POLICY;
+// New canonical bindings, with backward-compatible aliases for existing deployments.
+const webModel=env=>env.OPENAI_MODEL?.trim()||env.O2_CHAT_WEB_MODEL?.trim()||defaultWebModel;
+const webKey=env=>env.OPENAI_API_KEY||env.O2_CHAT_WEB_KEY;
+const validKey=key=>typeof key==='string'&&key.trim()===key&&key.length>0&&key.length<=1024&&!/[\r\n]/.test(key);
 const upstream='https://api.openai.com/v1';
 const modelPattern=/^[A-Za-z0-9_.:-]{1,128}$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -75,11 +79,13 @@ export async function chatRoute(request,env,db,{fetcher=fetch}={}){
  try{actor=await db.session(await digest(token));}catch{return err('AUTH_UNAVAILABLE',503)}
  if(!actor)return err('AUTH_REQUIRED',401);
  try{body=await boundedJson(request);if(!body||typeof body!=='object'||Array.isArray(body))throw Error()}catch{return err('INVALID_REQUEST',400)}
- if(body.op==='quota'){try{return json({limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await db.chatUsage(actor.id))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
+ // Bind a local chat snapshot to the same authenticated actor across tabs.
+ if(typeof body.actorId!=='string'||body.actorId!==actor.id)return err('CHAT_ACTOR_MISMATCH',403);
+ if(body.op==='quota'){try{return json({limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await db.chatUsage(actor.id)),modelId:webModel(env),configured:validKey(webKey(env))&&modelPattern.test(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
  const web=body.model==='web';if(!web&&!['luna','sol'].includes(body.model))return err('INVALID_MODEL');
- const model=web?env.O2_CHAT_WEB_MODEL:CHAT_POLICY.models[body.model],key=web?env.O2_CHAT_WEB_KEY:body.key;
+ const model=web?webModel(env):CHAT_POLICY.models[body.model],key=web?webKey(env):body.key;
  if(!web&&body.modelId&&body.modelId!==model)return err('MODEL_MISMATCH');
- if(!modelPattern.test(model||'')||typeof key!=='string'||!key||key.length>1024||/[\r\n]/.test(key))return err(web?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',web?503:400);
+ if(!modelPattern.test(model||'')||!validKey(key))return err(web?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',web?503:400);
  const auth={'Authorization':'Bearer '+key,'Content-Type':'application/json'};
  const audit=(status,code=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',source:'backend/src/plugins/chat-api.mjs'});
  if(body.op==='verify'){

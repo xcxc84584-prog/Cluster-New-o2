@@ -86,7 +86,7 @@ addEventListener('online',recoverAgent);addEventListener('focus',recoverAgent);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAgent();});
 setInterval(recoverAgent,30000);
 function syncChatTheme(){const frame=$('chatFrame');if(!frame.getAttribute('src'))return;const palette=ClusterPalette.derive($('bg').value).vars;frame.contentWindow?.clusterChatTheme?.(+$('lang').value,palette);frame.style.setProperty('--chat-header',Math.ceil(document.querySelector('header').getBoundingClientRect().height)+'px');}
-async function chatRequest(body,signal){return fetch('/api/v1/chat',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});}
+async function chatRequest(body,signal){return fetch('/api/v1/chat',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,actorId:account?.id}),signal});}
 async function openChat(){
  const frame=$('chatFrame');if(!account)return;
  if(!frame.getAttribute('src')){

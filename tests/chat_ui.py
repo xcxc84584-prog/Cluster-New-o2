@@ -19,7 +19,7 @@ def main():
             def model(route):
                 body=route.request.post_data_json
                 if body['op']=='quota':
-                    route.fulfill(json={'output':{'used':0,'limit':100000}});return
+                    route.fulfill(json={'output':{'used':0,'limit':100000,'modelId':'gpt-6-luna','configured':True}});return
                 if body['op']=='verify':
                     route.fulfill(json={'output':{'modelId':'fixture-model','quota':{'used':0,'limit':100000}}});return
                 stream_requests.append(body)
@@ -37,6 +37,15 @@ def main():
             page.wait_for_url(origin+'/cloud/workspace')
             page.locator('#navToggle').click();expect(page.locator('#sidebar nav a').first).to_have_attribute('id','chatNav');page.locator('#chatNav').click()
             f=page.frame_locator('#chatFrame');expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            # Default is the web-provided Luna; explicit no-model mode still works.
+            f.locator('#plus').click();f.locator('#tools button').nth(3).click()
+            f.locator('#tools button').nth(1).click()
+            expect(f.locator('#model')).to_have_value('web')
+            expect(f.locator('#binding')).to_contain_text('gpt-6-luna')
+            f.locator('#model').select_option('none');f.locator('#bind').click()
+            expect(f.locator('#status')).not_to_have_text('')
+            f.locator('#config [data-close=config]').first.click()
+            f.locator('#plus').click()
             f.locator('#msg').fill('# User\n**Markdown**');f.locator('#send').click()
             expect(f.locator('.self h1')).to_have_text('User')
             f.locator('#msg').fill('draft content')

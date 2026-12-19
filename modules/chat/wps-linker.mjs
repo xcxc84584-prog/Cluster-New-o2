@@ -8,10 +8,10 @@ export function describeCall(call){
 }
 export async function invokeWPSTool(call,invoke,emit,signal){
  const start=performance.now(),id=call.id;let descriptor;
- try{descriptor=describeCall(call)}catch{return {status:'ERROR',error:'INVALID_TOOL_ARGUMENT'}}
+ try{descriptor=describeCall(call)}catch{const error='INVALID_TOOL_ARGUMENT';emit({type:'tool',id,op:'USE',target:'wps',data:{state:'error',status:'ERROR',error,durationMs:Math.round(performance.now()-start)}});return {status:'ERROR',error}}
  emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{state:'running'}});
  let result;
- try{signal.throwIfAborted();result=await invoke(descriptor.command,signal)}catch(e){result={status:'ERROR',error:signal.aborted?'CANCELLED':'WPS_UNAVAILABLE'}}
+ try{signal.throwIfAborted();result=await invoke(descriptor.command,signal)}catch(e){result={status:'ERROR',error:signal.aborted?'CANCELLED':/^[A-Z_]{1,64}$/.test(e?.code||'')?e.code:'WPS_UNAVAILABLE'}}
  const status=result?.status||'ERROR',error=result?.error||null;
  emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{state:status==='SUCCESS'?'done':status==='CANCELLED'?'stopped':'error',status,error,durationMs:Math.round(performance.now()-start),operationId:result?.id||null,resultSummary:result?.result?{bytes:typeof result.result.bytes==='number'?result.result.bytes:null,entries:Array.isArray(result.result.entries)?result.result.entries.length:null}:null}});
  // No accidental unbounded data transfer, and no claim of a successful read if omitted.
