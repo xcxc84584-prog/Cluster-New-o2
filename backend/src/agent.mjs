@@ -1,5 +1,6 @@
 import {oauthChallenge} from './mcp-oauth.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
+import {APP_VERSION} from './core/main-core.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
 const MAX=8*1024*1024, encoder=new TextEncoder(), decoder=new TextDecoder();
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -19,6 +20,7 @@ async function crypt(env,session,id,kind,value,decrypt=false){
  const iv=crypto.getRandomValues(new Uint8Array(12)),data=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},key,encoder.encode(JSON.stringify(value))));
  const all=new Uint8Array(iv.length+data.length);all.set(iv);all.set(data,12);let str='';for(let i=0;i<all.length;i+=8192)str+=String.fromCharCode(...all.subarray(i,i+8192));return btoa(str);
 }
+const timing=row=>({created_at:row.created_at??null,expires_at:row.expires_at??null,age_ms:row.created_at?Math.max(0,Date.now()-new Date(row.created_at).getTime()):null});
 const tool={name:'wps',description:'Execute registered WPS Direct commands in the authenticated browser. Submit command or poll task_id; never executes native shell. Stream/Collab reserved.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'}},oneOf:[{required:['command']},{required:['task_id']}],additionalProperties:false}};
 export async function agentRoute(request,env,db){
  const url=new URL(request.url),mcp=url.pathname==='/mcp';
@@ -36,7 +38,7 @@ export async function agentRoute(request,env,db){
    if(msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(-32600,'Invalid Request');
    if(msg.method==='notifications/initialized'&&msg.id===undefined)return new Response(null,{status:202});
    if(msg.id===undefined)return new Response(null,{status:202});
-   if(msg.method==='initialize')return rpc({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:'5'}});
+   if(msg.method==='initialize')return rpc({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:APP_VERSION}});
    if(msg.method==='ping')return rpc({});
    if(msg.method==='tools/list')return rpc({tools:[tool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
@@ -46,13 +48,13 @@ export async function agentRoute(request,env,db){
    if(uuid(args.task_id)){
     const row=await a.poll(session.id,args.task_id);if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
     if(row.state==='DONE'&&row.result_cipher)return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
-    if(row.expired)return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_EXPIRED'});
-    return result({status:row.state,task_id:args.task_id});
+    if(row.expired)return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_EXPIRED',...timing(row),wait_reason:'REMOTE_TASK_TTL_EXPIRED'});
+    return result({status:row.state,task_id:args.task_id,...timing(row),wait_reason:row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':'UNVERIFIED'});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
-   return result(row?{status:'QUEUED',task_id:id}:{status:'ERROR',error:'COMMAND_BUSY'});
+   return result(row?{status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:'UNVERIFIED'}:{status:'ERROR',error:'COMMAND_BUSY'});
   }
   const token=sessionToken(request);if(!token)return err('AUTH_REQUIRED',401);
   const owner=await digest(token),account=await db.session(owner);if(!account)return err('AUTH_REQUIRED',401);
@@ -70,10 +72,10 @@ export async function agentRoute(request,env,db){
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){
-   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
   }
   if(!uuid(input.id))return err('INVALID_TASK');
-  if(input.op==='validate')return await a.validate(session.id,input.id)?ok(true):err('AGENT_SESSION_CLOSED',403);
+  if(input.op==='validate'){if(await a.validate(session.id,input.id))return ok(true);const row=await a.poll(session.id,input.id);return err(row?.expired?'TASK_EXPIRED':'TASK_CLOSED',403);}
   if(input.op==='complete'&&input.result&&typeof input.result==='object'){
    const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',input.result));return row?ok(true):err('TASK_CLOSED',409);
   }

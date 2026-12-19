@@ -3,7 +3,7 @@ import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
 const source='modules/wps/index.mjs';
 const known=new Map([['NotFoundError','MOUNT_LOST'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
 const bytes=new TextEncoder();
-const requiredMode=op=>['W','D'].includes(op)?'readwrite':'read';
+const requiredMode=op=>['W','D','WX'].includes(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
 // Trusted data-operation verifier. Linker only checks the API contract.
 export function createWps({permissions,mounts}){
@@ -26,7 +26,10 @@ export function createWps({permissions,mounts}){
    if(path.length&&initial.kind!=='directory')throw fail('INVALID_PATH');
    if(action==='permission.get'){const policy=await permissions.get(id);if(context.verifyRemote)await context.verifyRemote();guard();return {resource:id,policy};}
    const op=commandFor(request.command).operation;
-   const needed=op==='X'?['R','X']:[op];
+   const needed=op==='X'?['R','X']:op==='WX'?['W','X']:[op];
+   const parentId=action==='file.create'?path.slice(0,-1).reduce(childId,args.resource):null;
+   const parentPolicy=parentId?await permissions.get(parentId):null;
+   if(parentPolicy&&needed.some(right=>parentPolicy[right]==='-'))throw fail('RWXD_DENIED');
    const current=await permissions.get(id);const consent=new Set();
    for(const right of needed){
     if(current[right]==='-')throw fail('RWXD_DENIED');
@@ -35,17 +38,31 @@ export function createWps({permissions,mounts}){
      consent.add(right);
     }
    }
-   async function verify(){
+   async function verify({recover=false}={}){
     guard();if(context.verifyRemote)await context.verifyRemote();guard();
     const p=await permissions.get(id);
+    if(parentId){const parent=await permissions.get(parentId);if(needed.some(right=>parent[right]!==parentPolicy[right]||parent[right]==='-'))throw fail('RWXD_DENIED');}
     for(const right of needed)if(p[right]!==current[right]||p[right]==='-'||p[right]==='Q'&&!consent.has(right))throw fail('RWXD_DENIED');
     const now=await cap(args.resource);
     if(now.revision!==initial.revision||now.handle!==root)throw fail('MOUNT_CHANGED');
     if(typeof root.queryPermission!=='function')throw fail('NOT_SUPPORTED');
-    if(await root.queryPermission({mode:requiredMode(op)})!=='granted')throw fail('BROWSER_PERMISSION_REQUIRED');
+    const opts={mode:requiredMode(op)};
+    if(await root.queryPermission(opts)!=='granted'){
+     if(recover&&opts.mode==='readwrite'){
+      // Background requests may fail because only a real user gesture can grant access.
+      try{await root.requestPermission?.(opts);}catch{/* prompt in trusted UI below */}
+      guard();
+      if(await root.queryPermission(opts)!=='granted'){
+       if(!await context.approve({kind:'browser',operation:op,resource:args.resource,requestPermission:()=>root.requestPermission(opts)}))throw fail('BROWSER_PERMISSION_REQUIRED');
+      }
+      // Revalidate the authorization, mount and session after the native prompt.
+      return verify();
+     }
+     throw fail('BROWSER_PERMISSION_REQUIRED');
+    }
     guard();
    }
-   await verify();
+   await verify({recover:true});
    async function directory(parts){let h=root;for(const name of parts){guard();h=await h.getDirectoryHandle(name);}return h;}
    async function file(){if(!path.length){if(initial.kind!=='file')throw fail('INVALID_PATH');return root;}return (await directory(path.slice(0,-1))).getFileHandle(path.at(-1));}
    if(action==='file.read'||action==='file.execute'){
@@ -91,6 +108,43 @@ export function createWps({permissions,mounts}){
     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
    }
+   if(action==='file.create'){
+    if(!path.length||initial.kind!=='directory')throw fail('INVALID_PATH');
+    let data;
+    try{data=args.encoding==='base64'?Uint8Array.from(atob(args.data??''),c=>c.charCodeAt(0)):bytes.encode(args.data??'');}catch{throw fail('INVALID_ARGUMENT');}
+    size(data.length);
+    const parent=await directory(path.slice(0,-1)),name=path.at(-1);
+    async function assertAbsent(){
+     try{await parent.getFileHandle(name);throw fail('FILE_ALREADY_EXISTS');}
+     catch(e){if(e.name==='TypeMismatchError')throw fail('FILE_ALREADY_EXISTS');if(e.name!=='NotFoundError')throw e;}
+    }
+    await assertAbsent();await verify();await assertAbsent();context.markMutation();
+    let h,stream,before,committed=false;
+    try{
+     h=await parent.getFileHandle(name,{create:true});
+     const original=await h.getFile();before=stamp(original);
+     if(original.size!==0)throw fail('CONFLICT');
+     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
+     stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});
+     await stream.write(data);await verify();
+     const latest=await parent.getFileHandle(name);
+     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
+     await verify();await stream.close();committed=true;
+     // No separate ACL write: the registry resolves effective ancestor rights by path.
+     return {created:true,bytes:data.length,resource:id};
+    }catch(error){
+     if(stream&&!committed)try{await stream.abort();}catch{/* only remove a verified untouched entry */}
+     if(h&&before&&!committed&&error.code!=='CONFLICT'){
+      try{
+       const now=await cap(args.resource),latest=await parent.getFileHandle(name);
+       if(now.revision!==initial.revision||now.handle!==root||!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
+       if(await root.queryPermission({mode:'readwrite'})!=='granted')throw fail('BROWSER_PERMISSION_REQUIRED');
+       await parent.removeEntry(name,{recursive:false});context.markRolledBack?.();
+      }catch{throw fail('CREATE_ROLLBACK_UNCERTAIN');}
+     }
+     throw error;
+    }
+   }
    if(action==='file.write'){
     let data;
     if(args.encoding==='base64'){try{data=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));}catch{throw fail('INVALID_ARGUMENT');}}
@@ -100,7 +154,7 @@ export function createWps({permissions,mounts}){
     if(path.length){
      const parent=await directory(path.slice(0,-1));
      try{h=await parent.getFileHandle(path.at(-1));}
-     catch(e){if(e.name!=='NotFoundError')throw e;await verify();context.markMutation();h=await parent.getFileHandle(path.at(-1),{create:true});}
+     catch(e){if(e.name==='NotFoundError')throw fail('FILE_NOT_FOUND');throw e;}
     }else h=await file();
     const before=stamp(await h.getFile());await verify();
     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');

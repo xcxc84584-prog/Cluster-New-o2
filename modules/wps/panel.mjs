@@ -1,6 +1,8 @@
 import {COMMANDS,usage,exportCommands} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
+ browserApproval:['瀏覽器讀寫授權','Browser read/write permission','Autorisation de lecture/écriture','ブラウザーの読み書き許可','Permiso de lectura/escritura','ब्राउज़र पढ़ने/लिखने की अनुमति'],
+ browserGrant:['重新授權','Grant browser access','Autoriser l’accès','アクセスを許可','Conceder acceso','अनुमति दें'],
  executor:["執行器", "Executor", "Exécuteur", "実行エンジン", "Ejecutor", "निष्पादक"],
  encoding:["編碼", "Encoding", "Encodage", "エンコード", "Codificación", "एन्कोडिंग"],
  approvalData:["資料", "Data", "Données", "データ", "Datos", "डेटा"],
@@ -102,7 +104,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  const $=id=>root.querySelector('[data-id="'+id+'"]');
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  const locales=['zh-TW','en','fr','ja','es','hi'];
- const stateText={AGENT_UNAVAILABLE:'agentUnavailable',MOUNT_LOST:'mountUnavailable',COMMIT_IN_PROGRESS:'commitInProgress',granted:'writeGranted',denied:'writeNotGranted',prompt:'writeNotGranted'};
+ const stateText={AGENT_UNAVAILABLE:'agentUnavailable',MOUNT_LOST:'mountUnavailable',BROWSER_PERMISSION_REQUIRED:'writeNotGranted',COMMIT_IN_PROGRESS:'commitInProgress',granted:'writeGranted',denied:'writeNotGranted',prompt:'writeNotGranted'};
  let noticeValue='',agentRow,agentError=false;
  function showNotice(){const code=noticeValue;const key=stateText[code];$('notice').textContent=!code?'':key?(t(key)+(/^[A-Z_]+$/.test(code)?' · '+code:'')):/^[A-Z][A-Z0-9_]*$|Error$/.test(code)?t('operationError')+' · '+code:Object.hasOwn(words,code)?t(code):code;}
  function notice(v){noticeValue=String(v??'');showNotice();}
@@ -149,7 +151,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
    if(f&&status!==f||q&&!((e.attributes?.command||'')+' '+e.operation_id).toLowerCase().includes(q))continue;
    const d=el('details',undefined,'wps-record'),s=el('summary');
    s.append(el('time',new Date(e.timestamp_utc).toLocaleTimeString(locales[lang]||'en')),el('code',e.attributes?.command||'—'),el('span',statusName(status)));s.lastElementChild.title=status;
-   d.append(s,el('pre',JSON.stringify({task:e.operation_id,status,error:e.error_code,duration_ms:e.duration_ms,source:e.attributes?.source,bytes:e.attributes?.bytes},null,2)));l.append(d);
+   d.append(s,el('pre',JSON.stringify({task:e.operation_id,status,error:e.error_code,duration_ms:e.duration_ms,source:e.attributes?.source,bytes:e.attributes?.bytes,remote_task_id:e.attributes?.remote_task_id,queued_at:e.attributes?.queued_at,claimed_at:e.attributes?.claimed_at,queue_ms:e.attributes?.queue_ms,remote_expires_at:e.attributes?.remote_expires_at,browser_connection:e.attributes?.browser_connection},null,2)));l.append(d);
   }
   if(!l.children.length)l.append(el('p',t('empty')));
  }
@@ -176,7 +178,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  }
  function authorization(detail){
   if(disposed||pending)return Promise.resolve('reject');
-  $('authTitle').dataset.word=detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
+  $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
   $('authcmd').textContent=detail.request.command;
   const args=detail.request.args,rows=[['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.operation)rows.push(['RWXD',detail.operation]);
@@ -184,11 +186,16 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
   if(args.encoding)rows.push(['encoding',args.encoding]);
   if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
   $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;return [label,el('dd',v)];}));
-  $('always').hidden=detail.kind==='resource';$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
-  return new Promise(resolve=>{const timer=setTimeout(()=>finish('reject'),Math.max(0,detail.deadlineMs));pending={resolve,timer};$('auth').showModal();});
+  $('always').hidden=detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
+  return new Promise(resolve=>{const timer=setTimeout(()=>finish('reject'),Math.max(0,detail.deadlineMs));pending={resolve,timer,requestPermission:detail.requestPermission};$('auth').showModal();});
  }
  function finish(choice){if(!pending)return;const p=pending;pending=null;clearTimeout(p.timer);$('auth').close();p.resolve(choice);}
- $('reject').onclick=$('rejectX').onclick=()=>finish('reject');$('once').onclick=()=>finish('once');$('always').onclick=()=>finish('always');$('auth').oncancel=e=>{e.preventDefault();finish('reject');};
+ $('reject').onclick=$('rejectX').onclick=()=>finish('reject');$('once').onclick=async()=>{
+  const p=pending;if(!p?.requestPermission){finish('once');return;}
+  $('once').disabled=true;
+  try{const result=await p.requestPermission();if(pending===p)finish(result==='granted'?'once':'reject');}
+  catch{if(pending===p)finish('reject');}finally{$('once').disabled=false;}
+ };$('always').onclick=()=>finish('always');$('auth').oncancel=e=>{e.preventDefault();finish('reject');};
  $('close').onclick=()=>$('editor').close();$('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
  $('search').oninput=$('state').onchange=()=>runSafe(renderTree);
  $('refresh').onclick=()=>{open.clear();details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};

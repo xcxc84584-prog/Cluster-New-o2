@@ -226,7 +226,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    $('file').disabled=typeof picker.showOpenFilePicker!=='function';$('folder').disabled=typeof picker.showDirectoryPicker!=='function';
    $('picker').showModal();
  };
- async function choose(kind){$('picker').close();await run(async()=>{const h=kind==='file'?(await picker.showOpenFilePicker({multiple:false}))[0]:await picker.showDirectoryPicker();if(h){await mounts.mount(h);await reload();}});}
+ async function choose(kind){$('picker').close();await run(async()=>{const h=kind==='file'?(await picker.showOpenFilePicker({multiple:false}))[0]:await picker.showDirectoryPicker({mode:'readwrite'});if(h){await mounts.mount(h);await reload();}});}
  $('file').onclick=()=>choose('file');$('folder').onclick=()=>choose('folder');
  $('mountArea').ondragover=e=>e.preventDefault();
  $('mountArea').ondrop=e=>{e.preventDefault();if(busy)return;const pending=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&typeof i.getAsFileSystemHandle==='function').map(i=>i.getAsFileSystemHandle());if(!pending.length){status('unsupported');return;}run(async()=>{for(const h of await Promise.all(pending))if(h)await mounts.mount(h);await reload();});};

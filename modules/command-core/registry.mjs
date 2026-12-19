@@ -4,6 +4,7 @@ export const LIMITS=Object.freeze({limitMiB:64,timeoutSec:300});
 export const VERSION='1.0';
 const descriptions={
  'file.read':['Read a file','讀取文件','Lire un fichier','ファイルを読む','Leer archivo','फ़ाइल पढ़ें'],
+ 'file.create':['Create a new file','建立新文件','Créer un nouveau fichier','新規ファイル作成','Crear archivo nuevo','नई फ़ाइल बनाएँ'],
  'file.write':['Write a file','寫入文件','Écrire un fichier','ファイルを書く','Escribir archivo','फ़ाइल लिखें'],
  'file.execute':['Run registered SHA-256 task','執行受控 SHA-256 任務','Calculer SHA-256','SHA-256 を計算','Calcular SHA-256','SHA-256 गणना'],
  'file.delete':['Delete a file','刪除文件','Supprimer un fichier','ファイルを削除','Eliminar archivo','फ़ाइल हटाएँ'],
@@ -16,6 +17,7 @@ const descriptions={
 };
 const definitions=[
  ['file.read','R',['resource'],['path','encoding']],
+ ['file.create','WX',['resource','path'],['data','encoding']],
  ['file.write','W',['resource','data'],['path','encoding']],
  ['file.execute','X',['resource','executor'],['path']],
  ['file.delete','D',['resource','confirm'],['path']],
