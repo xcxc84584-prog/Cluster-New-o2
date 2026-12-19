@@ -1,0 +1,87 @@
+"""Chromium coverage for static SVG in the production Markdown module."""
+import functools
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+from pathlib import Path
+from threading import Thread
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+DIAGRAM = '''
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="190" viewBox="0 0 420 190" onload="">
+<title>資料流圖</title>
+<defs><linearGradient id="grad"><stop offset="0%" stop-color="#f0c"/><stop offset="100%" stop-color="#12a"/></linearGradient></defs>
+<rect x="3" y="5" width="200" height="80" fill="url(#grad)" rx="10"/>
+<text x="20" y="34" style="fill:#fff;font-size:15px">輸入 → 轉換</text>
+<foreignObject x="0" y="0" width="10" height="10"><div xmlns="http://www.w3.org/1999/xhtml">excluded</div></foreignObject>
+<image href="https://invalid.example/diagram.png" width="10" height="10"/>
+<style>rect { fill: red }</style>
+</svg>
+'''.strip()
+
+
+def main():
+    handler = functools.partial(SimpleHTTPRequestHandler, directory=ROOT)
+    with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright() as p:
+        Thread(target=server.serve_forever, daemon=True).start()
+        browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+        page = browser.new_page(viewport={'width':320,'height':780})
+        origin = f'http://127.0.0.1:{server.server_port}'
+        remote = []
+        page.on('request', lambda r: remote.append(r.url) if r.url.startswith('https://invalid.example/') else None)
+        page.route(origin+'/fixture', lambda r: r.fulfill(content_type='text/html', body=
+           '<!doctype html><meta charset="utf-8"><div id="output"></div>'))
+        page.goto(origin+'/fixture')
+        proof = page.evaluate("""async svg=>{
+          const {renderMarkdown}=await import('/modules/chat/markdown-parser/task.mjs');
+          const root=document.querySelector('#output');
+          const data='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg).replace(/[(]/g,'%28').replace(/[)]/g,'%29');
+          renderMarkdown(root,svg+'\\n\\n```svg\\n'+svg+'\\n```\\n\\n![Encoded diagram]('+data+')' +
+            '\\n\\n```text\\n'+svg+'\\n```\\n\\n<svg viewBox="0 0 1 1">\\nText after unclosed SVG');
+          const images=[...root.querySelectorAll('img.md-svg')];
+          const parsed=images.map(img=>new DOMParser().parseFromString(decodeURIComponent(img.src.split(',').at(-1)), 'image/svg+xml'));
+          return {alts:images.map(x=>x.alt), shapes:parsed.every(p=>p.querySelector('rect[fill="url(#grad)"]')&&p.querySelector('linearGradient stop')&&p.querySelector('text[fill="#fff"][font-size="15px"]')),
+             staticOnly:parsed.every(p=>!p.querySelector('foreignObject,image,style,[onload],[style]')),
+             unrelatedCode:root.querySelector('pre').textContent.includes('<svg'),
+             trailingText:root.textContent.includes('Text after unclosed SVG')};
+        }""",DIAGRAM)
+        assert proof == {'alts':['資料流圖','資料流圖','Encoded diagram'],'shapes':True,
+                         'staticOnly':True,'unrelatedCode':True,'trailingText':True},proof
+        page.wait_for_function("()=>Array.from(document.images).every(i=>i.complete&&i.naturalWidth>0)")
+        expect(page.locator('#output > img.md-svg')).to_have_count(2)
+        assert remote == [],remote
+        equation = r"""隨機向量 \(X\) 的共變異數矩陣：
+
+\[
+\Sigma=\mathbb{E}\!\left[(X-\mu)(X-\mu)^{\mathsf T}\right],
+\qquad
+\Sigma v_i=\lambda_i v_i,
+\qquad
+\lambda_i\ge 0
+\]
+其中 \(\mu=\mathbb{E}[X]\) 和 $\lambda_i$。
+$$
+\frac{x_1+y^2}{2}
+$$
+不支援的寫法 \(\unknown{x}\) 照原樣顯示。
+
+\[
+# Delimiter must not swallow this heading"""
+        page.evaluate("""async source=>{
+          const {renderMarkdown}=await import('/modules/chat/markdown-parser/task.mjs');
+          const root=document.querySelector('#output');root.replaceChildren();
+          renderMarkdown(root,source);
+        }""",equation)
+        expect(page.locator('math')).to_have_count(5)
+        expect(page.locator('.md-math-block math')).to_have_count(2)
+        expect(page.locator('.md-math-block').first.locator('math')).to_contain_text('𝔼')
+        expect(page.locator('.md-math-block').first.locator('math')).to_contain_text('𝖳')
+        expect(page.locator('.md-math-block').first.locator('mo[stretchy=true]')).to_have_count(2)
+        expect(page.locator('mfrac')).to_have_count(1)
+        expect(page.locator('code')).to_have_text(r"\(\unknown{x}\)")
+        expect(page.locator('h1')).to_have_text('Delimiter must not swallow this heading')
+        browser.close()
+
+
+if __name__=='__main__':
+    main()
