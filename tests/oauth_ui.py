@@ -1,6 +1,7 @@
 import json
 """Drive the sign-in button, OAuth return and logout in real Chromium."""
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -93,6 +94,47 @@ def main():
                 expect(panel.locator("[data-help-text=explain]")).to_contain_text("Streaming")
                 expect(panel.locator("[data-word=autoAuth]")).to_be_visible()
                 assert panel.locator("[data-id=agenttoken]").count()==0
+                settings = panel.locator('[data-tab=settings].wps-settings-tab')
+                expect(settings.locator('[data-id=mcpurl]')).to_have_value(origin+'/mcp')
+                expect(settings.locator('[data-id=mcpurl]')).to_have_attribute("readonly", "")
+                expect(settings.locator('[aria-labelledby=wps-parallel-label]')).to_have_value("1")
+                expect(settings.locator('[data-id=saveSettings]')).to_be_enabled()
+                for width in (320,375,1280):
+                    page.set_viewport_size({"width":width,"height":800})
+                    assert settings.evaluate("e=>e.scrollWidth<=e.clientWidth")
+                    assert settings.locator(".wps-settings-grid").evaluate(
+                        "e=>[...e.querySelectorAll('.wps-setting-entry')].every(x=>x.scrollWidth<=x.clientWidth)")
+                page.mouse.move(0, 0)
+                page.emulate_media(reduced_motion='reduce')
+                for color in ('#000000','#f7f4e6','#8450d8','#787878'):
+                    page.evaluate("c=>ClusterPalette.apply(c)",color)
+                    assert settings.evaluate(r"""e=>{
+                      const [a,b]=e.querySelectorAll('.wps-settings-actions button');
+                      const A=getComputedStyle(a), B=getComputedStyle(b);
+                      const lum=s=>s.match(/\d+/g).map(Number).map(v=>v/255)
+                        .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+                        .reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0);
+                      const x=lum(A.color),y=lum(A.backgroundColor);
+                      return A.backgroundColor===B.backgroundColor&&A.color===B.color&&
+                        A.borderColor===B.borderColor&&Math.abs(a.offsetWidth-b.offsetWidth)<=1&&
+                        (Math.max(x,y)+.05)/(Math.min(x,y)+.05)>=4.5;
+                    }""")
+                page.evaluate("ClusterPalette.apply(document.getElementById('bg').value)")
+                page.emulate_media(reduced_motion="no-preference")
+                page.set_viewport_size({"width":375,"height":800})
+                for index in (1,2,3,4,5,0):
+                    page.locator("#settingsToggle").click()
+                    page.locator("#languageOpen").click()
+                    page.locator(f'[data-lang-choice="{index}"]').click()
+                    expect(settings.locator('[data-id=copyurl]')).to_have_attribute("aria-label", re.compile("MCP URL"))
+                    assert settings.evaluate("e=>e.scrollWidth<=e.clientWidth")
+                expect(settings.locator('[data-id=session_minutes]')).to_have_value("60")
+                settings.locator('[data-id=session_minutes]').fill("61")
+                settings.locator('[data-id=resetSettings]').click()
+                expect(settings.locator('[data-id=session_minutes]')).to_have_value("60")
+                settings.locator('[data-id=saveSettings]').click()
+                expect(panel.locator('[data-id=notice]')).to_contain_text("已儲存")
+                page.set_viewport_size({"width":1280,"height":800})
                 # OAuth discovery, explicit consent, PKCE and actual browser execution.
                 assert context.request.get(origin+"/.well-known/oauth-protected-resource/mcp").json()["resource"]==origin+"/mcp"
                 redirect_uri=origin+"/__fixture/client-callback"
