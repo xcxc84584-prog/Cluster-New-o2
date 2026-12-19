@@ -89,13 +89,23 @@ export async function chatRoute(request,env,db,{fetcher=fetch}={}){
  const auth={'Authorization':'Bearer '+key,'Content-Type':'application/json'};
  const audit=(status,code=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',source:'backend/src/plugins/chat-api.mjs'});
  if(body.op==='verify'){
-  try{
-   const r=await fetcher(upstream+'/models/'+encodeURIComponent(model),{headers:auth,redirect:'error',signal:AbortSignal.timeout(15000)});
-   if(!r.ok){await audit('ERROR','MODEL_VERIFICATION_FAILED');return err('MODEL_VERIFICATION_FAILED',422)}
-   const data=await r.json();if(data.id!==model){await audit('ERROR','MODEL_MISMATCH');return err('MODEL_MISMATCH',422)}
-   const quota=web?{limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await db.chatUsage(actor.id))}:undefined;
-   await audit('SUCCESS');return json({modelId:model,quota});
-  }catch{return err('MODEL_VERIFICATION_UNAVAILABLE',503)}
+  // Workers before 2026-12-22 reject redirect:'error' before fetch. Manual
+  // redirects are never followed, so Authorization cannot reach another origin.
+  let r, data, quota;
+  const reject=async(code,status)=>{await audit('ERROR',code);return err(code,status)};
+  const signal=AbortSignal.timeout(15000);
+  try{r=await fetcher(upstream+'/models/'+encodeURIComponent(model),{headers:auth,redirect:'manual',signal})}
+  catch(e){return reject(signal.aborted||e?.name==='TimeoutError'?'MODEL_CONNECTION_TIMEOUT':'MODEL_CONNECTION_FAILED',503)}
+  if(r.status>=300&&r.status<400)return reject('MODEL_REDIRECT_BLOCKED',502);
+  if(r.status===401)return reject('API_KEY_INVALID',422);
+  if(r.status===403||r.status===404)return reject('MODEL_ACCESS_DENIED',422);
+  if(r.status===429)return reject('MODEL_RATE_LIMITED',429);
+  if(!r.ok)return reject('MODEL_VERIFICATION_FAILED',r.status>=500?503:422);
+  try{data=await r.json()}catch{return reject(signal.aborted?'MODEL_CONNECTION_TIMEOUT':'MODEL_RESPONSE_INVALID',502)}
+  if(data?.id!==model)return reject('MODEL_MISMATCH',422);
+  try{quota=web?{limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await db.chatUsage(actor.id))}:undefined}
+  catch{return reject('CHAT_STORAGE_UNAVAILABLE',503)}
+  await audit('SUCCESS');return json({modelId:model,quota});
  }
  if(body.op!=='stream'||!uuid.test(body.requestId||'')||typeof body.tools!=='boolean')return err('INVALID_REQUEST');
  let messages,input;try{messages=cleanMessages(body.messages);input=inputItems(messages,body.contexts||[])}catch{return err('INVALID_MESSAGES')}
@@ -104,7 +114,8 @@ export async function chatRoute(request,env,db,{fetcher=fetch}={}){
  // usage is not refunded. Web access is denied if the quota migration is unavailable.
  const reserved=web?new TextEncoder().encode(JSON.stringify(payload)).length+messages.length*128+maxCompletion+512:0;
  try{const decision=await db.reserveChat(actor.id,body.requestId,reserved,web?(actor.kind==='visitor'?guestLimit:memberLimit):0);if(decision!=='OK')return err(decision==='QUOTA'?'DAILY_QUOTA_EXCEEDED':'DUPLICATE_REQUEST',decision==='QUOTA'?429:409)}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
- let response;try{response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:JSON.stringify(payload),redirect:'error',signal:AbortSignal.any([request.signal,AbortSignal.timeout(180000)])})}catch{await audit('ERROR','PROVIDER_UNAVAILABLE');return err('PROVIDER_UNAVAILABLE',502)}
+ let response;try{response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:JSON.stringify(payload),redirect:'manual',signal:AbortSignal.any([request.signal,AbortSignal.timeout(180000)])})}catch{await audit('ERROR','PROVIDER_UNAVAILABLE');return err('PROVIDER_UNAVAILABLE',502)}
+ if(response.status>=300&&response.status<400){await audit('ERROR','MODEL_REDIRECT_BLOCKED');return err('MODEL_REDIRECT_BLOCKED',502)}
  if(!response.ok||!response.body||!response.headers.get('content-type')?.includes('text/event-stream')){await audit('ERROR','PROVIDER_REJECTED');return err('PROVIDER_REJECTED',502)}
  const decoder=new TextDecoder(),encoder=new TextEncoder();let buf='',terminal=null;
  const emit=(c,data)=>c.enqueue(encoder.encode('data: '+JSON.stringify(data)+'\n\n'));
