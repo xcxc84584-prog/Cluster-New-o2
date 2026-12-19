@@ -123,15 +123,22 @@ def main():
             jumps.get_by_text('Subsection',exact=True).click()
             expect(jumps.get_by_text('Subsection',exact=True)).to_have_attribute('aria-current','location')
             expect(outline).to_be_visible()
+            for width,height in [(320,570),(390,844),(740,420)]:
+                page.set_viewport_size({'width':width,'height':height})
+                page.wait_for_function("""()=>{
+                  const el=document.querySelector('#mdv-outline'), box=el.getBoundingClientRect();
+                  const main=document.querySelector('.mdv-main').getBoundingClientRect();
+                  const tools=document.querySelector('.mdv-tools').getBoundingClientRect();
+                  const bottom=document.querySelector('.mdv-bottom').getBoundingClientRect();
+                  const article=document.querySelector('#mdv-preview'), text=article.getBoundingClientRect();
+                  const list=el.querySelector('#mdv-outline-list');
+                  return Math.abs(box.left-main.left)<=1&&box.width<=Math.min(main.width*.72,290)+1&&
+                    Math.abs(box.top-tools.bottom)<=1&&Math.abs(box.bottom-bottom.top)<=1&&
+                    tools.height>0&&bottom.height>0&&Math.abs(text.width-main.width)<=1&&
+                    document.elementFromPoint(box.right+10,box.top+10)?.closest('#mdv-preview')===article&&
+                    !article.inert&&list.scrollHeight>list.clientHeight&&list.scrollWidth<=list.clientWidth;
+                }""")
             page.set_viewport_size({'width':320,'height':570})
-            page.wait_for_function("""()=>{
-              const el=document.querySelector('#mdv-outline');
-              const box=el.getBoundingClientRect(),head=document.querySelector('.mdv-header').getBoundingClientRect();
-              const list=el.querySelector('#mdv-outline-list');
-              return box.left===0&&box.right===innerWidth&&Math.abs(box.top-head.bottom)<=1&&
-                box.bottom===innerHeight&&list.scrollHeight>list.clientHeight&&
-                list.scrollWidth<=list.clientWidth&&document.querySelector('#mdv-preview').inert;
-            }""")
             wrapped=jumps.filter(has_text='微積分基本定理')
             assert wrapped.evaluate('el=>el.offsetHeight>44&&el.scrollWidth<=el.clientWidth')
             wrapped.click()
