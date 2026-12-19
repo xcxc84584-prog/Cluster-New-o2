@@ -4,6 +4,8 @@
   cover the full visible workspace. The workspace header is restored when
   the file closes; history, image and other dialogs keep their own sizing.
   The viewer follows visual viewport changes, including a mobile keyboard.
+- The left drawer and its shade stay anchored to the actual workspace header
+  after closing the viewer, so the title and version are not hidden behind it.
 - Square outline buttons retain the palette and accessible names. Symbol
   buttons are 44×44 CSS pixels, and the document body scrolls independently.
 - The attachment preview uses original self-hosted STIX Two Math for native

@@ -1,6 +1,7 @@
 """Real Chromium + encrypted IndexedDB; provider responses are fixtures, not live."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -110,6 +111,27 @@ def main():
             f.locator('#mdv-close').click()
             expect(page.locator('body')).not_to_have_attribute('data-chat-document','')
             assert page.locator('#chatFrame').bounding_box()['y']>0
+            # After closing a document, the left drawer and shade begin below
+            # the actual header, with the release/brand row not hidden by it.
+            drawer = page.locator('#sidebar')
+            shade = page.locator('#navShade')
+            page.locator('#navToggle').click()
+            expect(drawer).to_have_class(re.compile(r'\bopen\b'))
+            for width, height in ((375,790),(320,600),(1366,768),(375,790)):
+                page.set_viewport_size({'width':width,'height':height})
+                page.wait_for_function("""()=>{
+                    const h=document.querySelector('body > header').getBoundingClientRect();
+                    const aside=document.querySelector('#sidebar').getBoundingClientRect();
+                    const brand=document.querySelector('#sidebar .sidebrand').getBoundingClientRect();
+                    const shade=document.querySelector('#navShade').getBoundingClientRect();
+                    const hit=document.elementFromPoint(aside.left+18,(brand.top+brand.bottom)/2);
+                    return Math.abs(aside.left)<=1&&Math.abs(aside.top-h.bottom)<=1&&
+                        Math.abs(shade.top-h.bottom)<=1&&brand.top>=aside.top-1&&
+                        Boolean(hit?.closest('.sidebrand'));
+                }""",timeout=5000)
+            expect(drawer.locator('[aria-current=page]')).to_have_attribute('id','chatNav')
+            shade.click(position={'x':350,'y':200})
+            expect(drawer).not_to_have_class(re.compile(r'\bopen\b'))
             page.reload()
             expect(card).to_contain_text('Design Notes.md')
             with page.expect_download() as final_download:
