@@ -60,3 +60,61 @@ test('OAuth metadata, strict redirect, consent, PKCE, rotation and revoke',async
  assert.equal((await browser('issue')).status,400);assert.equal((await browser('revoke')).status,200);
  assert.equal((await rpc(t2.access_token)).status,401);assert.equal((await token({...ref,refresh_token:t2.refresh_token})).status,400);
 });
+
+test('V9 Claude CIMD + DCR coexist; PKCE, resource, refresh, origin and HTTP negotiation',async()=>{
+ const local={session:db.session,agent:memoryAgent(owners)};
+ const claude='https://claude.ai/oauth/mcp-oauth-client-metadata',redirect_uri='https://claude.ai/api/mcp/auth_callback';
+ let fetches=0;
+ const fetcher=async (url,opts)=>{
+  assert.equal(url,claude);assert.equal(opts.redirect,'manual');fetches++;
+  return Response.json({client_id:claude,client_name:'Claude',redirect_uris:[redirect_uri],token_endpoint_auth_method:'none',response_types:['code'],grant_types:['authorization_code','refresh_token','urn:ietf:params:oauth:grant-type:jwt-bearer']});
+ };
+ const route=(path,opts={})=>oauthRoute(req(path,opts),env,local,{fetcher});
+ const discovery=await (await route('/.well-known/oauth-authorization-server')).json();
+ assert.equal(discovery.client_id_metadata_document_supported,true);
+ assert.equal(discovery.authorization_response_iss_parameter_supported,true);
+ const get=await agentRoute(req('/mcp',{headers:{Accept:'text/event-stream'}}),env,local);
+ assert.equal(get.status,401);assert.equal(get.headers.get('WWW-Authenticate'),oauthChallenge(origin));
+ const verifier='y'.repeat(64),challenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+ const qs=(client_id,uri)=>new URLSearchParams({client_id,redirect_uri:uri,response_type:'code',code_challenge_method:'S256',code_challenge:challenge,resource:origin+'/mcp',state:'unchanged'});
+ assert.equal((await route('/oauth/authorize?'+qs('https://evil.test/oauth/meta',redirect_uri),{headers:cookies})).status,400);
+ assert.equal(fetches,0);
+ assert.equal((await route('/oauth/authorize?'+qs(claude,'https://evil.test/cb'),{headers:cookies})).status,400);
+ async function authorize(client_id,uri,channel){
+  const html=await (await route('/oauth/authorize?'+qs(client_id,uri),{headers:cookies})).text();
+  const payload=html.match(/name="payload" value="([^"]+)"/)[1].replaceAll('&quot;','"').replaceAll('&amp;','&');
+  const signature=html.match(/name="signature" value="([^"]+)"/)[1];
+  const r=await route('/oauth/authorize',form({payload,signature,channel,decision:'allow'},{...cookies,Origin:origin}));
+  assert.equal(r.status,303);
+  const callback=new URL(r.headers.get('Location'));assert.equal(callback.searchParams.get('state'),'unchanged');
+  const code=callback.searchParams.get('code');
+  const params={grant_type:'authorization_code',client_id,redirect_uri:uri,code,code_verifier:verifier,resource:origin+'/mcp'};
+  assert.equal((await route('/oauth/token',form({...params,resource:'https://evil.test/mcp'}))).status,400);
+  const token=await route('/oauth/token',form(params));assert.equal(token.status,200);
+  return token.json();
+ }
+ const dcrRedirect='https://example.org/callback';
+ const reg=await route('/oauth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_name:'Other client',redirect_uris:[dcrRedirect],token_endpoint_auth_method:'none'})});
+ const dcr=(await reg.json()).client_id,channel1=crypto.randomUUID(),channel2=crypto.randomUUID();
+ const t1=await authorize(dcr,dcrRedirect,channel1),t2=await authorize(claude,redirect_uri,channel2);
+ assert.equal(fetches,2); // unknown URI and token endpoint never fetch URLs
+ const rpc=(token,method,params={},headers={})=>agentRoute(req('/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream',...headers},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),env,local);
+ assert.equal((await rpc(t1.access_token,'tools/list')).status,200);
+ const init=await rpc(t2.access_token,'initialize',{protocolVersion:'2025-06-18'},{Origin:'https://claude.ai'});
+ assert.equal((await init.json()).result.protocolVersion,'2025-06-18');
+ assert.equal((await rpc(t2.access_token,'ping',{}, {'MCP-Protocol-Version':'1900-01-01'})).status,400);
+ assert.equal((await rpc(t2.access_token,'ping',{}, {Origin:'https://evil.test'})).status,403);
+ const sse=await rpc(t2.access_token,'tools/list',{}, {Accept:'text/event-stream'});
+ assert.match(sse.headers.get('Content-Type'),/text\/event-stream/);
+ assert.match(await sse.text(),/event: message\ndata: .*"wps"/);
+ const authGet=await agentRoute(req('/mcp',{headers:{Authorization:'Bearer '+t2.access_token,Accept:'text/event-stream'}}),env,local);
+ assert.equal(authGet.status,405);assert.equal(authGet.headers.get('Allow'),'POST');
+ const queued=await (await rpc(t1.access_token,'tools/call',{name:'wps',arguments:{command:'wps direct system status'}})).json();
+ const task=JSON.parse(queued.result.content[0].text).task_id;
+ const other=await (await rpc(t2.access_token,'tools/call',{name:'wps',arguments:{cancel_task_id:task}})).json();
+ assert.equal(JSON.parse(other.result.content[0].text).error,'TASK_NOT_FOUND');
+ const refresh=await route('/oauth/token',form({grant_type:'refresh_token',client_id:claude,refresh_token:t2.refresh_token,resource:origin+'/mcp'}));
+ assert.equal(refresh.status,200);assert.equal((await rpc(t2.access_token,'ping')).status,401);
+ assert.equal((await rpc((await refresh.json()).access_token,'ping')).status,200);
+ assert.equal((await rpc(t1.access_token,'ping')).status,200);
+});

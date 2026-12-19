@@ -8,7 +8,7 @@ const copy = {
     "authorizeTitle": "授權 Cluster WPS",
     "application": "應用程式",
     "redirect": "重新導向",
-    "permissionHint": "允許此用戶端在這個瀏覽器要求執行 WPS 命令。既有命令和 RWXD 權限檢查仍然適用。若已有代理工作階段，請先在 WPS 設定撤銷，再授權新用戶端。",
+    "permissionHint": "允許此用戶端在這個瀏覽器要求執行 WPS 命令。既有命令和 RWXD 權限檢查仍然適用。各用戶端的授權各自獨立；WPS 設定可撤銷此瀏覽器的所有授權。",
     "allow": "授權",
     "deny": "拒絕"
   },
@@ -20,7 +20,7 @@ const copy = {
     "authorizeTitle": "Authorize Cluster WPS",
     "application": "Application",
     "redirect": "Redirect",
-    "permissionHint": "Allow this client to request WPS commands in this browser. Existing command and RWXD permission checks still apply. If a previous Agent Session exists, revoke it in WPS settings before authorizing a new client.",
+    "permissionHint": "Allow this client to request WPS commands in this browser. Existing command and RWXD permission checks still apply. Each client has its own authorization; WPS settings can revoke all authorizations for this browser.",
     "allow": "Authorize",
     "deny": "Deny"
   },
@@ -32,7 +32,7 @@ const copy = {
     "authorizeTitle": "Autoriser Cluster WPS",
     "application": "Application",
     "redirect": "Redirection",
-    "permissionHint": "Autorisez ce client à demander des commandes WPS dans ce navigateur. Les contrôles de commandes et de droits RWXD restent en vigueur. Si une session d’agent existe déjà, révoquez-la dans les paramètres WPS avant d’autoriser un nouveau client.",
+    "permissionHint": "Autorisez ce client à demander des commandes WPS dans ce navigateur. Les contrôles de commandes et de droits RWXD restent en vigueur. Chaque client dispose de sa propre autorisation ; les paramètres WPS permettent de toutes les révoquer pour ce navigateur.",
     "allow": "Autoriser",
     "deny": "Refuser"
   },
@@ -44,7 +44,7 @@ const copy = {
     "authorizeTitle": "Cluster WPS を承認する",
     "application": "アプリケーション",
     "redirect": "リダイレクト先",
-    "permissionHint": "このクライアントに、現在のブラウザーで WPS コマンドを要求することを許可します。既存のコマンドおよび RWXD の権限チェックは引き続き適用されます。既存のエージェントセッションがあれば、新しいクライアントを承認する前に WPS 設定で取り消してください。",
+    "permissionHint": "このクライアントに、現在のブラウザーで WPS コマンドを要求することを許可します。既存のコマンドおよび RWXD の権限チェックは引き続き適用されます。クライアントごとに承認され、WPS 設定でこのブラウザーの承認をすべて取り消せます。",
     "allow": "承認",
     "deny": "拒否"
   },
@@ -56,7 +56,7 @@ const copy = {
     "authorizeTitle": "Autorizar Cluster WPS",
     "application": "Aplicación",
     "redirect": "Redirección",
-    "permissionHint": "Permite que este cliente solicite comandos WPS en este navegador. Se siguen aplicando las comprobaciones de comandos y permisos RWXD. Si ya existe una sesión del agente, revócala en los ajustes de WPS antes de autorizar un cliente nuevo.",
+    "permissionHint": "Permite que este cliente solicite comandos WPS en este navegador. Se siguen aplicando las comprobaciones de comandos y permisos RWXD. Cada cliente tiene su propia autorización; los ajustes de WPS permiten revocarlas todas en este navegador.",
     "allow": "Autorizar",
     "deny": "Denegar"
   },
@@ -68,7 +68,7 @@ const copy = {
     "authorizeTitle": "Cluster WPS को अनुमति दें",
     "application": "ऐप्लिकेशन",
     "redirect": "रीडायरेक्ट",
-    "permissionHint": "इस क्लाइंट को इस ब्राउज़र में WPS कमांड का अनुरोध करने दें। मौजूदा कमांड और RWXD अनुमति जाँच अब भी लागू हैं। अगर एजेंट सत्र पहले से है, तो नए क्लाइंट को अनुमति देने से पहले WPS सेटिंग में उसे रद्द करें।",
+    "permissionHint": "इस क्लाइंट को इस ब्राउज़र में WPS कमांड का अनुरोध करने दें। मौजूदा कमांड और RWXD अनुमति जाँच अब भी लागू हैं। हर क्लाइंट की अनुमति अलग है; WPS सेटिंग से इस ब्राउज़र की सभी अनुमतियाँ रद्द की जा सकती हैं।",
     "allow": "अनुमति दें",
     "deny": "अस्वीकार करें"
   }

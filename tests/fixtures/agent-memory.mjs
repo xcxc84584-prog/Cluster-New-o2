@@ -7,6 +7,7 @@ export function memoryAgent(owners){
   async settings(actor){return settings.get(actor)||{session_minutes:60,task_seconds:360,json_mib:8};},
   async setSettings(actor,x){settings.set(actor,x);return x;},
   async register(id,name,redirect_uris){clients.set(id,{name,redirect_uris});},
+  async registerMetadata(id,name,redirect_uris){clients.set(id,{name,redirect_uris});},
   async client(id){return clients.get(id);},
   async authorize(hash,client,uri,challenge,owner,actor,channel){codes.set(hash,{client,uri,challenge,owner,actor,channel});},
   async exchange(hash,client,uri,challenge,id,access,refresh){const c=codes.get(hash);if(!c||c.client!==client||c.uri!==uri||c.challenge!==challenge||!live(c)||[...sessions.values()].some(s=>channelMatch(s,c.owner,c.actor,c.channel)))return null;codes.delete(hash);const seconds=(settings.get(c.actor)?.session_minutes||60)*60;sessions.set(id,{...c,id,hash:access,refresh,expires_at:new Date(Date.now()+seconds*1000).toISOString()});return {seconds};},
