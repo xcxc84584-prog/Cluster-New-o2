@@ -189,7 +189,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    $('name').textContent=editing.ids?t('allMounted')+' ('+editing.ids.length+')':editing.name;
    $('hex').textContent=encodeHex(draft);
    const next=(Math.min(...OPERATIONS.map(op=>modes.indexOf(draft[op])))+1)%3;
-   $('cycle').textContent=['DENY','Q','AUTO'][next];$('cycle').setAttribute('aria-label',t(['deny','ask','auto'][next]));
+   $('cycle').textContent=['DENY','QUERY','AUTO'][next];$('cycle').setAttribute('aria-label',t(['deny','ask','auto'][next]));
    $('cycle').onclick=()=>{OPERATIONS.forEach(op=>draft[op]=modes[next]);drawEdit();};
    $('cards').replaceChildren();$('descriptions').replaceChildren();
    OPERATIONS.forEach((op,i)=>{
