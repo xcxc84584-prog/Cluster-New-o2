@@ -238,6 +238,7 @@ def main():
                     page.wait_for_timeout(250)
                 assert result["result"]["engine"]=="WPS"
                 assert result["timing"]["claimed_at"] and result["timing"]["execution_ms"]>=0
+                panel.locator(".wps-tabs [data-tab=settings]").click()
                 panel.locator("[data-id=revoke]").click()
                 expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401

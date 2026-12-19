@@ -54,17 +54,17 @@ export async function agentRoute(request,env,db){
    if(msg.method==='tools/list')return rpc({tools:[tool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
    if(msg.params?.name!=='wps')return rpcError(-32602,'Unknown tool');
-   const args=msg.params.arguments, result=o=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED','EXPIRED'].includes(o.status)});
+   const args=msg.params.arguments, result=(o,cancelSucceeded=false)=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:!cancelSucceeded&&['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED','EXPIRED'].includes(o.status)});
    if(!args||Object.keys(args).length!==1)return rpcError(-32602,'Provide command, task_id, or cancel_task_id');
    const cancelId=args.cancel_task_id??(typeof args.command==='string'?args.command.match(cancelCommand)?.[1]:undefined);
    if(cancelId!==undefined){
     if(!uuid(cancelId))return rpcError(-32602,'Invalid cancel task ID');
     const cancelled=await a.cancel(session.id,cancelId);
-    if(cancelled){taskLog('WPS_TASK_CANCELLED',cancelId);return result(terminal(cancelled,cancelId));}
+    if(cancelled){taskLog('WPS_TASK_CANCELLED',cancelId);return result(terminal(cancelled,cancelId),true);}
     const row=await a.poll(session.id,cancelId);
     if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
     const ended=terminal(row,cancelId);
-    if(ended)return result(ended);
+    if(ended)return result(ended,ended.status==='CANCELLED');
     return result({status:'ERROR',task_id:cancelId,error:row.state==='CLAIMED'?'TASK_ALREADY_CLAIMED':'TASK_CLOSED'});
    }
    if(uuid(args.task_id)){

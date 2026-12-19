@@ -42,7 +42,7 @@ export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).jo
 export const nodes=Object.freeze([...new Set([...COMMANDS.flatMap(c=>lineage(c.id)),'wps stream','wps collab'])]);
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return [c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-export const exportCommands=()=>['# Cluster WPS Direct CLI','',...COMMANDS.flatMap(c=>['## '+c.id,c.description[0],'','`'+usage(c)+'`','']), 'Modes: direct (d), stream (s, reserved), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.'].join('\n');
+export const exportCommands=()=>['# Cluster WPS Direct CLI','',...COMMANDS.flatMap(c=>['## '+c.id,c.description[0],'','`'+usage(c)+'`','']), 'Modes: direct (d), stream (s, reserved), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.'].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB){
  if(typeof text!=='string'||text.length>maxMiB*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
