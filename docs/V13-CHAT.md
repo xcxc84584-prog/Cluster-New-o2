@@ -9,7 +9,7 @@
 
 ## Deployment (required)
 1. Apply `db/008_chat_quota.sql` as the migration owner in the existing Neon database, before publishing the Worker. Do not grant the Worker administrator permissions.
-2. Configure `O2_CHAT_WEB_MODEL` to an actual OpenAI chat-completions-capable API model ID and `O2_CHAT_WEB_KEY` as a Worker secret. Do not commit credentials. Web mode is unavailable until configured. The two Luna/Sol names are UI aliases; user-supplied model IDs are verified with the provider models endpoint and must support streaming and tool calling. No fictional Luna/Sol API IDs are assumed.
+2. Configure `O2_CHAT_WEB_MODEL` to an actual OpenAI Responses API model ID and `O2_CHAT_WEB_KEY` as a Worker secret. Do not commit credentials. Web mode is unavailable until configured. Official preset IDs: GPT-6 Luna = gpt-6-luna; GPT-6.2 Sol = gpt-6.2-sol. The prototype’s GPT-6.1 Luna label is corrected to the documented GPT-6 Luna. The provider models endpoint verifies the key has access. Requests use the Responses API with store:false and encrypted reasoning items carried only transiently during tool continuation. No hidden reasoning is rendered or recorded.
 3. Build with `python scripts/build.py`. Deploy Worker with the existing workflow/manual Wrangler deployment. Pages is still only a sign-in launcher.
 4. Test with real provider credentials and a deliberately mounted test directory. Verify authorization denial, success, disconnect, cancellation and actual provider usage.
 
