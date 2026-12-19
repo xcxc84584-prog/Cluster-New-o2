@@ -321,6 +321,12 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await agentReq('phase',{id:createClaim.id,phase:'RUNNING'})).status,409);
     assert.equal((await agentReq('account.reset',{device,channels:[channel]})).status,200);
     assert.equal((await (await agentReq('settings')).json()).output.session_minutes,60);assert.equal((await rpc('tools/list')).status,401);assert.equal((await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token})).status,400);
+    // System logs are read-only: the authenticated endpoint cannot delete or patch.
+    for(const method of ['DELETE','PATCH']){
+      const denied=await worker.fetch(new Request(origin+'/api/v1/log/system',{method,headers:{Cookie:v1.cookie,Origin:origin}}),env);
+      assert.equal(denied.status,405);
+    }
+    assert.equal((await worker.fetch(post('/api/v1/log/system/delete',v1.cookie),env)).status,404);
     const logs=await worker.fetch(post('/api/v1/log/system',v1.cookie),env);
     assert.equal(logs.status,200);assert.equal((await logs.json()).output[0].actor_id,v1.profile.id);
     await client.query('RESET ROLE');
