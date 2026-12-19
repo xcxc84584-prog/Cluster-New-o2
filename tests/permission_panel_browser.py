@@ -52,6 +52,7 @@ def main():
             for i in range(4):
                 b=cards.nth(i).bounding_box()
                 assert abs(b['width']-b['height'])<2,b
+            assert page.locator('[data-role=cycle]').inner_text()=='QUERY'
             page.locator('[data-role=cycle]').click()
             page.locator('[data-role=save]').click()
             page.get_by_role('button',name='F0').wait_for()
