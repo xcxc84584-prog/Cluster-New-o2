@@ -15,5 +15,5 @@ All primary toolbar buttons are equal 44 × 44 px rounded squares, with matching
 icons, localized labels, hover/focus states and the global palette. The
 search field is 44 px high and adapts to the available width.
 
-No changes to document bytes, Markdown parsing, database, model or permissions.
+Chat attachment cards and expanded groups only show View if the file is\npreviewable. Unsupported sent files are informational; the composer still\nlets users remove unsent files. Download remains in viewers and in existing\nexplicit export flows.\n\nNo changes to document bytes, Markdown parsing, database, model or permissions.
 Tests use Chromium desktop and mobile-sized viewports.

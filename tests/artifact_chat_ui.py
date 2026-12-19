@@ -78,12 +78,14 @@ def main():
             assert len(results)==6, (results,failures)
             ident=results[0]['artifact_id']
             assert results[-1]['version']==1 and results[-1]['size']==len(FULL.encode())
-            with page.expect_download() as original:
-                card.get_by_role('button',name='Download').click()
-            assert Path(original.value.path()).read_bytes()==FULL.encode()
+            expect(card.get_by_role('button')).to_have_count(1)
+            expect(card.get_by_role('button',name='Download')).to_have_count(0)
             card.get_by_role('button',name='View').click()
             viewer=f.locator('dialog.mdv')
             expect(viewer).to_be_visible()
+            with page.expect_download() as original:
+                f.locator('#mdv-download').click()
+            assert Path(original.value.path()).read_bytes()==FULL.encode()
             expect(page.locator('body')).to_have_attribute('data-chat-document','')
             frame_box=page.locator('#chatFrame').bounding_box()
             box=viewer.bounding_box()
@@ -142,8 +144,11 @@ def main():
             expect(drawer).not_to_have_class(re.compile(r'\bopen\b'))
             page.reload()
             expect(card).to_contain_text('Design Notes.md')
+            card.get_by_role('button',name='View').click()
+            expect(viewer).to_be_visible()
             with page.expect_download() as final_download:
-                card.get_by_role('button',name='Download').click()
+                f.locator('#mdv-download').click()
+            f.locator('#mdv-close').click()
             assert Path(final_download.value.path()).read_bytes()==edited.encode()
             twin=context.new_page()
             twin.route('**/api/v1/chat',model)

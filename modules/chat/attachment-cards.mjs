@@ -1,10 +1,10 @@
 const words = {
- zh:['附件','{n} 個檔案','展開附件','關閉','下載','檢視','移除草稿附件'],
- en:['Attachments','{n} files','Open attachments','Close','Download','View','Remove draft attachment'],
- fr:['Pièces jointes','{n} fichiers','Ouvrir les pièces jointes','Fermer','Télécharger','Afficher','Retirer la pièce jointe du brouillon'],
- ja:['添付ファイル','{n} ファイル','添付ファイルを開く','閉じる','ダウンロード','表示','下書きの添付を外す'],
- es:['Adjuntos','{n} archivos','Abrir adjuntos','Cerrar','Descargar','Ver','Quitar adjunto del borrador'],
- hi:['अटैचमेंट','{n} फ़ाइलें','अटैचमेंट खोलें','बंद करें','डाउनलोड','देखें','मसौदे से अटैचमेंट हटाएँ'],
+ zh:['附件','{n} 個檔案','展開附件','關閉','檢視','移除草稿附件'],
+ en:['Attachments','{n} files','Open attachments','Close','View','Remove draft attachment'],
+ fr:['Pièces jointes','{n} fichiers','Ouvrir les pièces jointes','Fermer','Afficher','Retirer la pièce jointe du brouillon'],
+ ja:['添付ファイル','{n} ファイル','添付ファイルを開く','閉じる','表示','下書きの添付を外す'],
+ es:['Adjuntos','{n} archivos','Abrir adjuntos','Cerrar','Ver','Quitar adjunto del borrador'],
+ hi:['अटैचमेंट','{n} फ़ाइलें','अटैचमेंट खोलें','बंद करें','देखें','मसौदे से अटैचमेंट हटाएँ'],
 };
 const languageTag = l => l === 'zh' ? 'zh-TW' : l;
 const ext = file => /\.([a-z0-9]{1,8})$/i.exec(file.name || '')?.[1].toUpperCase() || '';
@@ -20,7 +20,7 @@ function badge(file) {
 }
 const make = (tag, cls) => Object.assign(document.createElement(tag),{className:cls});
 const bytes = f => Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
-export function createAttachmentCards({language, icon, canPreview, preview, save, remove}) {
+export function createAttachmentCards({language, icon, canPreview, preview, remove}) {
  const label = (i,n) => (words[language()] || words.en)[i].replace('{n}',String(n ?? ''));
  const size = n => {
   const unit = n >= 1024 ** 2 ? 'MB' : n >= 1024 ? 'KB' : 'B';
@@ -52,9 +52,8 @@ export function createAttachmentCards({language, icon, canPreview, preview, save
   const el = make('div','attachment-row');
   el.append(badge(file),metadata(file));
   if (!options.readonly) {
-   if (canPreview(file)) el.append(action('preview',5,() => preview(options.files,index)));
-   el.append(action('download',4,() => save(file)));
-   if (options.pending) el.append(action('trash',6,() => {
+   if (canPreview(file)) el.append(action('preview',4,() => preview(options.files,index)));
+   if (options.pending) el.append(action('trash',5,() => {
     if (!remove(file)) return;
     options.files = options.files.filter(item => item !== file);
     if (dialog.open) {

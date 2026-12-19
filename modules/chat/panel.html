@@ -164,7 +164,6 @@ async function downloadExactFile(f){
  const raw=atob(f.data.slice(comma+1));if(raw.length!==f.size)throw Error();
  download(new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/octet-stream'}),f.name);
 }
-async function fileDownload(f){try{await downloadExactFile(f);}catch{setNotice('error');}}
 const loadFile=async f=>typeof f.data==='string'?f:store.file(chatId,f);
 const imageViewer=createImageViewer({language:()=>lang,download,load:loadFile});
 const previewable=new WeakMap();
@@ -184,7 +183,7 @@ function preview(files,index){
   markdownViewer.open({file,text:markdownText(full),editable:!hasWork()&&messages.some(m=>m.files?.includes(file))});
  }).catch(()=>setNotice('error'));
 }
-const attachmentCards=createAttachmentCards({language:()=>lang,icon,canPreview,preview,save:fileDownload,remove(file){
+const attachmentCards=createAttachmentCards({language:()=>lang,icon,canPreview,preview,remove(file){
  if(!ready||hasWork())return false;
  const i=pending.indexOf(file);if(i<0)return false;
  pending.splice(i,1);renderPending();saveChat();return true;

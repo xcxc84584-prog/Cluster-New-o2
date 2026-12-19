@@ -100,18 +100,20 @@ def run_browser(browser, origin, bootstrap, expect):
         expect(card).to_have_count(1, timeout=300_000)
         expect(card.locator(".attachment-badge")).to_have_text("MD")
         expect(frame.locator(".runhead")).to_contain_text("Completed", timeout=190_000)
+        card.get_by_role("button", name="View").click()
+        expect(frame.locator("dialog.mdv")).to_be_visible()
         with page.expect_download() as download:
-            card.get_by_role("button", name="Download").click()
+            frame.locator("#mdv-download").click()
         initial = Path(download.value.path()).read_bytes()
         require(download.value.suggested_filename == NAME and initial == EXPECTED, "UNEXPECTED_DOWNLOAD")
         page.reload()
         expect(card).to_have_count(1, timeout=20_000)
-        with page.expect_download() as reloaded:
-            card.get_by_role("button", name="Download").click()
-        after=Path(reloaded.value.path()).read_bytes()
-        require(reloaded.value.suggested_filename == NAME and after == initial, "INDEXEDDB_RELOAD_MISMATCH")
         card.get_by_role("button", name="View").click()
         expect(frame.locator("dialog.mdv")).to_be_visible()
+        with page.expect_download() as reloaded:
+            frame.locator("#mdv-download").click()
+        after=Path(reloaded.value.path()).read_bytes()
+        require(reloaded.value.suggested_filename == NAME and after == initial, "INDEXEDDB_RELOAD_MISMATCH")
         expect(frame.locator("#mdv-preview h1")).to_have_text("Artifact live acceptance")
         events=page.evaluate("""()=>{
           const keys=Object.keys(localStorage).filter(k=>k.startsWith('cluster-o2:user-log:'));

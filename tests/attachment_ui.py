@@ -89,9 +89,9 @@ def main():
             f.locator('.message-attachments .attachment-group').tap()
             expect(f.locator('.attachment-list .attachment-badge')).to_have_text(['JPG','PNG','PDF'])
             assert f.locator('.attachment-dialog').evaluate('e=>e.scrollWidth<=e.clientWidth')
-            with page.expect_download() as event:
-                f.locator('.attachment-list .attachment-row').last.get_by_role('button',name='Download').tap()
-            assert Path(event.value.path()).read_bytes()==b'%PDF-fixture'
+            expect(f.locator('.attachment-list .attachment-row button')).to_have_count(2)
+            expect(f.locator('.attachment-list').get_by_role('button',name='Download')).to_have_count(0)
+            expect(f.locator('.attachment-list .attachment-row').last.get_by_role('button')).to_have_count(0)
             f.locator('.attachment-list .attachment-row').first.get_by_role('button',name='View').tap()
             viewer = f.get_by_role('dialog',name='Image viewer')
             expect(viewer).to_contain_text('Camera.JPG')
@@ -114,6 +114,7 @@ def main():
             last=f.locator('.msgrow.self').last
             expect(last.locator('.message')).to_have_count(0)
             expect(last.locator('.message-attachments .attachment-row')).to_have_count(1)
+            expect(last.locator('.attachment-row button')).to_have_count(0)
             assert last.locator('.attachment-row').evaluate("e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'")
             for image in files[:2]:
                 f.locator('#attachInput').set_input_files([image])
