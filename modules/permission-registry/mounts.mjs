@@ -4,9 +4,33 @@ import {resourceParts,childId} from './resource-id.mjs';
 export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID()}) {
   if(typeof actorId!=='string'||!actorId.trim())throw new TypeError('INVALID_REGISTRY_CONTEXT');
   let active=true, busy=false;
+  // Keep the originally authorized native handle alive for this account/session.
+  // IndexedDB is durable memory, not the source of a new handle on every operation.
+  const live=new Map();
+  const remember=row=>live.set(row.id,{handle:row.handle,revision:row.handleRevision});
   const check=()=>{if(!active)throw new Error('REGISTRY_UNAVAILABLE');};
   const publicRow=({id,name,kind,state})=>Object.freeze({id,name,kind,state});
-  const rows=async()=>{check();const r=await store.list(actorId);check();return r;};
+  const rows=async()=>{
+    check();const r=await store.list(actorId);check();
+    const ids=new Set(r.map(row=>row.id));
+    for(const id of live.keys())if(!ids.has(id))live.delete(id);
+    for(const row of r){
+      const cached=live.get(row.id);
+      if(cached&&cached.revision===row.handleRevision)row.handle=cached.handle;
+      else remember(row);
+    }
+    return r;
+  };
+  async function save(row){check();await store.put(row);check();remember(row);}
+  async function setState(row,state){
+    check();
+    if(typeof store.updateState==='function'){
+      const updated=await store.updateState(actorId,row.id,row.handleRevision,state);check();
+      if(!updated){live.delete(row.id);return false;}
+      row.state=state;
+    }else{row.state=state;await save(row);}
+    return true;
+  }
   async function mount(handle){
     check();
     if(busy)throw new Error('RECOVERY_BUSY');
@@ -17,29 +41,33 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
     try{
       for(const row of await rows()){
         if(await handle.isSameEntry(row.handle)){
-          row.handle=handle;row.state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
-          check();await store.put(row);check();return publicRow(row);
+          row.handle=handle;row.handleRevision=crypto.randomUUID();row.state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
+          await save(row);return publicRow(row);
         }
       }
       const state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
       check();
-      const row={actor:actorId,id:newId(),name:handle.name,kind:handle.kind,handle,state};
-      await store.put(row);check();return publicRow(row);
+      const row={actor:actorId,id:newId(),name:handle.name,kind:handle.kind,handle,handleRevision:crypto.randomUUID(),state};
+      await save(row);return publicRow(row);
     }finally{busy=false;}
   }
-  async function refresh(){
+  async function refresh({shouldContinue=()=>true}={}){
     if(busy)throw new Error('RECOVERY_BUSY');
     busy=true;
     try{
       for(const row of await rows()){
-        try{const granted=await row.handle.queryPermission({mode:'read'})==='granted';row.state=granted?'granted':row.state==='lost'?'lost':'recover';}
-        catch(error) {row.state=error?.name==='NotFoundError'||row.state==='lost'?'lost':'recover';}
-        check();await store.put(row);
+        if(!shouldContinue())break;
+        const previous=row.state;let next;
+        try{const granted=await row.handle.queryPermission({mode:'read'})==='granted';next=granted?'granted':previous==='lost'?'lost':'recover';}
+        catch(error){next=error?.name==='NotFoundError'||previous==='lost'?'lost':'recover';}
+        // Do not persist results of permission probes interrupted by backgrounding.
+        if(!shouldContinue())break;
+        if(next!==previous)await setState(row,next);
       }
       return (await rows()).map(publicRow);
     }finally{busy=false;}
   }
-  async function recover(ids,onProgress=()=>{},{automatic=false}={}){
+  async function recover(ids,onProgress=()=>{},{automatic=false,shouldContinue=()=>true}={}){
     check();
     if(busy)throw new Error('RECOVERY_BUSY');
     busy=true;
@@ -49,16 +77,21 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
       const emit=()=>onProgress(Object.freeze({total:snapshot.length,completed,success,failed}));
       emit();
       for(const row of snapshot){
-        check();
+        check();if(automatic&&!shouldContinue())break;
+        const previous=row.state;let next;
         try{
           const opts={mode:'read'};
           const before=await row.handle.queryPermission(opts);
-          const activated=globalThis.navigator?.userActivation?.isActive===true;
+          if(automatic&&!shouldContinue())break;
           const result=before==='granted'?'granted':await row.handle.requestPermission(opts);
-          // A browser can silently return denied without an activation; keep it retryable.
-          row.state=result==='granted'?'granted':automatic&&!activated?'recover':'lost';
-        }catch(error){row.state=automatic&&error?.name!=='NotFoundError'?'recover':'lost';}
-        check();await store.put(row);check();
+          // Noninteractive denial may mean browser activation is unavailable, not a lost file.
+          next=result==='granted'?'granted':automatic?'recover':'lost';
+        }catch(error){
+          const retryable=['SecurityError','NotAllowedError','AbortError','InvalidStateError'].includes(error?.name);
+          next=error?.name==='NotFoundError'?'lost':automatic||retryable?(previous==='lost'?'lost':'recover'):'lost';
+        }
+        if(automatic&&!shouldContinue())break;
+        if(next!==previous)await setState(row,next);
         completed++;if(row.state==='granted')success++;else failed++;
         emit();
       }
@@ -76,7 +109,7 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
   }
   async function remove(id){
     check();if(busy)throw new Error('RECOVERY_BUSY');
-    await store.remove(actorId,id);check();
+    await store.remove(actorId,id);check();live.delete(id);
   }
-  return Object.freeze({mount,refresh,children,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;}});
+  return Object.freeze({mount,refresh,children,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;live.clear();}});
 }
