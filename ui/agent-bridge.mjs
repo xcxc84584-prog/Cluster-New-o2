@@ -9,9 +9,9 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
   const values=[channel,...Object.keys(localStorage).filter(k=>k.startsWith(key+':client:')).map(k=>localStorage.getItem(k))];
   return [...new Set(values.filter(v=>typeof v==='string'&&/^[0-9a-f-]{36}$/i.test(v)))].slice(0,17);
  }
- let cursor=0;
+
  async function request(op,extra={}){
-  const r=await fetch('/api/v1/agent',{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({op,channel,...extra})});
+  const r=await fetch('/api/v1/agent',{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({op,channel,device:channel,...extra})});
   const x=await r.json();if(!r.ok||x.status!=='OK')throw Object.assign(Error(x.error?.code||'AGENT_UNAVAILABLE'),{code:x.error?.code||'AGENT_UNAVAILABLE'});return x.output;
  }
  const audit=(type,message)=>{try{onEvent(type,message)}catch{}};
@@ -29,16 +29,9 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
   if(busy||disposed)return;busy=true;const epoch=generation;
   try{
    // Claim doubles as the authenticated heartbeat; no separate status poll.
-   const list=channels();let task=null,selected=null,connected=false,lastError=null;
-   for(let n=0;n<list.length;n++){
-    const c=list[(cursor+n)%list.length];
-    try{task=await request('claim',{channel:c});connected=true;if(task){selected=c;cursor=(cursor+n+1)%list.length;break;}}
-    catch(e){lastError=e;if(!['AGENT_SESSION_CLOSED','AUTH_REQUIRED'].includes(e.code))throw e;}
-    if(epoch!==generation||disposed)return;
-   }
-   if(!connected)throw lastError||Error('AGENT_SESSION_CLOSED');
+   const task=await request('device.claim',{channels:channels()}),selected=task?.channel;
    if(epoch!==generation||disposed)return;
-   if(!active)audit('WPS_AGENT_CONNECTED','Browser claim channel connected.');
+   if(task&&!active)audit('WPS_AGENT_CONNECTED','Browser claim channel connected.');
    active=true;failures=0;
    if(!task){idle++;return;}idle=0;
    audit('WPS_TASK_CLAIMED',task.id);
@@ -57,8 +50,16 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
   }catch(e){if(active||failures===0)audit('WPS_AGENT_DISCONNECTED',e.code||'NETWORK_ERROR');active=false;failures++;}
   finally{busy=false;schedule();}
  }
- async function status(){for(const c of channels()){const row=await request('status',{channel:c});if(row){if(!active&&!busy)wake();return row;}}return null;}
- async function revoke(){generation++;active=false;clearTimeout(timer);try{for(const c of channels())await request('revoke',{channel:c});for(const k of Object.keys(localStorage))if(k.startsWith(key+':client:'))localStorage.removeItem(k);}finally{schedule();}}
+ async function list(){return request('device.list',{channels:channels()});}
+ async function status(){return (await list())[0]||null;}
+ async function manage(op,id){
+  const row=op==='agent.revoke'?(await list()).find(r=>r.id===id):null;
+  const result=await request(op,{channels:channels(),...(id?{id}:{})});
+  // No generation change: a claimed task is never aborted by management.
+  // The server atomically rejects revocation while a selected task is claimed.
+  for(const k of Object.keys(localStorage))if(k.startsWith(key+':client:')&&(op!=='agent.revoke'||localStorage.getItem(k)===row?.channel))localStorage.removeItem(k);
+  wake();return result;
+ }
  schedule(true);
- return {revoke,status,settings:()=>request("settings"),setSettings:settings=>request("settings.update",{settings}),dispose(){disposed=true;generation++;clearTimeout(timer);removeEventListener('storage',storage);removeEventListener('online',wake);removeEventListener('focus',wake);document.removeEventListener('visibilitychange',visibility);}};
+ return {list,status,revoke:()=>manage('device.revoke'),revokeOne:id=>manage('agent.revoke',id),resetAccount:()=>manage('account.reset'),settings:()=>request("settings"),setSettings:settings=>request("settings.update",{settings}),dispose(){disposed=true;generation++;clearTimeout(timer);removeEventListener('storage',storage);removeEventListener('online',wake);removeEventListener('focus',wake);document.removeEventListener('visibilitychange',visibility);}};
 }

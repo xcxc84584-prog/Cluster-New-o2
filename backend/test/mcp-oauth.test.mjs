@@ -57,7 +57,8 @@ test('OAuth metadata, strict redirect, consent, PKCE, rotation and revoke',async
  assert.equal((await (await browser('claim')).json()).output.id,next.task_id);
  assert.equal((await call({cancel_task_id:next.task_id})).error,'TASK_ALREADY_CLAIMED');
  assert.equal((await call({task_id:next.task_id})).status,'CLAIMED');
- assert.equal((await browser('issue')).status,400);assert.equal((await browser('revoke')).status,200);
+ assert.equal((await browser('issue')).status,400);assert.equal((await browser('revoke')).status,409);
+ await db.agent.complete((await db.agent.browser(owner,id,channel)).id,next.task_id,'fixture');assert.equal((await browser('revoke')).status,200);
  assert.equal((await rpc(t2.access_token)).status,401);assert.equal((await token({...ref,refresh_token:t2.refresh_token})).status,400);
 });
 

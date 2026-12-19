@@ -67,3 +67,17 @@
   .wps-panel .wps-settings-tab{max-width:none;margin-inline:0;padding:16px}
   .wps-settings-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 16px}
 }
+/* V10: agent management, same palette and controls as existing WPS form. */
+.wps-agent{display:grid;gap:10px;border-top:1px solid var(--border)}
+.wps-agent-list{border:1px solid var(--control-border);border-radius:9px;min-width:0}
+.wps-agent-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:8px;padding:9px}
+.wps-agent-row+.wps-agent-row{border-top:1px solid var(--border)}
+.wps-agent-identity{min-width:0;overflow-wrap:anywhere}
+.wps-agent-identity small{display:block;color:var(--muted);font-variant-numeric:tabular-nums}
+.wps-agent-state{font-size:12px;color:var(--muted);white-space:normal;overflow-wrap:anywhere}
+.wps-agent-state::before{content:'';display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;opacity:.45;margin-inline-end:5px}
+.wps-agent-state[data-online=true]::before{opacity:1;background:var(--fg)}
+.wps-agent-empty{text-align:center;color:var(--muted);padding:10px;margin:0}
+.wps-agent .wps-settings-actions button{height:100%;overflow-wrap:anywhere;white-space:normal}
+.wps-settings-faq[data-id=agentConfirm] h3,.wps-settings-faq[data-id=agentConfirm] p{overflow-wrap:anywhere}
+@media(max-width:380px){.wps-agent-row{gap:5px;padding:7px}.wps-agent-row button{font-size:11px}.wps-agent .wps-settings-actions button{font-size:12px}}

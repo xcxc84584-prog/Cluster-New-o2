@@ -228,6 +228,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await client.query(deviceMigration);await client.query(deviceMigration);
     const agentMigration=await readFile(new URL('../../db/005_agent_session.sql',import.meta.url),'utf8');await client.query(agentMigration);await client.query(agentMigration);
     const oauthMigration=await readFile(new URL('../../db/006_mcp_oauth.sql',import.meta.url),'utf8');await client.query(oauthMigration);await client.query(oauthMigration);
+    const v10Migration=await readFile(new URL('../../db/007_agent_devices.sql',import.meta.url),'utf8');await client.query(v10Migration);await client.query(v10Migration);
     await client.query('SET ROLE cluster_o2_google_worker');
     const guest=async(cookie='')=>{
       const r=await worker.fetch(post('/api/v1/auth/visitor',cookie),env);assert.equal(r.status,200);
@@ -296,9 +297,12 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await agentReq('validate',{id:claimed.id})).status,200);
     assert.equal((await agentReq('complete',{id:claimed.id,result:{status:'SUCCESS',result:{engine:'WPS'}}})).status,200);
     assert.equal((await call({task_id:claimed.id})).result.engine,'WPS');
+    const device=crypto.randomUUID(),others=crypto.randomUUID();
+    const listed=await agentReq('device.list',{device,channels:[channel]});assert.equal(listed.status,200);assert.equal((await listed.json()).output.length,1);
+    assert.equal((await (await agentReq('device.list',{device:others,channels:[]})).json()).output.length,0);
     const creation=await call({command:'wps direct file create --resource root --path new.txt --data hello'});
     assert.equal(creation.status,'QUEUED');
-    const createClaim=(await (await agentReq('claim')).json()).output;
+    const createClaim=(await (await agentReq('device.claim',{device,channels:[channel]})).json()).output;
     assert.equal(createClaim.command,'wps direct file create --resource root --path new.txt --data hello');
     assert.equal((await call({task_id:createClaim.id})).wait_reason,'WAITING_FOR_BROWSER_RESULT');
     assert.equal((await agentReq('phase',{id:createClaim.id,phase:'WAITING_FOR_PERMISSION'})).status,200);
@@ -308,12 +312,15 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await (await agentReq('claim')).json()).output,null);
     assert.equal((await agentReq('phase',{id:createClaim.id,phase:'RUNNING'})).status,200);
     assert.equal((await call({task_id:createClaim.id})).status,'RUNNING');
+    assert.equal((await agentReq('device.revoke',{device,channels:[channel]})).status,409);
+    assert.equal((await agentReq('account.reset',{device,channels:[channel]})).status,409);
     assert.equal((await call({cancel_task_id:createClaim.id})).error,'TASK_ALREADY_CLAIMED');
     assert.equal((await agentReq('complete',{id:createClaim.id,result:{status:'SUCCESS',result:{created:true}}})).status,200);
     const completed=await call({task_id:createClaim.id});assert.equal(completed.result.created,true);
     assert.ok(Date.parse(completed.timing.finished_at)>=Date.parse(createClaim.claimed_at));
     assert.equal((await agentReq('phase',{id:createClaim.id,phase:'RUNNING'})).status,409);
-    await agentReq('revoke');assert.equal((await rpc('tools/list')).status,401);assert.equal((await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token})).status,400);
+    assert.equal((await agentReq('account.reset',{device,channels:[channel]})).status,200);
+    assert.equal((await (await agentReq('settings')).json()).output.session_minutes,60);assert.equal((await rpc('tools/list')).status,401);assert.equal((await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token})).status,400);
     const logs=await worker.fetch(post('/api/v1/log/system',v1.cookie),env);
     assert.equal(logs.status,200);assert.equal((await logs.json()).output[0].actor_id,v1.profile.id);
     await client.query('RESET ROLE');

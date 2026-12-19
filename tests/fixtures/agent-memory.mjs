@@ -9,13 +9,33 @@ export function memoryAgent(owners){
   async register(id,name,redirect_uris){clients.set(id,{name,redirect_uris});},
   async registerMetadata(id,name,redirect_uris){clients.set(id,{name,redirect_uris});},
   async client(id){return clients.get(id);},
-  async authorize(hash,client,uri,challenge,owner,actor,channel){codes.set(hash,{client,uri,challenge,owner,actor,channel});},
+  async authorize(hash,client,uri,challenge,owner,actor,channel,device=null){codes.set(hash,{client,uri,challenge,owner,actor,channel,device});},
   async exchange(hash,client,uri,challenge,id,access,refresh){const c=codes.get(hash);if(!c||c.client!==client||c.uri!==uri||c.challenge!==challenge||!live(c)||[...sessions.values()].some(s=>channelMatch(s,c.owner,c.actor,c.channel)))return null;codes.delete(hash);const seconds=(settings.get(c.actor)?.session_minutes||60)*60;sessions.set(id,{...c,id,hash:access,refresh,expires_at:new Date(Date.now()+seconds*1000).toISOString()});return {seconds};},
   async refresh(hash,client,access,refresh){const row=[...sessions.values()].find(s=>s.refresh===hash&&s.client===client&&live(s));if(!row)return null;row.hash=access;row.refresh=refresh;return {seconds:3600};},
   async issue(id,hash,owner,actor,channel){for(const s of sessions.values())if(channelMatch(s,owner,actor,channel))sessions.delete(s.id);const row={id,hash,owner,actor,channel,expires_at:new Date(Date.now()+3600000).toISOString()};sessions.set(id,row);return {id,expires_at:row.expires_at};},
   async agent(hash){return [...sessions.values()].find(s=>s.hash===hash&&live(s));},
-  async browser(o,a,c){const s=[...sessions.values()].find(s=>channelMatch(s,o,a,c)&&live(s));return s?{id:s.id,expires_at:s.expires_at}:null;},
-  async revoke(o,a,c){for(const [hash,row] of codes)if(channelMatch(row,o,a,c))codes.delete(hash);for(const s of sessions.values())if(channelMatch(s,o,a,c))sessions.delete(s.id);},
+  async browser(o,a,c,d){const s=[...sessions.values()].find(s=>(channelMatch(s,o,a,c)||s.actor===a&&s.channel===c&&s.device&&s.device===d)&&live(s));return s?{id:s.id,expires_at:s.expires_at}:null;},
+  async listDevice(o,a,d,known){
+   for(const s of sessions.values())if(s.actor===a&&s.owner===o&&!s.device&&known.includes(s.channel))s.device=d;
+   return [...sessions.values()].filter(s=>s.actor===a&&s.device===d).map(s=>({id:s.id,channel:s.channel,name:clients.get(s.client)?.name||'Agent',expires_at:s.expires_at,online:!!s.online}));
+  },
+  async revokeDevice(o,a,d,known,target=null,reset=false){
+   const match=s=>s.actor===a&&(reset||d&&s.device===d||!s.device&&s.owner===o&&known.includes(s.channel));
+   const rows=[...sessions.values()].filter(s=>match(s)&&(!target||s.id===target));
+   if(target&&!rows.length)return 'AGENT_NOT_FOUND';
+   if([...tasks.values()].some(t=>rows.some(s=>s.id===t.session)&&t.state==='CLAIMED'&&Date.parse(t.expires_at)>Date.now()))return 'TASK_ALREADY_CLAIMED';
+   for(const [h,c] of codes)if(match(c)&&(!target||rows.some(s=>s.channel===c.channel&&s.owner===c.owner)))codes.delete(h);
+   for(const s of rows)sessions.delete(s.id);
+   if(reset)settings.delete(a);return 'OK';
+  },
+  async revoke(o,a,c){const s=[...sessions.values()].find(s=>channelMatch(s,o,a,c));return this.revokeDevice(o,a,s?.device,[c],s?.id);},
+  async claimDevice(o,a,d,known){
+   await this.listDevice(o,a,d,known);
+   for(const s of sessions.values())if(s.actor===a&&s.device===d&&live(s)){
+    s.online=true;const t=await this.claim(s.id);
+    if(t)return {...t,session_id:s.id,channel:s.channel,session_expires_at:s.expires_at,server_now:new Date().toISOString(),json_mib:8};
+   }return null;
+  },
   async expire(s,id=null){for(const t of tasks.values())if(t.session===s&&(!id||id===t.id)&&t.state!=='DONE'&&Date.parse(t.expires_at)<=Date.now()){t.result_cipher='terminal:'+(t.state==='QUEUED'?'EXPIRED':'UNKNOWN_OUTCOME');t.state='DONE';}},
   async busy(s){return [...tasks.values()].find(t=>t.session===s&&t.state!=='DONE'&&Date.parse(t.expires_at)>Date.now());},
   async cancel(s,id){const t=tasks.get(id);if(!live(sessions.get(s))||t?.session!==s||t.state!=='QUEUED'||Date.parse(t.expires_at)<=Date.now())return null;t.state='DONE';t.result_cipher='terminal:CANCELLED';return t;},

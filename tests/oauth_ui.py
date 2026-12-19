@@ -265,7 +265,11 @@ def main():
                 token=token1
                 assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
                 panel.locator(".wps-tabs [data-tab=settings]").click()
+                expect(panel.locator("[data-id=agentlist]")).to_contain_text("Browser test")
+                expect(panel.locator("[data-id=agentlist]")).to_contain_text("Second client")
                 panel.locator("[data-id=revoke]").click()
+                expect(panel.locator("[data-id=agentConfirm]")).to_be_visible()
+                panel.locator("[data-id=agentApply]").click()
                 expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token2,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
