@@ -21,7 +21,7 @@ export function agentStore(query){
   refresh(hash,client,access,refresh){return first(`UPDATE ${sessions} s SET token_digest=$3,refresh_digest=$4,expires_at=now()+make_interval(mins=>COALESCE((SELECT session_minutes FROM ${cfg} p WHERE p.actor_id=s.actor_id),60)) WHERE s.refresh_digest=$1 AND s.oauth_client=$2 AND s.refresh_expires_at>now() AND cluster_o2_agent.owner_active(s.owner_digest,s.actor_id) RETURNING floor(extract(epoch FROM expires_at-now()))::int AS seconds`,[hash,client,access,refresh]);},
   agent(hash){return first(`SELECT s.id,s.expires_at,COALESCE((SELECT json_mib FROM ${cfg} p WHERE p.actor_id=s.actor_id),8) AS json_mib FROM ${sessions} s WHERE token_digest=$1 AND s.oauth_client IS NOT NULL AND ${active}`,[hash]);},
   browser(owner,actor,channel){return first(`SELECT s.id,s.expires_at,COALESCE((SELECT json_mib FROM ${cfg} p WHERE p.actor_id=s.actor_id),8) AS json_mib FROM ${sessions} s WHERE owner_digest=$1 AND actor_id=$2 AND channel=$3 AND ${active} AND s.oauth_client IS NOT NULL`,[owner,actor,channel]);},
-  revoke(owner,actor,channel){return query(`DELETE FROM ${sessions} WHERE owner_digest=$1 AND actor_id=$2 AND channel=$3`,[owner,actor,channel]);},
+  revoke(owner,actor,channel){return query(`WITH pending AS (DELETE FROM ${codes} WHERE owner_digest=$1 AND actor_id=$2 AND channel=$3) DELETE FROM ${sessions} WHERE owner_digest=$1 AND actor_id=$2 AND channel=$3`,[owner,actor,channel]);},
   async enqueue(session,id,cipher){
    await query(`DELETE FROM ${tasks} WHERE session_id=$1 AND expires_at<=now()-interval '10 minutes'`,[session]);
    await query(`UPDATE ${tasks} SET state='DONE' WHERE session_id=$1 AND expires_at<=now() AND state<>'DONE'`,[session]);

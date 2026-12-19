@@ -58,6 +58,7 @@ export async function agentRoute(request,env,db){
   const owner=await digest(token),account=await db.session(owner);if(!account)return err('AUTH_REQUIRED',401);
   let input;try{input=await body(request)}catch(e){return err(e.message==='DIRECT_LIMIT_EXCEEDED'?e.message:'INVALID_JSON');}
   if(!uuid(input.channel))return err('INVALID_CHANNEL');
+  if(input.op==='issue')return err('OAUTH_REQUIRED');
   if(input.op==='settings')return ok(await a.settings(account.id));
   if(input.op==='settings.update'){
    const x=input.settings,valid=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;

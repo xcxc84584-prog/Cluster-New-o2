@@ -14,7 +14,7 @@ export function memoryAgent(owners){
   async issue(id,hash,owner,actor,channel){for(const s of sessions.values())if(channelMatch(s,owner,actor,channel))sessions.delete(s.id);const row={id,hash,owner,actor,channel,expires_at:new Date(Date.now()+3600000).toISOString()};sessions.set(id,row);return {id,expires_at:row.expires_at};},
   async agent(hash){return [...sessions.values()].find(s=>s.hash===hash&&live(s));},
   async browser(o,a,c){const s=[...sessions.values()].find(s=>channelMatch(s,o,a,c)&&live(s));return s?{id:s.id,expires_at:s.expires_at}:null;},
-  async revoke(o,a,c){for(const s of sessions.values())if(channelMatch(s,o,a,c))sessions.delete(s.id);},
+  async revoke(o,a,c){for(const [hash,row] of codes)if(channelMatch(row,o,a,c))codes.delete(hash);for(const s of sessions.values())if(channelMatch(s,o,a,c))sessions.delete(s.id);},
   async enqueue(session,id,cipher){if(!live(sessions.get(session))||[...tasks.values()].some(t=>t.session===session&&t.state!=='DONE'))return null;const t={id,session,request_cipher:cipher,state:'QUEUED'};tasks.set(id,t);return t;},
   async poll(s,id){const t=tasks.get(id);return live(sessions.get(s))&&t?.session===s?t:null;},
   async claim(s){const t=[...tasks.values()].find(t=>t.session===s&&t.state==='QUEUED');if(!t||!live(sessions.get(s)))return null;t.state='CLAIMED';return t;},
