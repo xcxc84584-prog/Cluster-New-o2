@@ -42,3 +42,10 @@ handles get one automatic recovery attempt per pending interval/panel lifetime.
 Browser activation restrictions are respected; a blocked automatic attempt
 remains Recover, a missing handle becomes Lost, and manual recovery remains
 available. Native permission state is separate from policy configuration.
+
+V2 keeps a live native handle per mounted resource within the active account
+session, while IndexedDB remembers it across reloads. A re-mount revision
+replaces the live handle; status-only updates cannot resurrect deleted entries.
+Permission probing runs in the foreground; interrupted probes are retried on
+return, and an enumeration error does not itself invalidate a mounted root.
+The browser still controls actual native grants and may request user consent.

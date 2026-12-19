@@ -21,11 +21,17 @@ def api_origin(value):
     return f"https://{parsed.netloc}"
 
 
+def app_version():
+    """Single release version shared by Worker, Pages and workspace."""
+    source = (ROOT/"backend"/"src"/"core"/"main-core.mjs").read_text(encoding="utf-8")
+    return re.search(r"export const APP_VERSION = '([^']+)';", source).group(1)
+
+
 def render(pages, origin):
     markup = (ROOT / "ui" / "v13-reference.html").read_text(encoding="utf-8")
     markup,count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',markup,count=1,flags=re.S)
     assert count == 1
-    markup = markup.replace("</title>",'</title><meta name="application-name" content="Cluster"><meta name="apple-mobile-web-app-title" content="Cluster"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">',1)
+    markup = markup.replace("</title>",'</title><meta name="app-version" content="'+escape(app_version(),quote=True)+'"><meta name="application-name" content="Cluster"><meta name="apple-mobile-web-app-title" content="Cluster"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">',1)
     markup = markup.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
     markup = markup.replace('<script>','<script src="./assets/theme.js"></script><script src="./assets/portal.js"></script><script>',1)
     if pages:
@@ -47,7 +53,7 @@ def build():
         if pages:
             (out/".nojekyll").touch()
         else:
-            version = re.search(r"export const APP_VERSION = '([^']+)';", (ROOT/"backend"/"src"/"core"/"main-core.mjs").read_text(encoding="utf-8")).group(1)
+            version = app_version()
             workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version))
             (out/"workspace.html").write_text(workspace,encoding="utf-8")
             shutil.copyfile(ROOT/"ui"/"permission-host.mjs",out/"assets"/"permission-host.mjs")

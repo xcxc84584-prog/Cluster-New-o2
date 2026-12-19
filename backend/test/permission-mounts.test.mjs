@@ -62,3 +62,46 @@ test('automatic recovery tries pending handles, preserves blocked ones, excludes
  await registry.recover(['denied']);
  assert.equal(list.find(r=>r.id==='denied').state,'lost');
 });
+
+test('live handle survives durable-store clones, background probes and a later native grant change',async()=>{
+ let saved,foreground=true,mode='granted',writes=0,release;
+ const original={kind:'file',name:'live.txt',isSameEntry:async()=>false,
+   queryPermission:async()=>{if(release){await new Promise(r=>release=r);}return mode;},
+   requestPermission:async()=>mode};
+ // Mimic a fresh structured clone whose native grant is not attached to the live handle.
+ const clone={...original,queryPermission:async()=> 'prompt'};
+ const store={
+   list:()=>saved?[{...saved,handle:clone}]:[],
+   put:r=>{saved={...r};writes++;},
+   updateState:(actor,id,revision,state)=>{if(!saved||saved.handleRevision!==revision)return false;saved.state=state;writes++;return true;}
+ };
+ const registry=createMountRegistry({store,actorId:'a',newId:()=> 'root'});
+ await registry.mount(original);
+ assert.equal((await registry.refresh())[0].state,'granted');
+ assert.equal(writes,1);
+ mode='prompt';release=true;
+ const inFlight=registry.refresh({shouldContinue:()=>foreground});
+ while(typeof release!=='function')await new Promise(r=>setImmediate(r));
+ foreground=false;const finish=release;release=null;finish();
+ assert.equal((await inFlight)[0].state,'granted');
+ assert.equal(writes,1);
+ foreground=true;
+ assert.equal((await registry.refresh())[0].state,'recover');
+ mode='granted';
+ assert.equal((await registry.recover(null,()=>{},{automatic:true})).success,1);
+ assert.equal((await registry.list())[0].state,'granted');
+ // A different explicit re-mount revision invalidates the retained native handle.
+ saved={...saved,handleRevision:'replacement'};
+ assert.equal((await registry.refresh())[0].state,'recover');
+ registry.dispose();
+});
+
+test('manual recovery blocked by activation is retryable, not a lost file',async()=>{
+ const row={actor:'a',id:'file',name:'file',kind:'file',state:'recover',handle:{
+   queryPermission:async()=> 'prompt',
+   requestPermission:async()=>{throw Object.assign(new Error('gesture required'),{name:'SecurityError'});}
+ }};
+ const registry=createMountRegistry({store:{list:()=>[row],put:()=>{}},actorId:'a'});
+ assert.equal((await registry.recover(null)).failed,1);
+ assert.equal((await registry.list())[0].state,'recover');
+});

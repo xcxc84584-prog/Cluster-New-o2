@@ -52,6 +52,7 @@ def main():
             for i in range(4):
                 b=cards.nth(i).bounding_box()
                 assert abs(b['width']-b['height'])<2,b
+            assert page.locator('[data-role=cycle]').inner_text()=='QUERY'
             page.locator('[data-role=cycle]').click()
             page.locator('[data-role=save]').click()
             page.get_by_role('button',name='F0').wait_for()
@@ -77,17 +78,42 @@ def main():
             page.evaluate('''async()=>{
               const {mountPermissionPanel}=await import('/modules/permission-registry/panel.mjs');
               const host=document.createElement('div');document.body.replaceChildren(host);
-              let state='granted', enumerations=0, autoAttempts=0;
+              let state='granted', enumerations=0, autoAttempts=0, listingError=false, refreshes=0, pause=false, finish=null, stale=0;
               const roots=()=>[{id:'root',name:'Folder',kind:'directory',state}];
-              const mounts={refresh:async()=>{},list:async()=>roots(),children:async()=>{enumerations++;if(state!=='granted')throw Error('permission lost');return Array.from({length:24},(_,i)=>({id:'child:'+JSON.stringify(['root','f'+i]),name:'file '+i,kind:'file',rootId:'root',state}));},recover:async(ids,cb,opts)=>{if(opts?.automatic){autoAttempts++;cb({total:1,completed:1,success:0,failed:1});return {failed:1};}state='granted';cb({total:1,completed:1,success:1,failed:0});return {failed:0};}};
+              const mounts={refresh:async(opts)=>{refreshes++;if(pause){pause=false;await new Promise(r=>finish=r);finish=null;if(opts?.shouldContinue&&!opts.shouldContinue())stale++;}return roots();},list:async()=>roots(),children:async()=>{enumerations++;if(listingError)throw Error('interrupted iterator');if(state!=='granted')throw Error('permission lost');return Array.from({length:24},(_,i)=>({id:'child:'+JSON.stringify(['root','f'+i]),name:'file '+i,kind:'file',rootId:'root',state}));},recover:async(ids,cb,opts)=>{if(opts?.automatic){autoAttempts++;cb({total:1,completed:1,success:0,failed:1});return {failed:1};}state='granted';cb({total:1,completed:1,success:1,failed:0});return {failed:0};}};
               const registry={get:async()=>({R:'A',W:'Q',X:'-',D:'-'})};
               const attach=()=>mountPermissionPanel(host,{registry,mounts,viewKey:'test:permission-view'});
               let panel=await attach();
-              window.fixture={setState:s=>state=s,enumerations:()=>enumerations,autoAttempts:()=>autoAttempts,remount:async()=>{panel.dispose();panel=await attach();}};
+              window.fixture={setState:s=>state=s,setListingError:v=>listingError=v,hide:()=>{panel.savePosition();host.hidden=true;},show:()=>{host.hidden=false;panel.restorePosition();},refreshes:()=>refreshes,pause:()=>pause=true,paused:()=>!!finish,release:()=>finish(),stale:()=>stale,enumerations:()=>enumerations,autoAttempts:()=>autoAttempts,remount:async()=>{panel.dispose();panel=await attach();}};
             }''')
             page.get_by_role('button',name='展開資料夾 Folder').click()
             row=page.locator('.pp-row').filter(has_text='file 0')
             row.wait_for()
+            before=page.evaluate('fixture.refreshes()')
+            page.evaluate("fixture.hide();fixture.setListingError(true);window.dispatchEvent(new Event('focus'))")
+            page.wait_for_timeout(100)
+            assert page.evaluate('fixture.refreshes()')==before
+            page.evaluate('fixture.show()')
+            page.wait_for_function('(before)=>fixture.refreshes()>=before+2',arg=before)
+            page.get_by_role('button',name='48').first.wait_for()
+            assert page.locator('.pp-row').first.locator('.pp-permission-tab').get_attribute('data-state')=='granted'
+            assert row.count()==1
+            assert page.evaluate('fixture.autoAttempts()')==0
+            page.evaluate('fixture.setListingError(false)')
+            before=page.evaluate('fixture.refreshes()')
+            page.evaluate("Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});document.dispatchEvent(new Event('visibilitychange'));window.dispatchEvent(new Event('focus'))")
+            page.wait_for_timeout(100)
+            assert page.evaluate('fixture.refreshes()')==before
+            page.evaluate("delete document.visibilityState;document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_function('(before)=>fixture.refreshes()>before',arg=before)
+            page.get_by_role('button',name='48').first.wait_for()
+            assert page.evaluate('fixture.autoAttempts()')==0
+            before=page.evaluate('fixture.refreshes()')
+            page.evaluate("fixture.pause();window.dispatchEvent(new Event('focus'))")
+            page.wait_for_function('fixture.paused()')
+            page.evaluate("fixture.hide();fixture.show();fixture.release()")
+            page.wait_for_function('(before)=>fixture.refreshes()>=before+2',arg=before)
+            assert page.evaluate('fixture.stale()')==1
             page.evaluate("window.originalRow=[...document.querySelectorAll('.pp-row')].find(e=>e.textContent.includes('file 0'));window.fixture.setState('recover');window.dispatchEvent(new Event('focus'))")
             page.get_by_role('button',name='恢復',exact=True).first.wait_for()
             assert page.evaluate("window.originalRow.isConnected && window.originalRow===document.querySelectorAll('.pp-row')[1]")

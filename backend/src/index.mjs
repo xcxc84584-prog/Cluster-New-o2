@@ -1,7 +1,7 @@
 import {configured,storeFor} from './google-store.mjs';
 import {beginGoogle,finishGoogle,sessionToken,digest,cookie,SESSION} from './google-oauth.mjs';
 
-import {ROUTES} from './core/main-core.mjs';
+import {ROUTES,APP_VERSION} from './core/main-core.mjs';
 import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
@@ -51,7 +51,7 @@ export function makeWorker(createStore = storeFor, exchange) {
       const openDb = () => {try{return cloud ? createStore(env) : null}catch{return null}};
       if (path === '/health' && request.method === 'GET') {
         const available = await ready(openDb());
-        return json({status:'OK',service:'cluster-new-o2-api',cloud_auth:available,database_verified:available,
+        return json({status:'OK',service:'cluster-new-o2-api',version:APP_VERSION,cloud_auth:available,database_verified:available,
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
