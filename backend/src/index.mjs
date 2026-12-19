@@ -8,7 +8,7 @@ import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html']]);
-const STATIC = new Set(['/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',
+const STATIC = new Set(['/assets/theme.js','/assets/workspace.css','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name)]);
