@@ -1,9 +1,5 @@
 import {COMMANDS,usage,exportCommands} from '../command-core/registry.mjs';
 const words={
- executor:['執行器','Executor','Exécuteur','実行環境','Ejecutor','निष्पादक'],
- encoding:['編碼','Encoding','Encodage','エンコード','Codificación','एन्कोडिंग'],
- data:['資料','Data','Données','データ','Datos','डेटा'],
- agentSession:['Agent 工作階段','Agent Session','Session Agent','Agent セッション','Sesión Agent','Agent सत्र'],
  refreshShort:['刷新','Refresh','Actualiser','更新','Recargar','रीफ़्रेश'],
  unifyShort:['權限','Rights','Droits','権限','Permisos','अधिकार'],
  downloadShort:['下載','Download','Télécharger','取得','Descargar','डाउनलोड'],
@@ -154,9 +150,9 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
   $('authcmd').textContent=detail.request.command;
   const args=detail.request.args,rows=[[t('source'),detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],[t('scope'),[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.operation)rows.push(['RWXD',detail.operation]);
-  if(args.executor)rows.push([t('executor'),args.executor]);
-  if(args.encoding)rows.push([t('encoding'),args.encoding]);
-  if(args.data!==undefined)rows.push([t('data'),args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
+  if(args.executor)rows.push(['Executor',args.executor]);
+  if(args.encoding)rows.push(['Encoding',args.encoding]);
+  if(args.data!==undefined)rows.push(['Data',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
   $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>[el('dt',k),el('dd',v)]));
   $('always').hidden=detail.kind==='resource';$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
   return new Promise(resolve=>{const timer=setTimeout(()=>finish('reject'),Math.max(0,detail.deadlineMs));pending={resolve,timer};$('auth').showModal();});
@@ -168,7 +164,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  $('refresh').onclick=()=>{open.clear();details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
  $('unify').onclick=()=>runSafe(()=>edit('wps'));
  $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommands()],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-wps-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
- function agentInfo(row){$('agentstatus').textContent=row?t('agentSession')+' · '+new Date(row.expires_at).toLocaleString():t('waiting');}
+ function agentInfo(row){$('agentstatus').textContent=row?'Agent Session · '+new Date(row.expires_at).toLocaleString():t('waiting');}
  const remoteKeys=['session_minutes','task_seconds','json_mib'];
  let remoteReady=false,remoteLoading=false;
  async function loadSettings(){if(remoteLoading||remoteReady)return;remoteLoading=true;try{const x=await agent.settings();for(const k of remoteKeys)$(k).value=x[k];remoteReady=true;$('saveSettings').disabled=false;}catch{remoteReady=false;$('saveSettings').disabled=true;notice('AGENT_UNAVAILABLE');}finally{remoteLoading=false;}}
