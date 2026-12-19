@@ -220,10 +220,17 @@ def main():
                 def call(args):
                     return json.loads(rpc("tools/call",{"name":"wps","arguments":args})["content"][0]["text"])
                 assert call({"command":"wps s file read --resource fake"})["error"]=="MODE_NOT_IMPLEMENTED"
+                # Leave WPS and reload: the authenticated execution channel must resume
+                # from the log page, without needing a manual navigation.
+                page.locator("#navToggle").click()
+                page.locator("#logNav").click()
+                page.reload()
+                expect(page.locator("#logPage")).to_be_visible()
                 task=call({"command":"wps d system status"})
                 assert task["status"]=="QUEUED"
                 expect(panel.locator("[data-id=auth]")).to_be_visible()
                 expect(panel.locator("[data-id=authinfo]")).to_contain_text("MCP")
+                assert call({"cancel_task_id":task["task_id"]})["error"]=="TASK_ALREADY_CLAIMED"
                 panel.locator("[data-id=once]").click()
                 for _ in range(40):
                     result=call({"task_id":task["task_id"]})

@@ -63,3 +63,26 @@ outcomes must be verified by a subsequent read/list rather than replayed.
 Server-side completion timestamps and separate permission_wait_ms, execution_ms,
 and queue_ms avoid browser wall-clock skew. Native DOM errors use symbolic codes.
 Browser-native security prompts may still occur; they cannot be bypassed by RWXD.
+
+## V8: remote queue recovery and force cancellation
+
+MCP: call `wps` with `{"command":"wps direct task cancel --task-id UUID --force"}`
+or `{"cancel_task_id":"UUID"}`. This is a remote control command handled by the
+authenticated server, not a local file command. It is never itself queued.
+Only the submitting Agent Session can cancel its QUEUED task. A successful
+cancel returns CANCELLED / TASK_CANCELLED and releases the single active slot.
+Repeating the cancellation is idempotent. CLAIMED, WAITING_FOR_PERMISSION and
+RUNNING reject cancellation with TASK_ALREADY_CLAIMED. Finished tasks cannot
+be cancelled. Force does not override ownership, RWXD, or browser permissions.
+
+Poll remote tasks using their task ID, honoring poll_after_ms. COMMAND_BUSY
+now includes the active task ID/state when available. Unclaimed expired tasks
+return EXPIRED; expired claimed tasks return UNKNOWN_OUTCOME (never replay
+writes automatically). Poll and enqueue reconcile expiration using database
+time; a five-minute scheduled sweep reconciles abandoned tasks and prunes
+terminal records after 24 hours. Existing schema is sufficient.
+Browser claim requests are authenticated heartbeats with bounded idle/error
+backoff; online/focus/visibility/storage events wake recovery. CLAIM_OBSERVED
+means a claim was observed, not proof the browser is currently online.
+An open authenticated workspace in the same browser profile as OAuth consent
+is still required; closed/suspended tabs cannot access local file handles.

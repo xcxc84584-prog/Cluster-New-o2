@@ -48,6 +48,10 @@ async function sessionAction(request,url,db) {
 export function makeWorker(createStore = storeFor, exchange) {
   const ready = async db => {try{return !!db && await db.ready()}catch{return false}};
   return {
+    async scheduled(_event,env){
+      if(!configured(env))return;
+      await createStore(env).agent.sweep();
+    },
     async fetch(request,env) {
       const url = new URL(request.url);
       const path = url.pathname;

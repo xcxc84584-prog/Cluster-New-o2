@@ -62,8 +62,18 @@ async function openModule(page,e){
  const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
  const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,wpsHost:$('wpsHost'),collector,onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.add(type,message)});
  if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();}
- }catch{$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
+ }catch{collector?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
 }
+// OAuth often completes in a different tab. Start the executor on the existing
+// workspace without requiring a navigation to WPS or Permissions.
+function recoverAgent(){
+ if(!account||permissionWorkspace||permissionLoading)return;
+ try{if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id])))void openModule(null,{preventDefault(){}});}catch{}
+}
+addEventListener('storage',e=>{if(e.key?.startsWith('cluster-o2:oauth-channel:'))recoverAgent();});
+addEventListener('online',recoverAgent);addEventListener('focus',recoverAgent);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAgent();});
+setInterval(recoverAgent,30000);
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});

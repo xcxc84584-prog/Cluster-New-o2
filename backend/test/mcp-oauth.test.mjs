@@ -42,6 +42,21 @@ test('OAuth metadata, strict redirect, consent, PKCE, rotation and revoke',async
  const ref={grant_type:'refresh_token',client_id,refresh_token:t.refresh_token},rotated=await token(ref);assert.equal(rotated.status,200);const t2=await rotated.json();
  assert.equal((await token(ref)).status,400);assert.equal((await rpc(t.access_token)).status,401);
  const browser=op=>agentRoute(req('/api/v1/agent',{method:'POST',headers:{...cookies,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({op,channel})}),env,db);
+ const call=async args=>{
+  const r=await agentRoute(req('/mcp',{method:'POST',headers:{Authorization:'Bearer '+t2.access_token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'wps',arguments:args}})}),env,db);
+  return JSON.parse((await r.json()).result.content[0].text);
+ };
+ const pending=await call({command:'wps direct system status'});
+ assert.equal((await call({command:'wps direct task cancel --task-id '+pending.task_id+' --force'})).status,'CANCELLED');
+ assert.equal((await call({task_id:pending.task_id})).status,'CANCELLED');
+ assert.equal((await call({cancel_task_id:pending.task_id})).status,'CANCELLED');
+ assert.equal((await (await browser('claim')).json()).output,null);
+ const next=await call({command:'wps direct system status'});
+ assert.equal(next.status,'QUEUED');
+ assert.equal((await call({command:'wps direct system status'})).task_id,next.task_id);
+ assert.equal((await (await browser('claim')).json()).output.id,next.task_id);
+ assert.equal((await call({cancel_task_id:next.task_id})).error,'TASK_ALREADY_CLAIMED');
+ assert.equal((await call({task_id:next.task_id})).status,'CLAIMED');
  assert.equal((await browser('issue')).status,400);assert.equal((await browser('revoke')).status,200);
  assert.equal((await rpc(t2.access_token)).status,401);assert.equal((await token({...ref,refresh_token:t2.refresh_token})).status,400);
 });
