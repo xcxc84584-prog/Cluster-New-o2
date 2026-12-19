@@ -129,6 +129,7 @@ $('msg').oninput=()=>{
  if(composerResizeFrame===null)composerResizeFrame=requestAnimationFrame(()=>{composerResizeFrame=null;if(!disposed)resize()});
  setNotice();deferRoomSnapshot();
 };
+$('msg').addEventListener('blur',()=>{if(ready&&!disposed)streamSave.flush()});
 window.addEventListener('resize',resize);$('msg').onkeydown=e=>{if(e.key==='Enter'&&enter&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}};
 function renderPending(){
  const root=$('pending');root.replaceChildren();
@@ -302,6 +303,9 @@ async function loadOlder(){
  loadingOlder=true;
  const control=$('workspace').querySelector('.older-messages');if(control)control.disabled=true;
  try{
+  // Persist an accepted draft before changing the set of mounted messages.
+  await flushChat();
+  if(epoch!==pagingEpoch||view!=='chat'||!ready)return;
   const result=await store.page(id,requested);
   if(epoch!==pagingEpoch||view!=='chat'||!ready)return;
   const before=w.scrollHeight,oldTop=w.scrollTop;
@@ -702,7 +706,7 @@ window.clusterChatDispose=()=>{
  if(disposed)return saving;
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
- if(streamPaint?.frame!==null&&streamPaint){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
+ if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
  disposed=true;controller?.abort();secrets.clear();imageViewer.dispose();attachmentCards.dispose();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
  return saving.finally(()=>store?.close());
 };
