@@ -1,0 +1,8 @@
+# V20: use KaTeX for Markdown equations
+
+V19's hand-written TeX subset did not recognize `\displaystyle` or `\operatorname{tr}`, so an entire PCA equation could fall back to unformatted source even though the delimiters were correct. Use the same TeX engine as [BVnote-v4's Markdown renderer](https://github.com/xcxc84584-prog/BVnote-v4/blob/0602147/markdown-math.js) rather than adding more isolated commands.
+
+- KaTeX is pinned to 0.19.1 and served from the Worker. The adapter requests native MathML only, with trust disabled, bounded input/sizing/expansion, and a fresh macro scope per expression. Unknown or incomplete TeX remains visible as source. No CDN or external fonts are loaded.
+- The Markdown reader borrows BVnote's delimiter separation: inline and fenced code stays literal, currency does not start a math span, and stand-alone double-escaped display brackets from some exporters are recognized. Malformed blocks do not consume unrelated Markdown. Static SVG and the V19 source editor remain unchanged.
+- Vendor source: official npm package `katex@0.19.1`, `dist/katex.min.js` (SHA-256 `fa140498b8cfc8302cbe5e7cb1bdbc1f952bc38b3fa258ede09e73edbf9a74bc`). The committed ES module surrounds the unmodified distribution with a local CommonJS binding and exports its result. The MIT notice is included in the module and beside it.
+- Chromium tests cover the screenshot's cumulative PCA fraction with two display-style sums, trace, variance ratio, covariance, matrix, escaped delimiters and source fallback. Editor integration also checks long equations and SVG under the Worker CSP. No database migration. No live provider calls or physical-device tests were performed.
