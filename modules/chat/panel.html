@@ -49,7 +49,7 @@ dialog{width:min(420px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 .markdown .md-svg{display:block;height:auto;max-inline-size:100%;max-block-size:none;margin:.35em 0}
 /* One scrim below the native top layer; nested dialogs do not darken it twice.
    Match the parent workspace scrim, which covers only outside the chat frame. */
-body:has(dialog:modal)::before{content:"";position:fixed;inset:0;z-index:100;background:rgb(0 0 0 / .42);pointer-events:none}
+body:has(dialog:modal)::before{content:"";position:fixed;inset:0;z-index:100;background:transparent;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);pointer-events:none}
 html,body{overflow:hidden}
 body{--chat-gutter:clamp(8px,2.4vw,26px);--chat-content:1280px}
 .topbar,.footer{width:100%;max-width:var(--chat-content);margin-inline:auto;padding-inline:var(--chat-gutter)}

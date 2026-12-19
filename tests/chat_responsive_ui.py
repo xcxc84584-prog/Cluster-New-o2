@@ -1,4 +1,5 @@
 """Chromium regression for chat and its modal scrim across the frame boundary."""
+from base64 import b64encode
 import os
 from pathlib import Path
 import subprocess
@@ -35,7 +36,9 @@ SCRIM = """() => {
     document.elementFromPoint(f.left+3,Math.max(1,f.top/2))===veil &&
     document.elementFromPoint(f.left+3,f.top+3)===frame &&
     inner.position==='fixed' && inner.inset==='0px' &&
-    inner.backgroundColor===getComputedStyle(veil).backgroundColor &&
+    inner.backgroundColor==='rgba(0, 0, 0, 0)' &&
+    getComputedStyle(veil).backgroundColor===inner.backgroundColor &&
+    inner.backdropFilter==='blur(6px)' && getComputedStyle(veil).backdropFilter===inner.backdropFilter &&
     [...d.querySelectorAll('dialog:modal')].every(dialog=>{
       const native=win.getComputedStyle(dialog,'::backdrop');
       return native.backgroundColor==='rgba(0, 0, 0, 0)' && native.backdropFilter==='none';
@@ -47,6 +50,60 @@ MODAL_BOX = """el=>{
   return r.left>=0 && r.top>=0 && r.right<=innerWidth && r.bottom<=innerHeight &&
     head.top>=r.top && head.bottom<=r.bottom && el.scrollWidth<=el.clientWidth;
 }"""
+
+
+# Bright and high-frequency test patches reveal a tint or a compositing failure
+# on either side of the iframe boundary, even if computed CSS looks correct.
+PATCH = """el=>{
+  const p=el.ownerDocument.createElement('div');
+  p.dataset.blurFixture='';
+  p.style.cssText='position:absolute;z-index:50;left:80px;top:6px;width:220px;height:34px;pointer-events:none;'+
+    'background:linear-gradient(90deg,white 0 40%,transparent 40%),'+
+    'repeating-linear-gradient(90deg,black 0 2px,white 2px 4px)';
+  el.append(p);
+}"""
+DECODE = """async ({data,points})=>{
+  const img=new Image();
+  img.src='data:image/png;base64,'+data;
+  await img.decode();
+  const canvas=document.createElement('canvas');
+  canvas.width=img.width; canvas.height=img.height;
+  const ctx=canvas.getContext('2d');
+  ctx.drawImage(img,0,0);
+  return points.map(([x,y])=>ctx.getImageData(x,y,1,1).data[0]);
+}"""
+
+
+def check_blur(page, frame):
+    page.locator('body > header').evaluate(PATCH)
+    # Anchor the chat patch to its toolbar, without affecting the layout.
+    frame.locator('.topbar').evaluate("el=>el.style.position='relative'")
+    frame.locator('.topbar').evaluate(PATCH)
+    patches = [page.locator('[data-blur-fixture]'), frame.locator('[data-blur-fixture]')]
+    points = []
+    for patch in patches:
+        rect = patch.bounding_box()
+        x, y = round(rect['x']), round(rect['y'] + rect['height']/2)
+        points.extend([[x+40,y],[x+140,y],[x+142,y]])
+    before = page.screenshot()
+    frame.locator('#historyButton').click()
+    expect(page.locator('#chatOuterScrim')).to_be_visible()
+    during = page.screenshot()
+    # Use a plain local document to decode the two screenshots, independent of app CSP.
+    reader = page.context.new_page()
+    try:
+        def sample(png):
+            return reader.evaluate(DECODE, {'points':points,'data':b64encode(png).decode()})
+        a, b = sample(before), sample(during)
+        for i in (0,3):
+            assert a[i] >= 250 and b[i] >= 245, ('unexpected tint', a, b)
+            assert abs(a[i+1]-a[i+2]) >= 200, ('fixture not visible', a)
+            assert abs(b[i+1]-b[i+2]) <= 30, ('background was not blurred', b)
+    finally:
+        reader.close()
+        for patch in patches:
+            patch.evaluate('el=>el.remove()')
+        frame.locator('.topbar').evaluate("el=>el.style.removeProperty('position')")
 
 
 def main():
@@ -79,7 +136,7 @@ def main():
             body = frame.locator('body')
             expect(veil).to_be_hidden()
             assert page.evaluate(PARENT_LAYOUT), 'desktop frame must extend to the workspace right edge'
-            frame.locator('#historyButton').click()
+            check_blur(page, frame)
             expect(history).to_be_visible()
             expect(veil).to_be_visible()
             for w, h in [(1920,1080),(1366,768),(1024,600),(851,550),(850,550),(740,375),(375,740),(320,568)]:
