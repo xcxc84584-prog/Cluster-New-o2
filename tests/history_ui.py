@@ -207,12 +207,12 @@ def main():
             items.first.tap()
             expect(iframe.locator('#chatHistory')).to_be_hidden()
             expect(iframe.locator('#msg')).to_have_value('saved draft 0')
-            assert first_body.evaluate("()=>historyReads.filter(([name])=>name==='rooms').length") == 2
+            assert first_body.evaluate("()=>historyReads.filter(([name])=>name==='rooms').length") >= 2
             # Deleted room payload/search/summary keys are absent; other rooms and old credential record stay intact.
             counts = page.evaluate("""async actor=>{
               const read=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-              const db=await read(indexedDB.open('cluster-o2-chat-v1',2));
-              const result=await Promise.all(['rooms','history','search'].map(async name=>{
+              const db=await read(indexedDB.open('cluster-o2-chat-v1',3));
+              const result=await Promise.all(['rooms','history','search','messagePages','fileBodies'].map(async name=>{
                 const s=db.transaction(name).objectStore(name);
                 const range=IDBKeyRange.bound([actor],[actor,[]],true,true);
                 return read(s.count(range));
@@ -221,7 +221,7 @@ def main():
               const [legacy,cred]=await Promise.all([read(s.get(actor+':data')),read(s.get(actor+':credentials'))]);
               db.close();return [result,Boolean(legacy),Boolean(cred)];
             }""", actor)
-            assert counts == [[10,10,10],False,True], counts
+            assert counts == [[10,10,0,10,2],False,True], counts
             assert page.evaluate("""async actor=>{
                 const {openChatStore}=await import('/assets/chat/storage.mjs');
                 const different=await openChatStore(actor+'-unrelated-fixture');

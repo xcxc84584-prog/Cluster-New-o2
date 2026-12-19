@@ -1,0 +1,133 @@
+"""Authenticated Chromium + real V17/V18 IndexedDB; provider quota is fixture-only."""
+import os
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+SEED = """async () => {
+ const res=await fetch('/api/v1/auth/session',{method:'POST'}), account=(await res.json()).output;
+ const actor=JSON.stringify([account.kind||'google',account.id]);
+ const get=r=>new Promise((a,b)=>{r.onsuccess=()=>a(r.result);r.onerror=()=>b(r.error)});
+ const request=indexedDB.open('cluster-o2-chat-v1',2);
+ request.onupgradeneeded=()=>{
+  request.result.createObjectStore('actors');request.result.createObjectStore('rooms');
+  request.result.createObjectStore('history').createIndex('recent','order',{unique:true});
+  request.result.createObjectStore('search');
+ };
+ const db=await get(request), enc=new TextEncoder(),id='paging-fixture';
+ const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+ const encrypt=async(name,value)=>{
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const data=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:enc.encode(name)},key,enc.encode(JSON.stringify(value)));
+  return {iv,data};
+ };
+ const time='2026-12-19T12:00:00Z';
+ const pdf={name:'old evidence.pdf',type:'application/pdf',size:750000,
+  data:'data:application/pdf;base64,'+'AAAA'.repeat(250000)};
+ const messages=Array.from({length:55},(_,i)=>({
+  role:'user',format:'md',time,text:'Fixture message '+String(i+1).padStart(2,'0'),favorite:i===0,
+  files:i===0?[pdf]:[],
+ }));
+ const content={id,customName:'Paging fixture',time,draft:'restored draft',pending:[],
+  usage:[],bound:{model:'none'},messages,archivedRuns:[],run:null};
+ const snapshot=await encrypt(JSON.stringify(['room',actor,id]),content);
+ const summary=await encrypt(JSON.stringify(['history',actor,id]),{id,title:content.customName,time});
+ const pointer=await encrypt(actor+':current',id);
+ const tx=db.transaction(['actors','rooms','history'],'readwrite');
+ tx.objectStore('actors').put(key,actor+':key');
+ tx.objectStore('actors').put(pointer,actor+':current');
+ tx.objectStore('rooms').put(snapshot,[actor,id]);
+ tx.objectStore('history').put({...summary,order:[actor,Date.parse(time),id]},[actor,id]);
+ await new Promise((a,b)=>{tx.oncomplete=a;tx.onabort=b}); db.close();
+ return actor;
+}"""
+SPY = """(()=>{
+ if(!location.pathname.startsWith('/assets/chat/'))return;
+ window.pageReads={pages:0,files:0,rows:0,headers:0};
+ const open=IDBObjectStore.prototype.openCursor,get=IDBObjectStore.prototype.get;
+ IDBObjectStore.prototype.openCursor=function(...a){
+  const request=open.apply(this,a);
+  if(this.name==='messagePages'){
+   pageReads.pages++;request.addEventListener('success',()=>{if(request.result)pageReads.rows++});
+  }
+  return request;
+ };
+ IDBObjectStore.prototype.get=function(...a){
+  if(this.name==='fileBodies')pageReads.files++;
+  if(this.name==='rooms')pageReads.headers++;
+  return get.apply(this,a);
+ };
+})();"""
+
+
+def main():
+    with TemporaryDirectory() as tmp, sync_playwright() as p:
+        key,cert=[str(Path(tmp)/x) for x in ('key.pem','cert.pem')]
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1',
+                        '-subj','/CN=127.0.0.1','-keyout',key,'-out',cert],check=True,capture_output=True)
+        server=subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),key,cert],stdout=subprocess.PIPE,text=True)
+        try:
+            origin=server.stdout.readline().strip()
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            context=browser.new_context(ignore_https_errors=True,viewport={'width':375,'height':760})
+            context.add_init_script(SPY)
+            tab=context.new_page(); errors=[]
+            tab.on('pageerror',lambda error:errors.append(str(error)))
+            tab.route('**/api/v1/chat',lambda r:r.fulfill(json={'output':{'used':0,'limit':100000}}))
+            tab.goto(origin+'/signin')
+            tab.get_by_role('link',name='Google 登入').click()
+            tab.wait_for_url(origin+'/cloud/workspace')
+            actor=tab.evaluate(SEED)
+            tab.locator('#navToggle').click();tab.locator('#chatNav').click()
+            frame=tab.frame_locator('#chatFrame'); body=frame.locator('body')
+            rows=frame.locator('.msgrow')
+            expect(body).to_have_attribute('data-ready','true',timeout=10000)
+            expect(rows).to_have_count(20)
+            expect(frame.locator('#msg')).to_have_value('restored draft')
+            expect(rows.first).to_contain_text('Fixture message 36')
+            expect(rows.last).to_contain_text('Fixture message 55')
+            tab.reload()
+            expect(body).to_have_attribute('data-ready','true',timeout=10000)
+            expect(rows).to_have_count(20)
+            reads=body.evaluate('()=>pageReads')
+            assert reads == {'pages':1,'files':0,'rows':21,'headers':1}, reads
+            cipher_length=tab.evaluate("""async actor=>{
+              const get=r=>new Promise((a,b)=>{r.onsuccess=()=>a(r.result);r.onerror=()=>b(r.error)});
+              const db=await get(indexedDB.open('cluster-o2-chat-v1',3));
+              const result=await get(db.transaction('rooms').objectStore('rooms').get([actor,'paging-fixture']));
+              db.close();return result.data.byteLength;
+            }""",actor)
+            assert cipher_length < 10000, cipher_length
+
+            frame.locator('#msg').fill('changed with earlier messages unloaded')
+            workspace=frame.locator('#workspace')
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(rows).to_have_count(40)
+            expect(rows.first).to_contain_text('Fixture message 16')
+            top=workspace.evaluate('w=>w.scrollTop')
+            assert top>0, top
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(rows).to_have_count(55)
+            expect(rows.first).to_contain_text('Fixture message 01')
+            expect(rows.last).to_contain_text('Fixture message 55')
+            assert body.evaluate('()=>pageReads.files') == 0
+
+            with tab.expect_download() as download:
+                rows.first.locator('.attachment-button').first.click()
+            assert Path(download.value.path()).stat().st_size == 750000
+            assert body.evaluate('()=>pageReads.files') == 1
+            tab.reload()
+            expect(body).to_have_attribute('data-ready','true',timeout=10000)
+            expect(frame.locator('#msg')).to_have_value('changed with earlier messages unloaded')
+            expect(rows).to_have_count(20)
+            assert not errors,errors
+            browser.close()
+        finally:
+            server.terminate();server.wait()
+
+
+if __name__ == '__main__':
+    main()
