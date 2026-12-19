@@ -8,7 +8,7 @@ const storage=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(
 const locks={request:async(_,opts,fn)=>fn({})};
 const policy=(p='A')=>({R:p,W:p,X:p,D:p});
 const errorCode=code=>({code});
-function fixture({initialExists=true}={}){
+function fixture({initialExists=true,clock=()=>performance.now()}={}){
  let body='hello',revision='one',native='granted',rights=policy(),removed=false,exists=initialExists,stamp=1,abort=0;
  let beforeWrite=()=>{},requests=[],logs=[],approval='once',nativeRequest=()=>native,permissionCalls=0;
  const f={kind:'file',name:'test.txt',isSameEntry:async other=>other===f,
@@ -22,7 +22,7 @@ function fixture({initialExists=true}={}){
  const mounts={capability:async id=>{if(id!=='root')throw Error('MOUNT_LOST');return {handle:dir,revision,kind:'directory'};},list:async()=>[{id:'root',kind:'directory'}]};
  const engine=createWps({permissions:{get:async()=>rights},mounts});
  const store=storage();
- const core=createCommandCore({actorId:'actor',storage:store,engine,approve:async r=>{requests.push(r);if(r.kind==='browser'&&approval==='once')return await r.requestPermission()==='granted'?'once':'reject';return approval;},audit:e=>{logs.push(e);return true;},locks});
+ const core=createCommandCore({actorId:'actor',storage:store,engine,approve:async r=>{requests.push(r);if(r.kind==='browser'&&approval==='once')return await r.requestPermission()==='granted'?'once':'reject';return approval;},audit:e=>{logs.push(e);return true;},locks,clock});
  return {core,store,requests,logs,get body(){return body;},get exists(){return exists;},get permissionCalls(){return permissionCalls;},nativeRequest:fn=>nativeRequest=()=>{const result=fn();native=result;return result;},get removed(){return removed;},get abort(){return abort;},rights:p=>rights=p,native:s=>native=s,revision:s=>revision=s,approval:a=>approval=a,beforeWrite:fn=>beforeWrite=fn};
 }
 test('registry drives CLI, rejects unknown, duplicate flags, traversal and oversized Direct data',()=>{
@@ -137,13 +137,33 @@ test('Create data encoding and compensating rollback on write failure',async()=>
  assert.equal((await f.core.execute(createCmd+' --data aGVsbG8= --encoding base64')).status,'SUCCESS');
  assert.equal(f.body,'hello');
 });
-test('recover native readwrite automatically or via approval; no RWXD bypass',async()=>{
+test('recover native readwrite via trusted approval; no RWXD bypass',async()=>{
  const f=fixture({initialExists:false});f.native('prompt');
- f.nativeRequest(()=>f.permissionCalls===1?'prompt':'granted');
+ f.nativeRequest(()=>'granted');
  assert.equal((await f.core.execute(createCmd)).status,'SUCCESS');
- assert.equal(f.requests[0].kind,'browser');assert.equal(f.permissionCalls,2);
+ assert.equal(f.requests[0].kind,'browser');assert.equal(f.permissionCalls,1);
  const denied=fixture({initialExists:false});denied.native('denied');denied.approval('reject');
  assert.equal((await denied.core.execute(createCmd)).error,'BROWSER_PERMISSION_REQUIRED');assert.equal(denied.exists,false);
  denied.rights({...policy(),X:'-'});let count=denied.permissionCalls;
  assert.equal((await denied.core.execute(createCmd)).error,'RWXD_DENIED');assert.equal(denied.permissionCalls,count);
+});
+
+test('browser authorization wait does not consume execution timeout or replay create',async()=>{
+ let now=0;const f=fixture({initialExists:false,clock:()=>now}),phases=[];
+ f.native('prompt');f.nativeRequest(()=>{now+=45000;return 'granted';});
+ const result=await f.core.execute(createCmd+' --data hello',{remoteBudgetMs:60000,onPhase:async p=>phases.push(p)});
+ assert.equal(result.status,'SUCCESS');assert.equal(f.body,'hello');assert.equal(f.permissionCalls,1);
+ assert.deepEqual(phases,['WAITING_FOR_PERMISSION','RUNNING']);assert.equal(result.timing.permission_wait_ms,45000);
+ assert.equal(result.timing.execution_ms,0);
+ assert.equal((await f.core.execute(createCmd)).error,'FILE_ALREADY_EXISTS');
+});
+test('expired remote budget after browser approval cannot create a file',async()=>{
+ let now=0;const f=fixture({initialExists:false,clock:()=>now});f.native('prompt');
+ f.nativeRequest(()=>{now+=45000;return 'granted';});
+ const result=await f.core.execute(createCmd,{remoteBudgetMs:40000});
+ assert.equal(result.error,'TASK_EXPIRED');assert.equal(f.exists,false);
+});
+test('DOMException numeric code is converted to symbolic file error',async()=>{
+ const f=fixture({initialExists:false});f.beforeWrite(()=>{throw new DOMException('missing','NotFoundError');});
+ assert.equal((await f.core.execute(createCmd)).error,'FILE_NOT_FOUND');assert.equal(f.exists,false);
 });

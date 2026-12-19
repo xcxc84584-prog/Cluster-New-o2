@@ -1,7 +1,7 @@
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
 const source='modules/wps/index.mjs';
-const known=new Map([['NotFoundError','MOUNT_LOST'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
+const known=new Map([['NotFoundError','FILE_NOT_FOUND'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
 const bytes=new TextEncoder();
 const requiredMode=op=>['W','D','WX'].includes(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
@@ -49,12 +49,9 @@ export function createWps({permissions,mounts}){
     const opts={mode:requiredMode(op)};
     if(await root.queryPermission(opts)!=='granted'){
      if(recover&&opts.mode==='readwrite'){
-      // Background requests may fail because only a real user gesture can grant access.
-      try{await root.requestPermission?.(opts);}catch{/* prompt in trusted UI below */}
-      guard();
-      if(await root.queryPermission(opts)!=='granted'){
-       if(!await context.approve({kind:'browser',operation:op,resource:args.resource,requestPermission:()=>root.requestPermission(opts)}))throw fail('BROWSER_PERMISSION_REQUIRED');
-      }
+      // Never launch a native dialog from a background MCP task.
+      // The existing approval button is the only interactive grant path.
+      if(!await context.approve({kind:'browser',operation:op,resource:args.resource,requestPermission:()=>root.requestPermission(opts)}))throw fail('BROWSER_PERMISSION_REQUIRED');
       // Revalidate the authorization, mount and session after the native prompt.
       return verify();
      }
@@ -168,7 +165,7 @@ export function createWps({permissions,mounts}){
     }finally{if(!committed)try{await stream.abort();}catch{/* outcome is not claimed rolled back */}}
    }
    throw fail('UNKNOWN_COMMAND');
-  }catch(error){const err=error.code?error:fail(known.get(error.name)||'IO_ERROR');err.source=source;throw err;}
+  }catch(error){const err=typeof error.code==='string'?error:fail(known.get(error.name)||'IO_ERROR');err.source=source;throw err;}
  }
  return Object.freeze({execute});
 }

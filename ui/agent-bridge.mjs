@@ -15,9 +15,9 @@ export function createAgentBridge(account,core){
    const task=await request('claim');if(!task||epoch!==generation||disposed)return;
    const verifyRemote=async()=>{if(disposed||epoch!==generation||!active)throw Object.assign(Error('AGENT_SESSION_CLOSED'),{code:'AGENT_SESSION_CLOSED'});await request('validate',{id:task.id});};
    const remoteTiming={queued_at:task.created_at,claimed_at:task.claimed_at,queue_ms:task.created_at&&task.claimed_at?Math.max(0,new Date(task.claimed_at)-new Date(task.created_at)):null,remote_expires_at:task.expires_at,browser_connection:'CLAIM_OBSERVED'};
-   const started=performance.now();
-   const execution=await core.execute(task.command,{agentSession:task.session,remoteTask:task.id,verifyRemote,remoteTiming});
-   const result={...execution,timing:{...remoteTiming,execution_ms:Math.max(0,Math.round(performance.now()-started)),finished_at:new Date().toISOString()}};
+   const remoteBudgetMs=Math.max(0,Math.min(Date.parse(task.expires_at),Date.parse(task.session_expires_at))-Date.parse(task.server_now));
+   const execution=await core.execute(task.command,{agentSession:task.session,remoteTask:task.id,verifyRemote,remoteTiming,remoteBudgetMs,onPhase:phase=>request('phase',{id:task.id,phase})});
+   const result={...execution,timing:{...remoteTiming,...execution.timing}};
    if(epoch===generation&&!disposed){const max=(task.json_mib||8)*1024*1024;const bounded=new TextEncoder().encode(JSON.stringify(result)).length>max-1024?{status:'ERROR',error:'RESULT_LIMIT_EXCEEDED',execution_status:result.status}:result;// Retry result delivery only, never execution. A closed task may already have committed.
     for(let attempt=0;attempt<3;attempt++){
      if(disposed||epoch!==generation)break;

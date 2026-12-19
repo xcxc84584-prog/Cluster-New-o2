@@ -47,9 +47,10 @@ export async function agentRoute(request,env,db){
    if(!args||Object.keys(args).length!==1)return rpcError(-32602,'Provide command or task_id');
    if(uuid(args.task_id)){
     const row=await a.poll(session.id,args.task_id);if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
-    if(row.state==='DONE'&&row.result_cipher)return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
+    if(row.state==='DONE'&&row.result_cipher&&!row.result_cipher.startsWith('phase:'))return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
     if(row.expired)return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_EXPIRED',...timing(row),wait_reason:'REMOTE_TASK_TTL_EXPIRED'});
-    return result({status:row.state,task_id:args.task_id,...timing(row),wait_reason:row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':'UNVERIFIED'});
+    const phase=row.state==='CLAIMED'&&row.result_cipher==='phase:WAITING_FOR_PERMISSION'?'WAITING_FOR_PERMISSION':row.state==='CLAIMED'&&row.result_cipher==='phase:RUNNING'?'RUNNING':row.state;
+    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':'UNVERIFIED'});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
@@ -72,12 +73,15 @@ export async function agentRoute(request,env,db){
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){
-   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,...timing(row),claimed_at:row.claimed_at??null,session_expires_at:session.expires_at,server_now:new Date().toISOString(),command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
   }
   if(!uuid(input.id))return err('INVALID_TASK');
   if(input.op==='validate'){if(await a.validate(session.id,input.id))return ok(true);const row=await a.poll(session.id,input.id);return err(row?.expired?'TASK_EXPIRED':'TASK_CLOSED',403);}
+  if(input.op==='phase'&&['WAITING_FOR_PERMISSION','RUNNING'].includes(input.phase)){
+   return await a.phase(session.id,input.id,input.phase)?ok(true):err('TASK_CLOSED',409);
+  }
   if(input.op==='complete'&&input.result&&typeof input.result==='object'){
-   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',input.result));return row?ok(true):err('TASK_CLOSED',409);
+   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',{...input.result,timing:{...input.result.timing,finished_at:new Date().toISOString()}}));return row?ok(true):err('TASK_CLOSED',409);
   }
   return err('INVALID_OPERATION');
  }catch{return err('AGENT_UNAVAILABLE',503);}

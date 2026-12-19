@@ -116,11 +116,14 @@ def main():
                 expect(settings.locator('[data-id=task_seconds]')).to_have_accessible_name(re.compile(r"\(sec\)$"))
                 expect(settings.locator('[data-id=limit]')).to_have_accessible_name(re.compile(r"\(MiB\)$"))
                 expect(settings.locator('[aria-labelledby=wps-parallel-label]')).to_have_accessible_name(re.compile(r"\(項任務\)$"))
-                for width in (320,375,1280):
+                for width in (320,375,1280,1920):
                     page.set_viewport_size({"width":width,"height":800})
                     assert settings.evaluate("e=>e.scrollWidth<=e.clientWidth")
                     assert settings.locator(".wps-settings-grid").evaluate(
                         "e=>[...e.querySelectorAll('.wps-setting-entry')].every(x=>x.scrollWidth<=x.clientWidth)")
+                    if width>=1280:
+                        assert settings.evaluate("e=>e.getBoundingClientRect().width>innerWidth*0.9")
+                        assert settings.locator(".wps-settings-grid").evaluate("e=>getComputedStyle(e).gridTemplateColumns.split(' ').length===3")
                 page.mouse.move(0, 0)
                 page.emulate_media(reduced_motion='reduce')
                 for color in ('#000000','#f7f4e6','#8450d8','#787878'):
@@ -159,6 +162,13 @@ def main():
                     expect(panel.locator('[data-id=agentstatus]')).to_have_text(
                         ['尚未授權','Not authorized','Non autorisé','未承認','Sin autorización','अधिकृत नहीं'][index]
                     )
+                    page.set_viewport_size({"width":1440,"height":800})
+                    assert settings.evaluate("e=>e.scrollWidth<=e.clientWidth")
+                    assert settings.locator(".wps-settings-grid").evaluate("""e=>{
+                      const y=[...e.querySelectorAll('input')].map(n=>n.getBoundingClientRect().top);
+                      return y.every((v,i)=>i%3===0||Math.abs(v-y[i-i%3])<=1);
+                    }""")
+                    page.set_viewport_size({"width":375,"height":800})
                     faq_button.click()
                     expect(faq.locator("h3")).to_have_text(["常見問題","FAQ","Questions fréquentes","よくある質問","Preguntas frecuentes","सामान्य प्रश्न"][index])
                     assert faq.evaluate("e=>e.scrollWidth<=e.clientWidth")

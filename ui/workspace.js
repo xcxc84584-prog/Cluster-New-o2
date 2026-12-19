@@ -60,7 +60,7 @@ async function openModule(page,e){
  const progress=progressJob(4);permissionLoading=true;const epoch=permissionEpoch;$('permissionError').hidden=true;$('wpsError').hidden=true;
  try{
  const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
- const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,wpsHost:$('wpsHost'),collector,onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.add(type,message)});
+ const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,wpsHost:$('wpsHost'),collector,onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.add(type,message)});
  if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();}
  }catch{$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
 }

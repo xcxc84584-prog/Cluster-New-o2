@@ -282,8 +282,16 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const createClaim=(await (await agentReq('claim')).json()).output;
     assert.equal(createClaim.command,'wps direct file create --resource root --path new.txt --data hello');
     assert.equal((await call({task_id:createClaim.id})).wait_reason,'WAITING_FOR_BROWSER_RESULT');
+    assert.equal((await agentReq('phase',{id:createClaim.id,phase:'WAITING_FOR_PERMISSION'})).status,200);
+    assert.equal((await call({task_id:createClaim.id})).status,'WAITING_FOR_PERMISSION');
+    assert.equal((await call({command:'wps system status'})).error,'COMMAND_BUSY');
+    assert.equal((await (await agentReq('claim')).json()).output,null);
+    assert.equal((await agentReq('phase',{id:createClaim.id,phase:'RUNNING'})).status,200);
+    assert.equal((await call({task_id:createClaim.id})).status,'RUNNING');
     assert.equal((await agentReq('complete',{id:createClaim.id,result:{status:'SUCCESS',result:{created:true}}})).status,200);
-    assert.equal((await call({task_id:createClaim.id})).result.created,true);
+    const completed=await call({task_id:createClaim.id});assert.equal(completed.result.created,true);
+    assert.ok(Date.parse(completed.timing.finished_at)>=Date.parse(createClaim.claimed_at));
+    assert.equal((await agentReq('phase',{id:createClaim.id,phase:'RUNNING'})).status,409);
     await agentReq('revoke');assert.equal((await rpc('tools/list')).status,401);assert.equal((await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token})).status,400);
     const logs=await worker.fetch(post('/api/v1/log/system',v1.cookie),env);
     assert.equal(logs.status,200);assert.equal((await logs.json()).output[0].actor_id,v1.profile.id);

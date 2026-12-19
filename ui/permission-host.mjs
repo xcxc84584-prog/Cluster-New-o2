@@ -9,7 +9,7 @@ import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {createWps} from './wps/index.mjs';
 import {mountWpsPanel} from './wps/panel.mjs';
-export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,onProgress=()=>{},onEvent=()=>{}}){
+export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,onApproval=()=>{},onProgress=()=>{},onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
  let store,memory,registry,mounts,bridge,panel,wps,core,agent;
@@ -21,7 +21,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
-       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event)});
+       approve:detail=>{onApproval();return wps.authorization(detail);},audit:event=>collector.addEvent(event)});
      agent=createAgentBridge(account,core);
      wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,language});
    }
