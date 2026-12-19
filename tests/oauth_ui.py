@@ -153,8 +153,8 @@ def main():
                         return Math.max(...b.map(x=>x.height))-Math.min(...b.map(x=>x.height))<=1&&
                           Math.max(...b.map(x=>x.width))-Math.min(...b.map(x=>x.width))<=1&&e.scrollWidth<=e.clientWidth
                     }""")
-                    assert settings.locator(".wps-settings-actions").evaluate(
-                        "e=>Math.abs(e.children[0].offsetHeight-e.children[1].offsetHeight)<=1")
+                    assert settings.locator(".wps-settings-actions:visible").evaluate_all(
+                        "xs=>xs.every(e=>Math.abs(e.children[0].offsetHeight-e.children[1].offsetHeight)<=1)")
                     assert settings.locator(".wps-settings-grid").evaluate("""e=>{
                         const inputs=[...e.querySelectorAll('input')].map(n=>n.getBoundingClientRect().top);
                         return inputs.every((y,i)=>i%2===0||Math.abs(y-inputs[i-1])<=1)
@@ -265,7 +265,11 @@ def main():
                 token=token1
                 assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
                 panel.locator(".wps-tabs [data-tab=settings]").click()
+                expect(panel.locator("[data-id=agentlist]")).to_contain_text("Browser test")
+                expect(panel.locator("[data-id=agentlist]")).to_contain_text("Second client")
                 panel.locator("[data-id=revoke]").click()
+                expect(panel.locator("[data-id=agentConfirm]")).to_be_visible()
+                panel.locator("[data-id=agentApply]").click()
                 expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token2,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401

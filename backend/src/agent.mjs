@@ -84,12 +84,12 @@ export async function agentRoute(request,env,db){
     if(row.state==='DONE'&&row.result_cipher&&!row.result_cipher.startsWith('phase:'))return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
     if(row.state==='DONE')return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_RESULT_UNAVAILABLE',...timing(row)});
     const phase=row.state==='CLAIMED'&&row.result_cipher==='phase:WAITING_FOR_PERMISSION'?'WAITING_FOR_PERMISSION':row.state==='CLAIMED'&&row.result_cipher==='phase:RUNNING'?'RUNNING':row.state;
-    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
+    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
-   if(row){taskLog('WPS_TASK_QUEUED',id);return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:'UNVERIFIED',poll_after_ms:3000});}
+   if(row){taskLog('WPS_TASK_QUEUED',id);return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:3000});}
    const busy=await a.busy(session.id);
    return result({status:'ERROR',error:busy?'COMMAND_BUSY':'SESSION_CHANGED',...(busy?{task_id:busy.id,active_state:busy.state,...timing(busy),poll_after_ms:3000}:{})});
   }
@@ -104,8 +104,25 @@ export async function agentRoute(request,env,db){
    if(!x||!valid(x.session_minutes,5,1440)||!valid(x.task_seconds,30,1800)||!valid(x.json_mib,1,8))return err('INVALID_SETTINGS');
    return ok(await a.setSettings(account.id,x));
   }
-  if(input.op==='revoke'){await a.revoke(owner,account.id,input.channel);return ok({revoked:true});}
-  const session=await a.browser(owner,account.id,input.channel);
+  const device=input.device??null,known=input.channels??[];
+  if(device!==null&&!uuid(device)||!Array.isArray(known)||known.length>17||!known.every(uuid))return err('INVALID_DEVICE');
+  if(input.op==='device.list'&&device)return ok(await a.listDevice(owner,account.id,device,known));
+  if(['device.revoke','account.reset','agent.revoke'].includes(input.op)&&device){
+   const target=input.op==='agent.revoke'?input.id:null;
+   if(input.op==='agent.revoke'&&!uuid(target))return err('INVALID_AGENT');
+   const outcome=await a.revokeDevice(owner,account.id,device,known,target,input.op==='account.reset');
+   if(outcome!=='OK')return err(outcome,outcome==='AGENT_NOT_FOUND'?404:409);
+   console.info(JSON.stringify({event:'WPS_AGENT_MANAGEMENT',operation:input.op,at:new Date().toISOString()}));
+   return ok({revoked:true});
+  }
+  if(input.op==='revoke'){const outcome=await a.revoke(owner,account.id,input.channel);return outcome&&outcome!=='OK'?err(outcome,409):ok({revoked:true});}
+  if(input.op==='device.claim'&&device){
+   const row=await a.claimDevice(owner,account.id,device,known);
+   if(!row)return ok(null);
+   taskLog('WPS_TASK_CLAIMED',row.id);
+   return ok({id:row.id,session:row.session_id,channel:row.channel,json_mib:row.json_mib,...timing(row),claimed_at:row.claimed_at,session_expires_at:row.session_expires_at,server_now:row.server_now,command:await crypt(env,row.session_id,row.id,'request',row.request_cipher,true)});
+  }
+  const session=await a.browser(owner,account.id,input.channel,device);
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){

@@ -57,7 +57,8 @@ test('OAuth metadata, strict redirect, consent, PKCE, rotation and revoke',async
  assert.equal((await (await browser('claim')).json()).output.id,next.task_id);
  assert.equal((await call({cancel_task_id:next.task_id})).error,'TASK_ALREADY_CLAIMED');
  assert.equal((await call({task_id:next.task_id})).status,'CLAIMED');
- assert.equal((await browser('issue')).status,400);assert.equal((await browser('revoke')).status,200);
+ assert.equal((await browser('issue')).status,400);assert.equal((await browser('revoke')).status,409);
+ await db.agent.complete((await db.agent.browser(owner,id,channel)).id,next.task_id,'fixture');assert.equal((await browser('revoke')).status,200);
  assert.equal((await rpc(t2.access_token)).status,401);assert.equal((await token({...ref,refresh_token:t2.refresh_token})).status,400);
 });
 
@@ -80,11 +81,11 @@ test('V9 Claude CIMD + DCR coexist; PKCE, resource, refresh, origin and HTTP neg
  assert.equal((await route('/oauth/authorize?'+qs('https://evil.test/oauth/meta',redirect_uri),{headers:cookies})).status,400);
  assert.equal(fetches,0);
  assert.equal((await route('/oauth/authorize?'+qs(claude,'https://evil.test/cb'),{headers:cookies})).status,400);
- async function authorize(client_id,uri,channel){
+ async function authorize(client_id,uri,channel,device){
   const html=await (await route('/oauth/authorize?'+qs(client_id,uri),{headers:cookies})).text();
   const payload=html.match(/name="payload" value="([^"]+)"/)[1].replaceAll('&quot;','"').replaceAll('&amp;','&');
   const signature=html.match(/name="signature" value="([^"]+)"/)[1];
-  const r=await route('/oauth/authorize',form({payload,signature,channel,decision:'allow'},{...cookies,Origin:origin}));
+  const r=await route('/oauth/authorize',form({payload,signature,channel,device,decision:'allow'},{...cookies,Origin:origin}));
   assert.equal(r.status,303);
   const callback=new URL(r.headers.get('Location'));assert.equal(callback.searchParams.get('state'),'unchanged');
   const code=callback.searchParams.get('code');
@@ -96,7 +97,8 @@ test('V9 Claude CIMD + DCR coexist; PKCE, resource, refresh, origin and HTTP neg
  const dcrRedirect='https://example.org/callback';
  const reg=await route('/oauth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_name:'Other client',redirect_uris:[dcrRedirect],token_endpoint_auth_method:'none'})});
  const dcr=(await reg.json()).client_id,channel1=crypto.randomUUID(),channel2=crypto.randomUUID();
- const t1=await authorize(dcr,dcrRedirect,channel1),t2=await authorize(claude,redirect_uri,channel2);
+ const device1=crypto.randomUUID(),device2=crypto.randomUUID();
+ const t1=await authorize(dcr,dcrRedirect,channel1,device1),t2=await authorize(claude,redirect_uri,channel2,device2);
  assert.equal(fetches,2); // unknown URI and token endpoint never fetch URLs
  const rpc=(token,method,params={},headers={})=>agentRoute(req('/mcp',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream',...headers},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),env,local);
  assert.equal((await rpc(t1.access_token,'tools/list')).status,200);
@@ -117,4 +119,17 @@ test('V9 Claude CIMD + DCR coexist; PKCE, resource, refresh, origin and HTTP neg
  assert.equal(refresh.status,200);assert.equal((await rpc(t2.access_token,'ping')).status,401);
  assert.equal((await rpc((await refresh.json()).access_token,'ping')).status,200);
  assert.equal((await rpc(t1.access_token,'ping')).status,200);
+ const browser=(op,device,extra={})=>agentRoute(req('/api/v1/agent',{method:'POST',headers:{...cookies,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({op,channel:device,device,...extra})}),env,local);
+ const list1=(await (await browser('device.list',device1)).json()).output,list2=(await (await browser('device.list',device2)).json()).output;
+ assert.equal(list1.length,1);assert.equal(list2.length,1);assert.equal(list1[0].name,'Other client');assert.equal(list2[0].name,'Claude');
+ assert.equal((await browser('agent.revoke',device1,{id:list2[0].id})).status,404);
+ assert.equal((await (await browser('device.claim',device2)).json()).output,null);
+ assert.equal((await (await browser('device.claim',device1)).json()).output.id,task);
+ assert.equal((await browser('device.revoke',device1)).status,409);
+ assert.equal((await browser('account.reset',device2)).status,409);
+ assert.equal((await browser('agent.revoke',device2,{id:list2[0].id})).status,200);
+ assert.equal((await rpc(t1.access_token,'ping')).status,200);
+ await local.agent.complete(list1[0].id,task,'fixture');
+ assert.equal((await browser('account.reset',device2)).status,200);
+ assert.equal((await rpc(t1.access_token,'ping')).status,401);
 });

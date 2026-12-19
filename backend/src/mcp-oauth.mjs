@@ -73,8 +73,8 @@ export async function oauthRoute(request,env,db,{fetcher=fetch}={}){
     const form=await read(request,'application/x-www-form-urlencoded');
     const signed=form.payload,mac=form.signature;
     if(!signed||!mac||!await verify(env,signed,mac))return error('invalid_request');
-    p=JSON.parse(signed);if(p.owner!==owner||p.expires<Date.now()||!uuid(form.channel))return error('invalid_request');
-    p.channel=form.channel;p.decision=form.decision;
+    p=JSON.parse(signed);if(p.owner!==owner||p.expires<Date.now()||!uuid(form.channel)||(form.device!==undefined&&!uuid(form.device)))return error('invalid_request');
+    p.channel=form.channel;p.device=form.device||null;p.decision=form.decision;
    }
    const client=await resolveClient(a,p.client_id,fetcher,request.method==='GET');
    if(!client||!client.redirect_uris.includes(p.redirect_uri)||!validRedirect(p.redirect_uri)){oauthEvent('authorize','invalid_client_or_redirect');return error('invalid_client');}
@@ -83,10 +83,10 @@ export async function oauthRoute(request,env,db,{fetcher=fetch}={}){
     const payload=JSON.stringify({...p,owner,expires:Date.now()+600000}),sig=await signature(env,payload),nonce=random();
     const storageKey='cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]);
     const clientKey=storageKey+':client:'+client.id;
-    return html('<h1>'+locale.authorizeTitle+'</h1><p>'+locale.application+': '+safe(client.name)+'</p><p>'+locale.redirect+': '+safe(p.redirect_uri)+'</p><p>'+locale.permissionHint+'</p><form method="post" action="/oauth/authorize"><input type="hidden" name="payload" value="'+safe(payload)+'"><input type="hidden" name="signature" value="'+sig+'"><input id="channel" type="hidden" name="channel"><button name="decision" value="allow" id="allow" disabled>'+locale.allow+'</button><button name="decision" value="deny">'+locale.deny+'</button></form><script nonce="'+nonce+'">const k='+JSON.stringify(storageKey).replace(/</g,'\\u003c')+';const ck='+JSON.stringify(clientKey).replace(/</g,'\\u003c')+';let c=localStorage.getItem(ck);if(!c){const count=Object.keys(localStorage).filter(x=>x.startsWith(k+":client:")).length;if(count>=16)throw Error("CHANNEL_LIMIT");c=crypto.randomUUID();localStorage.setItem(ck,c)}if(!localStorage.getItem(k))localStorage.setItem(k,crypto.randomUUID());document.getElementById("channel").value=c;document.getElementById("allow").disabled=false;</script>',locale,nonce,new URL(p.redirect_uri).origin);
+    return html('<h1>'+locale.authorizeTitle+'</h1><p>'+locale.application+': '+safe(client.name)+'</p><p>'+locale.redirect+': '+safe(p.redirect_uri)+'</p><p>'+locale.permissionHint+'</p><form method="post" action="/oauth/authorize"><input type="hidden" name="payload" value="'+safe(payload)+'"><input type="hidden" name="signature" value="'+sig+'"><input id="channel" type="hidden" name="channel"><input id="device" type="hidden" name="device"><button name="decision" value="allow" id="allow" disabled>'+locale.allow+'</button><button name="decision" value="deny">'+locale.deny+'</button></form><script nonce="'+nonce+'">const k='+JSON.stringify(storageKey).replace(/</g,'\\u003c')+';const ck='+JSON.stringify(clientKey).replace(/</g,'\\u003c')+';let c=localStorage.getItem(ck);if(!c){const count=Object.keys(localStorage).filter(x=>x.startsWith(k+":client:")).length;if(count>=16)throw Error("CHANNEL_LIMIT");c=crypto.randomUUID();localStorage.setItem(ck,c)}if(!localStorage.getItem(k))localStorage.setItem(k,crypto.randomUUID());document.getElementById("channel").value=c;document.getElementById("device").value=localStorage.getItem(k);document.getElementById("allow").disabled=false;</script>',locale,nonce,new URL(p.redirect_uri).origin);
    }
    if(p.decision!=='allow')return redirect(p.redirect_uri,{error:'access_denied',state:p.state,iss:origin});
-   const code='o2c_'+random();await a.authorize(await digest(code),client.id,p.redirect_uri,p.code_challenge,owner,account.id,p.channel);
+   const code='o2c_'+random();await a.authorize(await digest(code),client.id,p.redirect_uri,p.code_challenge,owner,account.id,p.channel,p.device);
    return redirect(p.redirect_uri,{code,state:p.state,iss:origin});
   }
   if(path==='/oauth/token'&&request.method==='POST'){
