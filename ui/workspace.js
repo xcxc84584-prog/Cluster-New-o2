@@ -49,22 +49,22 @@ function mode(c){$('presets').hidden=c;$('customPanel').hidden=!c;$('paletteDial
 $('paletteOpen').onclick=()=>{settingsOpen(false);mode(false);$('paletteDialog').showModal()};$('palClose').onclick=()=>$('paletteDialog').close();$('customOpen').onclick=()=>mode(true);$('back').onclick=()=>mode(false);$('palGrid').onclick=e=>{let b=e.target.closest('[data-preset]');if(b)apply(rgb(presets[+b.dataset.preset][0]))};$('hue').oninput=()=>{hsv[0]=+$('hue').value;sync();apply(fromHSV(hsv))};function pick(e){let r=$('sv').getBoundingClientRect(),cl=x=>Math.max(0,Math.min(1,x));hsv[1]=cl((e.clientX-r.left)/r.width);hsv[2]=1-cl((e.clientY-r.top)/r.height);sync();apply(fromHSV(hsv))}$('sv').onpointerdown=e=>{$('sv').setPointerCapture(e.pointerId);pick(e)};$('sv').onpointermove=e=>{if($('sv').hasPointerCapture(e.pointerId))pick(e)};$('sv').onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();let i=e.key==='ArrowLeft'||e.key==='ArrowRight'?1:2;hsv[i]=Math.max(0,Math.min(1,hsv[i]+(['ArrowRight','ArrowUp'].includes(e.key)?.02:-.02)));sync();apply(fromHSV(hsv))};['r','g','b'].forEach(k=>$(k).onchange=()=>{let a=['r','g','b'].map(k=>Math.max(0,Math.min(255,Math.round(+$(k).value||0))));hsv=toHSV(a);sync();apply(a)});$('lang').onchange=()=>{try{localStorage.setItem('cluster-o2-lang',$('lang').value)}catch{}render();drawPal();$('languageDialog').close()};document.querySelectorAll('[data-lang-choice]').forEach(button=>button.onclick=()=>{$('lang').value=button.dataset.langChoice;$('lang').dispatchEvent(new Event('change'))});try{let l=localStorage.getItem('cluster-o2-lang');if(/^[0-5]$/.test(l||''))$('lang').value=l}catch{};let saved;try{saved=localStorage.getItem('cluster-o2-palette')}catch{}apply(rgb(/^#[0-9a-f]{6}$/i.test(saved||'')?saved:'#000000'));
 
 try{const lang=localStorage.getItem('cluster-o2-lang');if(/^[0-5]$/.test(lang||''))$('lang').value=lang}catch{};render();
-Object.assign(dict,{permissionUnavailable:['權限模組無法載入','Permission module unavailable','Module indisponible','権限モジュール利用不可','Módulo no disponible','अनुमति मॉड्यूल अनुपलब्ध']});
+Object.assign(dict,{chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],permissionUnavailable:['權限模組無法載入','Permission module unavailable','Module indisponible','権限モジュール利用不可','Módulo no disponible','अनुमति मॉड्यूल अनुपलब्ध']});
 let loadingJobs=new Map(),showTimer,hideTimer,shownAt=0;
 function progressJob(total){const key=Symbol();loadingJobs.set(key,{done:0,total});clearTimeout(hideTimer);if(loadingJobs.size===1&&$('globalLoader').hidden){clearTimeout(showTimer);showTimer=setTimeout(()=>{if(loadingJobs.size){$('globalLoader').hidden=false;shownAt=performance.now();updateLoading()}},160);}updateLoading();return {step(){const job=loadingJobs.get(key);if(job){job.done=Math.min(job.total,job.done+1);updateLoading();}},finish(){loadingJobs.delete(key);if(loadingJobs.size)updateLoading();else{clearTimeout(showTimer);window.clusterProgress?.(1,1);if(!$('globalLoader').hidden){$('globalProgress').value=100;$('globalPercent').textContent='100%';hideTimer=setTimeout(()=>{if(!loadingJobs.size)$('globalLoader').hidden=true},Math.max(0,250-(performance.now()-shownAt)));}}}};}
 function updateLoading(){let done=0,total=0;for(const j of loadingJobs.values()){done+=j.done;total+=j.total;}if(!total)return;const p=Math.round(done/total*100);$('globalProgress').value=p;$('globalPercent').textContent=p+'%';window.clusterProgress?.(done,total);}
 let permissionWorkspace=null,permissionLoading=false,permissionEpoch=0,workspaceViewKey=null;
 if('scrollRestoration' in history)history.scrollRestoration='manual';
-function closePermissions(){permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();}
+function closePermissions(){$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();}
 let currentPage='logs';
 function switchPage(page){
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
  currentPage=page;
  if(workspaceViewKey)try{localStorage.setItem(workspaceViewKey,page)}catch{}
- for(const [key,main,nav] of [['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav']]){
+ for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav']]){
   $(main).hidden=key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
- navOpen(false);if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(account)load();}
+ navOpen(false);if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(account)load();}
 }
 async function openModule(page,e){
  e.preventDefault();if(!account)return;if(page)switchPage(page);if(permissionLoading||permissionWorkspace)return;
@@ -85,6 +85,27 @@ addEventListener('storage',e=>{if(e.key?.startsWith('cluster-o2:oauth-channel:')
 addEventListener('online',recoverAgent);addEventListener('focus',recoverAgent);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)recoverAgent();});
 setInterval(recoverAgent,30000);
+function syncChatTheme(){const frame=$('chatFrame');const palette=ClusterPalette.derive($('bg').value).vars;frame.contentWindow?.clusterChatTheme?.(+$('lang').value,palette);frame.style.setProperty('--chat-header',Math.ceil(document.querySelector('header').getBoundingClientRect().height)+'px');}
+async function chatRequest(body,signal){return fetch('/api/v1/chat',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});}
+async function openChat(){
+ const frame=$('chatFrame');if(!account)return;
+ if(!frame.getAttribute('src')){
+  frame.addEventListener('load',async()=>{const init=frame.contentWindow?.clusterChatInit;if(!init)return;
+   await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,
+    request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
+    audit:event=>collector?.addEvent(event),
+    tool:async(command,signal)=>{
+     const actor=account.id;
+     const verify=async()=>{signal.throwIfAborted();const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});signal.throwIfAborted();};
+     await verify();if(!permissionWorkspace)await openModule(null,{preventDefault(){}});if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
+     return permissionWorkspace.executeChatWps(command,verify);
+    }});
+   syncChatTheme();
+  },{once:true});frame.src='/assets/chat/panel.html';
+ }else syncChatTheme();
+}
+$('chatNav').onclick=e=>{e.preventDefault();if(account)switchPage('chat')};
+$('lang').addEventListener('change',syncChatTheme);$('bg').addEventListener('input',syncChatTheme);new MutationObserver(syncChatTheme).observe(document.documentElement,{attributes:true,attributeFilter:['style']});addEventListener('resize',syncChatTheme);
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
@@ -183,11 +204,11 @@ $('refresh').onclick=()=>{const button=$('refresh');button.classList.remove('ref
 $('logout').onclick=async()=>{ $('logout').disabled=true;try{collector?.add('SIGN_OUT','Sign out requested.');await api('auth/logout');closePermissions();location.replace('/signin')}catch{$('logout').disabled=false;showStatus('logoutError')}};
 (async()=>{const progress=progressJob(3);try{
  account=await api('auth/session');progress.step();
- profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;
+ profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;$('chatNav').hidden=false;
  collector=createUserLog(account.id);marksKey='cluster-o2:marks:'+account.id;restoreMarks();filterKey='cluster-o2:filters:'+account.id;try{const saved=JSON.parse(localStorage.getItem(filterKey)||'{}');filterAnd=saved.and===true;filters=Array.isArray(saved.filters)?saved.filters.filter(f=>f&&typeof f.type==='string'&&typeof f.q==='string'):[]}catch{};progress.step();
  // Recycled numeric IDs never access an older generation's local history.
  if(account.kind==='visitor')try{const key='cluster-o2:last-visitor',old=localStorage.getItem(key);if(old&&old!==account.id){localStorage.removeItem('cluster-o2:user-log:'+old);localStorage.removeItem('cluster-o2:marks:'+old);}localStorage.setItem(key,account.id)}catch{}
- collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume='logs';try{resume=localStorage.getItem(workspaceViewKey)}catch{}if(['permissions','wps'].includes(resume)){await openModule(resume,{preventDefault(){}});}else if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]))){await openModule(null,{preventDefault(){}});}await load();progress.step();
+ collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume='logs';try{resume=localStorage.getItem(workspaceViewKey)}catch{}if(resume==='chat'){switchPage('chat')}else if(['permissions','wps'].includes(resume)){await openModule(resume,{preventDefault(){}});}else if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]))){await openModule(null,{preventDefault(){}});}await load();progress.step();
 }catch{profileKey='sessionError';showProfile();showStatus('notLoaded');}finally{progress.finish();}})();
 
 

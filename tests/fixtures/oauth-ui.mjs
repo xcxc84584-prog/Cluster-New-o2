@@ -44,7 +44,7 @@ const env={
   O2_DATABASE_URL:'postgresql://test:fixture@ep-example.neon.tech/fixture',
   ASSETS:{fetch:async request=>{
     const path=new URL(request.url).pathname;
-    if(!assets.has(path))return new Response(null,{status:404});
+    if(!assets.has(path)&&!/^\/assets\/chat\/[a-z0-9/.-]+$/.test(path))return new Response(null,{status:404});
     const filename=new URL('../../backend/dist'+path,import.meta.url);
     return new Response(await readFile(filename),{headers:{'Content-Type':/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.svg')?'image/svg+xml':'text/html'}});
   }}

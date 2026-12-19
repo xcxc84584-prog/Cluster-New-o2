@@ -1,3 +1,4 @@
+import {chatRoute} from './plugins/chat-api.mjs';
 import {systemEvent} from './log-contract.mjs';
 import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
 import {agentRoute} from './agent.mjs';
@@ -9,7 +10,7 @@ import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html']]);
-const STATIC = new Set(['/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',
+const STATIC = new Set([...['panel.html','linker.mjs','storage.mjs','wps-linker.mjs','markdown-parser/task.mjs','markdown-parser/math.mjs','ai-chat-interface/task.mjs','ai-io-processor/input.mjs','ai-io-processor/output.mjs'].map(name=>'/assets/chat/'+name),'/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name)]);
@@ -66,6 +67,7 @@ export function makeWorker(createStore = storeFor, exchange) {
       }
       if (!cloud) return missing();
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
+      if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());
       if(path===ROUTES.guest || path===ROUTES.logs) {
         if(request.method!=='POST') return error(405,'METHOD_NOT_ALLOWED');
@@ -92,7 +94,7 @@ export function makeWorker(createStore = storeFor, exchange) {
         if (!await ready(db)) return unavailable();
         return path.endsWith('/start') ? beginGoogle(env) : finishGoogle(request,env,db,exchange);
       }
-      if (STATIC.has(path)) return env.ASSETS.fetch(request);
+      if (STATIC.has(path)) {const asset=await env.ASSETS.fetch(request);if(path==='/assets/chat/panel.html')return new Response(asset.body,{status:asset.status,headers:{...headers,'X-Frame-Options':'SAMEORIGIN','Content-Type':'text/html; charset=utf-8','Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"}});return asset;}
       if (!HTML.has(path)) return missing();
       if (path === '/cloud/workspace' && !sessionToken(request)) {
         return new Response(null,{status:303,headers:{...headers,Location:'/signin'}});

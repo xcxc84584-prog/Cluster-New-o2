@@ -25,6 +25,9 @@ export function makeStore(sql) {
   return {
     agent:agentStore(query,recordSystemEvents),
     recordSystemEvent,
+    async reserveChat(actor,id,reserved,limit){return (await query("SELECT cluster_o2_chat.reserve($1,$2,$3,$4) AS decision",[actor,id,reserved,limit]))[0]?.decision},
+    async settleChat(actor,id,actual){await query("SELECT cluster_o2_chat.settle($1,$2,$3)",[actor,id,actual])},
+    async chatUsage(actor){return (await query("SELECT cluster_o2_chat.usage($1) AS used",[actor]))[0]?.used},
     async ready() {
       const [row] = await query(`SELECT EXISTS (
         SELECT 1 FROM cluster_o2_google.metadata WHERE version=1

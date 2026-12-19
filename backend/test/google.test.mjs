@@ -364,6 +364,21 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const compactCookie=session(await worker.fetch(get(compactFlow.path,compactFlow.flowCookie),env));
     const compactLogs=(await (await worker.fetch(post('/api/v1/log/system',compactCookie),env)).json()).output;
     assert(compactLogs.some(e=>e.event_type==='CHAIN_END'));
+    // V13 quota migration: idempotent DDL and least-privilege atomic reservation.
+    await client.query('RESET ROLE');
+    const quotaSql=await readFile(new URL('../../db/008_chat_quota.sql',import.meta.url),'utf8');
+    await client.query(quotaSql);await client.query(quotaSql);
+    await client.query('SET ROLE cluster_o2_google_worker');
+    const quotaActor=crypto.randomUUID(),requestId=crypto.randomUUID();
+    assert.equal(await store.reserveChat(quotaActor,requestId,7000,10000),'OK');
+    assert.equal(await store.reserveChat(quotaActor,requestId,7000,10000),'DUPLICATE');
+    assert.equal(await store.reserveChat(quotaActor,crypto.randomUUID(),3001,10000),'QUOTA');
+    assert.equal(Number(await store.chatUsage(quotaActor)),7000);
+    await store.settleChat(quotaActor,requestId,1000);
+    await store.settleChat(quotaActor,requestId,5);
+    assert.equal(Number(await store.chatUsage(quotaActor)),1000);
+    await assert.rejects(client.query('SELECT * FROM cluster_o2_chat.requests'));
+
 
   } finally {await client.end()}
 });
