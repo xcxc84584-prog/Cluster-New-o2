@@ -1,3 +1,4 @@
+import {agentStore} from './agent-store.mjs';
 import {neon} from '@neondatabase/serverless';
 import {POLICY} from './core/main-core.mjs';
 import {claimAuthRun,insertAuthEvents} from './log-store.mjs';
@@ -20,6 +21,7 @@ export function makeStore(sql) {
   const query = (text, values = []) => sql.query(text,values,{fetchOptions:{signal:AbortSignal.timeout(6000)}});
   const compactAvailable=async()=> (await query("SELECT to_regprocedure('cluster_o2_log.append_auth_events(jsonb,uuid)') IS NOT NULL AS enabled"))[0]?.enabled;
   return {
+    agent:agentStore(query),
     async ready() {
       const [row] = await query(`SELECT EXISTS (
         SELECT 1 FROM cluster_o2_google.metadata WHERE version=1

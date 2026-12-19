@@ -15,16 +15,16 @@ export function createWps({permissions,mounts}){
    try{return await mounts.capability(id);}catch{throw fail('MOUNT_LOST');}
   }
   try{
-   guard();
-   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:false,lps:false};
+   guard();if(context.verifyRemote)await context.verifyRemote();guard();
+   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:false,collab:false,lps:false};
    if(action==='command.list')return {commands:COMMANDS.map(c=>({command:c.id,usage:usage(c)}))};
-   if(action==='mount.list'){const result=await mounts.list();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
+   if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];
    let id=args.resource;
    for(const part of path)id=childId(id,part);
    const initial=await cap(args.resource),root=initial.handle;
    if(path.length&&initial.kind!=='directory')throw fail('INVALID_PATH');
-   if(action==='permission.get'){const policy=await permissions.get(id);guard();return {resource:id,policy};}
+   if(action==='permission.get'){const policy=await permissions.get(id);if(context.verifyRemote)await context.verifyRemote();guard();return {resource:id,policy};}
    const op=commandFor(request.command).operation;
    const needed=op==='X'?['R','X']:[op];
    const current=await permissions.get(id);const consent=new Set();
@@ -36,7 +36,7 @@ export function createWps({permissions,mounts}){
     }
    }
    async function verify(){
-    guard();
+    guard();if(context.verifyRemote)await context.verifyRemote();guard();
     const p=await permissions.get(id);
     for(const right of needed)if(p[right]!==current[right]||p[right]==='-'||p[right]==='Q'&&!consent.has(right))throw fail('RWXD_DENIED');
     const now=await cap(args.resource);

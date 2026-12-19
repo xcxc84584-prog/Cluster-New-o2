@@ -99,3 +99,16 @@ test('cancellation before commit is cooperative and does not report false rollba
  assert.equal(core.cancel(),true);release();
  assert.equal((await pending).status,'CANCELLED');
 });
+
+test('V4 mode dispatch rejects reserved aliases without fallback',()=>{
+ for(const mode of ['stream','s','collab','c'])assert.throws(()=>parse('wps '+mode+' system status'),{code:'MODE_NOT_IMPLEMENTED'});
+ assert.equal(parse('wps system status').command,'wps direct system status');
+ assert.equal(parse('wps d system status').command,'wps direct system status');
+});
+test('V3 rules migrate without broadening and persist on edit',()=>{
+ const s=storage(),actorId='migration';s.setItem('cluster-o2:commands:'+actorId,JSON.stringify({revision:7,rules:{'wps file':'DENY','wps system status':'QUERY'},grants:[],settings:{limitMiB:8,timeoutSec:30}}));
+ const p=createPolicy({storage:s,actorId});
+ assert.equal(p.effective('wps direct file read'),'DENY');assert.equal(p.effective('wps direct system status'),'QUERY');
+ assert.equal(p.effective('wps stream'),'AUTO');p.setRule('wps direct system status','AUTO');
+ assert.equal(JSON.parse(s.getItem(p.key)).schema,4);
+});

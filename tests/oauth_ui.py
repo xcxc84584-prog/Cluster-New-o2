@@ -1,3 +1,4 @@
+import json
 """Drive the sign-in button, OAuth return and logout in real Chromium."""
 import os
 from pathlib import Path
@@ -85,10 +86,40 @@ def main():
                 panel.locator("[data-id=reject]").click()
                 expect(panel.locator("[data-id=output]")).to_contain_text("COMMAND_DENIED")
                 panel.locator(".wps-tabs [data-tab=logs]").click()
-                expect(panel.locator("[data-id=logs]")).to_contain_text("wps system status")
+                expect(panel.locator("[data-id=logs]")).to_contain_text("wps direct system status")
                 panel.locator(".wps-tabs [data-tab=settings]").click()
                 panel.locator("[data-id=help]").click()
                 expect(panel.locator(".wps-help p")).to_contain_text("Streaming")
+                # Real Worker MCP -> authenticated browser -> real WPS core -> MCP.
+                panel.locator("[data-id=issue]").click()
+                expect(panel.locator("[data-id=agenttoken]")).to_be_visible()
+                token=panel.locator("[data-id=agenttoken]").input_value()
+                def rpc(method,params={}):
+                    result=context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":method,"params":params})
+                    assert result.ok, result.status
+                    return result.json()["result"]
+                assert [x["name"] for x in rpc("tools/list")["tools"]]==["wps"]
+                def call(args):
+                    return json.loads(rpc("tools/call",{"name":"wps","arguments":args})["content"][0]["text"])
+                assert call({"command":"wps s file read --resource fake"})["error"]=="MODE_NOT_IMPLEMENTED"
+                task=call({"command":"wps d system status"})
+                assert task["status"]=="QUEUED"
+                expect(panel.locator("[data-id=auth]")).to_be_visible()
+                expect(panel.locator("[data-id=authinfo]")).to_contain_text("MCP")
+                panel.locator("[data-id=once]").click()
+                for _ in range(40):
+                    result=call({"task_id":task["task_id"]})
+                    if result["status"]=="SUCCESS": break
+                    page.wait_for_timeout(250)
+                assert result["result"]["engine"]=="WPS"
+                panel.locator("[data-id=revoke]").click()
+                expect(panel.locator("[data-id=agenttoken]")).to_be_hidden()
+                assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
+                panel.locator(".wps-tabs [data-tab=tree]").click()
+                for width in (375,1280):
+                    page.set_viewport_size({"width":width,"height":800})
+                    sizes=panel.locator(".wps-four > *").evaluate_all("xs=>xs.map(x=>[x.offsetWidth,x.offsetHeight])")
+                    assert len(sizes)==4 and max(x[0] for x in sizes)-min(x[0] for x in sizes)<=1 and len(set(x[1] for x in sizes))==1
                 assert page.evaluate("""async()=>{
                   const {createWps}=await import('/assets/wps/index.mjs');
                   const {createCommandCore}=await import('/assets/command-core/index.mjs');
@@ -111,6 +142,10 @@ def main():
                 expect(page.locator("#rows")).to_contain_text("Google sign-in completed.")
                 page.locator("#userTab").click()
                 expect(page.locator("#rows")).to_contain_text("System log opened.")
+                page.locator("#filterAnd").check()
+                page.reload()
+                expect(page.locator("#filterAnd")).to_be_checked()
+                page.locator("#filterAnd").uncheck()
                 assert page.locator('link[rel="icon"]').get_attribute("href")=="/assets/favicon.svg"
                 fixture = context.request.get(origin + "/__fixture/audit").json()
                 assert ["CHAIN_END", "SUCCESS"] in fixture["events"]

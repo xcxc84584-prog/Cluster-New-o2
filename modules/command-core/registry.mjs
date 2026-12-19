@@ -25,15 +25,22 @@ const definitions=[
  ['mount.list',null,[],[]],['system.status',null,[],[]],['command.list',null,[],[]]
 ];
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
- id:'wps '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
+ id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
 })));
-export const commandFor=id=>COMMANDS.find(c=>c.id===id);
-export const lineage=id=>id.split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
-export const nodes=Object.freeze([...new Set(COMMANDS.flatMap(c=>lineage(c.id)))]);
+export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
+export function canonical(id){
+ if(typeof id!=='string')return id;
+ const parts=id.split(' ');if(parts[0]!=='wps'||parts.length===1)return id;
+ const mode=Object.hasOwn(MODES,parts[1])?MODES[parts[1]]:null;
+ return mode?['wps',mode,...parts.slice(2)].join(' '):['wps','direct',...parts.slice(1)].join(' ');
+}
+export const commandFor=id=>COMMANDS.find(c=>c.id===canonical(id));
+export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
+export const nodes=Object.freeze([...new Set([...COMMANDS.flatMap(c=>lineage(c.id)),'wps stream','wps collab'])]);
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return [c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-export const exportCommands=()=>['# Cluster WPS Direct CLI','',...COMMANDS.flatMap(c=>['## '+c.id,c.description[0],'','`'+usage(c)+'`','']), 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.'].join('\n');
+export const exportCommands=()=>['# Cluster WPS Direct CLI','',...COMMANDS.flatMap(c=>['## '+c.id,c.description[0],'','`'+usage(c)+'`','']), 'Modes: direct (d), stream (s, reserved), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.'].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB){
  if(typeof text!=='string'||text.length>maxMiB*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
@@ -45,11 +52,15 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB){
   else {token+=ch;inToken=true;}
  }
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
- const c=commandFor(words.slice(0,3).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
+ if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
+ const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
+ if(mode&&mode!=='direct')throw fail('MODE_NOT_IMPLEMENTED');
+ if(!mode)words.splice(1,0,'direct');else words[1]='direct';
+ const c=commandFor(words.slice(0,4).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
  // Positionals in schema order (resource, data/executor where applicable), or named flags.
  const args=Object.create(null),keys=[...c.required,...c.optional];
  let position=0;
- for(let i=3;i<words.length;i++){
+ for(let i=4;i<words.length;i++){
   let k,v;
   if(words[i].startsWith('--')){k=words[i].slice(2);if(++i>=words.length)throw fail('INVALID_ARGUMENT');v=words[i];}
   else {while(Object.hasOwn(args,keys[position]))position++;k=keys[position++];v=words[i];}
