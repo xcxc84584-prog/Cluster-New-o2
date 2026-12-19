@@ -1,3 +1,4 @@
+import {systemEvent} from './log-contract.mjs';
 import {consentCopy} from './mcp-consent-copy.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 const scope='wps', encoder=new TextEncoder();
@@ -85,9 +86,9 @@ export async function oauthRoute(request,env,db,{fetcher=fetch}={}){
     const clientKey=storageKey+':client:'+client.id;
     return html('<h1>'+locale.authorizeTitle+'</h1><p>'+locale.application+': '+safe(client.name)+'</p><p>'+locale.redirect+': '+safe(p.redirect_uri)+'</p><p>'+locale.permissionHint+'</p><form method="post" action="/oauth/authorize"><input type="hidden" name="payload" value="'+safe(payload)+'"><input type="hidden" name="signature" value="'+sig+'"><input id="channel" type="hidden" name="channel"><input id="device" type="hidden" name="device"><button name="decision" value="allow" id="allow" disabled>'+locale.allow+'</button><button name="decision" value="deny">'+locale.deny+'</button></form><script nonce="'+nonce+'">const k='+JSON.stringify(storageKey).replace(/</g,'\\u003c')+';const ck='+JSON.stringify(clientKey).replace(/</g,'\\u003c')+';let c=localStorage.getItem(ck);if(!c){const count=Object.keys(localStorage).filter(x=>x.startsWith(k+":client:")).length;if(count>=16)throw Error("CHANNEL_LIMIT");c=crypto.randomUUID();localStorage.setItem(ck,c)}if(!localStorage.getItem(k))localStorage.setItem(k,crypto.randomUUID());document.getElementById("channel").value=c;document.getElementById("device").value=localStorage.getItem(k);document.getElementById("allow").disabled=false;</script>',locale,nonce,new URL(p.redirect_uri).origin);
    }
-   if(p.decision!=='allow')return redirect(p.redirect_uri,{error:'access_denied',state:p.state,iss:origin});
+   if(p.decision!=='allow'){await systemEvent(db,account.id,'MCP_OAUTH_DENIED','DENIED',{source:'backend/src/mcp-oauth.mjs'});return redirect(p.redirect_uri,{error:'access_denied',state:p.state,iss:origin});}
    const code='o2c_'+random();await a.authorize(await digest(code),client.id,p.redirect_uri,p.code_challenge,owner,account.id,p.channel,p.device);
-   return redirect(p.redirect_uri,{code,state:p.state,iss:origin});
+   await systemEvent(db,account.id,'MCP_OAUTH_AUTHORIZED','SUCCESS',{source:'backend/src/mcp-oauth.mjs'});return redirect(p.redirect_uri,{code,state:p.state,iss:origin});
   }
   if(path==='/oauth/token'&&request.method==='POST'){
    let p;try{p=await read(request,'application/x-www-form-urlencoded')}catch{return error('invalid_request');}

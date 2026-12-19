@@ -38,7 +38,7 @@ function resourceIcon(kind){
  paths.forEach((d,i)=>{const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);if(i===0||kind==='open'&&i===1){p.setAttribute('fill','currentColor');p.setAttribute('fill-opacity','.09');}svg.append(p);});return svg;
 }
 const modes=['-','Q','A'];
-export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null}){
+export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null,audit=()=>{}}){
  let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[],autoProgress=null;const autoAttempted=new Set();const expanded=new Set(),descendants=new Map(),nodes=new Map();
  let saved={};try{if(viewKey)saved=JSON.parse(localStorage.getItem(viewKey)||'{}')||{};}catch{}
  for(const id of (Array.isArray(saved.expanded)?saved.expanded:[]).slice(0,256))if(typeof id==='string')expanded.add(id);
@@ -120,7 +120,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
        const label=document.createElement('span');label.className='pp-resource-label';
        const glyph=resourceIcon('file'),name=document.createElement('span');name.className='pp-resource-name';label.append(glyph,name);
        const tab=btn('',()=>{const item=n.data;return item.state==='granted'?openEditor(item):recover([item.rootId||item.id],item.state==='lost');});tab.className='pp-permission-tab';
-       const remove=btn('×',()=>run(async()=>{await mounts.remove(n.data.id);forgetBranch(n.data.id);await reload();}));remove.className='pp-remove';
+       const remove=btn('×',()=>run(async()=>{await mounts.remove(n.data.id);forgetBranch(n.data.id);await reload();},'MOUNT_REMOVED'));remove.className='pp-remove';
        row.append(toggle,label,tab,remove);n={row,toggle,label,name,glyph,tab,remove,iconKind:null,data:r};nodes.set(r.id,n);
      }
      n.data=r;n.row.style.paddingInlineStart=Math.min(depth,8)*12+'px';
@@ -181,14 +181,15 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    }
    if(active&&epoch===foregroundEpoch){rows=updated;for(const id of autoAttempted)if(!rows.some(r=>r.id===id&&r.state==='recover'))autoAttempted.delete(id);draw();saveView();}
  }
- async function run(fn){if(busy||!active)return;busy=true;status(null);draw();try{await fn();}catch(e){if(e.name!=='AbortError'&&active)status('error');}finally{busy=false;if(active){draw();scheduleResume();}}}
+ async function run(fn,event='PERMISSION_ACTION'){if(busy||!active)return;busy=true;status(null);draw();try{await fn();audit(event,'SUCCESS');}catch(e){audit(event,e.name==='AbortError'?'CANCELLED':'ERROR');if(e.name!=='AbortError'&&active)status('error');}finally{busy=false;if(active){draw();scheduleResume();}}}
  function drawProgress(){const p=progress;$('count').textContent=p.completed+' / '+p.total;$('progress').max=p.total||1;$('progress').value=p.completed;$('results').textContent=t(p.completed===p.total?'done':'running')+' · '+t('success')+' '+p.success+' · '+t('failed')+' '+p.failed;$('done').disabled=p.completed!==p.total;}
  async function recover(ids,retry){if(busy)return;await run(async()=>{
    progress={total:ids?.length??rows.length,completed:0,success:0,failed:0};drawProgress();if(!$('recover').open)$('recover').showModal();
    const result=await mounts.recover(ids,p=>{if(active){progress=p;drawProgress();}});
    await reload();
    if(active&&retry&&result.failed){$('recover').close();$('lost').showModal();}
- });}
+ audit('MOUNT_RECOVERY',result.failed?'ERROR':'SUCCESS');
+ },'MOUNT_RECOVERY_ATTEMPT');}
  function openEditor(r){editing=r;draft={...r.policy};$('cascade').hidden=r.kind!=='directory'||typeof registry.setCascade!=='function';drawEdit();$('editor').showModal();}
  async function openAll(){await run(async()=>{
    const ids=(await mounts.list()).map(r=>r.id);if(!active||!ids.length)return;
@@ -214,7 +215,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    const current=new Set((await mounts.list()).map(r=>r.id));
    if(editing.ids.length!==current.size||!editing.ids.every(id=>current.has(id)))throw new Error('MOUNTS_CHANGED');
    await registry.setAll(editing.ids,draft);
- }else if(cascade)await registry.setCascade(editing.id,draft);else await registry.set(editing.id,draft);$('editor').close();editing=null;await reload();});}
+ }else if(cascade)await registry.setCascade(editing.id,draft);else await registry.set(editing.id,draft);$('editor').close();editing=null;await reload();},'PERMISSION_POLICY_UPDATED');}
  $('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
  $('refresh').onclick=()=>{expanded.clear();$('search').value='';draw();saveView(true);};
  $('search').oninput=()=>{draw();saveView(true);};$('all').onclick=()=>recover(rows.filter(r=>r.state!=='granted').map(r=>r.id),false);
@@ -226,10 +227,10 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    $('file').disabled=typeof picker.showOpenFilePicker!=='function';$('folder').disabled=typeof picker.showDirectoryPicker!=='function';
    $('picker').showModal();
  };
- async function choose(kind){$('picker').close();await run(async()=>{const h=kind==='file'?(await picker.showOpenFilePicker({multiple:false}))[0]:await picker.showDirectoryPicker({mode:'readwrite'});if(h){await mounts.mount(h);await reload();}});}
+ async function choose(kind){$('picker').close();await run(async()=>{const h=kind==='file'?(await picker.showOpenFilePicker({multiple:false}))[0]:await picker.showDirectoryPicker({mode:'readwrite'});if(h){await mounts.mount(h);await reload();}},'MOUNT_ADDED');}
  $('file').onclick=()=>choose('file');$('folder').onclick=()=>choose('folder');
  $('mountArea').ondragover=e=>e.preventDefault();
- $('mountArea').ondrop=e=>{e.preventDefault();if(busy)return;const pending=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&typeof i.getAsFileSystemHandle==='function').map(i=>i.getAsFileSystemHandle());if(!pending.length){status('unsupported');return;}run(async()=>{for(const h of await Promise.all(pending))if(h)await mounts.mount(h);await reload();});};
+ $('mountArea').ondrop=e=>{e.preventDefault();if(busy)return;const pending=[...e.dataTransfer.items].filter(i=>i.kind==='file'&&typeof i.getAsFileSystemHandle==='function').map(i=>i.getAsFileSystemHandle());if(!pending.length){status('unsupported');return;}run(async()=>{for(const h of await Promise.all(pending))if(h)await mounts.mount(h);await reload();},'MOUNT_ADDED');};
  function drawAutoProgress(){
    const p=autoProgress;$('autoBar').max=p.total||1;$('autoBar').value=p.completed;
    $('autoResult').textContent=t('running')+' · '+p.completed+' / '+p.total;

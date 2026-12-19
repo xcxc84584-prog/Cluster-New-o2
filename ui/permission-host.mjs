@@ -18,12 +18,12 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    store=await openPermissionStorage();memory=await openMountStorage();onProgress();
    registry=createPermissionRegistry({store,actorId});mounts=createMountRegistry({store:memory,actorId});
    bridge=createPermissionBridge(registry);
-   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId});onProgress();
+   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId,audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>{onApproval();return wps.authorization(detail);},audit:event=>collector.addEvent(event)});
      agent=createAgentBridge(account,core,onEvent);
-     wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,language});
+     wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,removeLogs:collector.remove,language});
    }
    onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');
    return Object.freeze({api:bridge.invoke,setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});

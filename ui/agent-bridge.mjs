@@ -1,7 +1,7 @@
 // Browser owns its local handles. A remote task is claimed once, never replayed.
 export function createAgentBridge(account,core,onEvent=()=>{}){
  const key='cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]);
- let channel=localStorage.getItem(key),timer=null,disposed=false,active=false,busy=false,generation=0,idle=0,failures=0;
+ let channel=localStorage.getItem(key),timer=null,heartbeat=null,probe=null,disposed=false,active=false,busy=false,generation=0,idle=0,failures=0;
  if(!channel){channel=crypto.randomUUID();localStorage.setItem(key,channel);}
  // V8's base channel remains valid; V9 consent registers a separate channel per
  // OAuth client in the same browser profile. No cross-device or account lookup.
@@ -20,10 +20,10 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
   const delay=failures?Math.min(30000,1000*2**Math.min(failures,5)):Math.min(10000,1000+idle*1000);
   timer=setTimeout(tick,immediate?0:delay+Math.random()*250);
  }
- function wake(){idle=0;failures=0;if(!busy)schedule(true);}
+ function wake(){idle=0;failures=0;if(busy)void probe?.();else schedule(true);}
  function visibility(){if(!document.hidden)wake();}
  function storage(e){if(e.key===key||e.key?.startsWith(key+':client:'))wake();}
- addEventListener('storage',storage);addEventListener('online',wake);addEventListener('focus',wake);document.addEventListener('visibilitychange',visibility);
+ addEventListener('pageshow',wake);document.addEventListener('resume',wake);addEventListener('storage',storage);addEventListener('online',wake);addEventListener('focus',wake);document.addEventListener('visibilitychange',visibility);
 
  async function tick(){
   if(busy||disposed)return;busy=true;const epoch=generation;
@@ -36,10 +36,27 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
    if(!task){idle++;return;}idle=0;
    audit('WPS_TASK_CLAIMED',task.id);
 
-   const verifyRemote=async()=>{if(disposed||epoch!==generation||!active)throw Object.assign(Error('AGENT_SESSION_CLOSED'),{code:'AGENT_SESSION_CLOSED'});await request('validate',{id:task.id,channel:selected});};
+   const expires=Date.now()+Math.max(0,Math.min(Date.parse(task.expires_at),Date.parse(task.session_expires_at))-Date.parse(task.server_now));
+   const permanent=e=>['TASK_CLOSED','TASK_EXPIRED','AGENT_SESSION_CLOSED','AUTH_REQUIRED','ACCESS_DENIED'].includes(e.code);
+   const guard=()=>{if(disposed||epoch!==generation)throw Object.assign(Error('AGENT_SESSION_CLOSED'),{code:'AGENT_SESSION_CLOSED'});if(Date.now()>=expires)throw Object.assign(Error('TASK_EXPIRED'),{code:'TASK_EXPIRED'});};
+   async function retry(op,extra){
+    for(let attempt=0;;attempt++){
+     guard();try{const answer=await request(op,extra);guard();return answer;}
+     catch(e){if(permanent(e)||attempt>=2)throw e;await new Promise(r=>setTimeout(r,500*2**attempt));}
+    }
+   }
+   let validation=null,terminalError=null;
+   const verifyRemote=async()=>{guard();if(terminalError)throw terminalError;
+    if(!validation)validation=retry('validate',{id:task.id,channel:selected}).catch(e=>{if(permanent(e))terminalError=e;throw e;}).finally(()=>{validation=null;});
+    return validation;
+   };
+   // During an approval dialog keep the authenticated task heartbeat alive;
+   // a suspended browser may miss it, so wake always revalidates on resume.
+   probe=async()=>{try{await verifyRemote();}catch(e){if(permanent(e))terminalError=e;}};
+   heartbeat=setInterval(()=>void probe?.(),15000);
    const remoteTiming={queued_at:task.created_at,claimed_at:task.claimed_at,queue_ms:task.created_at&&task.claimed_at?Math.max(0,new Date(task.claimed_at)-new Date(task.created_at)):null,remote_expires_at:task.expires_at,browser_connection:'CLAIM_OBSERVED'};
    const remoteBudgetMs=Math.max(0,Math.min(Date.parse(task.expires_at),Date.parse(task.session_expires_at))-Date.parse(task.server_now));
-   const execution=await core.execute(task.command,{agentSession:task.session,remoteTask:task.id,verifyRemote,remoteTiming,remoteBudgetMs,onPhase:phase=>request('phase',{id:task.id,phase,channel:selected})});
+   const execution=await core.execute(task.command,{agentSession:task.session,remoteTask:task.id,verifyRemote,remoteTiming,remoteBudgetMs,onPhase:phase=>retry('phase',{id:task.id,phase,channel:selected})});
    const result={...execution,timing:{...remoteTiming,...execution.timing}};
    if(epoch===generation&&!disposed){const max=(task.json_mib||8)*1024*1024;const bounded=new TextEncoder().encode(JSON.stringify(result)).length>max-1024?{status:'ERROR',error:'RESULT_LIMIT_EXCEEDED',execution_status:result.status}:result;// Retry result delivery only, never execution. A closed task may already have committed.
     for(let attempt=0;attempt<3;attempt++){
@@ -48,7 +65,7 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
      catch(e){if(['TASK_CLOSED','AGENT_SESSION_CLOSED','AUTH_REQUIRED'].includes(e.code)||attempt===2)throw e;await new Promise(r=>setTimeout(r,500*(attempt+1)));}
     }}
   }catch(e){if(active||failures===0)audit('WPS_AGENT_DISCONNECTED',e.code||'NETWORK_ERROR');active=false;failures++;}
-  finally{busy=false;schedule();}
+  finally{clearInterval(heartbeat);heartbeat=null;probe=null;busy=false;schedule();}
  }
  async function list(){return request('device.list',{channels:channels()});}
  async function status(){return (await list())[0]||null;}
@@ -61,5 +78,5 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
   wake();return result;
  }
  schedule(true);
- return {list,status,revoke:()=>manage('device.revoke'),revokeOne:id=>manage('agent.revoke',id),resetAccount:()=>manage('account.reset'),settings:()=>request("settings"),setSettings:settings=>request("settings.update",{settings}),dispose(){disposed=true;generation++;clearTimeout(timer);removeEventListener('storage',storage);removeEventListener('online',wake);removeEventListener('focus',wake);document.removeEventListener('visibilitychange',visibility);}};
+ return {list,status,revoke:()=>manage('device.revoke'),revokeOne:id=>manage('agent.revoke',id),resetAccount:()=>manage('account.reset'),settings:()=>request("settings"),setSettings:settings=>request("settings.update",{settings}),dispose(){disposed=true;generation++;clearTimeout(timer);clearInterval(heartbeat);probe=null;removeEventListener('pageshow',wake);document.removeEventListener('resume',wake);removeEventListener('storage',storage);removeEventListener('online',wake);removeEventListener('focus',wake);document.removeEventListener('visibilitychange',visibility);}};
 }
