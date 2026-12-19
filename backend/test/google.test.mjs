@@ -380,9 +380,14 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await store.settleChat(quotaActor,requestId,5);
     assert.equal(Number(await store.chatUsage(quotaActor)),1000);
     await assert.rejects(client.query('SELECT * FROM cluster_o2_chat.requests'));
-
-
-  } finally {await client.end()}
+  } finally {
+    // Restore the shared fixture database after the intentional audit fault,
+    // even if one assertion above failed, without touching real constraints.
+    try {
+      await client.query('RESET ROLE');
+      await client.query('ALTER TABLE IF EXISTS cluster_o2_log.events DROP CONSTRAINT IF EXISTS fixture_no_event');
+    } finally {await client.end();}
+  }
 });
 
 test('real PostgreSQL: Artifact queue reuses production grants, pins claims, and clamps task expiry',
