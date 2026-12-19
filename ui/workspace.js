@@ -59,12 +59,12 @@ function closePermissions(){$('chatFrame').contentWindow?.clusterChatDispose?.()
 let currentPage='logs';
 function switchPage(page){
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
- currentPage=page;
+ currentPage=page;document.body.dataset.workspaceView=page;
  if(workspaceViewKey)try{localStorage.setItem(workspaceViewKey,page)}catch{}
  for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav']]){
   $(main).hidden=key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
- navOpen(false);if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(account)load();}
+ navOpen(false);syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(account)load();}
 }
 async function openModule(page,e){
  e.preventDefault();if(!account)return;if(page)switchPage(page);if(permissionLoading||permissionWorkspace)return;
@@ -94,19 +94,36 @@ function syncChatTheme(){
  const label=panel.dataset.chatState==='error'&&chatOldTab?(chatOldTabText[language]||chatOldTabText[1]):words[panel.dataset.chatState==='error'?1:0];
  if($('chatStartupText').textContent!==label)$('chatStartupText').textContent=label;
  if($('chatRetry').textContent!==words[2])$('chatRetry').textContent=words[2];
- if(!panel.hidden){
-  const height=Math.ceil(document.querySelector('header').getBoundingClientRect().height)+'px';
-  if(panel.style.getPropertyValue('--chat-header')!==height)panel.style.setProperty('--chat-header',height);
- }
  const stamp=language+':'+bg;
  if(stamp!==chatThemeStamp&&frame.contentDocument?.body?.dataset.ready==='true'){
   chatThemeStamp=stamp;
   frame.contentWindow?.clusterChatTheme?.(language,ClusterPalette.derive(bg).vars);
  }
 }
+// A native modal inside an iframe cannot cover or block the parent workspace chrome.
+let chatModalObserver;
+function syncChatModal(){
+ const panel=$('chatWorkspace'),frame=$('chatFrame'),sidebar=$('sidebar');
+ const open=currentPage==='chat'&&panel.dataset.chatState==='ready'&&
+  Boolean(frame.contentDocument?.querySelector('dialog:modal'));
+ document.body.toggleAttribute('data-chat-modal',open);
+ $('chatOuterScrim').hidden=!open;
+ document.querySelector('body > header').inert=open;
+ sidebar.inert=open||!sidebar.classList.contains('open');
+}
+function observeChatModals(doc){
+ chatModalObserver?.disconnect();
+ // Observe dialog lifecycle, not the live transcript subtree.
+ chatModalObserver=new MutationObserver(syncChatModal);
+ for(const dialog of doc.querySelectorAll('dialog')){
+  chatModalObserver.observe(dialog,{attributes:true,attributeFilter:['open']});
+ }
+}
 function setChatStartup(state){
  const frame=$('chatFrame'),panel=$('chatWorkspace'),visible=state==='ready';
  panel.dataset.chatState=state;
+ if(!visible)chatModalObserver?.disconnect();
+ syncChatModal();
  panel.setAttribute('aria-busy',String(state==='loading'));
  $('chatStartup').hidden=visible;$('chatRetry').hidden=state!=='error';
  if(visible){frame.removeAttribute('aria-hidden');frame.removeAttribute('tabindex')}
@@ -141,7 +158,7 @@ function openChat(retry=false){
    const chatData=frame.contentDocument?.body?.dataset;
    if(chatData?.ready!=='true'){chatOldTab=chatData?.initError==='CHAT_CLOSE_OLD_TAB';throw Error('CHAT_STORAGE_UNAVAILABLE');}
    // Apply the current palette and sizing before showing a single chat frame.
-   syncChatTheme();clearTimeout(chatWatchdog);setChatStartup('ready');
+   syncChatTheme();observeChatModals(frame.contentDocument);clearTimeout(chatWatchdog);setChatStartup('ready');
   }catch{
    if(epoch!==chatStartupEpoch)return;
    clearTimeout(chatWatchdog);collector?.add('CHAT_INIT_FAILED','Chat initialization failed.');setChatStartup('error');
@@ -155,7 +172,7 @@ $('lang').addEventListener('change',syncChatTheme);$('bg').addEventListener('inp
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
-function navOpen(open){$('sidebar').classList.toggle('open',open);$('sidebar').inert=!open;$('navShade').classList.toggle('open',open);$('navToggle').setAttribute('aria-expanded',String(open));$('navToggle').setAttribute('aria-label',tr(open?'collapseNav':'expandNav'));}
+function navOpen(open){$('sidebar').classList.toggle('open',open);$('sidebar').inert=!open||document.body.hasAttribute('data-chat-modal');$('navShade').classList.toggle('open',open);$('navToggle').setAttribute('aria-expanded',String(open));$('navToggle').setAttribute('aria-label',tr(open?'collapseNav':'expandNav'));}
 $('navToggle').onclick=()=>navOpen(!$('sidebar').classList.contains('open'));$('navShade').onclick=()=>navOpen(false);$('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};document.addEventListener('keydown',e=>{if(e.key==='Escape')navOpen(false)});navOpen(false);
 function addLogCondition(kind){
  const query=queryControl(),q=query.value.trim(),type=$('type').value;

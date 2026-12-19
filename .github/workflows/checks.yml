@@ -72,3 +72,5 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/chat_stream_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/chat_responsive_ui.py
+        if: ${{ !cancelled() }}
