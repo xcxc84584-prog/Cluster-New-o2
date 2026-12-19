@@ -26,6 +26,18 @@ test('Markdown registry, localized descriptors, and strict argument grammar',()=
  ])assert.throws(()=>parseArtifactCommand(invalid),invalid);
 });
 
+test('external or agent-session-labelled Artifact requests do not reach authorization or storage',async()=>{
+ let calls=0;
+ const {run,store}=fixture({authorize:async()=>{calls++;return true;}});
+ const command='create --name test.md';
+ for(const input of [{source:'mcp'},{source:'external'},{source:'web',agentSession:'remote-session'}]){
+  const result=await run(command,input);
+  assert.equal(result.error.code,'ARTIFACT_INVALID_REQUEST');
+ }
+ assert.equal(calls,0);assert.equal(await store.load(),null);
+ assert.equal((await run(command)).status,'SUCCESS');
+});
+
 test('commit, export, re-edit, reload and delete keep exact UTF-8 bytes',async()=>{
  let exported;
  const {run,store,events}=fixture({exportAttachment:async item=>{exported=item;}});

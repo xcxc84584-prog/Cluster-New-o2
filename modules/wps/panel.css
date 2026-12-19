@@ -88,17 +88,3 @@
 .wps-cli-payload{display:grid;gap:6px;min-width:0}
 .wps-cli-payload label{font-size:12px;color:var(--muted)}
 .wps-cli-payload textarea{min-height:90px}
-
-.wps-artifact-bindings{display:grid;min-width:0;gap:9px;border-top:1px solid var(--border);margin-top:14px;padding-top:12px}
-.wps-artifact-bindings p{margin:0;overflow-wrap:anywhere}
-.wps-artifact-bindings [data-id=artifactRoomNeeded],.wps-artifact-bindings>[data-word=artifactGrantScope]{color:var(--muted);font-size:12px}
-.wps-artifact-binding-controls,.wps-artifact-binding-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;min-width:0}
-.wps-artifact-binding-controls select{width:100%;min-width:0;max-width:100%}
-.wps-artifact-binding-row{padding:8px}
-.wps-artifact-binding-row+.wps-artifact-binding-row{border-top:1px solid var(--border)}
-.wps-artifact-bindings [data-id=artifactBindingStatus]{font-size:12px;color:var(--error)}
-.wps-panel [data-id=artifactGrantValue]{width:100%;min-width:0;box-sizing:border-box;color:var(--fg);background:var(--bg);border:1px solid var(--control-border);border-radius:8px;padding:9px;font:13px ui-monospace,monospace}
-.wps-artifact-secret-actions{display:flex;flex-wrap:wrap;gap:7px}
-.wps-artifact-secret-actions button{flex:1}
-.wps-panel [data-id=artifactSecret],.wps-panel [data-id=artifactConsent]{max-height:min(85dvh,calc(100dvh - 24px));overflow:auto}
-@media(max-width:380px){.wps-artifact-binding-controls{grid-template-columns:minmax(0,1fr)}}

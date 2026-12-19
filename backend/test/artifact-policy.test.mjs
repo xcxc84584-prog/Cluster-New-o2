@@ -52,6 +52,16 @@ test('Artifact QUERY scope binds grants to actor, room, source and artifact; pol
  await f.core.setRule('artifact md read','DENY');
  assert.throws(()=>g(),{code:'POLICY_CHANGED'});
 });
+test('Artifact AUTO cannot authorize an external caller or delegated agent session',async()=>{
+ const f=fixture();
+ let verified=false;
+ for(const ctx of [{source:'mcp'},{source:'web',agentSession:'remote-session'}]){
+  await assert.rejects(f.run(ctx,()=>{verified=true;return true;}),{code:'SESSION_CLOSED'});
+ }
+ assert.equal(verified,false);
+ assert.equal(f.approvals.length,0);
+});
+
 test('Artifact approval cannot continue if the session expires during the approval dialog',async()=>{
  const f=fixture();
  await f.core.setRule('artifact md','QUERY',true);

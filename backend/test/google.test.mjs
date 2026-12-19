@@ -268,9 +268,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+old.access_token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),env)).status,401);
     const rpc=async(method,params={})=>worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+agent.token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),env);
     const call=async args=>JSON.parse((await (await rpc('tools/call',{name:'wps',arguments:args})).json()).result.content[0].text);
-    assert.deepEqual((await (await rpc('tools/list')).json()).result.tools.map(t=>t.name),['wps','artifact_cli']);
-    const ungranted=await (await rpc('tools/call',{name:'artifact_cli',arguments:{command:'artifact md create --name Denied.md'}})).json();
-    assert.equal(ungranted.error.code,-32602);
+    assert.deepEqual((await (await rpc('tools/list')).json()).result.tools.map(t=>t.name),['wps']);
     assert.equal((await call({command:'wps collab file read --resource x'})).error,'MODE_NOT_IMPLEMENTED');
     const cancelled=await call({command:'wps direct system status'});
     assert.equal((await call({command:'wps direct task cancel --task-id '+cancelled.task_id+' --force'})).status,'CANCELLED');
@@ -380,25 +378,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await store.settleChat(quotaActor,requestId,5);
     assert.equal(Number(await store.chatUsage(quotaActor)),1000);
     await assert.rejects(client.query('SELECT * FROM cluster_o2_chat.requests'));
-  } finally {
-    // Restore the shared fixture database after the intentional audit fault,
-    // even if one assertion above failed, without touching real constraints.
-    try {
-      await client.query('RESET ROLE');
-      await client.query('ALTER TABLE IF EXISTS cluster_o2_log.events DROP CONSTRAINT IF EXISTS fixture_no_event');
-    } finally {await client.end();}
-  }
-});
 
-test('real PostgreSQL: Artifact queue reuses production grants, pins claims, and clamps task expiry',
-  {skip:!process.env.O2_TEST_PG_URL},async()=>{
-  const client=new Client({connectionString:process.env.O2_TEST_PG_URL});
-  await client.connect();
-  try {
-    for(const path of ['001_google','002_google_audit','003_management','004_visitor_device','005_agent_session','006_mcp_oauth','007_agent_devices']){
-      await client.query(await readFile(new URL('../../db/'+path+'.sql',import.meta.url),'utf8'));
-    }
-    const {checkArtifactQueueSql}=await import('../../tests/fixtures/artifact-agent-sql.mjs');
-    await checkArtifactQueueSql((sql,args)=>client.query(sql,args).then(r=>r.rows));
+
   } finally {await client.end()}
 });

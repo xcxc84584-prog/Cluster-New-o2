@@ -75,12 +75,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
  }
  // The Artifact engine supplies a trusted, already-scoped invocation. No mount
  // permissions or WPS grants are accepted here; AUTO still verifies the caller.
- async function authorizeArtifact(context,{verify,signal,onPhase}={}){
+ async function authorizeArtifact(context,{verify,signal}={}){
   const {commandId,source,roomId,artifactId,taskId,operationId,agentSession}=context;
   const spec=UI_COMMANDS.find(c=>c.commandId===commandId&&c.id.startsWith('artifact '));
   if(!spec)throw fail('UNKNOWN_COMMAND');
-  if(typeof verify!=='function'||!roomId||!['web','mcp','chat'].includes(source))throw fail('SESSION_CLOSED');
-  const request=Object.freeze({command:spec.id,action:spec.action,source,agentSession,
+  if(typeof verify!=='function'||!roomId||agentSession!=null||!['web','chat'].includes(source))throw fail('SESSION_CLOSED');
+  const request=Object.freeze({command:spec.id,action:spec.action,source,
    args:Object.freeze({id:artifactId??null,room:roomId})});
   const id=operationId||taskId||crypto.randomUUID();
   const deadline=clock()+policy.read().settings.timeoutSec*1000;
@@ -90,8 +90,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
   if(policy.effective(spec.id,snapshot)==='DENY')throw fail('COMMAND_DENIED');
   if(!policy.allowed(request,snapshot)){
    const revision=snapshot.revision;
-   await onPhase?.('WAITING_FOR_PERMISSION');
-   const decision=await approve({kind:'artifact-command',request,id,actorId,agentSession,deadlineMs:Math.max(0,deadline-clock())});
+   const decision=await approve({kind:'artifact-command',request,id,actorId,deadlineMs:Math.max(0,deadline-clock())});
    check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
    if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
    if(decision==='always')snapshot=await policyLock(()=>policy.grant(request,revision));
@@ -106,7 +105,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
    if(s.revision!==snapshot.revision||policy.effective(spec.id,s)==='DENY'||(!once&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');
    return true;
   };
-  guard();await onPhase?.('RUNNING');guard();return guard;
+  guard();return guard;
  }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
  async function setSettings(settings){return policyLock(()=>{const s=policy.settings(settings);safeAudit({plugin_id:'command-core',task_id:'settings.update',category:'SECURITY',event_type:'SETTINGS_UPDATED',status:'SUCCESS',message:'Command settings updated.',attributes:{source:'modules/command-core/policy.mjs',revision:s.revision}});return s;});}

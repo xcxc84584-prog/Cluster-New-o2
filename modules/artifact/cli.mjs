@@ -2,7 +2,8 @@ import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
 export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
-const sources=new Set(['chat','mcp','web']);
+// This release has no external Artifact transport.
+const sources=new Set(['chat','web']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
 const writes=new Set(['create','write','append','validate','commit','export','delete']);
@@ -68,13 +69,13 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
   const started=now(),operationId='artifact-operation-'+crypto.randomUUID();
   let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer;
   const log=async(stage,code,artifactId)=>{try{
-   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,remote_task_id:ctx.source==='mcp'?ctx.taskId:null,code,location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,location:'modules/artifact/cli.mjs:runOne'}}))!==false;
   }catch{return false;/* No document content or transport exception enters logs. */}};
   let began=false;
   try{
-   if(!input||!sources.has(input.source))throw artifactError('ARTIFACT_INVALID_REQUEST');
-   for(const key of ['taskId','messageId','callId','agentSession'])if(input[key]!=null&&(typeof input[key]!=='string'||!ident.test(input[key])))throw artifactError('ARTIFACT_INVALID_REQUEST');
-   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,agentSession:input.agentSession??null,signal:input.signal};
+   if(!input||!sources.has(input.source)||input.agentSession!=null)throw artifactError('ARTIFACT_INVALID_REQUEST');
+   for(const key of ['taskId','messageId','callId'])if(input[key]!=null&&(typeof input[key]!=='string'||!ident.test(input[key])))throw artifactError('ARTIFACT_INVALID_REQUEST');
+   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal};
    route=parseArtifactCommand(input.command,registry);
    ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??null};
    began=true;if(!await log('START',null,ctx.artifactId))throw artifactError('AUDIT_UNAVAILABLE');

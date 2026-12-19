@@ -23,14 +23,14 @@ function fileFor(record){
 }
 export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish}){
  let context=null, serial=Promise.resolve();
- const cli=createArtifactCli({actorId,roomId,store,authorize:detail=>authorize(detail,context?.remote),audit,
+ const cli=createArtifactCli({actorId,roomId,store,authorize,audit,
   exportAttachment:async record=>{
    if(!context?.target)throw fail('ARTIFACT_TARGET_UNAVAILABLE');
    await publish(context.target,fileFor(record),record.guard);
   }});
  function run(options,target){
   const job=serial.then(async()=>{
-   context={target,remote:options.source==='mcp'?options.remote:undefined};
+   context={target};
    try{
     return await cli.run({...options,messageId:target?.id});
    }finally{context=null;}

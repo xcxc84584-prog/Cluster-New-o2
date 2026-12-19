@@ -216,10 +216,12 @@ def main():
                     result=context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":method,"params":params})
                     assert result.ok, result.status
                     return result.json()["result"]
-                assert [x["name"] for x in rpc("tools/list")["tools"]]==["wps","artifact_cli"]
-                no_grant=rpc("tools/call",{"name":"artifact_cli","arguments":{
-                    "grant":"", "command":"artifact md create --name test.md"}})
-                assert json.loads(no_grant["content"][0]["text"])["error"]["code"]=="ARTIFACT_GRANT_INVALID"
+                assert [x["name"] for x in rpc("tools/list")["tools"]]==["wps"]
+                # OAuth pairing must not expose the internal Chat Artifact tool.
+                unavailable=context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token},
+                    data={"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+                    "name":"artifact_cli","arguments":{"command":"artifact md create --name Denied.md"}}})
+                assert unavailable.ok and unavailable.json()["error"]["code"]==-32602
                 def call(args):
                     return json.loads(rpc("tools/call",{"name":"wps","arguments":args})["content"][0]["text"])
                 assert call({"command":"wps s file read --resource fake"})["error"]=="MODE_NOT_IMPLEMENTED"
