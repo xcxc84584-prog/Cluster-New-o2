@@ -68,10 +68,10 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;an
 .mdv-match{background:#ffdd83;color:#241802}
 .mdv-match[data-current]{outline:2px solid var(--ink);outline-offset:1px}
 @container (max-width:760px){
- .mdv[data-outline-open] .mdv-tools,.mdv[data-outline-open] .mdv-bottom{display:none}
- #mdv-outline{position:absolute;inset:0;width:100%;z-index:2;border-inline-end:0}
- #mdv-outline-title{font-size:17px}
- #mdv-outline-list{padding-bottom:max(12px,env(safe-area-inset-bottom))}
+ /* Keep the document at its reading width; only the left portion is covered. */
+ #mdv-outline{position:absolute;inset-block:0;inset-inline-start:0;inline-size:min(72%,290px);
+  box-sizing:border-box;z-index:2;box-shadow:4px 0 14px rgb(0 0 0 / .16)}
+ .mdv-outline-row{padding-inline-start:calc(var(--mdv-depth) * 7px)}
  #mdv-outline .mdv-outline-jump{font-size:15px}
 }
 @container (max-width:395px){

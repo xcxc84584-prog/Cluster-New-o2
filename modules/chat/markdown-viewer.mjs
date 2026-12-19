@@ -65,15 +65,9 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  const dirty=()=>source.value!==saved;
  const button=(id,i)=>{by(id).textContent=t(i);};
  const accessible=(id,i)=>{const e=by(id);e.title=t(i);e.setAttribute('aria-label',t(i));};
- function syncOutlineUnderlay(){
-  const covered=!outline.hidden&&compact();
-  preview.inert=covered;source.inert=covered;
-  if(covered&&dialog.open&&!outline.contains(document.activeElement))by('outline-close').focus({preventScroll:true});
- }
  function focusOutline(open,{moveFocus=false}={}){
-  outline.hidden=!open;dialog.toggleAttribute('data-outline-open',open);
+  outline.hidden=!open;
   by('toc').setAttribute('aria-expanded',String(open));
-  syncOutlineUnderlay();
   if(moveFocus)(open?by('outline-close'):by('toc')).focus({preventScroll:true});
  }
  function setIcon(id,name){
@@ -238,7 +232,6 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   const bottom=Math.min(innerHeight,y+(v?.height??viewportHost.innerHeight));
   const props={left,top,width:Math.max(0,right-left),height:Math.max(0,bottom-top)};
   for(const [part,value] of Object.entries(props))dialog.style.setProperty('--mdv-visible-'+part,value+'px');
-  syncOutlineUnderlay();
  }
  function watchPosition(active){
   const op=active?'addEventListener':'removeEventListener';
