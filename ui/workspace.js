@@ -107,12 +107,24 @@ function syncChatTheme(){
 }
 // A native modal inside an iframe cannot cover or block the parent workspace chrome.
 let chatModalObserver;
+let chatDocumentScroll=null;
 function syncChatModal(){
  const panel=$('chatWorkspace'),frame=$('chatFrame'),sidebar=$('sidebar');
- const open=currentPage==='chat'&&panel.dataset.chatState==='ready'&&
-  Boolean(frame.contentDocument?.querySelector('dialog:modal'));
+ const doc=currentPage==='chat'&&panel.dataset.chatState==='ready'?frame.contentDocument:null;
+ const open=Boolean(doc?.querySelector('dialog:modal'));
+ const full=Boolean(doc?.querySelector('dialog.mdv:modal'));
+ const wasFull=document.body.hasAttribute('data-chat-document');
+ if(full&&!wasFull){
+  const viewport=doc.getElementById('workspace');
+  chatDocumentScroll=viewport?{viewport,top:viewport.scrollTop}:null;
+ }
  document.body.toggleAttribute('data-chat-modal',open);
- $('chatOuterScrim').hidden=!open;
+ document.body.toggleAttribute('data-chat-document',full);
+ if(!full&&wasFull){
+  const old=chatDocumentScroll;chatDocumentScroll=null;
+  if(old?.viewport.isConnected&&doc===old.viewport.ownerDocument)old.viewport.scrollTop=old.top;
+ }
+ $('chatOuterScrim').hidden=!open||full;
  document.querySelector('body > header').inert=open;
  sidebar.inert=open||!sidebar.classList.contains('open');
 }
@@ -194,7 +206,14 @@ $('lang').addEventListener('change',syncChatTheme);$('bg').addEventListener('inp
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
-function navOpen(open){$('sidebar').classList.toggle('open',open);$('sidebar').inert=!open||document.body.hasAttribute('data-chat-modal');$('navShade').classList.toggle('open',open);$('navToggle').setAttribute('aria-expanded',String(open));$('navToggle').setAttribute('aria-label',tr(open?'collapseNav':'expandNav'));}
+const workspaceHeader=document.querySelector('body > header');
+function syncNavAnchor(){
+ const next=Math.max(0,workspaceHeader.getBoundingClientRect().bottom)+'px';
+ const style=document.documentElement.style;
+ if(style.getPropertyValue('--workspace-header-end')!==next)style.setProperty('--workspace-header-end',next);
+}
+new ResizeObserver(syncNavAnchor).observe(workspaceHeader);
+function navOpen(open){if(open)syncNavAnchor();$('sidebar').classList.toggle('open',open);$('sidebar').inert=!open||document.body.hasAttribute('data-chat-modal');$('navShade').classList.toggle('open',open);$('navToggle').setAttribute('aria-expanded',String(open));$('navToggle').setAttribute('aria-label',tr(open?'collapseNav':'expandNav'));}
 $('navToggle').onclick=()=>navOpen(!$('sidebar').classList.contains('open'));$('navShade').onclick=()=>navOpen(false);$('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};document.addEventListener('keydown',e=>{if(e.key==='Escape')navOpen(false)});navOpen(false);
 function addLogCondition(kind){
  const query=queryControl(),q=query.value.trim(),type=$('type').value;

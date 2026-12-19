@@ -92,10 +92,15 @@ function displayMath(lines,start,opening){
  const parts=[lines[start].slice(opening[0].length)];let length=parts[0].length;
  for(let i=start;i<lines.length&&length<=4100;i++){
   const last=parts.at(-1).trimEnd();
-  if(last.endsWith(close)&&!(marker==='$$'&&last.endsWith('$$$'))){
-   const raw=lines.slice(start,i+1).join('\n');
-   parts[parts.length-1]=last.slice(0,-close.length);
-   return {end:i,tex:parts.join('\n').trim(),raw};
+  // Generated notes often put sentence punctuation after a display delimiter.
+  // Keep it as text outside TeX, but on the same display line.
+  const punctuation=last.match(/([。．，、；：！？.,;:!?]+)$/u);
+  const before=punctuation?last.slice(0,punctuation.index).trimEnd():last;
+  if(before.endsWith(close)&&!(marker==='$$'&&before.endsWith('$$$'))){
+   const line=lines.slice(start,i+1).join('\n').trimEnd();
+   const raw=punctuation?line.slice(0,-punctuation[0].length).trimEnd():line;
+   parts[parts.length-1]=before.slice(0,-close.length);
+   return {end:i,tex:parts.join('\n').trim(),raw,punctuation:punctuation?.[1]||''};
   }
   const next=lines[i+1];
   if(next===undefined||fenceOpen.test(next)||/^ {0,3}#{1,6} /.test(next))break;
@@ -126,7 +131,10 @@ export function renderMarkdown(root,source){
    const formula=displayMath(lines,i,opening);
    if(formula){
     n=element('div');n.className='md-math-block';
-    n.append(mathNode(formula.tex,true,formula.raw));i=formula.end;
+    const row=element('span');row.className='md-math-line';
+    row.append(mathNode(formula.tex,true,formula.raw));
+    if(formula.punctuation){const suffix=element('span',formula.punctuation);suffix.className='md-math-punctuation';row.append(suffix);}
+    n.append(row);i=formula.end;
    }else n=element('p',l);
   }
   else if(/^ {0,3}<svg(?=[\s/>])/i.test(l)){

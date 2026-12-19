@@ -193,11 +193,17 @@ header{z-index:12;padding-inline:12px}#navToggle{display:inline-flex!important}
 /* Chat has a viewport-sized layout; other workspace pages still scroll as before. */
 body[data-workspace-view=chat]{display:grid;grid-template: auto minmax(0,1fr) / minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
 body[data-workspace-view=chat]>header{grid-row:1;align-self:start;margin:0!important}
-body[data-workspace-view=chat]>.side{position:absolute;grid-area:2 / 1;top:0;bottom:0}
+/* Keep the drawer outside the Chat grid; both layers share the header's
+   actual bottom edge after returning from a full-window document. */
+#sidebar{position:fixed;top:var(--workspace-header-end,66px);left:0;bottom:0;overflow:visible}
+#sidebar .sidebrand{flex:none}
+#sidebar nav{min-height:0;overflow:auto;overscroll-behavior:contain}
+#navShade.open{top:var(--workspace-header-end,66px)}
 #chatWorkspace{grid-row:2;position:relative;padding:0;max-width:none;min-width:0;min-height:0;margin:0!important;background:var(--bg)}
 #chatFrame{display:block;width:100%;height:100%;border:0;color-scheme:inherit;background:var(--bg);visibility:hidden}
 #chatOuterScrim{position:fixed;inset:0;z-index:90;background:transparent;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 body[data-chat-modal] #chatWorkspace{z-index:91}
+body[data-chat-document] #chatWorkspace{position:fixed;inset:0;width:100%;height:100vh;height:100dvh}
 #chatWorkspace[data-chat-state=ready] #chatFrame{visibility:visible}
 #chatStartup{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;gap:12px;text-align:center;padding:20px;background:var(--bg);color:var(--fg)}
 #chatStartup[hidden]{display:none}#chatStartup .chat-start-mark{width:84px;height:84px;margin:0}#chatStartup .chat-start-mark svg{display:block;width:100%;height:100%}

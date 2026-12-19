@@ -1,6 +1,7 @@
 """Real Chromium + encrypted IndexedDB; provider responses are fixtures, not live."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -83,6 +84,17 @@ def main():
             card.get_by_role('button',name='View').click()
             viewer=f.locator('dialog.mdv')
             expect(viewer).to_be_visible()
+            expect(page.locator('body')).to_have_attribute('data-chat-document','')
+            frame_box=page.locator('#chatFrame').bounding_box()
+            box=viewer.bounding_box()
+            assert frame_box==box=={'x':0,'y':0,'width':375,'height':790},(frame_box,box)
+            page.set_viewport_size({'width':1366,'height':768})
+            page.wait_for_function("""()=>{
+                const f=document.querySelector('#chatFrame');
+                const v=f.contentDocument.querySelector('.mdv').getBoundingClientRect();
+                return f.getBoundingClientRect().top===0&&v.x===0&&v.y===0&&v.width===innerWidth&&v.height===innerHeight;
+            }""")
+            page.set_viewport_size({'width':375,'height':790})
             expect(f.locator('#mdv-preview h1')).to_have_text('Generated document')
             expect(f.locator('#mdv-preview math')).to_have_count(1)
             f.locator('#mdv-mode').click()
@@ -97,6 +109,29 @@ def main():
                 f.locator('#mdv-download').click()
             assert Path(updated.value.path()).read_bytes()==edited.encode()
             f.locator('#mdv-close').click()
+            expect(page.locator('body')).not_to_have_attribute('data-chat-document','')
+            assert page.locator('#chatFrame').bounding_box()['y']>0
+            # After closing a document, the left drawer and shade begin below
+            # the actual header, with the release/brand row not hidden by it.
+            drawer = page.locator('#sidebar')
+            shade = page.locator('#navShade')
+            page.locator('#navToggle').click()
+            expect(drawer).to_have_class(re.compile(r'\bopen\b'))
+            for width, height in ((375,790),(320,600),(1366,768),(375,790)):
+                page.set_viewport_size({'width':width,'height':height})
+                page.wait_for_function("""()=>{
+                    const h=document.querySelector('body > header').getBoundingClientRect();
+                    const aside=document.querySelector('#sidebar').getBoundingClientRect();
+                    const brand=document.querySelector('#sidebar .sidebrand').getBoundingClientRect();
+                    const shade=document.querySelector('#navShade').getBoundingClientRect();
+                    const hit=document.elementFromPoint(aside.left+18,(brand.top+brand.bottom)/2);
+                    return Math.abs(aside.left)<=1&&Math.abs(aside.top-h.bottom)<=1&&
+                        Math.abs(shade.top-h.bottom)<=1&&brand.top>=aside.top-1&&
+                        Boolean(hit?.closest('.sidebrand'));
+                }""",timeout=5000)
+            expect(drawer.locator('[aria-current=page]')).to_have_attribute('id','chatNav')
+            shade.click(position={'x':350,'y':200})
+            expect(drawer).not_to_have_class(re.compile(r'\bopen\b'))
             page.reload()
             expect(card).to_contain_text('Design Notes.md')
             with page.expect_download() as final_download:
