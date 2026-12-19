@@ -14,8 +14,9 @@
 .wps-settings-grid,.wps-settings-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 10px;align-items:start}
 .wps-setting-field{display:grid;gap:3px;min-width:0}
 .wps-setting-field>label,.wps-setting-field>span{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
-.wps-setting-entry{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:4px}
-.wps-setting-entry small{font-size:10px;color:var(--muted)}
+.wps-setting-entry{min-width:0}
+.wps-panel .wps-settings .wps-setting-field>label{display:block}
+.wps-setting-field>label small,.wps-setting-field>span small{font-size:inherit;white-space:nowrap}
 .wps-settings-tab .wps-settings .wps-setting-entry input,.wps-settings .wps-url{min-height:38px;width:100%;min-width:0;border-radius:8px;padding:5px 7px;background:var(--bg);color:var(--fg);border-color:var(--control-border)}
 .wps-setting-entry input{font-variant-numeric:tabular-nums}
 .wps-settings .wps-url{flex:1;text-overflow:ellipsis;font:12px ui-monospace,monospace}
@@ -25,7 +26,6 @@
 .wps-settings-tab .wps-setting-control:active:not(:disabled){background:var(--pressed);color:var(--fg)}
 .wps-settings-tab .wps-setting-icon{width:40px;padding:0;flex:none}
 .wps-setting-action span{min-width:0;overflow-wrap:anywhere}
-.wps-settings-tab [data-help-text]{font-size:12px;color:var(--muted);margin:2px 0 4px;line-height:1.45;overflow-wrap:anywhere}
 .wps-settings-tab [hidden]{display:none!important}
 .wps-settings-tab .wps-agent{margin-top:9px;padding-top:9px}
 .wps-settings-state{flex:1;overflow-wrap:anywhere}
@@ -33,3 +33,14 @@
 @media(max-width:420px){.wps-panel .wps-settings-tab{padding:10px}.wps-settings-grid{gap:7px}.wps-settings-tab .wps-settings .wps-setting-entry input{padding-inline:4px}}
 @media(max-width:335px){.wps-settings-grid{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.wps-settings-tab .wps-setting-control{transition:none;transform:none}}
+
+.wps-panel .wps-settings-faq{box-sizing:border-box;width:min(500px,calc(100vw - 24px));max-height:86dvh;padding:14px;border:1px solid var(--control-border);border-radius:16px;background:var(--panel);color:var(--fg);overflow:auto}
+.wps-settings-faq .wps-faq-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.wps-settings-faq h3{font-size:17px;overflow-wrap:anywhere;margin:0}
+.wps-settings-faq details{border-bottom:1px solid var(--border)}
+.wps-settings-faq summary{display:grid;grid-template-columns:minmax(0,1fr) 1em;align-items:center;gap:8px;min-height:44px;padding:7px 2px;list-style:none;cursor:pointer;overflow-wrap:anywhere;font-weight:600}
+.wps-settings-faq summary::-webkit-details-marker{display:none}
+.wps-settings-faq summary::after{content:'›';text-align:center;font-size:18px;line-height:1}
+.wps-settings-faq details[open] summary::after{transform:rotate(90deg)}
+.wps-settings-faq details p{margin:0 2px 8px;color:var(--muted);line-height:1.55;overflow-wrap:anywhere}
+.wps-settings-faq .wps-faq-done{width:100%;margin-top:12px}
