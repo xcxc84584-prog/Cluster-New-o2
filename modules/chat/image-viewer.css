@@ -14,10 +14,6 @@
 .civ-image img{display:block;min-width:0;min-height:0;will-change:transform;transform-origin:center;visibility:hidden}
 .civ-image img[data-ready]{visibility:visible}
 .civ-state{margin:0;position:relative;pointer-events:none}
-.civ-stage button{position:absolute;top:50%;translate:0 -50%;z-index:1}
-.civ-stage [data-civ=previous]{left:8px}
-.civ-stage [data-civ=next]{right:8px}
-.civ-stage button:disabled{visibility:hidden}
 .civ-footer{padding:4px 8px 8px;border-top:1px solid var(--line);text-align:center}
 .civ-controls{display:flex;align-items:center;justify-content:center;gap:8px}
 .civ-controls output{min-width:54px;font-variant-numeric:tabular-nums}

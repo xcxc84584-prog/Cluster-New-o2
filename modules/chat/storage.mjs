@@ -151,10 +151,12 @@ export async function openChatStore(actor) {
   };
   const active = async () => unseal(pointerId, await get('actors', pointerId));
   const read = async id => unseal(context('room', id), await get('rooms', roomKey(id)));
+  const modelPreferenceId = actor + ':model-preference';
+  const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
    active, read, summaries, close,
-   release: releaseRoom,
+   release(id) { initialCredentials.delete(id); releaseRoom(id); },
    terms: async id => unseal(context('search', id), await get('search', roomKey(id))),
    async claim(id, { create = false } = {}) {
     if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
@@ -164,33 +166,42 @@ export async function openChatStore(actor) {
     try {
      const room = await read(id);
      if (closed || (create ? room !== null : room === null)) { release(); return null; }
-     const credential = (await readCredentials()).get(id);
+     const preference = create ? await unseal(modelPreferenceId, await get('actors', modelPreferenceId)) : null;
+     const credential = create ? preference?.credential : (await readCredentials()).get(id);
      if (closed) { release(); return null; }
      claims.set(id, release);
-     return { room, credential:typeof credential === 'string' ? credential : null };
+     if (create && typeof credential === 'string' && credential) initialCredentials.set(id, credential);
+     return { room, credential:typeof credential === 'string' ? credential : null, modelPreference:preference?.bound ?? null };
     } catch (e) { release(); throw e; }
    },
-   async save(room, { credential } = {}) {
+   async save(room, { credential, rememberModel = false } = {}) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
     const entry = await prepare(room);
     return underMutation(async () => {
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      let sealedCredential;
-     if (credential !== undefined) {
+     const effectiveCredential = credential === undefined ? initialCredentials.get(room.id) : credential;
+     if (effectiveCredential !== undefined) {
       const values = await readCredentials();
-      if (typeof credential === 'string' && credential) values.set(room.id, credential);
-      else if (credential === null) values.delete(room.id);
+      if (typeof effectiveCredential === 'string' && effectiveCredential) values.set(room.id, effectiveCredential);
+      else if (effectiveCredential === null) values.delete(room.id);
       else throw fault('INVALID_CHAT_CREDENTIAL');
       sealedCredential = await seal(credentialId, [...values]);
      }
+     const modelPreference = rememberModel ? await seal(modelPreferenceId, {
+      bound:{model:room.bound.model,modelId:room.bound.modelId,replies:room.bound.replies},
+      credential:effectiveCredential ?? null,
+     }) : null;
      const pointer = await seal(pointerId, room.id);
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
-     return write(stores, s => {
+     await write(stores, s => {
       putRoom(s, entry);
       s('actors').put(pointer, pointerId);
       if (sealedCredential) s('actors').put(sealedCredential, credentialId);
+      if (modelPreference) s('actors').put(modelPreference, modelPreferenceId);
      });
+     initialCredentials.delete(room.id);
     });
    },
    async remove(ids) {
@@ -218,7 +229,7 @@ export async function openChatStore(actor) {
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);
       });
-      for (const id of chosen) releaseRoom(id);
+      for (const id of chosen) { initialCredentials.delete(id); releaseRoom(id); }
      });
     } finally { for (const release of leases) release(); }
    },
