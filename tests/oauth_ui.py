@@ -89,6 +89,8 @@ def main():
                 expect(panel.locator("[data-id=output]")).to_contain_text("COMMAND_DENIED")
                 panel.locator(".wps-tabs [data-tab=logs]").click()
                 expect(panel.locator("[data-id=logs]")).to_contain_text("wps direct system status")
+                expect(panel.locator('[data-id=filter] option[value=DENIED]')).to_have_text("已拒絕")
+                assert panel.locator('[data-id=filter] option[value=DENIED]').get_attribute('value') == 'DENIED'
                 panel.locator(".wps-tabs [data-tab=settings]").click()
                 faq_button=panel.locator('[data-id=faqOpen]')
                 faq=panel.locator('[data-id=faqDialog]')
@@ -143,6 +145,20 @@ def main():
                     page.locator(f'[data-lang-choice="{index}"]').click()
                     expect(settings.locator('[data-id=copyurl]')).to_have_attribute("aria-label", re.compile("MCP URL"))
                     assert settings.evaluate("e=>e.scrollWidth<=e.clientWidth")
+                    assert panel.locator(".wps-tabs").evaluate("""e=>{
+                        const b=[...e.children].map(n=>n.getBoundingClientRect());
+                        return Math.max(...b.map(x=>x.height))-Math.min(...b.map(x=>x.height))<=1&&
+                          Math.max(...b.map(x=>x.width))-Math.min(...b.map(x=>x.width))<=1&&e.scrollWidth<=e.clientWidth
+                    }""")
+                    assert settings.locator(".wps-settings-actions").evaluate(
+                        "e=>Math.abs(e.children[0].offsetHeight-e.children[1].offsetHeight)<=1")
+                    assert settings.locator(".wps-settings-grid").evaluate("""e=>{
+                        const inputs=[...e.querySelectorAll('input')].map(n=>n.getBoundingClientRect().top);
+                        return inputs.every((y,i)=>i%2===0||Math.abs(y-inputs[i-1])<=1)
+                    }""")
+                    expect(panel.locator('[data-id=agentstatus]')).to_have_text(
+                        ['尚未授權','Not authorized','Non autorisé','未承認','Sin autorización','अधिकृत नहीं'][index]
+                    )
                     faq_button.click()
                     expect(faq.locator("h3")).to_have_text(["常見問題","FAQ","Questions fréquentes","よくある質問","Preguntas frecuentes","सामान्य प्रश्न"][index])
                     assert faq.evaluate("e=>e.scrollWidth<=e.clientWidth")
@@ -165,9 +181,17 @@ def main():
                 client_id=reg.json()["client_id"]
                 verifier="x"*64
                 challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+                signed_out=playwright.request.new_context(ignore_https_errors=True)
+                for locale,heading in (("zh-TW","請先登入"),("en","Sign in first"),("fr","Connectez-vous d’abord"),("ja","先にログインしてください"),("es","Inicia sesión primero"),("hi","पहले साइन इन करें")):
+                    html=signed_out.get(origin+"/oauth/authorize",headers={"Accept-Language":locale}).text()
+                    assert f'<html lang="{locale}">' in html and heading in html
+                signed_out.dispose()
                 popup=context.new_page()
+                popup.set_extra_http_headers({"Accept-Language":"fr-CA,fr;q=0.9,en;q=0.7"})
                 popup.goto(origin+"/oauth/authorize?"+urlencode({"client_id":client_id,"redirect_uri":redirect_uri,"response_type":"code","code_challenge_method":"S256","code_challenge":challenge,"resource":origin+"/mcp","state":"fixture"}))
                 expect(popup.locator("#allow")).to_be_enabled()
+                expect(popup.locator("html")).to_have_attribute("lang","fr")
+                expect(popup.locator("#allow")).to_have_text("Autoriser")
                 popup.locator("#allow").click()
                 try:
                     popup.wait_for_url(lambda url:url.startswith(redirect_uri),timeout=10000)
@@ -312,6 +336,8 @@ def main():
                     expect(page.locator("html")).to_have_attribute("lang", language)
                     expect(page.locator("#userTab")).to_have_text(labels[index][0])
                     expect(page.locator("#systemTab")).to_have_text(labels[index][1])
+                    assert page.locator(".logscope").evaluate(
+                        "e=>Math.abs(e.children[0].offsetHeight-e.children[1].offsetHeight)<=1&&e.scrollWidth<=e.clientWidth")
                     page.locator("#add").click()
                     expect(page.locator("#logAddCancel .log-icon")).to_have_count(1)
                     expect(page.locator("#logAddConfirm .log-icon")).to_have_count(1)

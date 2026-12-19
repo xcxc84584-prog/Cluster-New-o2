@@ -1,3 +1,4 @@
+import {consentCopy} from './mcp-consent-copy.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 const scope='wps', encoder=new TextEncoder();
 const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
@@ -22,7 +23,7 @@ export function validRedirect(s){
  try{const u=new URL(s);return !u.hash&&!u.username&&!u.password&&(u.protocol==='https:'||(u.protocol==='http:'&&['127.0.0.1','[::1]','localhost'].includes(u.hostname)));}catch{return false;}
 }
 function redirect(uri,fields){const u=new URL(uri);for(const [k,v] of Object.entries(fields))if(v!==undefined&&v!==null)u.searchParams.set(k,v);return new Response(null,{status:303,headers:{Location:u.href,'Cache-Control':'no-store','Referrer-Policy':'no-referrer'}});}
-function html(content,nonce='',redirectOrigin=''){return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cluster MCP authorization</title><style>body{font:16px system-ui;max-width:420px;margin:48px auto;padding:16px;color-scheme:light dark}button,a{padding:10px}form{display:grid;gap:12px}p{overflow-wrap:anywhere}</style>'+content+'</html>',{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"+nonce+"'; form-action 'self' "+redirectOrigin+"; frame-ancestors 'none'; base-uri 'none'"}});}
+function html(content,locale,nonce='',redirectOrigin=''){return new Response('<!doctype html><html lang="'+locale.lang+'"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+locale.title+'</title><style>body{font:16px system-ui;max-width:420px;margin:48px auto;padding:16px;color-scheme:light dark}button,a{padding:10px}form{display:grid;gap:12px}p{overflow-wrap:anywhere}</style>'+content+'</html>',{headers:{'Content-Type':'text/html;charset=utf-8','Cache-Control':'no-store','Referrer-Policy':'strict-origin','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-"+nonce+"'; form-action 'self' "+redirectOrigin+"; frame-ancestors 'none'; base-uri 'none'"}});}
 export const oauthPaths=new Set(['/.well-known/oauth-protected-resource','/.well-known/oauth-protected-resource/mcp','/.well-known/oauth-authorization-server','/oauth/register','/oauth/authorize','/oauth/token']);
 export function oauthChallenge(origin){return 'Bearer resource_metadata="'+origin+'/.well-known/oauth-protected-resource/mcp", scope="wps"';}
 export async function oauthRoute(request,env,db){
@@ -40,7 +41,8 @@ export async function oauthRoute(request,env,db){
   }
   if(path==='/oauth/authorize'&&['GET','POST'].includes(request.method)){
    const raw=sessionToken(request),owner=raw&&await digest(raw),account=owner&&await db.session(owner);
-   if(!account)return html('<h1>Sign in first</h1><p>Sign in to Cluster in a new tab, then return here and reload to authorize the MCP connection.</p><a target="_blank" rel="noopener" href="/signin">Sign in</a>');
+   const locale=consentCopy(request.headers.get('Accept-Language'));
+   if(!account)return html('<h1>'+locale.signInTitle+'</h1><p>'+locale.signInHint+'</p><a target="_blank" rel="noopener" href="/signin">'+locale.signIn+'</a>',locale);
    let p;
    if(request.method==='GET'){
     if([...u.searchParams.keys()].some(k=>u.searchParams.getAll(k).length!==1))return error('invalid_request');
@@ -59,7 +61,7 @@ export async function oauthRoute(request,env,db){
    if(request.method==='GET'){
     const payload=JSON.stringify({...p,owner,expires:Date.now()+600000}),sig=await signature(env,payload),nonce=random();
     const storageKey='cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]);
-    return html('<h1>Authorize Cluster WPS</h1><p>Application: '+safe(client.name)+'</p><p>Redirect: '+safe(p.redirect_uri)+'</p><p>Allow this client to request WPS commands in this browser. Existing command and RWXD permission checks still apply. If a previous Agent Session exists, revoke it in WPS settings before authorizing a new client.</p><form method="post" action="/oauth/authorize"><input type="hidden" name="payload" value="'+safe(payload)+'"><input type="hidden" name="signature" value="'+sig+'"><input id="channel" type="hidden" name="channel"><button name="decision" value="allow" id="allow" disabled>Authorize</button><button name="decision" value="deny">Deny</button></form><script nonce="'+nonce+'">const k='+JSON.stringify(storageKey).replace(/</g,'\\u003c')+';let c=localStorage.getItem(k);if(!c){c=crypto.randomUUID();localStorage.setItem(k,c)}document.getElementById("channel").value=c;document.getElementById("allow").disabled=false;</script>',nonce,new URL(p.redirect_uri).origin);
+    return html('<h1>'+locale.authorizeTitle+'</h1><p>'+locale.application+': '+safe(client.name)+'</p><p>'+locale.redirect+': '+safe(p.redirect_uri)+'</p><p>'+locale.permissionHint+'</p><form method="post" action="/oauth/authorize"><input type="hidden" name="payload" value="'+safe(payload)+'"><input type="hidden" name="signature" value="'+sig+'"><input id="channel" type="hidden" name="channel"><button name="decision" value="allow" id="allow" disabled>'+locale.allow+'</button><button name="decision" value="deny">'+locale.deny+'</button></form><script nonce="'+nonce+'">const k='+JSON.stringify(storageKey).replace(/</g,'\\u003c')+';let c=localStorage.getItem(k);if(!c){c=crypto.randomUUID();localStorage.setItem(k,c)}document.getElementById("channel").value=c;document.getElementById("allow").disabled=false;</script>',locale,nonce,new URL(p.redirect_uri).origin);
    }
    if(p.decision!=='allow')return redirect(p.redirect_uri,{error:'access_denied',state:p.state,iss:origin});
    const code='o2c_'+random();await a.authorize(await digest(code),p.client_id,p.redirect_uri,p.code_challenge,owner,account.id,p.channel);

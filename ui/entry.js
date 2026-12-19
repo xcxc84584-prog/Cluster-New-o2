@@ -1,3 +1,4 @@
+let entryStatus=null;
 let page='home';
 const launch = document.documentElement.dataset.build === 'pages';
 const rootAPI = document.documentElement.dataset.api;
@@ -8,12 +9,17 @@ Object.assign(dict, {
   guestEntry: ['訪客預覽','Guest preview','Aperçu invité','ゲストプレビュー','Vista previa de invitado','अतिथि पूर्वावलोकन'],
   guestLimit: ['只預覽畫面，不建立帳號，也不儲存雲端資料。','Preview only. No account or cloud data is created.','Aperçu seul, sans compte ni données cloud.','表示のみ。アカウントやクラウドデータは作成しません。','Solo vista previa, sin cuenta ni datos en la nube.','केवल पूर्वावलोकन; कोई खाता या क्लाउड डेटा नहीं बनता।'],
 });
+Object.assign(dict,{"guestRetention":["訪客 ID 在 7 天未活躍後可被回收，請勿依賴訪客資料長期保存。","Visitor IDs expire after 7 days of inactivity and may be reassigned.","Après 7 jours d’inactivité, l’identifiant invité peut être réattribué.","7 日間利用がないとゲスト ID が回収され、再割り当てされる場合があります。","Tras 7 días de inactividad, el ID de invitado puede reasignarse.","7 दिनों की निष्क्रियता के बाद अतिथि ID किसी और को दी जा सकती है।"],"guestConnecting":["正在連線…","Connecting…","Connexion…","接続中…","Conectando…","कनेक्ट हो रहा है…"],"guestUnavailable":["訪客登入暫時無法使用，請再試一次。","Visitor sign-in unavailable. Please retry.","La connexion en tant qu’invité est indisponible. Réessayez.","ゲストログインが利用できません。再試行してください。","No se puede iniciar sesión como invitado. Inténtalo de nuevo.","अतिथि साइन-इन उपलब्ध नहीं है। फिर से कोशिश करें।"],"close":["關閉","Close","Fermer","閉じる","Cerrar","बंद करें"],"saturation":["飽和度與亮度","Saturation and brightness","Saturation et luminosité","彩度と明度","Saturación y brillo","संतृप्ति और चमक"],"hue":["色相","Hue","Teinte","色相","Tono","रंगत"],"red":["紅","Red","Rouge","赤","Rojo","लाल"],"green":["綠","Green","Vert","緑","Verde","हरा"],"blue":["藍","Blue","Bleu","青","Azul","नीला"]});
+function entryNotice(key){entryStatus=key;$('status').textContent=key?tr(key):'';}
 function translate(){
   const index = Number($('lang').value);
   document.documentElement.lang=['zh-TW','en','fr','ja','es','hi'][index]||'zh-TW';
   document.querySelectorAll('[data-t]').forEach(e=>{if(dict[e.dataset.t]) e.textContent=tr(e.dataset.t)});
+  document.querySelectorAll('[data-label]').forEach(e=>e.setAttribute('aria-label',tr(e.dataset.label)));
+  document.querySelectorAll('.actions a').forEach(a=>{a.title=a.querySelector('[data-t]').textContent});
+  entryNotice(entryStatus);
   $('guestinfo').textContent=(launch&&!rootAPI)?tr('guestEntry'):tr('guest');
-  $('guestLimit').textContent=(launch&&!rootAPI)?tr('guestLimit'):(+$('lang').value===0?'訪客 ID 在 7 天未活躍後可被回收，請勿依賴訪客資料長期保存。':'Visitor IDs expire after 7 days of inactivity and may be reassigned.');
+  $('guestLimit').textContent=tr(launch&&!rootAPI?'guestLimit':'guestRetention');
   if(page==='notice') $('loginHint').textContent=tr(launch?'setupPending':'signInError');
   drawPal();
 }
@@ -26,21 +32,21 @@ function show(mode){
   const dialog=$('entryDialog');
   $('auth').hidden=page!=='notice';
   $('guest').hidden=page!=='guest';
-  $('status').textContent='';
+  entryNotice(null);
   if(page==='home') { if(dialog.open) dialog.close(); }
   else if(!dialog.open) dialog.showModal();
   translate();
 }
 function guestPreview(){if(launch&&rootAPI){location.assign(rootAPI+'/signin?visitor=1');return}show('guest')}
 async function enterGuest(){
-  if(launch){if(rootAPI)location.assign(rootAPI+'/signin?visitor=1');else $('status').textContent=tr('guestLimit');return}
+  if(launch){if(rootAPI)location.assign(rootAPI+'/signin?visitor=1');else entryNotice('guestLimit');return}
   const button=document.querySelector('#guest .primaryAction');button.disabled=true;
-  $('status').textContent='Connecting…';
+  entryNotice('guestConnecting');
   try{
     const r=await fetch('/api/v1/auth/visitor',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:'{}'});
     if(!r.ok)throw Error('visitor unavailable');
     location.replace('/cloud/workspace');
-  }catch{$('status').textContent='Visitor sign-in unavailable. Please retry.';button.disabled=false}
+  }catch{entryNotice('guestUnavailable');button.disabled=false}
 }
 if(!launch) {
   window.addEventListener('DOMContentLoaded',async ()=>{
