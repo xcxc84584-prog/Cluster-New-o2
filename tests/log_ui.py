@@ -40,6 +40,8 @@ def main():
                       return Math.abs(x.width-y.width)<1 && Math.abs(x.height-y.height)<1 && Math.abs(x.top-y.top)<1
                         && [a,b].every(e=>getComputedStyle(e).whiteSpace==='nowrap'&&e.scrollWidth<=e.clientWidth&&e.querySelector('svg'));
                     }'''),(width,locale)
+                # Compare normal-state colors, not a button under the pointer after a layout change.
+                page.mouse.move(0,0)
                 for color in ('#141414','#f5f5f5','#7642a5'):
                     page.evaluate('(color)=>{document.getElementById("bg").value=color;document.getElementById("bg").dispatchEvent(new Event("input"));}',color)
                     assert page.evaluate('''() => {

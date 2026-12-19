@@ -26,7 +26,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
      wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,removeLogs:collector.remove,language});
    }
    onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');
-   return Object.freeze({api:bridge.invoke,setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+   return Object.freeze({api:bridge.invoke,executeChatWps(command,verifyRemote){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 

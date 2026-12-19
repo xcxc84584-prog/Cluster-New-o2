@@ -52,3 +52,5 @@ jobs:
       - run: python tests/log_ui.py
       - run: python tests/oauth_ui.py
       - run: python tests/permission_panel_browser.py
+      - run: python tests/chat_ui.py
+        if: ${{ !cancelled() }}

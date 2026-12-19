@@ -1,0 +1,112 @@
+"""Real Chromium, local Worker fixture; model responses are injected protocol fixtures."""
+import os, json, subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from playwright.sync_api import sync_playwright, expect
+ROOT=Path(__file__).resolve().parents[1]
+
+def main():
+    with TemporaryDirectory() as temp, sync_playwright() as p:
+        key,cert=[str(Path(temp)/n) for n in ('key.pem','cert.pem')]
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1','-subj','/CN=127.0.0.1','-keyout',key,'-out',cert],check=True,capture_output=True)
+        server=subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),key,cert],stdout=subprocess.PIPE,text=True)
+        try:
+            origin=server.stdout.readline().strip()
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            context=browser.new_context(ignore_https_errors=True,viewport={'width':375,'height':800})
+            page=context.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            stream_requests=[]
+            def model(route):
+                body=route.request.post_data_json
+                if body['op']=='quota':
+                    route.fulfill(json={'output':{'used':0,'limit':100000,'modelId':'gpt-6-luna','configured':True}});return
+                if body['op']=='verify':
+                    route.fulfill(json={'output':{'modelId':'fixture-model','quota':{'used':0,'limit':100000}}});return
+                stream_requests.append(body)
+                if len(stream_requests)==1:
+                    events=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'fixture-call','function':{'name':'wps','arguments':json.dumps({'command':'wps direct system status'})}}]},'finish_reason':'tool_calls'}]},{'usage':{'prompt_tokens':8,'completion_tokens':2},'choices':[]}]
+                elif len(stream_requests)==2:
+                    assert body['messages'][-1]['role']=='tool'
+                    assert 'SUCCESS' in body['messages'][-1]['content']
+                    events=[{'choices':[{'delta':{'content':'# Answer\n**Safe** $x^2$\n<script>alert(1)</script>'},'finish_reason':'stop'}]},{'usage':{'prompt_tokens':12,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2}},'choices':[]}]
+                else:
+                    route.fulfill(status=200,content_type='text/event-stream',body='data: '+json.dumps({'choices':[{'delta':{'content':'Partial recovery fixture'}}]})+'\n\n');return
+                route.fulfill(status=200,content_type='text/event-stream',body=''.join('data: '+json.dumps(e)+'\n\n' for e in events)+'data: [DONE]\n\n')
+            page.route('**/api/v1/chat',model)
+            page.goto(origin+'/signin');page.get_by_role('link',name='Google 登入').click()
+            page.wait_for_url(origin+'/cloud/workspace')
+            page.locator('#navToggle').click();expect(page.locator('#sidebar nav a').first).to_have_attribute('id','chatNav');page.locator('#chatNav').click()
+            f=page.frame_locator('#chatFrame');expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            # Default is the web-provided Luna; explicit no-model mode still works.
+            f.locator('#plus').click();f.locator('#tools button').nth(3).click()
+            f.locator('#tools button').nth(1).click()
+            expect(f.locator('#model')).to_have_value('web')
+            expect(f.locator('#binding')).to_contain_text('gpt-6-luna')
+            f.locator('#model').select_option('none');f.locator('#bind').click()
+            expect(f.locator('#status')).not_to_have_text('')
+            f.locator('#config [data-close=config]').first.click()
+            f.locator('#plus').click()
+            f.locator('#msg').fill('# User\n**Markdown**');f.locator('#send').click()
+            expect(f.locator('.self h1')).to_have_text('User')
+            f.locator('#msg').fill('draft content')
+            # wait for encrypted persisted draft to finish writing
+            page.wait_for_timeout(600);page.reload()
+            expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            expect(f.locator('#msg')).to_have_value('draft content')
+            f.locator('#chatName').fill('Manual title');f.locator('#chatName').press('Enter')
+            # UI navigation and six languages/contrast via the global palette event.
+            for width in (320,375,1280):
+                page.set_viewport_size({'width':width,'height':800})
+                for lang in range(6):
+                    page.evaluate('(i)=>{const l=document.querySelector("#lang");l.value=i;l.dispatchEvent(new Event("change"))}',str(lang))
+                    assert f.locator('body').evaluate('el=>el.scrollWidth<=innerWidth')
+                    assert f.locator('.topbar').evaluate('el=>el.scrollWidth<=el.clientWidth')
+                for color in ('#000000','#ffffff','#7856b0','#eeee88'):
+                    page.evaluate('(v)=>{const b=document.querySelector("#bg");b.value=v;b.dispatchEvent(new Event("input"))}',color)
+                    assert f.locator('body').evaluate('el=>el.scrollWidth<=innerWidth')
+                    assert page.evaluate('()=>{const doc=document.querySelector("#chatFrame").contentDocument;return getComputedStyle(doc.body).backgroundColor===getComputedStyle(document.body).backgroundColor}')
+            page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
+            f.locator('#plus').click();f.locator('#tools button').filter(has_text='Agent').click()
+            f.locator('#tools button').filter(has_text='Model setup').click()
+            f.locator('#model').select_option('web');f.locator('#wpsEnabled').check();f.locator('#bind').click()
+            expect(f.locator('#status')).to_contain_text('Verified')
+            f.locator('#config [data-close=config]').first.click()
+            f.locator('#msg').fill('WPS status');f.locator('#send').click()
+            expect(f.locator('.msgrow:not(.self) h1')).to_have_text('Answer',timeout=15000)
+            expect(f.locator('.msgrow:not(.self) math')).to_have_count(1)
+            expect(f.locator('.msgrow:not(.self) script')).to_have_count(0)
+            expect(f.locator('.runhead')).to_contain_text('Completed')
+            f.locator('.runhead').click();expect(f.locator('.runrow')).to_contain_text('USE')
+            assert len(stream_requests)==2
+            expect(f.locator('#chatName')).to_have_value('Manual title')
+            # View switching preserves title and draft; history tags are AND intersections.
+            f.locator('#msg').fill('retained draft')
+            f.locator('#tools button').filter(has_text='Back').click()
+            f.locator('#tools button').filter(has_text='Chat').click()
+            f.locator('#tools button').filter(has_text='Gallery').click()
+            expect(f.locator('#msg')).to_be_hidden()
+            expect(f.locator('#chatName')).to_have_attribute('placeholder','Search keywords')
+            f.locator('#chatName').fill('no-match')
+            f.locator('#tools button').filter(has_text='Chat').click()
+            expect(f.locator('#chatName')).to_have_value('Manual title')
+            expect(f.locator('#msg')).to_have_value('retained draft')
+            f.locator('#historyButton').click()
+            f.locator('#historyQuery').fill('Manual title');f.locator('#historyAdd').click()
+            expect(f.locator('#historyList button')).to_have_count(1)
+            f.locator('#historyQuery').fill('not present');f.locator('#historyAdd').click()
+            expect(f.locator('#historyList')).to_contain_text('No matching chats')
+            f.locator('#historyTags button').last.click()
+            expect(f.locator('#historyList button')).to_have_count(1)
+            f.locator('#chatHistory [data-close=chatHistory]').click()
+            f.locator('#msg').fill('interrupt fixture');f.locator('#send').click()
+            expect(f.locator('#notice')).to_contain_text('Model API error',timeout=10000)
+            assert len(stream_requests)==3
+            page.wait_for_timeout(500)
+            page.reload()
+            expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            expect(f.locator('.msgrow:not(.self)').last).to_contain_text('Partial recovery fixture')
+            assert len(stream_requests)==3
+            assert not errors,errors
+            browser.close()
+        finally: server.terminate();server.wait()
+if __name__=='__main__':main()
