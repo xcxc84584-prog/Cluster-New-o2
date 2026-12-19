@@ -66,3 +66,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/chat_paging_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/markdown_svg_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/markdown_editor_ui.py
+        if: ${{ !cancelled() }}
