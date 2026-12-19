@@ -89,3 +89,13 @@ test('policy persistence failure and corruption are fail closed',()=>{
  assert.equal(createPolicy({storage:s,actorId:'a'}).effective('wps file read'),'DENY');
  s.setItem(p.key,'bad');assert.throws(()=>p.effective('wps file read'),errorCode('POLICY_UNAVAILABLE'));
 });
+
+test('cancellation before commit is cooperative and does not report false rollback',async()=>{
+ let enter,release;
+ const entered=new Promise(r=>enter=r),wait=new Promise(r=>release=r);
+ const engine={execute:async(_r,ctx)=>{enter();await wait;ctx.guard();ctx.markMutation();return {written:true};}};
+ const core=createCommandCore({actorId:'cancel',storage:storage(),engine,approve:async()=> 'once',audit:()=>true,locks});
+ const pending=core.execute('wps file write --resource root --data hello');await entered;
+ assert.equal(core.cancel(),true);release();
+ assert.equal((await pending).status,'CANCELLED');
+});

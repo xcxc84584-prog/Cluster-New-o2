@@ -9,9 +9,10 @@ globalThis.createUserLog = function(actor) {
       category:'EC',severity:'INFO',status:'SUCCESS',event_type:action,message,attributes:{source:'ui/workspace.js'}};
     return append(body);
   }
+  function refresh(){if(!persisted)return;try {const raw=JSON.parse(localStorage.getItem(key)||'null');if(raw?.bodies&&raw?.events)state=raw;}catch{}}
   function append(body) {
     // Refresh shared local history before appending. No command arguments or file bodies.
-    try {const raw=JSON.parse(localStorage.getItem(key)||'null');if(raw?.bodies&&raw?.events)state=raw;}catch{}
+    refresh();
     const encoded=JSON.stringify(body);
     let index=state.bodies.findIndex(b=>JSON.stringify(b)===encoded);
     if(index<0) index=state.bodies.push(body)-1;
@@ -23,6 +24,6 @@ globalThis.createUserLog = function(actor) {
     try {localStorage.setItem(key,JSON.stringify(state));persisted=true;} catch {persisted=false;}return persisted;
   }
   function addEvent(fields){return append({schema_version:1,project_id:'cluster-new-o2',severity:fields.status==='ERROR'||fields.status==='UNKNOWN_OUTCOME'?'ERROR':'INFO',...fields});}
-  return {add,addEvent,read:()=>state.events.map(e=>({...state.bodies[e.body],event_id:e.event_id,timestamp_utc:e.timestamp_utc,actor_id:actor})).reverse(),
+  return {add,addEvent,read:()=>{refresh();return state.events.map(e=>({...state.bodies[e.body],event_id:e.event_id,timestamp_utc:e.timestamp_utc,actor_id:actor})).reverse();},
     persisted:()=>persisted};
 };
