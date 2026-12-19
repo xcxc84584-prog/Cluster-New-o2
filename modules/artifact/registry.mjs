@@ -1,0 +1,34 @@
+const locales=['zh','en','fr','ja','es','hi'];
+const i18n=(...words)=>Object.freeze(Object.fromEntries(locales.map((key,i)=>[key,words[i]])));
+function spec(parts,description,required=[],optional=[]){
+ const id=parts.join('.'),path=parts.join(' '),action=parts.at(-1);
+ return Object.freeze({id,path,parts:Object.freeze(parts),action,engine:'artifact',mode:parts[1]||null,version:'V1',label:i18n(...locales.map(()=>action)),description,defaultPermission:'AUTO',required:Object.freeze(required),optional:Object.freeze(optional),usage:[path,...required.map(x=>'--'+x+' <'+x+'>'),...optional.map(x=>'[--'+x+' <'+x+'>]')].join(' ')});
+}
+export const ARTIFACT_NODES=Object.freeze([
+ spec(['artifact'],i18n('管理產出的附件','Manage generated attachments','Gérer les pièces jointes générées','生成された添付ファイルを管理','Gestionar archivos adjuntos generados','बनाए गए अटैचमेंट प्रबंधित करें')),
+ spec(['artifact','md'],i18n('Markdown 文件命令','Markdown document commands','Commandes des documents Markdown','Markdown 文書コマンド','Comandos de documentos Markdown','Markdown दस्तावेज़ कमांड')),
+]);
+const md=(a,words,required,optional)=>spec(['artifact','md',a],i18n(...words),required,optional);
+export const ARTIFACT_COMMANDS=Object.freeze([
+ md('create',['建立 Markdown 草稿','Create a Markdown draft','Créer un brouillon Markdown','Markdown の下書きを作成','Crear un borrador Markdown','Markdown ड्राफ़्ट बनाएँ'],['name']),
+ md('write',['取代草稿內容','Replace draft content','Remplacer le contenu du brouillon','下書きの内容を置き換える','Reemplazar el contenido del borrador','ड्राफ़्ट की सामग्री बदलें'],['id','content-ref'],['if-version','if-revision']),
+ md('append',['追加 Markdown 內容','Append Markdown content','Ajouter du contenu Markdown','Markdown の内容を追記','Añadir contenido Markdown','Markdown सामग्री जोड़ें'],['id','content-ref'],['if-version','if-revision']),
+ md('read',['讀取 Markdown 原始碼','Read Markdown source','Lire la source Markdown','Markdown ソースを読む','Leer el código Markdown','Markdown स्रोत पढ़ें'],['id']),
+ md('inspect',['查看大小、版本與狀態','Inspect size, version, and state','Consulter la taille, la version et l’état','サイズ、バージョン、状態を確認','Consultar el tamaño, la versión y el estado','आकार, संस्करण और स्थिति देखें'],['id']),
+ md('validate',['驗證 Markdown 草稿','Validate a Markdown draft','Valider un brouillon Markdown','Markdown の下書きを検証','Validar un borrador Markdown','Markdown ड्राफ़्ट की जाँच करें'],['id'],['if-revision']),
+ md('commit',['提交完整文件版本','Commit a complete document version','Enregistrer une version complète','文書の完全なバージョンを確定','Confirmar una versión completa','पूरा दस्तावेज़ संस्करण जमा करें'],['id'],['if-revision']),
+ md('export',['匯出已提交版本為 Chat 附件','Export a committed version to Chat','Exporter une version validée vers le chat','確定版をチャット添付に出力','Exportar una versión confirmada al chat','जमा किया संस्करण चैट में निर्यात करें'],['id','target']),
+ md('delete',['刪除 Artifact 文件','Delete an artifact document','Supprimer un document généré','成果物の文書を削除','Eliminar un documento generado','आर्टिफ़ैक्ट दस्तावेज़ हटाएँ'],['id']),
+]);
+export function createCliRegistry(plugins){
+ const entries=new Map(),nodes=new Map();
+ for(const plugin of plugins){
+  if(typeof plugin.execute!=='function')throw new TypeError('ARTIFACT_PLUGIN_EXECUTOR');
+  for(const node of plugin.nodes||[])nodes.set(node.id,node);
+  for(const command of plugin.commands||[]){
+   if(entries.has(command.id))throw new TypeError('ARTIFACT_COMMAND_DUPLICATE');
+   entries.set(command.id,Object.freeze({command,execute:plugin.execute}));
+  }
+ }
+ return Object.freeze({commands:Object.freeze([...entries.values()].map(x=>x.command)),nodes:Object.freeze([...nodes.values()]),resolve:id=>entries.get(id)});
+}

@@ -117,3 +117,77 @@ test('stream uses manual redirect and never follows provider redirect',async()=>
  const r=await chatRoute(make(data),env,{session:async()=>actor,reserveChat:async()=> 'OK'},{fetcher:async(url,o)=>{calls++;assert.equal(url,'https://api.openai.com/v1/responses');assert.equal(o.redirect,'manual');return new Response(null,{status:307,headers:{Location:'https://untrusted.test/'}})}});
  assert.equal(calls,1);assert.equal((await r.json()).error.code,'MODEL_REDIRECT_BLOCKED');
 });
+
+test('Artifact CLI is advertised separately and carries structured Markdown through Responses continuation',async()=>{
+ const db={session:async()=>actor,reserveChat:async()=> 'OK',settleChat:async()=>{}};
+ const markdown='# Architecture\n\nA complete section.';
+ const args=JSON.stringify({command:'artifact md append --id art_001 --content-ref content_inline',content:markdown});
+ const fn={type:'function_call',id:'fc_artifact',call_id:'call_artifact',name:'artifact_cli',arguments:args};
+ const result=JSON.stringify({status:'SUCCESS',command:'artifact md append',artifact_id:'art_001',version:0});
+ let round=0;
+ const fetcher=async(_,options)=>{
+  const payload=JSON.parse(options.body);
+  assert.deepEqual(payload.tools.map(t=>t.name),['wps','artifact_cli']);
+  const schema=payload.tools[1].parameters;
+  assert.equal(payload.tools[1].strict,true);
+  assert.deepEqual(schema.required,['command','content']);
+  assert.deepEqual(schema.properties.content.type,['string','null']);
+  assert.equal(schema.additionalProperties,false);
+  if(round++===0)return sse([{type:'response.completed',response:{status:'completed',output:[fn]}}]);
+  assert.equal(payload.input[1].type,'function_call');
+  assert.equal(payload.input[1].name,'artifact_cli');
+  assert.equal(JSON.parse(payload.input[1].arguments).content,markdown);
+  assert.ok(!JSON.parse(payload.input[1].arguments).command.includes(markdown));
+  assert.deepEqual(payload.input[2],{type:'function_call_output',call_id:fn.call_id,output:result});
+  return sse([{type:'response.output_text.delta',delta:'Appended.'},{type:'response.completed',response:{status:'completed',output:[]}}]);
+ };
+ const first=await chatRoute(make({...data,tools:true}),env,db,{fetcher});
+ const stream=await first.text();assert.match(stream,/"name":"artifact_cli"/);assert.match(stream,/\[DONE\]/);
+ const second=await chatRoute(make({...data,tools:true,requestId:crypto.randomUUID(),contexts:[[fn]],messages:[
+  ...data.messages,{role:'assistant',content:null,tool_calls:[{id:fn.call_id,type:'function',function:{name:fn.name,arguments:args}}]},
+  {role:'tool',tool_call_id:fn.call_id,content:result}
+ ]}),env,db,{fetcher});
+ assert.match(await second.text(),/Appended/);assert.equal(round,2);
+});
+
+test('Tool continuations reject detached, repeated and mismatched outputs before contacting provider',async()=>{
+ const db={session:async()=>actor,reserveChat:async()=>assert.fail('must not reserve')};
+ const fetcher=()=>assert.fail('must not contact upstream');
+ const args='{"command":"artifact md inspect --id art_001","content":null}';
+ const fn={type:'function_call',id:'fc_artifact',call_id:'call_artifact',name:'artifact_cli',arguments:args};
+ const assistant={role:'assistant',content:null,tool_calls:[{id:fn.call_id,type:'function',function:{name:fn.name,arguments:args}}]};
+ const output={role:'tool',tool_call_id:fn.call_id,content:'{"status":"SUCCESS"}'};
+ const cases=[
+  {messages:[...data.messages,output],contexts:[]},
+  {messages:[...data.messages,assistant],contexts:[[fn]]},
+  {messages:[...data.messages,assistant,output,output],contexts:[[fn]]},
+  {messages:[...data.messages,assistant,{...output,tool_call_id:'other'}],contexts:[[fn]]},
+  {messages:[...data.messages,assistant,output],contexts:[[{...fn,name:'wps'}]]},
+  {messages:[...data.messages,assistant,output],contexts:[[{...fn,arguments:args+' '}]]},
+ ];
+ for(const c of cases){
+  const r=await chatRoute(make({...data,...c,tools:true}),env,db,{fetcher});
+  assert.equal(r.status,400);assert.equal((await r.json()).error.code,'INVALID_MESSAGES');
+ }
+});
+
+test('Artifact CLI is never dispatched through text output or while the model tool flag is off',async()=>{
+ const db={session:async()=>actor,reserveChat:async()=> 'OK'};
+ const args='{"command":"artifact md create --name Example.md","content":null}';
+ const call=name=>({type:'function_call',id:'provider-fixture',call_id:'fixture-id',name,arguments:args});
+ for(const [name,code,tools] of [['artifact_cli','TOOLS_DISABLED',false],['unregistered','INVALID_RESPONSE_ITEMS',true]]){
+  const r=await chatRoute(make({...data,tools}),env,db,{fetcher:async(_,options)=>{
+   if(!tools)assert.equal(JSON.parse(options.body).tools,undefined);
+   return sse([{type:'response.completed',response:{status:'completed',output:[call(name)]}}]);
+  }});
+  const body=await r.text();assert.match(body,new RegExp(code));assert.ok(!body.includes('tool_calls'));
+ }
+ const encoded=JSON.stringify(call('artifact_cli'));
+ const r=await chatRoute(make({...data,tools:true}),env,db,{fetcher:async()=>sse([
+  {type:'response.output_text.delta',delta:encoded},
+  {type:'response.completed',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:encoded}]}]}}
+ ])});
+ const events=(await r.text()).split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6)));
+ assert.equal(events[0].choices[0].delta.content,encoded);
+ assert.equal(events[1].choices[0].finish_reason,'stop');assert.ok(!events[1].providerItems);
+});

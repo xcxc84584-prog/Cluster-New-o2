@@ -1,0 +1,111 @@
+"""Browser fixture for Web commands: common registry, policy, payload and audit UI.
+
+The callback below deliberately controls document storage; the full chat/Artifact
+suite exercises durable writes. This test does not claim a live model call.
+"""
+import functools
+import http.server
+import os
+from pathlib import Path
+import threading
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELL = """<html lang="zh-Hant"><head><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/modules/wps/panel.css"><style>
+body{margin:8px;font:14px system-ui;--fg:#231a35;--bg:#f6e9ff;--border:#876caa;--muted:#5d4e6a;--selected:#52217f;--selected-fg:white;--selected-edge:#6f418a;--control-border:#876caa;--error:#912a2a;color:var(--fg);background:var(--bg)}
+*{box-sizing:border-box} [hidden]{display:none!important} .wps-panel pre{overflow:auto}
+</style></head><body><main id="host"></main></body></html>"""
+SETUP = """async()=>{
+ const {createCommandCore}=await import('/modules/command-core/index.mjs');
+ const {mountWpsPanel}=await import('/modules/wps/panel.mjs');
+ const {ARTIFACT_COMMANDS}=await import('/modules/artifact/registry.mjs');
+ let panel, received, seq=0;
+ const events=[];
+ const note=event=>{events.unshift(event);panel?.refreshHistory();return true;};
+ const core=createCommandCore({actorId:'fixture',storage:localStorage,engine:{execute:async()=>({ok:true})},
+   approve:detail=>panel.authorization(detail),audit:note});
+ panel=mountWpsPanel(document.querySelector('#host'),{core,mounts:{list:async()=>[]},readLogs:()=>events,
+  executeArtifact:async({command,content,signal})=>{
+   const commandPath=command.trim().split(/\\s+/).slice(0,3).join(' '), descriptor=ARTIFACT_COMMANDS.find(c=>c.path===commandPath);
+   if(!descriptor)throw Error('UNKNOWN');
+   const operation_id='op-'+(++seq);
+   const attrs={command:descriptor.path,source_channel:'web',artifact_id:'art_fixture'};
+   received={command,content};
+   let status='SUCCESS',error=null;
+   try{
+    const guard=await core.authorizeArtifact({commandId:descriptor.id,source:'web',roomId:'room-a',
+      artifactId:'art_fixture',operationId:operation_id},{verify:()=>true,signal});
+    guard();
+   }catch(e){status=e.code==='COMMAND_DENIED'?'DENIED':'ERROR';error=e.code;}
+   note({event_type:'ARTIFACT_END',operation_id,event_id:operation_id,timestamp_utc:new Date().toISOString(),task_id:'fixture-task',actor_id:'fixture',status,error_code:error,attributes:attrs});
+   return {status,error};
+  }});
+ window.fixture={localize:i=>panel.setLanguage(i),received:()=>received,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale]};
+}"""
+
+
+def main():
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(ROOT))
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server, sync_playwright() as p:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+        page = browser.new_page(accept_downloads=True, viewport={'width':360,'height':740})
+        page.route('**/artifact-fixture.html', lambda route: route.fulfill(body=SHELL,content_type='text/html'))
+        page.goto(f'http://127.0.0.1:{server.server_port}/artifact-fixture.html')
+        page.evaluate(SETUP)
+        row = lambda path: page.locator('[data-command="'+path+'"]')
+        control = lambda name: page.locator('[data-id="'+name+'"]')
+        expect(page.locator('[data-command^="artifact md "]')).to_have_count(9)
+        expect(row('wps direct file read')).to_be_visible()
+        for i, locale in enumerate(('zh','en','fr','ja','es','hi')):
+            page.evaluate('i=>fixture.localize(i)',i)
+            desc=page.evaluate('l=>fixture.description(l)',locale)
+            control('search').fill(desc)
+            expect(page.locator('[data-command^="artifact md "]')).to_have_count(1)
+            expect(row('artifact md commit')).to_contain_text(desc)
+        page.evaluate('fixture.localize(1)')
+        control('search').fill('artifact md')
+        expect(page.locator('[data-command^="artifact md "]')).to_have_count(9)
+        control('refresh').click()
+        row('artifact md').locator('.wps-name').click()
+        expect(page.locator('[data-command^="artifact md "]')).to_have_count(0)
+        row('artifact md').locator('.wps-name').click()
+        row('artifact md write').locator('.wps-name').click()
+        expect(page.locator('.wps-usage')).to_contain_text('--content-ref')
+        with page.expect_download() as request:
+            control('download').click()
+        exported = Path(request.value.path()).read_text()
+        assert all('artifact md '+x in exported for x in ('create','write','append','read','inspect','validate','commit','export','delete'))
+        assert 'wps direct file read' in exported
+        row('artifact md write').locator('.wps-mode').click()
+        control('choices').locator('button').filter(has_text='QUERY').click()
+        control('save').first.click()
+        expect(row('artifact md write').locator('.wps-mode')).to_have_text('QUERY')
+        control('state').select_option('QUERY')
+        expect(page.locator('[data-command^="artifact md "]')).to_have_count(1)
+        control('state').select_option('')
+        page.locator('.wps-cli summary').click()
+        control('input').fill('artifact md write --id art_fixture')
+        expect(control('payload')).to_be_visible()
+        expect(control('mounts')).to_be_hidden()
+        control('payload').fill('# Private test content')
+        control('run').click()
+        expect(control('auth')).to_contain_text('room-a')
+        expect(control('auth')).not_to_contain_text('Private test content')
+        control('once').click()
+        expect(control('output')).to_contain_text('SUCCESS')
+        assert page.evaluate('fixture.received().command.endsWith("--content-ref content_inline")')
+        assert page.evaluate('fixture.received().content')=='# Private test content'
+        page.locator('.wps-tabs [data-tab=logs]').click()
+        control('logsearch').fill('art_fixture')
+        record = page.locator('.wps-record')
+        expect(record).to_have_count(1)
+        record.locator('summary').click()
+        expect(record.locator('pre')).to_contain_text('"source_channel": "web"')
+        expect(record.locator('pre')).not_to_contain_text('Private test content')
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        browser.close()
+
+
+if __name__ == '__main__':
+    main()

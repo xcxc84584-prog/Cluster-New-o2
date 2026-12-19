@@ -1,4 +1,4 @@
-import {parse,fail} from './registry.mjs';
+import {parse,fail,UI_COMMANDS} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
@@ -73,7 +73,41 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
    return {id,status,error:code,timing:timing(),...(mutating?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
   }finally{busy=false;currentTask=null;}
  }
+ // The Artifact engine supplies a trusted, already-scoped invocation. No mount
+ // permissions or WPS grants are accepted here; AUTO still verifies the caller.
+ async function authorizeArtifact(context,{verify,signal}={}){
+  const {commandId,source,roomId,artifactId,taskId,operationId,agentSession}=context;
+  const spec=UI_COMMANDS.find(c=>c.commandId===commandId&&c.id.startsWith('artifact '));
+  if(!spec)throw fail('UNKNOWN_COMMAND');
+  if(typeof verify!=='function'||!roomId||!['web','mcp','chat'].includes(source))throw fail('SESSION_CLOSED');
+  const request=Object.freeze({command:spec.id,action:spec.action,source,agentSession,
+   args:Object.freeze({id:artifactId??null,room:roomId})});
+  const id=operationId||taskId||crypto.randomUUID();
+  const deadline=clock()+policy.read().settings.timeoutSec*1000;
+  const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(signal?.aborted)throw fail('CANCELLED');if(clock()>=deadline)throw fail('TIMEOUT');};
+  check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
+  let snapshot=policy.read(),once=false;
+  if(policy.effective(spec.id,snapshot)==='DENY')throw fail('COMMAND_DENIED');
+  if(!policy.allowed(request,snapshot)){
+   const revision=snapshot.revision;
+   const decision=await approve({kind:'artifact-command',request,id,actorId,agentSession,deadlineMs:Math.max(0,deadline-clock())});
+   check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
+   if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
+   if(decision==='always')snapshot=await policyLock(()=>policy.grant(request,revision));
+   else if(decision==='once')once=true;
+   else throw fail('COMMAND_DENIED');
+   safeAudit({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:taskId||spec.id,
+    event_type:'COMMAND_APPROVED',category:'SECURITY',status:'SUCCESS',message:'Artifact command approval accepted.',
+    attributes:{source:'modules/command-core/index.mjs',command:spec.id,source_channel:source,artifact_id:artifactId??null,decision}});
+  }
+  const guard=()=>{
+   check();const s=policy.read();
+   if(s.revision!==snapshot.revision||policy.effective(spec.id,s)==='DENY'||(!once&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');
+   return true;
+  };
+  guard();return guard;
+ }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
  async function setSettings(settings){return policyLock(()=>{const s=policy.settings(settings);safeAudit({plugin_id:'command-core',task_id:'settings.update',category:'SECURITY',event_type:'SETTINGS_UPDATED',status:'SUCCESS',message:'Command settings updated.',attributes:{source:'modules/command-core/policy.mjs',revision:s.revision}});return s;});}
- return Object.freeze({execute,cancel(){if(!currentTask||currentTask.mutation)return false;currentTask.cancelled=true;return true;},setRule,setSettings,state:policy.read,effective:policy.effective,dispose(){active=false;}});
+ return Object.freeze({execute,authorizeArtifact,cancel(){if(!currentTask||currentTask.mutation)return false;currentTask.cancelled=true;return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;}});
 }

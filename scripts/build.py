@@ -67,6 +67,7 @@ def build():
                 target.mkdir(exist_ok=True)
                 for name in names:
                     shutil.copyfile(ROOT/"modules"/plugin/name,target/name)
+            shutil.copytree(ROOT/"modules"/"artifact",out/"assets"/"artifact",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"chat",out/"assets"/"chat",dirs_exist_ok=True)
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")

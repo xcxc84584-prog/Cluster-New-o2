@@ -1,0 +1,134 @@
+import {createCliRegistry} from './registry.mjs';
+import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
+export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin]);
+export const MAX_ARTIFACT_COMMAND_CHARS=1024;
+const sources=new Set(['chat','mcp','web']);
+const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
+const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
+const writes=new Set(['create','write','append','validate','commit','export','delete']);
+function tokens(input){
+ if(typeof input!=='string'||!input.trim()||input.length>MAX_ARTIFACT_COMMAND_CHARS||/[\u0000-\u0008\u000a-\u001f\u007f]/u.test(input))throw artifactError('ARTIFACT_INVALID_COMMAND');
+ const out=[];let i=0;
+ while(i<input.length){
+  if(/[ \t]/.test(input[i])){i++;continue;}
+  const q=input[i]==='"'||input[i]==="'"?input[i++]:null;
+  let value='';
+  if(q){
+   for(;i<input.length&&input[i]!==q;i++){
+    if(input[i]==='\\'&&input[i+1]===q)i++;
+    value+=input[i];
+   }
+   if(input[i++]!==q||(i<input.length&&!/[ \t]/.test(input[i])))throw artifactError('ARTIFACT_INVALID_COMMAND');
+  }else{
+   for(;i<input.length&&!/[ \t]/.test(input[i]);i++){
+    if(/["'\\;|&<>]/.test(input[i]))throw artifactError('ARTIFACT_INVALID_COMMAND');
+    value+=input[i];
+   }
+  }
+  out.push({value,quoted:Boolean(q)});
+  if(out.length>13)throw artifactError('ARTIFACT_INVALID_COMMAND');
+ }
+ return out;
+}
+export function parseArtifactCommand(input,registry=artifactCliRegistry){
+ const t=tokens(input);
+ if(t.length<3||t.slice(0,3).some(x=>x.quoted||!/^[a-z][a-z0-9-]*$/.test(x.value)))throw artifactError('ARTIFACT_INVALID_COMMAND');
+ const resolved=registry.resolve(t.slice(0,3).map(x=>x.value).join('.'));
+ if(!resolved)throw artifactError('ARTIFACT_UNKNOWN_COMMAND');
+ const params=Object.create(null), allowed=new Set([...resolved.command.required,...resolved.command.optional]);
+ for(let i=3;i<t.length;i+=2){
+  const arg=t[i],value=t[i+1],key=arg.value.slice(2);
+  if(arg.quoted||!arg.value.startsWith('--')||!allowed.has(key)||!value||(!value.quoted&&value.value.startsWith('--'))||Object.hasOwn(params,key))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
+  params[key]=value.value;
+ }
+ if(resolved.command.required.some(key=>!Object.hasOwn(params,key)))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
+ if((Object.hasOwn(params,'id')&&!/^art_[0-9a-f]{32}$/.test(params.id))||
+   (Object.hasOwn(params,'target')&&params.target!=='chat')||
+   (Object.hasOwn(params,'content-ref')&&!/^content_[A-Za-z0-9_-]{1,64}$/.test(params['content-ref']))||
+   ['if-version','if-revision'].some(k=>Object.hasOwn(params,k)&&!(/^(?:0|[1-9][0-9]{0,12})$/.test(params[k]))))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
+ return {...resolved,params};
+}
+function payload(ref,content){
+ if(ref===undefined){if(content!==undefined)throw artifactError('ARTIFACT_UNEXPECTED_CONTENT');return undefined;}
+ let value;
+ if(ref==='content_inline'&&typeof content==='string')value=content;
+ else if(content&&typeof content==='object'&&!Array.isArray(content)&&Object.keys(content).length===2&&Object.hasOwn(content,'ref')&&Object.hasOwn(content,'text')&&content.ref===ref&&typeof content.text==='string')value=content.text;
+ else throw artifactError('ARTIFACT_CONTENT_REF_INVALID');
+ if(value.length>MAX_MARKDOWN_BYTES||new TextEncoder().encode(value).byteLength>MAX_MARKDOWN_BYTES)throw artifactError('ARTIFACT_TOO_LARGE');
+ return value;
+}
+function result(command,artifactId=null,artifact=null,error=null){
+ return {status:error?'ERROR':'SUCCESS',command:command??null,artifact_id:artifactId,version:artifact?.version??null,size:artifact?.size??null,sha256:artifact?.sha256??null,error:error?{code:error}:null,...(artifact?{artifact}:{})};
+}
+export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now}){
+ if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
+ let tail=Promise.resolve(),queued=0;
+ const taskCalls=new Map();
+ async function runOne(input){
+  const started=now(),operationId='artifact-operation-'+crypto.randomUUID();
+  let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer;
+  const log=async(stage,code,artifactId)=>{try{
+   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,remote_task_id:ctx.source==='mcp'?ctx.taskId:null,code,location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+  }catch{return false;/* No document content or transport exception enters logs. */}};
+  let began=false;
+  try{
+   if(!input||!sources.has(input.source))throw artifactError('ARTIFACT_INVALID_REQUEST');
+   for(const key of ['taskId','messageId','callId','agentSession'])if(input[key]!=null&&(typeof input[key]!=='string'||!ident.test(input[key])))throw artifactError('ARTIFACT_INVALID_REQUEST');
+   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,agentSession:input.agentSession??null,signal:input.signal};
+   route=parseArtifactCommand(input.command,registry);
+   ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??null};
+   began=true;if(!await log('START',null,ctx.artifactId))throw artifactError('AUDIT_UNAVAILABLE');
+   const content=payload(route.params['content-ref'],input.content);
+   if(input.signal?.aborted)throw artifactError('ARTIFACT_CANCELLED');
+   let permission;
+   try{permission=await authorize(Object.freeze(ctx));}catch(error){throw artifactError(policies.has(error?.code)?error.code:'ARTIFACT_DENIED');}
+   const guard=()=>{
+    if(input.signal?.aborted)throw artifactError('ARTIFACT_CANCELLED');
+    if(permission===true)return;
+    if(typeof permission==='function'){
+     try{const allowed=permission();if(allowed===undefined||allowed===true)return;}catch(error){throw artifactError(policies.has(error?.code)?error.code:'ARTIFACT_DENIED');}
+    }
+    throw artifactError('ARTIFACT_DENIED');
+   };
+   guard();
+   const saved=await store.load();
+   if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
+   const state=saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
+   const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId]);
+   const key=ctx.callId&&writes.has(route.command.action)?JSON.stringify([ctx.source,ctx.taskId,ctx.callId]):null;
+   const fingerprint=key?(await artifactDigest(JSON.stringify([ctx.commandId,ctx.messageId,Object.entries(route.params).sort(([a],[b])=>a.localeCompare(b)),content??null]))).sha256:null;
+   const prior=key&&state.receipts.find(x=>x.key===key);
+   guard();
+   if(prior){
+    if(prior.fingerprint!==fingerprint)throw artifactError('ARTIFACT_REQUEST_CONFLICT');
+    answer=prior.answer;return answer;
+   }
+   if(task&&ctx.source!=='web'){
+    const count=taskCalls.get(task)??0;
+    if(count>=32)throw artifactError('ARTIFACT_TOOL_LIMIT');
+    taskCalls.set(task,count+1);
+    if(taskCalls.size>128)taskCalls.delete(taskCalls.keys().next().value);
+   }
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now});
+   const artifact=artifactMetadata(out.doc);
+   answer=result(ctx.command,artifact.id,artifact,out.error);
+   if(out.content!==undefined)answer.content=out.content;
+   if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>512)state.receipts.splice(0,state.receipts.length-512);}
+   guard();
+   if(out.dirty||key&&!out.error)await store.save(state,guard);
+   return answer;
+  }catch(error){
+   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||'ARTIFACT_STORAGE_FAILED');return answer;
+  }finally{
+   if(!began)await log('START',null,ctx.artifactId);
+   await log('END',answer?.error?.code??null,answer?.artifact_id??ctx.artifactId);
+  }
+ }
+ return Object.freeze({run(input){
+  if(queued>=48)return Promise.resolve(result(null,null,null,'ARTIFACT_BUSY'));
+  queued++;
+  const pending=tail.then(()=>runOne(input)).finally(()=>{queued--;});
+  tail=pending.catch(()=>{});
+  return pending;
+ }});
+}

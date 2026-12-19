@@ -1,0 +1,126 @@
+"""Real Chromium + encrypted IndexedDB; provider responses are fixtures, not live."""
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT=Path(__file__).resolve().parents[1]
+FIRST='# Generated document\n\n| A | B |\n|---|---|\n| 1 | 2 |\n'
+LAST='\n## Second section\n\nMath: $x^2$ and retained source.\n'
+FULL=FIRST+LAST
+
+def main():
+    with TemporaryDirectory() as tmp, sync_playwright() as p:
+        paths=[str(Path(tmp)/name) for name in ('key.pem','cert.pem')]
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1',
+                        '-subj','/CN=127.0.0.1','-keyout',paths[0],'-out',paths[1]],
+                       check=True,capture_output=True)
+        server=subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),*paths],
+                                stdout=subprocess.PIPE,text=True)
+        try:
+            origin=server.stdout.readline().strip()
+            assert origin
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            context=browser.new_context(ignore_https_errors=True,accept_downloads=True,
+                viewport={'width': 375,'height': 790})
+            page=context.new_page(); errors=[]; failures=[]; results=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            def model(route):
+                try:
+                    b=route.request.post_data_json
+                    if b['op']!='stream':
+                        route.fulfill(json={'output':{'used':0,'limit':100000}})
+                        return
+                    vals=[json.loads(x['content']) for x in b['messages'] if x['role']=='tool']
+                    results[:]=vals
+                    assert b['tools'] is True
+                    assert all(x['status']=='SUCCESS' for x in vals), vals
+                    ident=vals[0]['artifact_id'] if vals else None
+                    cmds=[
+                        ('artifact md create --name "Design Notes.md"',None),
+                        (f'artifact md write --id {ident} --content-ref content_inline',FIRST),
+                        (f'artifact md append --id {ident} --content-ref content_inline',LAST),
+                        (f'artifact md validate --id {ident}',None),
+                        (f'artifact md commit --id {ident}',None),
+                        (f'artifact md export --id {ident} --target chat',None),
+                    ]
+                    i=len(vals)
+                    if i<len(cmds):
+                        command,content=cmds[i]
+                        delta={'tool_calls':[{'index':0,'id':f'artifact-test-{i}','function':
+                            {'name':'artifact_cli','arguments':json.dumps({'command':command,'content':content})}}]}
+                        finish='tool_calls'
+                    else:
+                        delta={'content':'The Markdown file is attached.'}
+                        finish='stop'
+                    data={'choices':[{'delta':delta,'finish_reason':finish}]}
+                    route.fulfill(content_type='text/event-stream',body='data: '+json.dumps(data)+'\n\ndata: [DONE]\n\n')
+                except Exception as e:
+                    failures.append(repr(e))
+                    route.fulfill(status=500,json={'error':{'code':'FIXTURE_FAILED'}})
+            page.route('**/api/v1/chat',model)
+            page.goto(origin+'/signin')
+            page.get_by_role('link',name='Google 登入').click()
+            page.wait_for_url(origin+'/cloud/workspace')
+            page.locator('#navToggle').click(); page.locator('#chatNav').click()
+            page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
+            f=page.frame_locator('#chatFrame')
+            expect(f.locator('body')).to_have_attribute('data-ready','true')
+            f.locator('#msg').fill('Generate a Markdown attachment.')
+            f.locator('#send').click()
+            card=f.locator('.msgrow:not(.self) .attachment-card')
+            expect(card).to_contain_text('Design Notes.md',timeout=25000)
+            expect(card.locator('.attachment-badge')).to_have_text('MD')
+            assert len(results)==6, (results,failures)
+            ident=results[0]['artifact_id']
+            assert results[-1]['version']==1 and results[-1]['size']==len(FULL.encode())
+            with page.expect_download() as original:
+                card.get_by_role('button',name='Download').click()
+            assert Path(original.value.path()).read_bytes()==FULL.encode()
+            card.get_by_role('button',name='View').click()
+            viewer=f.locator('dialog.mdv')
+            expect(viewer).to_be_visible()
+            expect(f.locator('#mdv-preview h1')).to_have_text('Generated document')
+            expect(f.locator('#mdv-preview math')).to_have_count(1)
+            f.locator('#mdv-mode').click()
+            expect(f.locator('#mdv-source')).to_have_value(FULL)
+            edited=FULL+'\nEdited through the attachment viewer.\n'
+            f.locator('#mdv-source').fill(edited)
+            f.locator('#mdv-save').click()
+            expect(f.locator('#mdv-save')).to_be_disabled(timeout=20000)
+            # Confirm that Save actually finished, not just disabled in flight.
+            expect(f.locator('#mdv-status')).to_have_text('Saved',timeout=20000)
+            with page.expect_download() as updated:
+                f.locator('#mdv-download').click()
+            assert Path(updated.value.path()).read_bytes()==edited.encode()
+            f.locator('#mdv-close').click()
+            page.reload()
+            expect(card).to_contain_text('Design Notes.md')
+            with page.expect_download() as final_download:
+                card.get_by_role('button',name='Download').click()
+            assert Path(final_download.value.path()).read_bytes()==edited.encode()
+            twin=context.new_page()
+            twin.route('**/api/v1/chat',model)
+            twin.goto(origin+'/cloud/workspace')
+            other=twin.frame_locator('#chatFrame')
+            expect(other.locator('body')).to_have_attribute('data-ready','true')
+            isolated=other.locator('body').evaluate(
+                "(el, id)=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact md inspect --id '+id})", ident)
+            assert isolated['error']['code']=='ARTIFACT_NOT_FOUND', isolated
+            expect(card).to_contain_text('Design Notes.md')
+            twin.close()
+            assert not errors and not failures, (errors,failures)
+            # Neither original nor edited document bodies go in unified logs.
+            audit=page.evaluate("()=>Object.keys(localStorage).filter(k=>k.startsWith('cluster-o2:user-log:')).map(k=>localStorage.getItem(k)).join('')")
+            assert 'ARTIFACT_END' in audit and 'artifact md commit' in audit
+            assert 'retained source' not in audit and 'Edited through' not in audit
+            browser.close()
+        finally:
+            server.terminate();server.wait(timeout=10)
+
+
+if __name__=='__main__':
+    main()

@@ -71,7 +71,12 @@ async function openModule(page,e){
  const progress=progressJob(4);permissionLoading=true;const epoch=permissionEpoch;$('permissionError').hidden=true;$('wpsError').hidden=true;
  try{
  const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
- const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,wpsHost:$('wpsHost'),collector,onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
+ const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,wpsHost:$('wpsHost'),collector,executeArtifact:options=>{
+   const execute=$('chatFrame').contentWindow?.clusterArtifactWeb;
+   if(typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
+    return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
+   return execute(options);
+  },onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
  if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();}
  }catch{collector?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
 }
@@ -147,7 +152,24 @@ function openChat(retry=false){
    if(!init)throw Error('CHAT_MODULE_UNAVAILABLE');
    await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,
     request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
-    audit:event=>collector?.addEvent(event),
+    audit:event=>{
+     const ok=collector?.addEvent(event);
+     if(event.plugin_id==='artifact')permissionWorkspace?.refreshArtifactHistory();
+     return ok;
+    },
+    authorizeArtifact:async detail=>{
+     const actor=account?.id,initialPage=currentPage;
+     if(!actor||detail.actorId!==JSON.stringify([account.kind||'google',actor]))throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
+     const verify=async()=>{
+      detail.signal?.throwIfAborted();
+      const session=await api('auth/session');
+      if(account?.id!==actor||session.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
+     };
+     if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
+     if(!permissionWorkspace)throw Object.assign(Error('ARTIFACT_UNAVAILABLE'),{code:'ARTIFACT_UNAVAILABLE'});
+     try{return await permissionWorkspace.authorizeArtifact(detail,verify);}
+     finally{if(initialPage==='chat'&&currentPage==='wps')switchPage('chat');}
+    },
     tool:async(command,signal)=>{
      const actor=account.id;
      const verify=async()=>{signal.throwIfAborted();const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});signal.throwIfAborted();};
