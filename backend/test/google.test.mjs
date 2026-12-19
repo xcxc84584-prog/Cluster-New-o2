@@ -226,6 +226,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await client.query(management);await client.query(management);
     const deviceMigration=await readFile(new URL('../../db/004_visitor_device.sql',import.meta.url),'utf8');
     await client.query(deviceMigration);await client.query(deviceMigration);
+    const agentMigration=await readFile(new URL('../../db/005_agent_session.sql',import.meta.url),'utf8');await client.query(agentMigration);await client.query(agentMigration);
     await client.query('SET ROLE cluster_o2_google_worker');
     const guest=async(cookie='')=>{
       const r=await worker.fetch(post('/api/v1/auth/visitor',cookie),env);assert.equal(r.status,200);
@@ -239,6 +240,22 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const v1=await guest(),v2=await guest();
     assert.equal(v1.profile.visitor_id,'1');assert.equal(v2.profile.visitor_id,'2');
     assert.equal((await worker.fetch(post('/api/v1/auth/session',v1.cookie),env)).status,200);
+    const channel=crypto.randomUUID();
+    const agentReq=(op,extra={},cookie=v1.cookie)=>worker.fetch(new Request(env.O2_ORIGIN+'/api/v1/agent',{method:'POST',headers:{Origin:env.O2_ORIGIN,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({op,channel,...extra})}),env);
+    const issue=await agentReq('issue');assert.equal(issue.status,200);const agent=(await issue.json()).output;
+    const rpc=async(method,params={})=>worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+agent.token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),env);
+    const call=async args=>JSON.parse((await (await rpc('tools/call',{name:'wps',arguments:args})).json()).result.content[0].text);
+    assert.deepEqual((await (await rpc('tools/list')).json()).result.tools.map(t=>t.name),['wps']);
+    assert.equal((await call({command:'wps collab file read --resource x'})).error,'MODE_NOT_IMPLEMENTED');
+    const queued=await call({command:'wps system status'});assert.equal(queued.status,'QUEUED');
+    assert.equal((await call({command:'wps system status'})).error,'COMMAND_BUSY');
+    assert.equal((await agentReq('claim',{},v2.cookie)).status,401);
+    const claimed=(await (await agentReq('claim')).json()).output;assert.equal(claimed.id,queued.task_id);assert.equal(claimed.command,'wps system status');
+    assert.equal((await (await agentReq('claim')).json()).output,null);
+    assert.equal((await agentReq('validate',{id:claimed.id})).status,200);
+    assert.equal((await agentReq('complete',{id:claimed.id,result:{status:'SUCCESS',result:{engine:'WPS'}}})).status,200);
+    assert.equal((await call({task_id:claimed.id})).result.engine,'WPS');
+    await agentReq('revoke');assert.equal((await rpc('tools/list')).status,401);
     const logs=await worker.fetch(post('/api/v1/log/system',v1.cookie),env);
     assert.equal(logs.status,200);assert.equal((await logs.json()).output[0].actor_id,v1.profile.id);
     await client.query('RESET ROLE');

@@ -1,0 +1,79 @@
+import {digest,sessionToken} from './google-oauth.mjs';
+import {parse} from '../../modules/command-core/registry.mjs';
+const MAX=8*1024*1024, encoder=new TextEncoder(), decoder=new TextDecoder();
+const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+const response=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
+const err=(code,status=400)=>response({status:'ERROR',error:{code}},status);
+const ok=output=>response({status:'OK',output});
+const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
+async function body(request){
+ if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Error('INVALID_CONTENT_TYPE');
+ const reader=request.body?.getReader();if(!reader)throw Error('INVALID_JSON');
+ const decoder=new TextDecoder();let n=0,parts=[];while(true){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>MAX){await reader.cancel();throw Error('DIRECT_LIMIT_EXCEEDED');}parts.push(decoder.decode(value,{stream:true}));}parts.push(decoder.decode());
+ const result=JSON.parse(parts.join(''));if(!result||typeof result!=='object'||Array.isArray(result))throw Error('INVALID_JSON');return result;
+}
+async function crypt(env,session,id,kind,value,decrypt=false){
+ const key=await crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',encoder.encode('cluster-o2-agent-v4:'+env.O2_FLOW_KEY)),{name:'AES-GCM'},false,['encrypt','decrypt']);
+ const aad=encoder.encode(session+':'+id+':'+kind);
+ if(decrypt){const bytes=Uint8Array.from(atob(value),c=>c.charCodeAt(0));return JSON.parse(decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:aad},key,bytes.slice(12))));}
+ const iv=crypto.getRandomValues(new Uint8Array(12)),data=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},key,encoder.encode(JSON.stringify(value))));
+ const all=new Uint8Array(iv.length+data.length);all.set(iv);all.set(data,12);let str='';for(let i=0;i<all.length;i+=8192)str+=String.fromCharCode(...all.subarray(i,i+8192));return btoa(str);
+}
+const tool={name:'wps',description:'Execute registered WPS Direct commands in the authenticated browser. Submit command or poll task_id; never executes native shell. Stream/Collab reserved.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'}},oneOf:[{required:['command']},{required:['task_id']}],additionalProperties:false}};
+export async function agentRoute(request,env,db){
+ const url=new URL(request.url),mcp=url.pathname==='/mcp';
+ if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
+ const origin=request.headers.get('Origin');if((!mcp||origin)&&origin!==url.origin)return err('ACCESS_DENIED',403);
+ try{
+  if(!db?.agent)return err('AGENT_UNAVAILABLE',503);
+  const a=db.agent;
+  if(mcp){
+   const bearer=request.headers.get('Authorization')?.match(/^Bearer (o2a_[0-9a-f]{64})$/);
+   const session=bearer&&await a.agent(await digest(bearer[1]));
+   if(!session)return response({error:'AUTH_REQUIRED'},401,{'WWW-Authenticate':'Bearer'});
+   let msg;try{msg=await body(request)}catch{return response({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid or oversized JSON'}},400);}
+   const rpc=result=>response({jsonrpc:'2.0',id:msg.id??null,result}),rpcError=(code,message)=>response({jsonrpc:'2.0',id:msg.id??null,error:{code,message}});
+   if(msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(-32600,'Invalid Request');
+   if(msg.method==='notifications/initialized'&&msg.id===undefined)return new Response(null,{status:202});
+   if(msg.id===undefined)return new Response(null,{status:202});
+   if(msg.method==='initialize')return rpc({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:'4'}});
+   if(msg.method==='ping')return rpc({});
+   if(msg.method==='tools/list')return rpc({tools:[tool]});
+   if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
+   if(msg.params?.name!=='wps')return rpcError(-32602,'Unknown tool');
+   const args=msg.params.arguments, result=o=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED'].includes(o.status)});
+   if(!args||Object.keys(args).length!==1)return rpcError(-32602,'Provide command or task_id');
+   if(uuid(args.task_id)){
+    const row=await a.poll(session.id,args.task_id);if(!row)return result({status:'ERROR',error:'TASK_NOT_FOUND'});
+    if(row.state==='DONE'&&row.result_cipher)return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
+    if(row.expired)return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_EXPIRED'});
+    return result({status:row.state,task_id:args.task_id});
+   }
+   if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
+   try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
+   const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
+   return result(row?{status:'QUEUED',task_id:id}:{status:'ERROR',error:'COMMAND_BUSY'});
+  }
+  const token=sessionToken(request);if(!token)return err('AUTH_REQUIRED',401);
+  const owner=await digest(token),account=await db.session(owner);if(!account)return err('AUTH_REQUIRED',401);
+  let input;try{input=await body(request)}catch(e){return err(e.message==='DIRECT_LIMIT_EXCEEDED'?e.message:'INVALID_JSON');}
+  if(!uuid(input.channel))return err('INVALID_CHANNEL');
+  if(input.op==='issue'){
+   const token='o2a_'+random(),row=await a.issue(crypto.randomUUID(),await digest(token),owner,account.id,input.channel);
+   return ok({...row,token});
+  }
+  if(input.op==='revoke'){await a.revoke(owner,account.id,input.channel);return ok({revoked:true});}
+  const session=await a.browser(owner,account.id,input.channel);
+  if(input.op==='status')return ok(session);
+  if(!session)return err('AGENT_SESSION_CLOSED',401);
+  if(input.op==='claim'){
+   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+  }
+  if(!uuid(input.id))return err('INVALID_TASK');
+  if(input.op==='validate')return await a.validate(session.id,input.id)?ok(true):err('AGENT_SESSION_CLOSED',403);
+  if(input.op==='complete'&&input.result&&typeof input.result==='object'){
+   const row=await a.complete(session.id,input.id,await crypt(env,session.id,input.id,'result',input.result));return row?ok(true):err('TASK_CLOSED',409);
+  }
+  return err('INVALID_OPERATION');
+ }catch{return err('AGENT_UNAVAILABLE',503);}
+}

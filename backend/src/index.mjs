@@ -1,3 +1,4 @@
+import {agentRoute} from './agent.mjs';
 import {configured,storeFor} from './google-store.mjs';
 import {beginGoogle,finishGoogle,sessionToken,digest,cookie,SESSION} from './google-oauth.mjs';
 
@@ -6,7 +7,7 @@ import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html']]);
-const STATIC = new Set(['/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs',
+const STATIC = new Set(['/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name)]);
@@ -57,6 +58,7 @@ export function makeWorker(createStore = storeFor, exchange) {
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
+      if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());
       if(path===ROUTES.guest || path===ROUTES.logs) {
         if(request.method!=='POST') return error(405,'METHOD_NOT_ALLOWED');
         if(request.headers.get('Origin')!==url.origin) return error(403,'ACCESS_DENIED');

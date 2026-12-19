@@ -4,11 +4,13 @@ import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:https';
 import {makeWorker} from '../../backend/src/index.mjs';
 
+import {memoryAgent} from './agent-memory.mjs';
 let origin;
 const sessions=new Map();
 const devices=new Map();
 const events=[];
 const store={
+  agent:memoryAgent(sessions),
   ready:async()=>true,
   signIn:async({id,name,tokenHash,audit,previous})=>{
     if (previous) sessions.delete(previous);
@@ -35,7 +37,7 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
 });
-const assets=new Set(['/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
+const assets=new Set(['/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
@@ -67,7 +69,7 @@ const server=createServer({key,cert},async (req,res)=>{
       callback.search=new URLSearchParams({state:q.get('state'),code:'browser-fixture-code'});
       res.writeHead(302,{Location:callback.toString()});res.end();return;
     }
-    const request=new Request(origin+req.url,{method:req.method,headers:req.headers});
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);const request=new Request(origin+req.url,{method:req.method,headers:req.headers,...(['GET','HEAD'].includes(req.method)?{}:{body:Buffer.concat(chunks)})});
     const result=await worker.fetch(request,env);
     const headers=Object.fromEntries(result.headers);
     if(req.url==='/auth/google/start' && result.status===303){

@@ -1,5 +1,9 @@
 import {COMMANDS,usage,exportCommands} from '../command-core/registry.mjs';
 const words={
+ issue:['建立 Agent Session','Create Agent Session','Créer une session Agent','Agent Session を作成','Crear sesión Agent','Agent सत्र बनाएँ'],
+ revoke:['撤銷','Revoke','Révoquer','取り消す','Revocar','रद्द करें'],
+ copy:['複製憑證','Copy token','Copier le jeton','トークンをコピー','Copiar token','टोकन कॉपी करें'],
+ reserved:['尚未實作','Not implemented','Non implémenté','未実装','No implementado','अभी लागू नहीं'],
  tree:['命令樹','Command tree','Arbre des commandes','コマンドツリー','Árbol de comandos','कमांड ट्री'],
  logs:['執行紀錄','Execution history','Historique','実行履歴','Historial','निष्पादन इतिहास'],
  settings:['設定','Settings','Paramètres','設定','Ajustes','सेटिंग्स'],
@@ -40,13 +44,13 @@ const words={
 const icons={tree:'M3 4h6v6H3z M6 10v10h9 M6 14h9 M15 12h6v4h-6z M15 18h6v4h-6z',logs:'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5',settings:'M3 6h18 M3 12h18 M3 18h18 M8 3v6 M16 9v6 M10 15v6',terminal:'M3 4h18v16H3z M7 8l4 4-4 4 M14 16h4',folder:'M3 6h7l2 3h9v11H3z',refresh:'M20 8a8 8 0 1 0 0 8 M20 3v5h-5',download:'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',AUTO:'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',DENY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M6 6l12 12',QUERY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01'};
 function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');p.setAttribute('d',icons[k]);svg.append(p);return svg;}
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
-export function mountWpsPanel(host,{core,mounts,readLogs,language=0}){
+export function mountWpsPanel(host,{core,mounts,readLogs,agent,language=0}){
  let lang=language,tab='tree',draft,target,pending=null,disposed=false;
- const open=new Set(['wps',...COMMANDS.map(c=>c.id.split(' ').slice(0,2).join(' '))]),details=new Set();
+ const open=new Set(['wps','wps direct',...COMMANDS.map(c=>c.id.split(' ').slice(0,3).join(' '))]),details=new Set();
  const t=k=>words[k]?.[lang]||k;
  const desc=c=>c.description[[1,0,2,3,4,5][lang]??0];
  const root=el('div',undefined,'wps-panel');host.append(root);
- root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"><button data-id="refresh"></button></div><div class="wps-bar wps-wrap"><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps system status"></textarea><div class="wps-bar"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select></div><div data-id="logs"></div></section><section data-tab="settings" hidden><form data-id="settings"><label><span data-word="limit"></span><input data-id="limit" type="number" min="1" max="64" required></label><details class="wps-help"><summary data-id="help"></summary><p data-word="explain"></p></details><label><span data-word="timeout"></span><input data-id="timeout" type="number" min="1" max="300" required></label><button data-word="save"></button></form></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
+ root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div><div data-id="tree"></div><details class="wps-cli"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-bar"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" hidden><div class="wps-bar"><input type="search" data-id="logsearch"><select data-id="filter"></select></div><div data-id="logs"></div></section><section data-tab="settings" hidden><form data-id="settings"><label><span data-word="limit"></span><input data-id="limit" type="number" min="1" max="64" required></label><details class="wps-help"><summary data-id="help"></summary><p data-word="explain"></p></details><label><span data-word="timeout"></span><input data-id="timeout" type="number" min="1" max="300" required></label><button data-word="save"></button></form><div class="wps-agent"><b>Agent Session · MCP</b><code>/mcp</code><div class="wps-actions"><button data-id="issue" data-word="issue"></button><button data-id="revoke" data-word="revoke"></button></div><p data-id="agentstatus" role="status"></p><input data-id="agenttoken" readonly hidden aria-label="Agent Session Token"><button data-id="copy" data-word="copy" hidden></button></div></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth"><div class="wps-bar"><b data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject"></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
  const $=id=>root.querySelector('[data-id="'+id+'"]');
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  function notice(v){$('notice').textContent=v;}
@@ -59,22 +63,26 @@ export function mountWpsPanel(host,{core,mounts,readLogs,language=0}){
   const list=$('tree');list.replaceChildren();
   function row(id,level,label,kind,extra){
    const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);
-   const b=btn(label,()=>{const set=level===2?details:open;set.has(id)?set.delete(id):set.add(id);renderTree();},kind);
-   b.className='wps-name';b.setAttribute('aria-expanded',String(level===2?details.has(id):open.has(id)));if(extra)b.append(el('small',extra));
+   const b=btn(label,()=>{const set=level===3?details:open;set.has(id)?set.delete(id):set.add(id);renderTree();},kind);
+   b.className='wps-name';b.setAttribute('aria-expanded',String(level===3?details.has(id):open.has(id)));if(extra)b.append(el('small',extra));
    const mode=core.effective(id,state),p=btn(mode,()=>edit(id));p.className='wps-mode';p.dataset.mode=mode;p.title=t(mode);
    const count=state.grants.filter(g=>g.command===id).length;if(count){p.title+=' · '+t('scoped')+': '+count;p.append(el('small',' · '+count));}
    r.append(b,p);list.append(r);
   }
   row('wps',0,'wps','terminal');
-  if(open.has('wps')||q||filter)for(const father of [...new Set(matched.map(c=>c.id.split(' ')[1]))]){
-   const prefix='wps '+father;row(prefix,1,(open.has(prefix)?'⌄ ':'› ')+father,'folder');
-   if(open.has(prefix)||q||filter)for(const c of matched.filter(c=>c.id.startsWith(prefix+' '))){
-    row(c.id,2,(details.has(c.id)?'⌄ ':'› ')+c.id.split(' ')[2],undefined,desc(c));
-    if(details.has(c.id))list.append(el('code',usage(c),'wps-usage'));
+  if(open.has('wps')||q||filter){
+   row('wps direct',1,'Direct (d)','folder');
+   if(open.has('wps direct')||q||filter)for(const father of [...new Set(matched.map(c=>c.id.split(' ')[2]))]){
+    const prefix='wps direct '+father;row(prefix,2,(open.has(prefix)?'⌄ ':'› ')+father,'folder');
+    if(open.has(prefix)||q||filter)for(const c of matched.filter(c=>c.id.startsWith(prefix+' '))){
+     row(c.id,3,(details.has(c.id)?'⌄ ':'› ')+c.id.split(' ')[3],undefined,desc(c));
+     if(details.has(c.id))list.append(el('code',usage(c),'wps-usage'));
+    }
    }
+   if(!q&&!filter)for(const [name,alias] of [['Stream','s'],['Collab','c']]){const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',1);r.append(el('span',name+' ('+alias+')'),el('small',t('reserved')));list.append(r);}
   }
  }
- function edit(id){target=id;draft=core.effective(id);$('editpath').textContent=id;$('cascade').hidden=id.split(' ').length===3;$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
+ function edit(id){target=id;draft=core.effective(id);$('editpath').textContent=id;$('cascade').hidden=id.split(' ').length===4;$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
  function renderChoices(){
   $('choices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
  }
@@ -96,7 +104,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,language=0}){
  function renderTab(){
   for(const b of root.querySelectorAll('.wps-tabs button'))b.setAttribute('aria-pressed',String(b.dataset.tab===tab));
   for(const p of root.querySelectorAll('section[data-tab]'))p.hidden=p.dataset.tab!==tab;
-  if(tab==='logs')renderLogs();
+  if(tab==='logs')renderLogs();if(tab==='settings'&&agent)agent.status().then(agentInfo).catch(()=>{$('agentstatus').textContent='AGENT_UNAVAILABLE';});
  }
  async function reloadMounts(){
   try{const rows=await mounts.list();select('mounts',[['',t('choose')],...rows.map(r=>[r.id,r.name+' · '+r.id])]);}catch{notice('MOUNT_LOST');}
@@ -116,11 +124,11 @@ export function mountWpsPanel(host,{core,mounts,readLogs,language=0}){
   if(disposed||pending)return Promise.resolve('reject');
   $('authTitle').textContent=t(detail.kind==='resource'?'resourceApproval':'approval');
   $('authcmd').textContent=detail.request.command;
-  const args=detail.request.args,rows=[[t('source'),detail.actorId],[t('scope'),[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
+  const args=detail.request.args,rows=[[t('source'),detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],[t('scope'),[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(args.executor)rows.push(['Executor',args.executor]);
   if(args.encoding)rows.push(['Encoding',args.encoding]);
-  if(args.data!==undefined)rows.push(['Data',args.data]);
+  if(args.data!==undefined)rows.push(['Data',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
   $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>[el('dt',k),el('dd',v)]));
   $('always').hidden=detail.kind==='resource';$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
   return new Promise(resolve=>{const timer=setTimeout(()=>finish('reject'),Math.max(0,detail.deadlineMs));pending={resolve,timer};$('auth').showModal();});
@@ -132,6 +140,11 @@ export function mountWpsPanel(host,{core,mounts,readLogs,language=0}){
  $('refresh').onclick=()=>{open.clear();details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
  $('unify').onclick=()=>runSafe(()=>edit('wps'));
  $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommands()],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-wps-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+ function agentInfo(row){$('agentstatus').textContent=row?'Agent Session · '+new Date(row.expires_at).toLocaleString():'—';}
+ $('issue').onclick=()=>runSafe(async()=>{const row=await agent.issue();agentInfo(row);$('agenttoken').value=row.token;$('agenttoken').hidden=$('copy').hidden=false;});
+ $('revoke').onclick=()=>runSafe(async()=>{await agent.revoke();$('agenttoken').value='';$('agenttoken').hidden=$('copy').hidden=true;agentInfo(null);});
+ $('copy').onclick=()=>runSafe(()=>navigator.clipboard.writeText($('agenttoken').value));
+ if(!agent)root.querySelector('.wps-agent').hidden=true;
  $('filter').onchange=$('logsearch').oninput=renderLogs;
  const settings=core.state().settings;$('limit').value=settings.limitMiB;$('timeout').value=settings.timeoutSec;
  $('settings').onsubmit=e=>{e.preventDefault();runSafe(async()=>{await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice(t('saved'));});};

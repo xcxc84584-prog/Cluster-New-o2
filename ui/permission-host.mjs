@@ -1,3 +1,4 @@
+import {createAgentBridge} from './agent-bridge.mjs';
 // Composition boundary: only the UI gets mutation APIs; other modules get the bridge.
 import {createPermissionRegistry} from './permission-registry/index.mjs';
 import {openPermissionStorage} from './permission-registry/storage.mjs';
@@ -8,22 +9,23 @@ import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {createWps} from './wps/index.mjs';
 import {mountWpsPanel} from './wps/panel.mjs';
-export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,onEvent=()=>{}}){
+export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,onProgress=()=>{},onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
- let store,memory,registry,mounts,bridge,panel,wps,core;
- const dispose=()=>{core?.dispose();wps?.dispose();panel?.dispose();bridge?.dispose();mounts?.dispose();registry?.dispose();memory?.close();store?.close();};
+ let store,memory,registry,mounts,bridge,panel,wps,core,agent;
+ const dispose=()=>{agent?.dispose();core?.dispose();wps?.dispose();panel?.dispose();bridge?.dispose();mounts?.dispose();registry?.dispose();memory?.close();store?.close();};
  try{
-   store=await openPermissionStorage();memory=await openMountStorage();
+   store=await openPermissionStorage();memory=await openMountStorage();onProgress();
    registry=createPermissionRegistry({store,actorId});mounts=createMountRegistry({store:memory,actorId});
    bridge=createPermissionBridge(registry);
-   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId});
+   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event)});
-     wps=mountWpsPanel(wpsHost,{core,mounts,readLogs:collector.read,language});
+     agent=createAgentBridge(account,core);
+     wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,language});
    }
-   onEvent('PERMISSION_OPEN','Permission workspace opened.');
+   onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');
    return Object.freeze({api:bridge.invoke,setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }

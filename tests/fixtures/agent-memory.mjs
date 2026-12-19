@@ -1,0 +1,17 @@
+// Test-only transport persistence; SQL is separately exercised against PostgreSQL.
+export function memoryAgent(owners){
+ const sessions=new Map(),tasks=new Map();
+ const live=s=>s&&owners.has(s.owner)&&owners.get(s.owner).id===s.actor;
+ const channelMatch=(s,o,a,c)=>s.owner===o&&s.actor===a&&s.channel===c;
+ return {
+  async issue(id,hash,owner,actor,channel){for(const s of sessions.values())if(channelMatch(s,owner,actor,channel))sessions.delete(s.id);const row={id,hash,owner,actor,channel,expires_at:new Date(Date.now()+3600000).toISOString()};sessions.set(id,row);return {id,expires_at:row.expires_at};},
+  async agent(hash){return [...sessions.values()].find(s=>s.hash===hash&&live(s));},
+  async browser(o,a,c){const s=[...sessions.values()].find(s=>channelMatch(s,o,a,c)&&live(s));return s?{id:s.id,expires_at:s.expires_at}:null;},
+  async revoke(o,a,c){for(const s of sessions.values())if(channelMatch(s,o,a,c))sessions.delete(s.id);},
+  async enqueue(session,id,cipher){if(!live(sessions.get(session))||[...tasks.values()].some(t=>t.session===session&&t.state!=='DONE'))return null;const t={id,session,request_cipher:cipher,state:'QUEUED'};tasks.set(id,t);return t;},
+  async poll(s,id){const t=tasks.get(id);return live(sessions.get(s))&&t?.session===s?t:null;},
+  async claim(s){const t=[...tasks.values()].find(t=>t.session===s&&t.state==='QUEUED');if(!t||!live(sessions.get(s)))return null;t.state='CLAIMED';return t;},
+  async validate(s,id){const t=tasks.get(id);return live(sessions.get(s))&&t?.session===s&&t.state==='CLAIMED'?t:null;},
+  async complete(s,id,cipher){const t=tasks.get(id);if(!live(sessions.get(s))||t?.session!==s||t.state!=='CLAIMED')return null;t.result_cipher=cipher;t.state='DONE';return t;}
+ };
+}
