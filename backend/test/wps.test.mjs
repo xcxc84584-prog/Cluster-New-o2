@@ -1,0 +1,91 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {parse,COMMANDS,exportCommands} from '../../modules/command-core/registry.mjs';
+import {createPolicy} from '../../modules/command-core/policy.mjs';
+import {createCommandCore} from '../../modules/command-core/index.mjs';
+import {createWps} from '../../modules/wps/index.mjs';
+const storage=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};};
+const locks={request:async(_,opts,fn)=>fn({})};
+const policy=(p='A')=>({R:p,W:p,X:p,D:p});
+const errorCode=code=>({code});
+function fixture(){
+ let body='hello',revision='one',native='granted',rights=policy(),removed=false,exists=true,stamp=1,abort=0;
+ let beforeWrite=()=>{},requests=[],logs=[],approval='once';
+ const f={kind:'file',name:'test.txt',isSameEntry:async other=>other===f,
+  getFile:async()=>{const b=new Blob([body]);return {size:b.size,lastModified:stamp,arrayBuffer:()=>b.arrayBuffer()};},
+  createWritable:async()=>{let data;return {write:async v=>{data=v;beforeWrite();},close:async()=>{body=new TextDecoder().decode(data);stamp++;},abort:async()=>abort++};}};
+ const dir={kind:'directory',name:'root',queryPermission:async()=>native,
+  getFileHandle:async(name,opts)=>{if(name!=='test.txt')throw Object.assign(Error(),{name:'NotFoundError'});if(!exists&&!opts?.create)throw Object.assign(Error(),{name:'NotFoundError'});exists=true;return f;},
+  getDirectoryHandle:async()=>{throw Object.assign(Error(),{name:'NotFoundError'});},
+  removeEntry:async()=>{removed=true;exists=false;},
+  async *entries(){if(exists)yield ['test.txt',f];}};
+ const mounts={capability:async id=>{if(id!=='root')throw Error('MOUNT_LOST');return {handle:dir,revision,kind:'directory'};},list:async()=>[{id:'root',kind:'directory'}]};
+ const engine=createWps({permissions:{get:async()=>rights},mounts});
+ const store=storage();
+ const core=createCommandCore({actorId:'actor',storage:store,engine,approve:async r=>{requests.push(r);return approval;},audit:e=>{logs.push(e);return true;},locks});
+ return {core,store,requests,logs,get body(){return body;},get removed(){return removed;},get abort(){return abort;},rights:p=>rights=p,native:s=>native=s,revision:s=>revision=s,approval:a=>approval=a,beforeWrite:fn=>beforeWrite=fn};
+}
+test('registry drives CLI, rejects unknown, duplicate flags, traversal and oversized Direct data',()=>{
+ assert.equal(parse('wps file read --resource root --path "hello world.txt"').args.path,'hello world.txt');
+ assert.equal(parse('wps file write --resource root --data "a b"').args.data,'a b');
+ assert.equal(parse('wps file read root "hello world.txt"').args.path,'hello world.txt');
+ assert.throws(()=>parse('lps file read'),errorCode('UNKNOWN_COMMAND'));
+ assert.throws(()=>parse('wps file read --resource root --resource other'),errorCode('INVALID_ARGUMENT'));
+ for(const path of ['../x','/etc/passwd','dir/../x','dir\\x'])assert.throws(()=>parse('wps file read --resource root --path '+path),errorCode('INVALID_PATH'));
+ assert.throws(()=>parse('wps file write --resource root --data "'+'a'.repeat(1048577)+'"',1),errorCode('DIRECT_LIMIT_EXCEEDED'));
+ assert.throws(()=>parse('wps file execute --resource root --executor eval'),errorCode('NOT_SUPPORTED'));
+ for(const c of COMMANDS)assert.ok(exportCommands().includes(c.id));
+});
+test('default AUTO, parent DENY wins and cascade clears all descendant overrides and grants',()=>{
+ const s=storage(),p=createPolicy({storage:s,actorId:'a'});
+ assert.equal(p.effective('wps file read'),'AUTO');
+ p.setRule('wps file','DENY');p.setRule('wps file read','AUTO');
+ assert.equal(p.effective('wps file read'),'DENY');
+ p.setRule('wps','QUERY',true);assert.equal(p.effective('wps file read'),'QUERY');
+ const req=parse('wps file read --resource root --path test.txt');
+ p.grant(req,p.read().revision);assert.equal(p.allowed(req),true);
+ assert.equal(p.allowed(parse('wps file read --resource other --path test.txt')),false);
+ p.setRule('wps','QUERY',true);assert.equal(p.allowed(req),false);
+ assert.equal(createPolicy({storage:s,actorId:'b'}).effective('wps file read'),'AUTO');
+});
+test('Direct R/W/X/D, listing and real event chains; no payload in audit',async()=>{
+ const f=fixture(),cmd=s=>f.core.execute(s);
+ assert.equal((await cmd('wps file read --resource root --path test.txt')).result.text,'hello');
+ assert.equal((await cmd('wps file write --resource root --path test.txt --data "new secret"')).status,'SUCCESS');
+ assert.equal(f.body,'new secret');
+ assert.match((await cmd('wps file execute --resource root --path test.txt --executor sha256')).result.sha256,/^[a-f0-9]{64}$/);
+ assert.equal((await cmd('wps fold list --resource root')).result.entries.length,1);
+ assert.equal((await cmd('wps file delete --resource root --path test.txt --confirm yes')).status,'SUCCESS');
+ assert.equal(f.removed,true);assert.ok(!JSON.stringify(f.logs).includes('new secret'));
+ assert.equal(f.logs[0].operation_id,f.logs[1].operation_id);
+});
+test('command allowlist never overrides resource or browser permissions',async()=>{
+ const f=fixture(),cmd='wps file read --resource root --path test.txt';
+ f.rights(policy('-'));assert.equal((await f.core.execute(cmd)).error,'RWXD_DENIED');
+ f.rights(policy());f.native('prompt');assert.equal((await f.core.execute(cmd)).error,'BROWSER_PERMISSION_REQUIRED');
+ f.native('granted');await f.core.setRule('wps','DENY',true);assert.equal((await f.core.execute(cmd)).error,'COMMAND_DENIED');
+ assert.equal(f.requests.length,0);
+});
+test('once and scoped always approval; RWXD Q independent; revision changes fail closed',async()=>{
+ const f=fixture(),cmd='wps file read --resource root --path test.txt';
+ await f.core.setRule('wps file read','QUERY');f.rights(policy('Q'));
+ assert.equal((await f.core.execute(cmd)).status,'SUCCESS');assert.equal(f.requests.length,2);
+ f.rights(policy());f.approval('always');assert.equal((await f.core.execute(cmd)).status,'SUCCESS');
+ const n=f.requests.length;assert.equal((await f.core.execute(cmd)).status,'SUCCESS');assert.equal(f.requests.length,n);
+ f.rights(policy('Q'));assert.equal((await f.core.execute(cmd)).error,'RWXD_DENIED'); // resource always rejected
+ f.rights(policy());f.beforeWrite(()=>f.revision('changed'));
+ assert.equal((await f.core.execute('wps file write --resource root --path test.txt --data new')).error,'MOUNT_CHANGED');
+ assert.equal(f.body,'hello');assert.equal(f.abort,1);
+});
+test('failed audit prevents execution, interrupted mutation is not reported as rollback',async()=>{
+ let called=false;
+ const c=createCommandCore({actorId:'a',storage:storage(),locks,engine:{execute:async()=>{called=true;}},approve:async()=> 'once',audit:()=>false});
+ assert.equal((await c.execute('wps system status')).error,'AUDIT_UNAVAILABLE');assert.equal(called,false);
+ const c2=createCommandCore({actorId:'a',storage:storage(),locks,engine:{execute:async(_r,ctx)=>{ctx.markMutation();throw Error('interrupted');}},approve:async()=> 'once',audit:()=>true});
+ assert.equal((await c2.execute('wps system status')).status,'UNKNOWN_OUTCOME');
+});
+test('policy persistence failure and corruption are fail closed',()=>{
+ const s=storage(),p=createPolicy({storage:s,actorId:'a'});p.setRule('wps','DENY');
+ assert.equal(createPolicy({storage:s,actorId:'a'}).effective('wps file read'),'DENY');
+ s.setItem(p.key,'bad');assert.throws(()=>p.effective('wps file read'),errorCode('POLICY_UNAVAILABLE'));
+});

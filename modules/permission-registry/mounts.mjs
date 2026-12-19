@@ -111,5 +111,16 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
     check();if(busy)throw new Error('RECOVERY_BUSY');
     await store.remove(actorId,id);check();live.delete(id);
   }
-  return Object.freeze({mount,refresh,children,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;live.clear();}});
+  // Host-only capability access for trusted WPS. Never return handles through the public bridge.
+  async function capability(id){
+    const row=(await rows()).find(r=>r.id===id);
+    if(!row)throw new Error('MOUNT_LOST');
+    return Object.freeze({handle:row.handle,revision:row.handleRevision,kind:row.kind});
+  }
+  function requestWrite(id){
+    check();const cached=live.get(id);
+    if(!cached)throw new Error('MOUNT_LOST');
+    return cached.handle.requestPermission({mode:'readwrite'});
+  }
+  return Object.freeze({mount,refresh,children,capability,requestWrite,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;live.clear();}});
 }

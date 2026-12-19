@@ -1,0 +1,67 @@
+// Main definitions: one registry drives parsing, UI and export. No shell expansion.
+export const DEFAULTS=Object.freeze({limitMiB:8,timeoutSec:30});
+export const LIMITS=Object.freeze({limitMiB:64,timeoutSec:300});
+export const VERSION='1.0';
+const descriptions={
+ 'file.read':['Read a file','讀取文件','Lire un fichier','ファイルを読む','Leer archivo','फ़ाइल पढ़ें'],
+ 'file.write':['Write a file','寫入文件','Écrire un fichier','ファイルを書く','Escribir archivo','फ़ाइल लिखें'],
+ 'file.execute':['Run registered SHA-256 task','執行受控 SHA-256 任務','Calculer SHA-256','SHA-256 を計算','Calcular SHA-256','SHA-256 गणना'],
+ 'file.delete':['Delete a file','刪除文件','Supprimer un fichier','ファイルを削除','Eliminar archivo','फ़ाइल हटाएँ'],
+ 'fold.list':['List directory','列出資料夾內容','Lister le dossier','フォルダー一覧','Listar carpeta','फ़ोल्डर सूची'],
+ 'fold.create':['Create directory','建立資料夾','Créer un dossier','フォルダー作成','Crear carpeta','फ़ोल्डर बनाएँ'],
+ 'permission.get':['Read RWXD configuration','查詢 RWXD 配置','Lire les droits RWXD','RWXD 権限を確認','Consultar RWXD','RWXD जाँच'],
+ 'mount.list':['List mounted resources','查詢掛載清單','Lister les montages','マウント一覧','Listar montajes','माउंट सूची'],
+ 'system.status':['Show engine status','查詢 WPS 狀態','État du moteur','エンジン状態','Estado del motor','इंजन स्थिति'],
+ 'command.list':['List registered commands','列出註冊命令','Lister les commandes','コマンド一覧','Listar comandos','कमांड सूची']
+};
+const definitions=[
+ ['file.read','R',['resource'],['path','encoding']],
+ ['file.write','W',['resource','data'],['path','encoding']],
+ ['file.execute','X',['resource','executor'],['path']],
+ ['file.delete','D',['resource','confirm'],['path']],
+ ['fold.list','R',['resource'],['path']],
+ ['fold.create','W',['resource','path'],[]],
+ ['permission.get',null,['resource'],['path']],
+ ['mount.list',null,[],[]],['system.status',null,[],[]],['command.list',null,[],[]]
+];
+export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
+ id:'wps '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
+ required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
+})));
+export const commandFor=id=>COMMANDS.find(c=>c.id===id);
+export const lineage=id=>id.split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
+export const nodes=Object.freeze([...new Set(COMMANDS.flatMap(c=>lineage(c.id)))]);
+export const fail=code=>Object.assign(new Error(code),{code});
+export function usage(c){return [c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
+export const exportCommands=()=>['# Cluster WPS Direct CLI','',...COMMANDS.flatMap(c=>['## '+c.id,c.description[0],'','`'+usage(c)+'`','']), 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.'].join('\n');
+export function parse(text,maxMiB=DEFAULTS.limitMiB){
+ if(typeof text!=='string'||text.length>maxMiB*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
+ const words=[];let token='',quoted=null,inToken=false;
+ for(let i=0;i<text.length;i++){
+  const ch=text[i];
+  if(quoted){if(ch===quoted){quoted=null;continue;}if(ch==='\\'&&[quoted,'\\'].includes(text[i+1])){token+=text[++i];continue;}token+=ch;}
+  else if(ch==='"'||ch==="'"){quoted=ch;inToken=true;}
+  else if(/\s/.test(ch)){if(inToken){words.push(token);token='';inToken=false;if(words.length>32)throw fail('INVALID_ARGUMENT');}}
+  else {token+=ch;inToken=true;}
+ }
+ if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
+ const c=commandFor(words.slice(0,3).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
+ // Positionals in schema order (resource, data/executor where applicable), or named flags.
+ const args=Object.create(null),keys=[...c.required,...c.optional];
+ let position=0;
+ for(let i=3;i<words.length;i++){
+  let k,v;
+  if(words[i].startsWith('--')){k=words[i].slice(2);if(++i>=words.length)throw fail('INVALID_ARGUMENT');v=words[i];}
+  else {while(Object.hasOwn(args,keys[position]))position++;k=keys[position++];v=words[i];}
+  if(!keys.includes(k)||Object.hasOwn(args,k))throw fail('INVALID_ARGUMENT');args[k]=v;
+ }
+ if(c.required.some(k=>!Object.hasOwn(args,k)))throw fail('INVALID_ARGUMENT');
+ if(args.resource!==undefined&&(!args.resource||args.resource.length>512||args.resource.startsWith('child:')))throw fail('INVALID_ARGUMENT');
+ if(args.path!==undefined&&(args.path.length>4096||args.path.split('/').some(p=>!p||p==='.'||p==='..'||/[\\\x00-\x1f\x7f]/.test(p))||args.path.split('/').length>128))throw fail('INVALID_PATH');
+ if(args.encoding!==undefined&&!['utf8','base64'].includes(args.encoding))throw fail('UNSUPPORTED_ENCODING');
+ if(args.encoding==='base64'&&args.data!==undefined&&(args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT');
+ if(args.executor!==undefined&&args.executor!=='sha256')throw fail('NOT_SUPPORTED');
+ if(args.confirm!==undefined&&args.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
+ if(args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
+}
