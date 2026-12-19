@@ -34,7 +34,12 @@ class BuildTests(unittest.TestCase):
         builder.build()
         root=builder.ROOT
         self.assertIn("Cluster New-o2</footer>",(root/"backend/dist/signin.html").read_text())
-        self.assertIn("v1</small>",(root/"backend/dist/workspace.html").read_text())
+        version=builder.app_version()
+        for path in ("pages-dist/index.html","backend/dist/signin.html","backend/dist/workspace.html"):
+            markup=(root/path).read_text()
+            self.assertIn(f'<meta name="app-version" content="{version}">',markup)
+            self.assertNotIn("{{APP_VERSION}}",markup)
+        self.assertIn(f'class="brand-version">{version}</small>',(root/"backend/dist/workspace.html").read_text())
         self.assertTrue((root/"backend/dist/assets/permission-registry/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/permission-registry").exists())
 
