@@ -62,3 +62,7 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/chat_multitab.py
         if: ${{ !cancelled() }}
+      - run: python tests/usage_global_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/chat_paging_ui.py
+        if: ${{ !cancelled() }}

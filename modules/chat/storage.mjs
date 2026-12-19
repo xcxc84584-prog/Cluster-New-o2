@@ -1,3 +1,5 @@
+import { createUsageLedger } from './usage-ledger.mjs';
+import { isViewableImage } from './image-viewer.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -8,20 +10,10 @@ const committed = t => new Promise((resolve, reject) => {
  t.oncomplete = resolve;
  t.onabort = () => reject(t.error || Error('CHAT_TRANSACTION_ABORTED'));
 });
-const stores = ['actors', 'rooms', 'history', 'search'];
+const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies'];
+export const MESSAGE_PAGE = 20;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
-function describe(room) {
- const messages = room.messages || [], draft = text(room.draft), pending = room.pending || [];
- const title = room.customName || messages.find(m => m.role === 'user' && text(m.text).trim())?.text.trim().split('\n')[0]
-  || messages[0]?.files?.[0]?.name || draft || pending[0]?.name || '';
- const fields = [room.customName, draft, ...pending.map(f => f.name)];
- for (const m of messages) { fields.push(m.text); for (const f of m.files || []) fields.push(f.name); }
- return { summary: { id: room.id, title: title.slice(0, 300), time: room.time },
-  visible: Boolean(messages.length || room.customName || draft || pending.length),
-  fields: fields.filter(Boolean).map(v => text(v).toLowerCase()) };
-}
-
 // Hold locks only for the current room; unrelated rooms and tabs can coexist.
 const tryLock = (name, mode = 'exclusive') => new Promise((resolve, reject) => {
  let release;
@@ -52,14 +44,18 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 2);
+  const r = indexedDB.open('cluster-o2-chat-v1', 3);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
    if (!ev.oldVersion) r.result.createObjectStore('actors');
-   r.result.createObjectStore('rooms');
-   r.result.createObjectStore('history').createIndex('recent', 'order', { unique: true });
-   r.result.createObjectStore('search');
+   if (ev.oldVersion < 2) {
+    r.result.createObjectStore('rooms');
+    r.result.createObjectStore('history').createIndex('recent', 'order', { unique:true });
+    r.result.createObjectStore('search');
+   }
+   r.result.createObjectStore('messagePages');
+   r.result.createObjectStore('fileBodies');
   };
   db = await new Promise((resolve, reject) => {
    r.onblocked = () => { abandoned = true; reject(Error('CHAT_CLOSE_OLD_TAB')); };
@@ -95,26 +91,175 @@ export async function openChatStore(actor) {
   };
   const roomKey = id => [actor, id];
   const context = (kind, id) => JSON.stringify([kind, actor, id]);
-  const prepare = async room => {
-   if (typeof room.id !== 'string' || !room.id) throw Error('INVALID_CHAT_ID');
-   const { summary, visible, fields } = describe(room);
-   const [body, note, terms] = await Promise.all([
-    seal(context('room', room.id), room),
-    visible ? seal(context('history', room.id), summary) : null,
-    visible ? seal(context('search', room.id), fields) : null,
-   ]);
-   return { id:room.id, body, note, terms, order:[actor, Date.parse(room.time) || 0, room.id] };
+  const sliceRange = (id, before) => IDBKeyRange.bound([actor,id], before === undefined ? [actor,id,[]] : [actor,id,before], true,true);
+  const messageKey = (id, seq) => [actor,id,seq], fileKey = (id, ref) => [actor,id,ref];
+  const payloadContext = (kind,id,ref) => JSON.stringify([kind,actor,id,ref]);
+  const readHeader = async id => unseal(context('room', id), await get('rooms', roomKey(id)));
+  const readRecord = (id,seq) => get('messagePages', messageKey(id,seq));
+  const openMessage = (id,seq,record) => unseal(payloadContext('message',id,seq),record);
+  const cache = new Map(), persistedFiles = new Map();
+  const cacheRoom = id => {
+   if (!cache.has(id)) cache.set(id,new Map());
+   return cache.get(id);
   };
-  const putRoom = (s, entry) => {
-   const id = roomKey(entry.id);
-   s('rooms').put(entry.body, id);
-   if (entry.note) {
-    s('history').put({ ...entry.note, order:entry.order }, id);
-    s('search').put(entry.terms, id);
-   } else {
-    s('history').delete(id);
-    s('search').delete(id);
+  const file = async (id, descriptor) => {
+   if (typeof descriptor?.data === 'string') return descriptor;
+   const ref=descriptor?._file;
+   if (!ref) throw fault('CHAT_ATTACHMENT_MISSING');
+   const data = await unseal(payloadContext('file',id,ref),await get('fileBodies',fileKey(id,ref)));
+   if (typeof data !== 'string') throw fault('CHAT_ATTACHMENT_MISSING');
+   return {...descriptor,data};
+  };
+  const page = async (id, before, limit = MESSAGE_PAGE, memoize = true) => {
+   const max = Math.max(1,Math.min(MESSAGE_PAGE,Number(limit)||MESSAGE_PAGE));
+   const target = db.transaction('messagePages').objectStore('messagePages');
+   const records = await new Promise((resolve,reject) => {
+    const rows=[], r=target.openCursor(sliceRange(id,before),'prev');
+    r.onerror=()=>reject(r.error);
+    r.onsuccess=()=>{
+     const cursor=r.result;
+     if(!cursor){resolve(rows);return}
+     rows.push([cursor.primaryKey[2],cursor.value]);
+     if(rows.length > max)resolve(rows);else cursor.continue();
+    };
+   });
+   const older=records.length > max ? records[max-1][0] : null;
+   const messages=await Promise.all(records.slice(0,max).reverse().map(async ([seq,entry]) => {
+    const value=await openMessage(id,seq,entry);
+    if(memoize&&claims.has(id))cacheRoom(id).set(seq,JSON.stringify(value));
+    return value;
+   }));
+   return {messages,older};
+  };
+  async function *iterate(id) {
+   let older;
+   do {
+    const chunk=await page(id,older,MESSAGE_PAGE,false);
+    // Callers which need chronological order assemble bounded pages in reverse.
+    yield chunk.messages;
+    older=chunk.older;
+   } while(older !== null);
+  }
+  const allMessages = async id => {
+   const batches=[];
+   for await(const batch of iterate(id))batches.push(batch);
+   return batches.reverse().flat();
+  };
+  const hydrate = async (id,messages) => {
+   const out=[];
+   for(const m of messages){
+    const bare={...m,files:[]};delete bare._seq;
+    for(const f of m.files||[]){
+     const full={...await file(id,f)};delete full._file;delete full._viewable;
+     bare.files.push(full);
+    }
+    out.push(bare);
    }
+   return out;
+  };
+  const stripFiles = async (id,files,items) => {
+   const out=[];
+   for(const f of files||[]){
+    const {data,...descriptor}=f;
+    const ref=typeof f._file === 'string' && f._file ? f._file : crypto.randomUUID();
+    if(typeof data === 'string'){
+     const known=persistedFiles.get(id)?.get(ref);
+     descriptor._viewable=known??isViewableImage(f);
+     if(known===undefined&&!items.has(ref))items.set(ref,{record:await seal(payloadContext('file',id,ref),data),viewable:descriptor._viewable});
+    }
+    else if(!f._file)throw fault('CHAT_ATTACHMENT_MISSING');
+    out.push({...descriptor,_file:ref});
+   }
+   return out;
+  };
+  const indexMessage = (id,seq,message,fileItems) => stripFiles(id,message.files,fileItems)
+   .then(files => ({...message,_seq:seq,files}));
+  function firstTitle(messages) {
+   const first = messages.find(m => m.role==='user' && text(m.text).trim());
+   return first ? {seq:first._seq,title:first.text.trim().split('\n')[0]} : null;
+  }
+  const summarize = room => {
+   const title = room.customName || room._title?.title || room._firstFile || room.draft || room.pending?.[0]?.name || '';
+   return {id:room.id,title:title.slice(0,300),time:room.time};
+  };
+  async function prepareSplit(room, previous, deleted = [], migrating = false) {
+   if (typeof room.id !== 'string' || !room.id) throw fault('INVALID_CHAT_ID');
+   const id=room.id, prior=previous?._paged?previous:null;
+   const files=new Map(), entries=[], rendered=[];
+   const {messages=[], ...metadata}=room;
+   const removed=new Set(deleted);
+   let nextSeq=prior?._nextSeq||0;
+   for(const m of messages){
+    const seq=migrating||!Number.isSafeInteger(m._seq)?nextSeq:m._seq;
+    if(seq<0||removed.has(seq))throw fault('CHAT_MESSAGE_SEQUENCE');
+    nextSeq=Math.max(nextSeq,seq+1);
+    const value=await indexMessage(id,seq,m,files);
+    const serialized=JSON.stringify(value);
+    if(cache.get(id)?.get(seq)!==serialized)
+     entries.push([seq,await seal(payloadContext('message',id,seq),value),serialized]);
+    rendered.push(value);
+   }
+   const pending=await stripFiles(id,room.pending,files);
+   const keepFile = new Set([...pending,...rendered.flatMap(m=>m.files)].map(f=>f._file));
+   const fileDeletes=[];
+   for(const f of prior?.pending||[])if(!keepFile.has(f._file))fileDeletes.push(f._file);
+   for(const seq of removed){
+    const old=await openMessage(id,seq,await readRecord(id,seq));
+    for(const f of old?.files||[])if(!keepFile.has(f._file))fileDeletes.push(f._file);
+   }
+   const title=firstTitle(rendered);
+   const oldTitle=prior?._title;
+   let savedTitle=oldTitle && !removed.has(oldTitle.seq) && !rendered.some(m=>m._seq===oldTitle.seq)
+    && (!title||title.seq>oldTitle.seq) ? oldTitle : title;
+   if(!savedTitle && prior && oldTitle && (removed.has(oldTitle.seq)||rendered.some(m=>m._seq===oldTitle.seq))){
+    // The generated title's source was edited/deleted. Look only as far back
+    // as needed and respect the pending changes in this transaction.
+    const changes=new Map(rendered.map(m=>[m._seq,m]));
+    for await(const batch of iterate(id)){
+     for(const old of batch){
+      if(removed.has(old._seq))continue;
+      const m=changes.get(old._seq)||old, candidate=firstTitle([m]);
+      if(candidate&&(!savedTitle||candidate.seq<savedTitle.seq))savedTitle=candidate;
+     }
+    }
+   }
+   const oldCount=prior?._count||0;
+   const added=rendered.filter(m=>m._seq>=(prior?._nextSeq||0)).length;
+   const count=oldCount+added-removed.size;
+   if(count<0)throw fault('CHAT_MESSAGE_SEQUENCE');
+   const body={...metadata,pending,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
+    _firstFile:prior?._firstFile||rendered[0]?.files?.[0]?.name||''};
+   const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
+   return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
+    order:[actor,Date.parse(body.time)||0,id]};
+  }
+  const putRoom = (s,entry) => {
+   const {id}=entry,k=roomKey(id);
+   s('rooms').put(entry.body,k);
+   if(entry.note)s('history').put({...entry.note,order:entry.order},k);
+   else s('history').delete(k);
+   s('search').delete(k);
+   for(const [seq,item] of entry.entries)s('messagePages').put(item,messageKey(id,seq));
+   for(const seq of entry.removed)s('messagePages').delete(messageKey(id,seq));
+   for(const [ref,item] of entry.files)s('fileBodies').put(item.record,fileKey(id,ref));
+   for(const ref of entry.fileDeletes)s('fileBodies').delete(fileKey(id,ref));
+  };
+  const rememberEntries=entry=>{
+   const c=cacheRoom(entry.id);
+   for(const [seq,_,value] of entry.entries)c.set(seq,value);
+   for(const seq of entry.removed)c.delete(seq);
+   if(!persistedFiles.has(entry.id))persistedFiles.set(entry.id,new Map());
+   const known=persistedFiles.get(entry.id);
+   for(const [ref,item] of entry.files)known.set(ref,item.viewable);
+   for(const ref of entry.fileDeletes)known.delete(ref);
+  };
+  const migrateRoom = async (id, header) => {
+   if(!header||header._paged)return header;
+   // V17 embedded messages and attachment bodies in one encrypted value.
+   // Split the one opened room, and replace it only on transaction commit.
+   const entry=await prepareSplit(header,null,[],true);
+   await underMutation(()=>write(stores,s=>putRoom(s,entry)));
+   return readHeader(id);
   };
   await underMutation(async () => {
    const legacy = await unseal(legacyId, await get('actors', legacyId));
@@ -123,7 +268,7 @@ export async function openChatStore(actor) {
     // install the split records and remove the superseded snapshot.
     if (!Array.isArray(legacy.chats)) throw Error('INVALID_LEGACY_CHAT_STORE');
     const entries = [];
-    for (const room of legacy.chats) entries.push(await prepare(room));
+    for (const room of legacy.chats) entries.push(await prepareSplit(room,null,[],true));
     const pointer = await seal(pointerId, legacy.chatId || null);
     await write(stores, s => {
      for (const entry of entries) putRoom(s, entry);
@@ -150,36 +295,59 @@ export async function openChatStore(actor) {
    })));
   };
   const active = async () => unseal(pointerId, await get('actors', pointerId));
-  const read = async id => unseal(context('room', id), await get('rooms', roomKey(id)));
+  const read = async id => {
+   const summary=await readHeader(id);
+   if(!summary?._paged)return summary;
+   const pending=[];
+   for(const f of summary.pending||[])pending.push(await file(id,f));
+   return {...summary,pending,messages:await hydrate(id,await allMessages(id))};
+  };
+  const ledger = createUsageLedger({actor,db,get,write,seal,unseal,readHeader,mutate:underMutation});
   const modelPreferenceId = actor + ':model-preference';
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close,
-   release(id) { initialCredentials.delete(id); releaseRoom(id); },
-   terms: async id => unseal(context('search', id), await get('search', roomKey(id))),
+   active, read, summaries, close, page, file, allMessages, hydrate,
+   usage: ledger.all,
+   release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
+   async terms(id) {
+    const legacy=await get('search',roomKey(id));
+    if(legacy)return unseal(context('search',id),legacy);
+    const header=await readHeader(id);
+    if(!header)return [];
+    const fields=[header.customName,header.draft,...(header.pending||[]).map(f=>f.name)];
+    for await(const batch of iterate(id))for(const m of batch)fields.push(m.text,...m.files.map(f=>f.name));
+    return fields.filter(Boolean).map(v=>text(v).toLowerCase());
+   },
    async claim(id, { create = false } = {}) {
     if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
     if (claims.has(id)) throw fault('CHAT_ALREADY_CLAIMED');
     const release = await tryLock(roomLock(id));
     if (!release) return null;
     try {
-     const room = await read(id);
+     const header = await readHeader(id);
+     const room = create ? header : await migrateRoom(id,header);
      if (closed || (create ? room !== null : room === null)) { release(); return null; }
      const preference = create ? await unseal(modelPreferenceId, await get('actors', modelPreferenceId)) : null;
      const credential = create ? preference?.credential : (await readCredentials()).get(id);
      if (closed) { release(); return null; }
      claims.set(id, release);
      if (create && typeof credential === 'string' && credential) initialCredentials.set(id, credential);
-     return { room, credential:typeof credential === 'string' ? credential : null, modelPreference:preference?.bound ?? null };
-    } catch (e) { release(); throw e; }
+     const preview = room?await page(id):{messages:[],older:null};
+     return { room, ...preview, credential:typeof credential === 'string' ? credential : null, modelPreference:preference?.bound ?? null };
+    } catch(e) {
+     if(claims.get(id)===release){claims.delete(id);initialCredentials.delete(id);cache.delete(id);persistedFiles.delete(id)}
+     release();throw e;
+    }
    },
-   async save(room, { credential, rememberModel = false } = {}) {
+   async save(room, { credential, rememberModel = false, deleteMessages = [] } = {}) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
-    const entry = await prepare(room);
+    const header=await readHeader(room.id);
+    const entry=await prepareSplit(room,header,deleteMessages);
     return underMutation(async () => {
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
+     const usageEntry = await ledger.capture(room.id, room.usage);
      let sealedCredential;
      const effectiveCredential = credential === undefined ? initialCredentials.get(room.id) : credential;
      if (effectiveCredential !== undefined) {
@@ -200,8 +368,10 @@ export async function openChatStore(actor) {
       s('actors').put(pointer, pointerId);
       if (sealedCredential) s('actors').put(sealedCredential, credentialId);
       if (modelPreference) s('actors').put(modelPreference, modelPreferenceId);
+      ledger.put(s, usageEntry);
      });
      initialCredentials.delete(room.id);
+     rememberEntries(entry);
     });
    },
    async remove(ids) {
@@ -218,6 +388,8 @@ export async function openChatStore(actor) {
       if (closed) throw fault('CHAT_STORE_CLOSED');
       const [current, values] = await Promise.all([active(), readCredentials()]);
       for (const id of chosen) values.delete(id);
+      const retainedUsage=[];
+      for (const id of chosen) { const entry=await ledger.beforeDelete(id);if(entry)retainedUsage.push(entry); }
       const [pointer, credential] = await Promise.all([
        chosen.has(current) ? seal(pointerId, null) : null,
        seal(credentialId, [...values]),
@@ -225,11 +397,15 @@ export async function openChatStore(actor) {
       // Release owned rooms before the actor write lock is returned, so any
       // queued save for a deleted room must fail its ownership check.
       await write(stores, s => {
-       for (const id of chosen) for (const name of ['rooms', 'history', 'search']) s(name).delete(roomKey(id));
+       for(const id of chosen){
+        for(const name of ['rooms','history','search'])s(name).delete(roomKey(id));
+        for(const name of ['messagePages','fileBodies'])s(name).delete(sliceRange(id));
+       }
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);
+       for (const entry of retainedUsage) ledger.put(s, entry);
       });
-      for (const id of chosen) { initialCredentials.delete(id); releaseRoom(id); }
+      for (const id of chosen) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); }
      });
     } finally { for (const release of leases) release(); }
    },

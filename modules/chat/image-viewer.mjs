@@ -82,7 +82,7 @@ export function anchorZoom(base,next,from,to=from) {
  const scale=limit(next,1,8), ratio=scale/base.scale;
  return {scale,x:to.x-(from.x-base.x)*ratio,y:to.y-(from.y-base.y)*ratio};
 }
-export function createImageViewer({language,download}) {
+export function createImageViewer({language,download,load=async file=>file}) {
  const dialog=document.createElement('dialog');
  dialog.className='civ';
  dialog.innerHTML=`<div class="civ-panel"><div class="civ-header"><button type="button" data-civ="close" autofocus></button><div class="civ-title"><strong></strong><small></small></div><button type="button" data-civ="download"></button></div><div class="civ-stage"><div class="civ-image"></div><p class="civ-state" role="status"></p></div><div class="civ-footer"><p class="civ-hint"></p><div class="civ-controls"><button type="button" data-civ="minus"></button><output>100%</output><button type="button" data-civ="plus"></button><button type="button" data-civ="fit"></button></div></div></div>`;
@@ -138,17 +138,20 @@ export function createImageViewer({language,download}) {
   clearImage(); cancelGesture(); pose={scale:1,x:0,y:0}; state='loading';
   const token=generation, entry=current();
   $('strong').textContent=entry.file.name; $('strong').title=entry.file.name;
-  $('small').textContent=(index+1)+' / '+entries.length+' · '+(entry.checked.mime==='image/png'?'PNG':'JPG');
+  $('small').textContent=(index+1)+' / '+entries.length+' · '+((entry.checked?.mime||entry.file.type)==='image/png'||/\.png$/i.test(entry.file.name)?'PNG':'JPG');
   localize();
-  requestAnimationFrame(()=>{
+  requestAnimationFrame(async()=>{
    if(!dialog.open||token!==generation)return;
    try {
-    blob=asBlob(entry.file,entry.checked); objectURL=URL.createObjectURL(blob);
+    const file=await load(entry.file);
+    if(!dialog.open||token!==generation)return;
+    const checked=entry.checked||inspect(file);if(!checked)throw Error('INVALID_IMAGE');
+    blob=asBlob(file,checked); objectURL=URL.createObjectURL(blob);
     const next=new Image();img=next;next.alt=entry.file.name;next.draggable=false;
     next.onload=()=>{if(token!==generation)return;next.dataset.ready='';state='';localize()};
     next.onerror=()=>{if(token!==generation)return;clearImage();state='failed';localize()};
     holder.append(next);next.src=objectURL;
-   } catch {clearImage();state='failed';localize();}
+   } catch {if(token===generation){clearImage();state='failed';localize();}}
   });
  }
  function navigate(delta) {
@@ -210,7 +213,7 @@ export function createImageViewer({language,download}) {
  });
  return {
   open(files,selectedIndex=0){
-   const next=files.flatMap((file,original)=>{const checked=inspect(file);return checked?[{file,original,checked}]:[];});
+   const next=files.flatMap((file,original)=>{const checked=inspect(file);return checked||file?._viewable===true?[{file,original,checked}]:[];});
    const found=next.findIndex(e=>e.original===selectedIndex);
    if(found<0)return false;
    entries=next;index=found;

@@ -95,6 +95,16 @@ def main():
             expect(last.locator('.message')).to_have_count(0)
             expect(last.locator('.message-attachments .attachment-row')).to_have_count(1)
             assert last.locator('.attachment-row').evaluate("e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'")
+            for image in files[:2]:
+                f.locator('#attachInput').set_input_files([image])
+                f.locator('#send').tap()
+                last=f.locator('.msgrow.self').last
+                expect(last.locator('.attachment-image img')).to_have_attribute('alt',image['name'])
+                expect(last.locator('.attachment-card, .attachment-badge')).to_have_count(0)
+                last.locator('.attachment-image').tap()
+                expect(viewer).to_contain_text(image['name'])
+                expect(viewer.get_by_role('button',name='Download')).to_be_enabled()
+                viewer.get_by_role('button',name='Close',exact=True).tap()
             page.reload()
             expect(f.locator('.message-attachments .attachment-group')).to_contain_text('3 files')
             expect(f.locator('.message .markdown')).to_have_text('Separate text bubble')
