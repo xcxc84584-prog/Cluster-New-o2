@@ -25,10 +25,12 @@ def main():
                 stream_requests.append(body)
                 if len(stream_requests)==1:
                     events=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'fixture-call','function':{'name':'wps','arguments':json.dumps({'command':'wps direct system status'})}}]},'finish_reason':'tool_calls'}]},{'usage':{'prompt_tokens':8,'completion_tokens':2},'choices':[]}]
-                else:
+                elif len(stream_requests)==2:
                     assert body['messages'][-1]['role']=='tool'
                     assert 'SUCCESS' in body['messages'][-1]['content']
                     events=[{'choices':[{'delta':{'content':'# Answer\n**Safe** $x^2$\n<script>alert(1)</script>'},'finish_reason':'stop'}]},{'usage':{'prompt_tokens':12,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2}},'choices':[]}]
+                else:
+                    route.fulfill(status=200,content_type='text/event-stream',body='data: '+json.dumps({'choices':[{'delta':{'content':'Partial recovery fixture'}}]})+'\n\n');return
                 route.fulfill(status=200,content_type='text/event-stream',body=''.join('data: '+json.dumps(e)+'\n\n' for e in events)+'data: [DONE]\n\n')
             page.route('**/api/v1/chat',model)
             page.goto(origin+'/signin');page.get_by_role('link',name='Google 登入').click()
@@ -53,6 +55,7 @@ def main():
                 for color in ('#000000','#ffffff','#7856b0','#eeee88'):
                     page.evaluate('(v)=>{const b=document.querySelector("#bg");b.value=v;b.dispatchEvent(new Event("input"))}',color)
                     assert f.locator('body').evaluate('el=>el.scrollWidth<=innerWidth')
+                    assert page.evaluate('()=>{const doc=document.querySelector("#chatFrame").contentDocument;return getComputedStyle(doc.body).backgroundColor===getComputedStyle(document.body).backgroundColor}')
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f.locator('#plus').click();f.locator('#tools button').filter(has_text='Agent').click()
             f.locator('#tools button').filter(has_text='Model setup').click()
@@ -67,6 +70,33 @@ def main():
             f.locator('.runhead').click();expect(f.locator('.runrow')).to_contain_text('USE')
             assert len(stream_requests)==2
             expect(f.locator('#chatName')).to_have_value('Manual title')
+            # View switching preserves title and draft; history tags are AND intersections.
+            f.locator('#msg').fill('retained draft')
+            f.locator('#tools button').filter(has_text='Back').click()
+            f.locator('#tools button').filter(has_text='Chat').click()
+            f.locator('#tools button').filter(has_text='Gallery').click()
+            expect(f.locator('#msg')).to_be_hidden()
+            expect(f.locator('#chatName')).to_have_attribute('placeholder','Search keywords')
+            f.locator('#chatName').fill('no-match')
+            f.locator('#tools button').filter(has_text='Chat').click()
+            expect(f.locator('#chatName')).to_have_value('Manual title')
+            expect(f.locator('#msg')).to_have_value('retained draft')
+            f.locator('#historyButton').click()
+            f.locator('#historyQuery').fill('Manual title');f.locator('#historyAdd').click()
+            expect(f.locator('#historyList button')).to_have_count(1)
+            f.locator('#historyQuery').fill('not present');f.locator('#historyAdd').click()
+            expect(f.locator('#historyList')).to_contain_text('No matching chats')
+            f.locator('#historyTags button').last.click()
+            expect(f.locator('#historyList button')).to_have_count(1)
+            f.locator('#chatHistory [data-close=chatHistory]').click()
+            f.locator('#msg').fill('interrupt fixture');f.locator('#send').click()
+            expect(f.locator('#notice')).to_contain_text('Model API error',timeout=10000)
+            assert len(stream_requests)==3
+            page.wait_for_timeout(500)
+            page.reload()
+            expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            expect(f.locator('.msgrow:not(.self)').last).to_contain_text('Partial recovery fixture')
+            assert len(stream_requests)==3
             assert not errors,errors
             browser.close()
         finally: server.terminate();server.wait()
