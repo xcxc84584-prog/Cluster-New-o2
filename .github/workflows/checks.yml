@@ -54,3 +54,5 @@ jobs:
       - run: python tests/permission_panel_browser.py
       - run: python tests/chat_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/history_ui.py
+        if: ${{ !cancelled() }}
