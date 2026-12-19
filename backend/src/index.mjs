@@ -1,3 +1,4 @@
+import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
 import {agentRoute} from './agent.mjs';
 import {configured,storeFor} from './google-store.mjs';
 import {beginGoogle,finishGoogle,sessionToken,digest,cookie,SESSION} from './google-oauth.mjs';
@@ -58,6 +59,7 @@ export function makeWorker(createStore = storeFor, exchange) {
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
+      if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());
       if(path===ROUTES.guest || path===ROUTES.logs) {
         if(request.method!=='POST') return error(405,'METHOD_NOT_ALLOWED');

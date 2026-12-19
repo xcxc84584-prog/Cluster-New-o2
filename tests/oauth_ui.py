@@ -4,7 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlencode, parse_qs
+import hashlib, base64
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,12 +89,29 @@ def main():
                 panel.locator(".wps-tabs [data-tab=logs]").click()
                 expect(panel.locator("[data-id=logs]")).to_contain_text("wps direct system status")
                 panel.locator(".wps-tabs [data-tab=settings]").click()
-                panel.locator("[data-id=help]").click()
-                expect(panel.locator(".wps-help p")).to_contain_text("Streaming")
-                # Real Worker MCP -> authenticated browser -> real WPS core -> MCP.
-                panel.locator("[data-id=issue]").click()
-                expect(panel.locator("[data-id=agenttoken]")).to_be_visible()
-                token=panel.locator("[data-id=agenttoken]").input_value()
+                panel.locator("[data-help=explain]").click()
+                expect(panel.locator("[data-help-text=explain]")).to_contain_text("Streaming")
+                expect(panel.locator("[data-word=autoAuth]")).to_be_visible()
+                assert panel.locator("[data-id=agenttoken]").count()==0
+                # OAuth discovery, explicit consent, PKCE and actual browser execution.
+                assert context.request.get(origin+"/.well-known/oauth-protected-resource/mcp").json()["resource"]==origin+"/mcp"
+                redirect_uri=origin+"/__fixture/client-callback"
+                reg=context.request.post(origin+"/oauth/register",data={"client_name":"Browser test","redirect_uris":[redirect_uri]})
+                assert reg.status==201
+                client_id=reg.json()["client_id"]
+                verifier="x"*64
+                challenge=base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+                popup=context.new_page()
+                popup.goto(origin+"/oauth/authorize?"+urlencode({"client_id":client_id,"redirect_uri":redirect_uri,"response_type":"code","code_challenge_method":"S256","code_challenge":challenge,"resource":origin+"/mcp","state":"fixture"}))
+                expect(popup.locator("#allow")).to_be_enabled()
+                popup.route(redirect_uri+"**",lambda route:route.fulfill(status=200,body="Authorized"))
+                popup.locator("#allow").click()
+                popup.wait_for_url(redirect_uri+"**")
+                code=parse_qs(urlsplit(popup.url).query)["code"][0]
+                popup.close()
+                response=context.request.post(origin+"/oauth/token",form={"grant_type":"authorization_code","client_id":client_id,"redirect_uri":redirect_uri,"code":code,"code_verifier":verifier})
+                assert response.status==200
+                token=response.json()["access_token"]
                 def rpc(method,params={}):
                     result=context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":method,"params":params})
                     assert result.ok, result.status
@@ -113,7 +131,7 @@ def main():
                     page.wait_for_timeout(250)
                 assert result["result"]["engine"]=="WPS"
                 panel.locator("[data-id=revoke]").click()
-                expect(panel.locator("[data-id=agenttoken]")).to_be_hidden()
+                expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
                 panel.locator(".wps-tabs [data-tab=tree]").click()
                 for width in (375,1280):

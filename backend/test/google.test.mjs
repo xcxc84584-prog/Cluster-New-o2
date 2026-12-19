@@ -227,6 +227,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const deviceMigration=await readFile(new URL('../../db/004_visitor_device.sql',import.meta.url),'utf8');
     await client.query(deviceMigration);await client.query(deviceMigration);
     const agentMigration=await readFile(new URL('../../db/005_agent_session.sql',import.meta.url),'utf8');await client.query(agentMigration);await client.query(agentMigration);
+    const oauthMigration=await readFile(new URL('../../db/006_mcp_oauth.sql',import.meta.url),'utf8');await client.query(oauthMigration);await client.query(oauthMigration);
     await client.query('SET ROLE cluster_o2_google_worker');
     const guest=async(cookie='')=>{
       const r=await worker.fetch(post('/api/v1/auth/visitor',cookie),env);assert.equal(r.status,200);
@@ -242,7 +243,28 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await worker.fetch(post('/api/v1/auth/session',v1.cookie),env)).status,200);
     const channel=crypto.randomUUID();
     const agentReq=(op,extra={},cookie=v1.cookie)=>worker.fetch(new Request(env.O2_ORIGIN+'/api/v1/agent',{method:'POST',headers:{Origin:env.O2_ORIGIN,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({op,channel,...extra})}),env);
-    const issue=await agentReq('issue');assert.equal(issue.status,200);const agent=(await issue.json()).output;
+    assert.equal((await agentReq('issue')).status,400);
+    assert.equal((await agentReq('settings.update',{settings:{session_minutes:75,task_seconds:400,json_mib:8}})).status,200);
+    const redirect_uri='http://127.0.0.1:34567/callback',verifier='x'.repeat(64),challenge=Buffer.from(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier))).toString('base64url');
+    const reg=await worker.fetch(new Request(env.O2_ORIGIN+'/oauth/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({redirect_uris:[redirect_uri],client_name:'Fixture'})}),env);
+    assert.equal(reg.status,201);const {client_id}=await reg.json();
+    const params=new URLSearchParams({client_id,redirect_uri,response_type:'code',code_challenge:challenge,code_challenge_method:'S256',resource:env.O2_ORIGIN+'/mcp',state:'test'});
+    const consent=await worker.fetch(new Request(env.O2_ORIGIN+'/oauth/authorize?'+params,{headers:{Cookie:v1.cookie}}),env);
+    assert.equal(consent.status,200);
+    const html=await consent.text(),decode=x=>x.replaceAll('&quot;','"').replaceAll('&#39;',"'").replaceAll('&lt;','<').replaceAll('&gt;','>').replaceAll('&amp;','&');
+    const payload=decode(html.match(/name="payload" value="([^"]+)"/)[1]),signature=html.match(/name="signature" value="([^"]+)"/)[1];
+    const form=new URLSearchParams({payload,signature,channel,decision:'allow'});
+    const consentPost=await worker.fetch(new Request(env.O2_ORIGIN+'/oauth/authorize',{method:'POST',headers:{Cookie:v1.cookie,Origin:env.O2_ORIGIN,'Content-Type':'application/x-www-form-urlencoded'},body:form}),env);
+    assert.equal(consentPost.status,303);const code=new URL(consentPost.headers.get('Location')).searchParams.get('code');
+    const tokenReq=params=>worker.fetch(new Request(env.O2_ORIGIN+'/oauth/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(params)}),env);
+    const redeem={grant_type:'authorization_code',client_id,redirect_uri,code,code_verifier:verifier,resource:env.O2_ORIGIN+'/mcp'};
+    assert.equal((await tokenReq({...redeem,code_verifier:'y'.repeat(64)})).status,400);
+    const issued=await tokenReq(redeem);assert.equal(issued.status,200);let token=await issued.json();assert(token.expires_in>=4499);
+    assert.equal((await tokenReq(redeem)).status,400);
+    const rotated=await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token});assert.equal(rotated.status,200);
+    assert.equal((await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token})).status,400);
+    const old=token;token=await rotated.json();const agent={token:token.access_token};
+    assert.equal((await worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+old.access_token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/list'})}),env)).status,401);
     const rpc=async(method,params={})=>worker.fetch(new Request(env.O2_ORIGIN+'/mcp',{method:'POST',headers:{Authorization:'Bearer '+agent.token,'Content-Type':'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method,params})}),env);
     const call=async args=>JSON.parse((await (await rpc('tools/call',{name:'wps',arguments:args})).json()).result.content[0].text);
     assert.deepEqual((await (await rpc('tools/list')).json()).result.tools.map(t=>t.name),['wps']);
@@ -255,7 +277,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal((await agentReq('validate',{id:claimed.id})).status,200);
     assert.equal((await agentReq('complete',{id:claimed.id,result:{status:'SUCCESS',result:{engine:'WPS'}}})).status,200);
     assert.equal((await call({task_id:claimed.id})).result.engine,'WPS');
-    await agentReq('revoke');assert.equal((await rpc('tools/list')).status,401);
+    await agentReq('revoke');assert.equal((await rpc('tools/list')).status,401);assert.equal((await tokenReq({grant_type:'refresh_token',client_id,refresh_token:token.refresh_token})).status,400);
     const logs=await worker.fetch(post('/api/v1/log/system',v1.cookie),env);
     assert.equal(logs.status,200);assert.equal((await logs.json()).output[0].actor_id,v1.profile.id);
     await client.query('RESET ROLE');

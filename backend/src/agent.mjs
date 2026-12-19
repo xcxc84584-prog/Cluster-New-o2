@@ -1,3 +1,4 @@
+import {oauthChallenge} from './mcp-oauth.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
 const MAX=8*1024*1024, encoder=new TextEncoder(), decoder=new TextDecoder();
@@ -5,11 +6,10 @@ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const response=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
 const err=(code,status=400)=>response({status:'ERROR',error:{code}},status);
 const ok=output=>response({status:'OK',output});
-const random=()=>Array.from(crypto.getRandomValues(new Uint8Array(32)),x=>x.toString(16).padStart(2,'0')).join('');
-async function body(request){
+async function body(request,max=MAX){
  if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Error('INVALID_CONTENT_TYPE');
  const reader=request.body?.getReader();if(!reader)throw Error('INVALID_JSON');
- const decoder=new TextDecoder();let n=0,parts=[];while(true){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>MAX){await reader.cancel();throw Error('DIRECT_LIMIT_EXCEEDED');}parts.push(decoder.decode(value,{stream:true}));}parts.push(decoder.decode());
+ const decoder=new TextDecoder();let n=0,parts=[];while(true){const {value,done}=await reader.read();if(done)break;n+=value.length;if(n>max){await reader.cancel();throw Error('DIRECT_LIMIT_EXCEEDED');}parts.push(decoder.decode(value,{stream:true}));}parts.push(decoder.decode());
  const result=JSON.parse(parts.join(''));if(!result||typeof result!=='object'||Array.isArray(result))throw Error('INVALID_JSON');return result;
 }
 async function crypt(env,session,id,kind,value,decrypt=false){
@@ -28,15 +28,15 @@ export async function agentRoute(request,env,db){
   if(!db?.agent)return err('AGENT_UNAVAILABLE',503);
   const a=db.agent;
   if(mcp){
-   const bearer=request.headers.get('Authorization')?.match(/^Bearer (o2a_[0-9a-f]{64})$/);
+   const bearer=request.headers.get('Authorization')?.match(/^Bearer (o2o_[0-9a-f]{64})$/);
    const session=bearer&&await a.agent(await digest(bearer[1]));
-   if(!session)return response({error:'AUTH_REQUIRED'},401,{'WWW-Authenticate':'Bearer'});
-   let msg;try{msg=await body(request)}catch{return response({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid or oversized JSON'}},400);}
-   const rpc=result=>response({jsonrpc:'2.0',id:msg.id??null,result}),rpcError=(code,message)=>response({jsonrpc:'2.0',id:msg.id??null,error:{code,message}});
+   if(!session)return response({error:'AUTH_REQUIRED'},401,{'WWW-Authenticate':oauthChallenge(url.origin)});
+   let msg;try{msg=await body(request,Math.min(MAX,session.json_mib*1024*1024||MAX))}catch{return response({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid or oversized JSON'}},400);}
+   const rpc=result=>{const packet={jsonrpc:'2.0',id:msg.id??null,result};return encoder.encode(JSON.stringify(packet)).length<=Math.min(MAX,session.json_mib*1024*1024||MAX)?response(packet):response({jsonrpc:'2.0',id:msg.id??null,result:{content:[{type:'text',text:JSON.stringify({status:'ERROR',error:'RESULT_LIMIT_EXCEEDED'})}],isError:true}});},rpcError=(code,message)=>response({jsonrpc:'2.0',id:msg.id??null,error:{code,message}});
    if(msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(-32600,'Invalid Request');
    if(msg.method==='notifications/initialized'&&msg.id===undefined)return new Response(null,{status:202});
    if(msg.id===undefined)return new Response(null,{status:202});
-   if(msg.method==='initialize')return rpc({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:'4'}});
+   if(msg.method==='initialize')return rpc({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:'5'}});
    if(msg.method==='ping')return rpc({});
    if(msg.method==='tools/list')return rpc({tools:[tool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
@@ -58,16 +58,18 @@ export async function agentRoute(request,env,db){
   const owner=await digest(token),account=await db.session(owner);if(!account)return err('AUTH_REQUIRED',401);
   let input;try{input=await body(request)}catch(e){return err(e.message==='DIRECT_LIMIT_EXCEEDED'?e.message:'INVALID_JSON');}
   if(!uuid(input.channel))return err('INVALID_CHANNEL');
-  if(input.op==='issue'){
-   const token='o2a_'+random(),row=await a.issue(crypto.randomUUID(),await digest(token),owner,account.id,input.channel);
-   return ok({...row,token});
+  if(input.op==='settings')return ok(await a.settings(account.id));
+  if(input.op==='settings.update'){
+   const x=input.settings,valid=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
+   if(!x||!valid(x.session_minutes,5,1440)||!valid(x.task_seconds,30,1800)||!valid(x.json_mib,1,8))return err('INVALID_SETTINGS');
+   return ok(await a.setSettings(account.id,x));
   }
   if(input.op==='revoke'){await a.revoke(owner,account.id,input.channel);return ok({revoked:true});}
   const session=await a.browser(owner,account.id,input.channel);
   if(input.op==='status')return ok(session);
   if(!session)return err('AGENT_SESSION_CLOSED',401);
   if(input.op==='claim'){
-   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
+   const row=await a.claim(session.id);return ok(row?{id:row.id,session:session.id,json_mib:session.json_mib||8,command:await crypt(env,session.id,row.id,'request',row.request_cipher,true)}:null);
   }
   if(!uuid(input.id))return err('INVALID_TASK');
   if(input.op==='validate')return await a.validate(session.id,input.id)?ok(true):err('AGENT_SESSION_CLOSED',403);
