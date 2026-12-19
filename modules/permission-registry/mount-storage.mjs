@@ -23,6 +23,18 @@ export async function openMountStorage(factory=globalThis.indexedDB){
   return Object.freeze({
     list:actor=>transact('readonly',s=>s.index('actor').getAll(actor)),
     put:row=>transact('readwrite',s=>s.put(row)),
+    // Update status only; never resurrect a removed mount or replace its live handle.
+    updateState:(actor,id,revision,state)=>new Promise((resolve,reject)=>{
+      const tx=db.transaction('mounts','readwrite'),s=tx.objectStore('mounts');
+      let updated=false;
+      tx.oncomplete=()=>resolve(updated);
+      tx.onabort=()=>reject(tx.error||new Error('TRANSACTION_ABORTED'));
+      const req=s.get([actor,id]);
+      req.onsuccess=()=>{
+        const row=req.result;
+        if(row&&row.handleRevision===revision){row.state=state;s.put(row);updated=true;}
+      };
+    }),
     remove:(actor,id)=>transact('readwrite',s=>s.delete([actor,id])),
     close:()=>db.close()
   });
