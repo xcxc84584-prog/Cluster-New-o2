@@ -24,7 +24,9 @@ const timing=row=>({created_at:row.created_at??null,expires_at:row.expires_at??n
 // Deliberately omit commands, file paths, credentials and payloads from server logs.
 export const taskLog=(event,id,detail={})=>console.info(JSON.stringify({event,task_id:id,at:new Date().toISOString(),...detail}));
 const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
-const tool={name:'wps',description:'Execute registered WPS Direct commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},oneOf:[{required:['command']},{required:['task_id']},{required:['cancel_task_id']}],additionalProperties:false}};
+const protocols=new Set(['2025-03-26','2025-06-18','2025-11-25']);
+const trustedOrigins=new Set(['https://claude.ai','https://claude.com','https://chatgpt.com']);
+const tool={name:'wps',description:'Execute registered WPS Direct commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
 function terminal(row,id){
  const marker=row.result_cipher;
  const base={task_id:id,...timing(row)};
@@ -35,27 +37,36 @@ function terminal(row,id){
 }
 export async function agentRoute(request,env,db){
  const url=new URL(request.url),mcp=url.pathname==='/mcp';
- if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
- const origin=request.headers.get('Origin');if((!mcp||origin)&&origin!==url.origin)return err('ACCESS_DENIED',403);
+ if(!mcp&&request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
+ const origin=request.headers.get('Origin');if((!mcp||origin)&&origin!==url.origin&&!(mcp&&trustedOrigins.has(origin)))return err('ACCESS_DENIED',403);
  try{
   if(!db?.agent)return err('AGENT_UNAVAILABLE',503);
   const a=db.agent;
   if(mcp){
-   const bearer=request.headers.get('Authorization')?.match(/^Bearer (o2o_[0-9a-f]{64})$/);
+   const bearer=request.headers.get('Authorization')?.match(/^Bearer (o2o_[0-9a-f]{64})$/i);
    const session=bearer&&await a.agent(await digest(bearer[1]));
    if(!session)return response({error:'AUTH_REQUIRED'},401,{'WWW-Authenticate':oauthChallenge(url.origin)});
+   const version=request.headers.get('MCP-Protocol-Version');
+   if(version&&!protocols.has(version))return err('UNSUPPORTED_PROTOCOL_VERSION',400);
+   // Unauthenticated GET must advertise OAuth; authenticated GET has no standalone
+   // server event stream. Streamable HTTP permits a JSON response to each POST.
+   if(request.method!=='POST')return response({status:'ERROR',error:{code:'METHOD_NOT_ALLOWED'}},405,{Allow:'POST'});
+   const accept=request.headers.get('Accept')||'*/*';
+   const accepts=type=>accept.split(',').some(part=>{const [mime,...parameters]=part.trim().toLowerCase().split(';');return !parameters.some(p=>/^\s*q=0(?:\.0*)?\s*$/.test(p))&&(mime==='*/*'||mime===type||mime===type.split('/')[0]+'/*');});
+   if(!accepts('application/json')&&!accepts('text/event-stream'))return err('NOT_ACCEPTABLE',406);
+   const packetResponse=packet=>accepts('application/json')?response(packet):new Response('event: message\ndata: '+JSON.stringify(packet)+'\n\n',{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
    let msg;try{msg=await body(request,Math.min(MAX,session.json_mib*1024*1024||MAX))}catch{return response({jsonrpc:'2.0',id:null,error:{code:-32700,message:'Invalid or oversized JSON'}},400);}
-   const rpc=result=>{const packet={jsonrpc:'2.0',id:msg.id??null,result};return encoder.encode(JSON.stringify(packet)).length<=Math.min(MAX,session.json_mib*1024*1024||MAX)?response(packet):response({jsonrpc:'2.0',id:msg.id??null,result:{content:[{type:'text',text:JSON.stringify({status:'ERROR',error:'RESULT_LIMIT_EXCEEDED'})}],isError:true}});},rpcError=(code,message)=>response({jsonrpc:'2.0',id:msg.id??null,error:{code,message}});
+   const rpc=result=>{const packet={jsonrpc:'2.0',id:msg.id??null,result};return encoder.encode(JSON.stringify(packet)).length<=Math.min(MAX,session.json_mib*1024*1024||MAX)?packetResponse(packet):packetResponse({jsonrpc:'2.0',id:msg.id??null,result:{content:[{type:'text',text:JSON.stringify({status:'ERROR',error:'RESULT_LIMIT_EXCEEDED'})}],isError:true}});},rpcError=(code,message)=>packetResponse({jsonrpc:'2.0',id:msg.id??null,error:{code,message}});
    if(msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(-32600,'Invalid Request');
    if(msg.method==='notifications/initialized'&&msg.id===undefined)return new Response(null,{status:202});
    if(msg.id===undefined)return new Response(null,{status:202});
-   if(msg.method==='initialize')return rpc({protocolVersion:['2025-03-26','2025-06-18','2025-11-25'].includes(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:APP_VERSION}});
+   if(msg.method==='initialize')return rpc({protocolVersion:protocols.has(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:APP_VERSION}});
    if(msg.method==='ping')return rpc({});
    if(msg.method==='tools/list')return rpc({tools:[tool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
    if(msg.params?.name!=='wps')return rpcError(-32602,'Unknown tool');
    const args=msg.params.arguments, result=(o,cancelSucceeded=false)=>rpc({content:[{type:'text',text:JSON.stringify(o)}],isError:!cancelSucceeded&&['ERROR','DENIED','UNKNOWN_OUTCOME','CANCELLED','EXPIRED'].includes(o.status)});
-   if(!args||Object.keys(args).length!==1)return rpcError(-32602,'Provide command, task_id, or cancel_task_id');
+   if(!args||typeof args!=='object'||Array.isArray(args)||Object.keys(args).length!==1)return rpcError(-32602,'Provide command, task_id, or cancel_task_id');
    const cancelId=args.cancel_task_id??(typeof args.command==='string'?args.command.match(cancelCommand)?.[1]:undefined);
    if(cancelId!==undefined){
     if(!uuid(cancelId))return rpcError(-32602,'Invalid cancel task ID');

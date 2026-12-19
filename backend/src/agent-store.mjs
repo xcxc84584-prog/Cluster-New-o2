@@ -10,6 +10,7 @@ export function agentStore(query){
   async settings(actor){return await first(`SELECT session_minutes,task_seconds,json_mib FROM ${cfg} WHERE actor_id=$1`,[actor])||{session_minutes:60,task_seconds:360,json_mib:8};},
   setSettings(actor,x){return first(`INSERT INTO ${cfg}(actor_id,session_minutes,task_seconds,json_mib) VALUES($1,$2,$3,$4) ON CONFLICT(actor_id) DO UPDATE SET session_minutes=excluded.session_minutes,task_seconds=excluded.task_seconds,json_mib=excluded.json_mib RETURNING session_minutes,task_seconds,json_mib`,[actor,x.session_minutes,x.task_seconds,x.json_mib]);},
   register(id,name,uris){return query(`INSERT INTO ${clients}(id,name,redirect_uris) VALUES($1,$2,$3)`,[id,name,uris]);},
+  registerMetadata(id,name,uris){return query(`INSERT INTO ${clients}(id,name,redirect_uris) VALUES($1,$2,$3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,redirect_uris=excluded.redirect_uris`,[id,name,uris]);},
   client(id){return first(`SELECT name,redirect_uris FROM ${clients} WHERE id=$1`,[id]);},
   async authorize(hash,client,uri,challenge,owner,actor,channel){
    await query(`DELETE FROM ${codes} WHERE expires_at<=now()`,[]);

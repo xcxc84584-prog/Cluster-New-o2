@@ -238,10 +238,37 @@ def main():
                     page.wait_for_timeout(250)
                 assert result["result"]["engine"]=="WPS"
                 assert result["timing"]["claimed_at"] and result["timing"]["execution_ms"]>=0
+                # A second OAuth client in the same browser must not replace the first.
+                reg2=context.request.post(origin+"/oauth/register",data={"client_name":"Second client","redirect_uris":[redirect_uri]})
+                client2=reg2.json()["client_id"]
+                popup=context.new_page()
+                popup.goto(origin+"/oauth/authorize?"+urlencode({"client_id":client2,"redirect_uri":redirect_uri,"response_type":"code","code_challenge_method":"S256","code_challenge":challenge,"resource":origin+"/mcp","state":"second"}))
+                expect(popup.locator("#allow")).to_be_enabled()
+                popup.locator("#allow").click()
+                popup.wait_for_url(lambda url:url.startswith(redirect_uri),timeout=10000)
+                code2=parse_qs(urlsplit(popup.url).query)["code"][0]
+                popup.close()
+                t2=context.request.post(origin+"/oauth/token",form={"grant_type":"authorization_code","client_id":client2,"redirect_uri":redirect_uri,"code":code2,"code_verifier":verifier})
+                assert t2.status==200
+                token2=t2.json()["access_token"]
+                token1=token
+                token=token2
+                assert call({"task_id":task["task_id"]})["error"]=="TASK_NOT_FOUND"
+                second=call({"command":"wps d system status"})
+                expect(panel.locator("[data-id=auth]")).to_be_visible()
+                panel.locator("[data-id=once]").click()
+                for _ in range(40):
+                    result=call({"task_id":second["task_id"]})
+                    if result["status"]=="SUCCESS": break
+                    page.wait_for_timeout(250)
+                assert result["status"]=="SUCCESS"
+                token=token1
+                assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
                 panel.locator(".wps-tabs [data-tab=settings]").click()
                 panel.locator("[data-id=revoke]").click()
                 expect(panel.locator("[data-id=agentstatus]")).to_contain_text("尚未授權")
                 assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
+                assert context.request.post(origin+"/mcp",headers={"Authorization":"Bearer "+token2,"Content-Type":"application/json"},data={"jsonrpc":"2.0","id":1,"method":"tools/list"}).status==401
                 panel.locator(".wps-tabs [data-tab=tree]").click()
                 for width in (375,1280):
                     page.set_viewport_size({"width":width,"height":800})
