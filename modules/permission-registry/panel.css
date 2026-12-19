@@ -59,22 +59,3 @@
 .permission-panel [data-role=cycle]{min-width:78px;flex:none;white-space:nowrap;font-size:12px;font-weight:600;letter-spacing:.02em;font-variant-numeric:tabular-nums}
 
 .permission-panel .pp-searchline{gap:8px}.permission-panel .pp-searchline input{flex:1;width:0;min-width:0;max-width:none}.permission-panel .pp-searchline button{display:flex;gap:5px;align-items:center;flex:none}.pp-searchline svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-
-/* Stable geometry across granted / read-only / recovery states. */
-.permission-panel{font:inherit;gap:8px}
-.permission-panel section{margin:0;padding:12px;border-radius:8px}
-.permission-panel .pp-row{display:grid;grid-template-columns:32px minmax(0,1fr) 76px 32px;gap:4px;min-height:48px;overflow:visible}
-.permission-panel .pp-resource-label{min-width:0}
-.permission-panel .pp-permission-tab,.permission-panel .pp-permission-tab:not([data-state=granted]){width:76px;min-width:0;max-width:100%;height:44px;min-height:44px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.permission-panel .pp-toggle,.permission-panel .pp-remove{width:32px;min-width:0;height:44px;min-height:44px}
-.permission-panel button{background:var(--button,var(--panel));color:var(--button-fg,var(--fg));border-color:var(--control-border,var(--border));min-height:44px}
-.permission-panel button:hover{background:var(--hover);color:var(--hover-fg,var(--fg))}
-.permission-panel button:active{background:var(--pressed,var(--hover));color:var(--pressed-fg,var(--fg))}
-.permission-panel .pp-cards button[data-mode="2"]{background:var(--selected);color:var(--selected-fg,var(--fg));border-color:var(--selected-edge,var(--fg))}
-.permission-panel .pp-cards button{min-height:0}
-.permission-panel .pp-batch{width:100%;max-width:420px;gap:6px}
-.permission-panel .pp-batch button{height:auto;min-height:44px;white-space:normal;line-height:1.25}
-.permission-panel .pp-save button{min-height:44px;white-space:normal}
-.permission-panel .pp-close{width:44px;height:44px}
-.permission-panel dialog{max-height:90dvh}
-@media(max-width:380px){.permission-panel section{padding:8px}.permission-panel .pp-row{grid-template-columns:28px minmax(0,1fr) 68px 28px;gap:3px}.permission-panel .pp-permission-tab,.permission-panel .pp-permission-tab:not([data-state=granted]){width:68px}.permission-panel .pp-toggle,.permission-panel .pp-remove{width:28px}}
