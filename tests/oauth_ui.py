@@ -104,9 +104,11 @@ def main():
                 popup=context.new_page()
                 popup.goto(origin+"/oauth/authorize?"+urlencode({"client_id":client_id,"redirect_uri":redirect_uri,"response_type":"code","code_challenge_method":"S256","code_challenge":challenge,"resource":origin+"/mcp","state":"fixture"}))
                 expect(popup.locator("#allow")).to_be_enabled()
-                popup.route(redirect_uri+"**",lambda route:route.fulfill(status=200,body="Authorized"))
                 popup.locator("#allow").click()
-                popup.wait_for_url(redirect_uri+"**")
+                try:
+                    popup.wait_for_url(lambda url:url.startswith(redirect_uri),timeout=10000)
+                except Exception:
+                    raise AssertionError("Consent navigation failed: "+urlsplit(popup.url).path+" "+popup.locator("body").inner_text()[:250])
                 code=parse_qs(urlsplit(popup.url).query)["code"][0]
                 popup.close()
                 response=context.request.post(origin+"/oauth/token",form={"grant_type":"authorization_code","client_id":client_id,"redirect_uri":redirect_uri,"code":code,"code_verifier":verifier})
