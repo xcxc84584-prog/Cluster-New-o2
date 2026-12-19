@@ -71,3 +71,27 @@ test('WPS authorization failure and malformed tool calls return error event, no 
  const invalid=await invokeWPSTool({...call,id:'invalid',function:{name:'wps',arguments:'{"command":"shell anything"}'}},()=>assert.fail('must not execute'),e=>events.push(e),signal);
  assert.equal(invalid.error,'INVALID_TOOL_ARGUMENT');assert.equal(events.at(-1).data.state,'error');
 });
+
+test('Worker-compatible manual redirects and explicit verification diagnostics',async()=>{
+ const db={session:async()=>actor,chatUsage:async()=>0};
+ const request=()=>make({op:'verify',model:'web'});
+ const cases=[
+  [302,'MODEL_REDIRECT_BLOCKED'],[401,'API_KEY_INVALID'],[403,'MODEL_ACCESS_DENIED'],[404,'MODEL_ACCESS_DENIED'],[429,'MODEL_RATE_LIMITED'],[503,'MODEL_VERIFICATION_FAILED']
+ ];
+ for(const [status,code] of cases){
+  let calls=0;const r=await chatRoute(request(),env,db,{fetcher:async(url,o)=>{calls++;assert.equal(o.redirect,'manual');assert.match(url,/^https:\/\/api\.openai\.com\/v1\/models\//);return new Response(null,{status,headers:{Location:'https://untrusted.test/'}})}});
+  assert.equal(calls,1);assert.equal((await r.json()).error.code,code);
+ }
+ const timeout=await chatRoute(request(),env,db,{fetcher:async()=>{throw new DOMException('fixture','TimeoutError')}});
+ assert.equal((await timeout.json()).error.code,'MODEL_CONNECTION_TIMEOUT');
+ const badJson=await chatRoute(request(),env,db,{fetcher:async()=>new Response('invalid',{status:200})});
+ assert.equal((await badJson.json()).error.code,'MODEL_RESPONSE_INVALID');
+ const storage=await chatRoute(request(),env,{...db,chatUsage:async()=>{throw Error('fixture')}},{fetcher:async()=>Response.json({id:'fixture-model'})});
+ assert.equal((await storage.json()).error.code,'CHAT_STORAGE_UNAVAILABLE');
+});
+
+test('stream uses manual redirect and never follows provider redirect',async()=>{
+ let calls=0;
+ const r=await chatRoute(make(data),env,{session:async()=>actor,reserveChat:async()=> 'OK'},{fetcher:async(url,o)=>{calls++;assert.equal(url,'https://api.openai.com/v1/responses');assert.equal(o.redirect,'manual');return new Response(null,{status:307,headers:{Location:'https://untrusted.test/'}})}});
+ assert.equal(calls,1);assert.equal((await r.json()).error.code,'MODEL_REDIRECT_BLOCKED');
+});
