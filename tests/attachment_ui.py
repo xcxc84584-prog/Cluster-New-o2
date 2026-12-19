@@ -1,0 +1,89 @@
+"""Authenticated Chromium integration with local JPG/PNG and download-only fixtures."""
+import base64
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import expect, sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    with TemporaryDirectory() as temp, sync_playwright() as p:
+        key, cert = [str(Path(temp)/x) for x in ('key.pem','cert.pem')]
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1',
+                        '-subj','/CN=127.0.0.1','-keyout',key,'-out',cert],check=True,capture_output=True)
+        server = subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),key,cert],stdout=subprocess.PIPE,text=True)
+        try:
+            origin = server.stdout.readline().strip()
+            browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            ctx = browser.new_context(ignore_https_errors=True, viewport={'width':320,'height':690}, has_touch=True,
+                                      is_mobile=True, accept_downloads=True)
+            page = ctx.new_page()
+            errors = []
+            page.on('pageerror',lambda err:errors.append(str(err)))
+            page.route('**/api/v1/chat',lambda r:r.fulfill(json={'output':{'used':0,'limit':100000}}))
+            held = []
+            page.route('**/assets/chat/image-viewer.mjs', lambda r:held.append(r))
+            page.goto(origin+'/signin');page.get_by_role('link',name='Google 登入').click()
+            page.wait_for_url(origin+'/cloud/workspace')
+            page.locator('#navToggle').click()
+            with page.expect_request('**/assets/chat/image-viewer.mjs'):
+                page.locator('#chatNav').click()
+            expect(page.locator('#chatStartup')).to_be_visible()
+            expect(page.locator('#chatStartup svg')).to_be_visible()
+            expect(page.locator('#chatFrame')).to_be_hidden()
+            held.pop().continue_()
+            f = page.frame_locator('#chatFrame')
+            expect(f.locator('body')).to_have_attribute('data-ready','true')
+            expect(page.locator('#chatStartup')).to_be_hidden()
+            expect(page.locator('#chatFrame')).to_be_visible()
+            page.unroute('**/assets/chat/image-viewer.mjs')
+            page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
+            payloads = page.evaluate("""()=>['image/jpeg','image/png'].map(type=>{
+                const c=document.createElement('canvas');c.width=200;c.height=120;
+                const g=c.getContext('2d');g.fillStyle='#9d3b70';g.fillRect(0,0,200,120);
+                return c.toDataURL(type).split(',')[1];
+            })""")
+            files = [{'name':name,'mimeType':mime,'buffer':base64.b64decode(data)}
+                     for name,mime,data in zip(('Camera.JPG','Diagram.png'),('image/jpeg','image/png'),payloads)]
+            files += [{'name':'Long-name-'+('report-'*12)+'.pdf','mimeType':'application/pdf','buffer':b'%PDF-fixture'},
+                      {'name':'no-preview.svg','mimeType':'image/svg+xml','buffer':b'<svg xmlns="http://www.w3.org/2000/svg"/>'}]
+            f.locator('#attachInput').set_input_files(files)
+            expect(f.locator('#pending .attachment-group')).to_contain_text('4 files')
+            f.locator('#pending .attachment-group').tap()
+            expect(f.locator('.attachment-list .attachment-row')).to_have_count(4)
+            expect(f.locator('.attachment-list button[aria-label="View"]')).to_have_count(2)
+            assert f.locator('.attachment-list button').evaluate_all('els=>els.every(e=>e.offsetHeight===44&&e.offsetWidth===44)')
+            f.locator('.attachment-list .attachment-row').last.get_by_role('button',name='Remove draft attachment').tap()
+            expect(f.locator('.attachment-list .attachment-row')).to_have_count(3)
+            f.locator('.attachment-dialog header button').tap()
+            f.locator('#send').tap()
+            expect(f.locator('.message .attachment-group')).to_contain_text('3 files')
+            expect(f.locator('.message .attachment-row')).to_have_count(0)
+            f.locator('.message .attachment-group').tap()
+            expect(f.locator('.attachment-list .attachment-badge')).to_have_text(['JPG','PNG','PDF'])
+            assert f.locator('.attachment-dialog').evaluate('e=>e.scrollWidth<=e.clientWidth')
+            with page.expect_download() as event:
+                f.locator('.attachment-list .attachment-row').last.get_by_role('button',name='Download').tap()
+            assert Path(event.value.path()).read_bytes()==b'%PDF-fixture'
+            f.locator('.attachment-list .attachment-row').first.get_by_role('button',name='View').tap()
+            viewer = f.get_by_role('dialog',name='Image viewer')
+            expect(viewer).to_contain_text('Camera.JPG')
+            viewer.get_by_role('button',name='Next image').tap()
+            expect(viewer).to_contain_text('Diagram.png')
+            viewer.get_by_role('button',name='Close',exact=True).tap()
+            expect(f.locator('.attachment-dialog')).to_be_visible()
+            f.locator('.attachment-dialog header button').tap()
+            page.reload()
+            expect(f.locator('.message .attachment-group')).to_contain_text('3 files')
+            assert not errors, errors
+            browser.close()
+        finally:
+            server.terminate();server.wait()
+
+
+if __name__=='__main__':
+    main()
