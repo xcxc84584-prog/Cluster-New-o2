@@ -192,6 +192,7 @@ def main():
             # Hold a single entry, then try activating its modal before release.
             group=f.locator('.message-attachments .attachment-group').first
             group.tap()
+            expect(f.locator(".attachment-dialog")).to_have_attribute("data-modal-state","ACTIVE")
             entry=f.locator('.attachment-list .attachment-hit').first
             box=entry.bounding_box()
             page.mouse.move(box['x']+20,box['y']+20)

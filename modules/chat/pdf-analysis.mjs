@@ -21,7 +21,7 @@ export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allT
    try{
     const vp=page.getViewport({scale:1}),content=await page.getTextContent();
     if(allText)for(const item of content.items){if(item.str)fingerprint.update(encoder.encode(item.str.normalize('NFC').replace(/\s/gu,'')))}
-    const layout=textLayout(content.items,vp,lib.Util.transform),row={page:i,width:Math.round(vp.width),height:Math.round(vp.height),...layout};
+    const layout=textLayout(content.items,vp,lib.Util.transform,plan),row={page:i,width:Math.round(vp.width),height:Math.round(vp.height),...layout};
     if(set.has(i)){
      const v=page.getViewport({scale:QUALITY_POLICY.rasterSide/Math.max(vp.width,vp.height)}),c=canvasFor(Math.ceil(v.width),Math.ceil(v.height)),ctx=c.getContext('2d',{willReadFrequently:true});
      try{const task=page.render({canvas:c,canvasContext:ctx,viewport:v,background:'#ffffff'});const cancel=()=>task.cancel();signal?.addEventListener('abort',cancel,{once:true});try{await task.promise;guard();row.raster=rasterLayout(ctx.getImageData(0,0,c.width,c.height))}finally{signal?.removeEventListener('abort',cancel)}}finally{c.width=c.height=0}

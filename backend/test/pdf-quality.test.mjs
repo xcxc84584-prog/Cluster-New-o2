@@ -26,3 +26,11 @@ test('profile coverage never equates structural or sampled checks with full PDF 
  assert.ok(report.limitations.includes('TEXT_RUN_LIMIT'));
  assert.equal(qualityReport([],total,[],'L0').status,'STRUCTURE_ONLY');
 });
+
+test('L1 text inventory, L2 geometry and L3 overlap have distinct issue coverage',()=>{
+ const page={page:1,width:100,height:100,textRuns:4,smallTextRuns:4,outsideTextRuns:1,overlappingTextRuns:1};
+ const result=level=>qualityReport([page],1,[],level).issues.map(x=>x.code);
+ assert.deepEqual(result('L1'),[]);
+ assert.deepEqual(result('L2'),['TEXT_OUTSIDE_PAGE','TINY_TEXT']);
+ assert.deepEqual(result('L3'),['TEXT_OVERLAP','TEXT_OUTSIDE_PAGE','TINY_TEXT']);
+});

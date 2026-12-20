@@ -25,7 +25,8 @@ dialog{width:min(420px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 </style>
 <style>.msgrow{display:flex;align-items:flex-end;gap:6px;margin:10px 0;min-width:0}.msgrow.self{justify-content:flex-end}.msgrow .message{margin:0;max-width:min(78%,600px);min-width:0;touch-action:pan-y}.msgrow:not(.self) .message{background:color-mix(in srgb,var(--soft) 55%,var(--bg))}.msgtime{font-size:11px;color:var(--muted);white-space:nowrap;padding-bottom:3px}.pick{flex:none;width:24px;height:24px;border-radius:50%;padding:0;margin-right:auto;align-self:center}.pick.on{background:var(--ink);color:var(--bg)}.selectbar{display:flex;gap:8px;align-items:center}.selectbar button{padding:8px}.selectbar .commit{flex:1}.selectbar .danger{background:#d93445;color:white;border-color:#d93445}.opgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}.opgrid button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;font-size:11px}.opgrid svg{width:20px;height:20px}#selection[hidden],.footer.selecting .compose,.footer.selecting .tool-shell,.footer.selecting .pending,.footer.selecting .notice{display:none}</style><style>
 /* Message actions: independent sizing from compact footer toolbar. */
-#attachmentConfirm .attachment-confirm-name{overflow-wrap:anywhere}#attachmentConfirm .opgrid,#attachmentRename .opgrid{grid-template-columns:1fr 1fr}#attachmentRename label{display:grid;gap:6px}#attachmentRename input{font-size:16px;min-width:0}#messageOps .opgrid{grid-template-columns:repeat(var(--op-count,5),minmax(0,1fr));align-items:stretch;overflow:visible;gap:2px}
+#attachmentConfirm .attachment-confirm-name{overflow-wrap:anywhere}#attachmentConfirm .opgrid,#attachmentRename .opgrid{grid-template-columns:1fr 1fr}#attachmentRename label{display:grid;gap:6px}#attachmentRename input{font-size:16px;min-width:0}dialog[open]:is([data-modal-state=OPENING],[data-modal-state=WAIT_RELEASE],[data-modal-state=PROCESSING]) *{pointer-events:none!important}
+#messageOps .opgrid{grid-template-columns:repeat(var(--op-count,5),minmax(0,1fr));align-items:stretch;overflow:visible;gap:2px}
 #messageOps .opgrid .tool{height:auto;min-height:58px;padding:6px 1px;gap:5px;line-height:1.35;justify-content:center;overflow:visible;font-size:clamp(9px,2.8vw,12px)}
 #messageOps .opgrid .tool svg{width:20px;height:20px;flex-shrink:0}
 #messageOps .opgrid .tool span{display:block;flex:none;min-height:1.35em;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
@@ -557,7 +558,7 @@ function rememberTabRoom(id){
 function tabRoom(){
  try{return sessionStorage.getItem(tabRoomKey)}catch{return null}
 }
-const historyUI=createChatHistory({
+const historyUI=createChatHistory({guard:modalGuard,
  state:()=>ready&&store,language:()=>lang,t,icon,flush:flushChat,openRoom:id=>switchChat(id),
  busy:hasWork,download,notice:setNotice,audit:event=>{if(!disposed)host?.audit?.(event)},
  async deleteRooms(ids){

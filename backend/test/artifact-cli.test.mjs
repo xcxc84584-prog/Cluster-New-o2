@@ -278,3 +278,57 @@ test('PDF lifecycle audit aggregates allowed events without private input',async
  assert.equal(end.attributes.pdf_events,'PDF_COMPILE_START:1,PDF_COMPILE_END:1');
  assert.ok(!JSON.stringify(f.events).includes('PRIVATE-TEST-CONTENT'));
 });
+
+test('PDF repair reservation survives a lost acknowledgement and dispatcher restart without overwriting the committed PDF',async()=>{
+ const memory=mem();let loseAck=false,renders=0;
+ const store={load:memory.load,async save(state){await memory.save(state);if(loseAck){loseAck=false;throw Error('lost repair reservation acknowledgement')}}};
+ const options={store,renderPdf:async({text})=>{
+  renders++;
+  if(text==='broken')throw Object.assign(Error('compile blocked'),{artifactCode:'PDF_TYPST_COMPILE_FAILED'});
+  return {bytes:new TextEncoder().encode('%PDF-1.7 fixture '+text),pages:1,quality:{score:text==='bad layout'?5:0,textFingerprint:'same'}};
+ }};
+ const cli=fixture(options).cli;
+ const web=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await web('create --name Keep.pdf');
+ const arg=' --id '+id,write='write'+arg+' --content-ref content_inline';
+ assert.equal((await web(write,'committed')).status,'SUCCESS');
+ assert.equal((await web('validate'+arg)).status,'SUCCESS');
+ assert.equal((await web('commit'+arg)).version,1);
+ assert.equal((await web(write,'bad layout')).status,'SUCCESS');
+ assert.equal((await web('validate'+arg)).quality.score,5);
+ const before=(await memory.load()).docs[0],initialRenders=renders;
+ const request={source:'chat',profileLevel:'L3',taskId:'task-repair-durable',callId:'one',content:'broken',command:'artifact pdf repair'+arg+' --if-revision 2 --content-ref content_inline'};
+ loseAck=true;
+ assert.equal((await cli.run(request)).error.code,'ARTIFACT_STORAGE_FAILED');
+ const restarted=fixture(options).cli;
+ assert.equal((await restarted.run(request)).error.code,'PDF_REPAIR_RESULT_UNKNOWN');
+ assert.equal(renders,initialRenders);
+ assert.equal((await restarted.run({...request,callId:'two'})).error.code,'PDF_TYPST_COMPILE_FAILED');
+ assert.equal((await fixture(options).cli.run({...request,callId:'three'})).error.code,'PDF_REPAIR_LIMIT');
+ assert.equal(renders,initialRenders+1);
+ assert.deepEqual((await memory.load()).docs[0],before);
+});
+
+test('PDF UI stages report real persistence and do not announce a failed commit',async()=>{
+ const store=mem(),f=fixture({store,exportAttachment:async()=>{},renderPdf:async()=>({
+  bytes:new TextEncoder().encode('%PDF-1.7 fixture for progress'),pages:1
+ })});
+ const milestones=[];
+ const run=(command,content)=>f.cli.run({source:'web',command:'artifact pdf '+command,content,
+  progress:(phase,done,total)=>milestones.push([phase,done,total])});
+ const {artifact_id:id}=await run('create --name Progress.pdf');
+ const arg=' --id '+id;
+ await run('write'+arg+' --content-ref content_inline','# Progress');
+ await run('validate'+arg);
+ store.fail();
+ assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_STORAGE_FAILED');
+ assert.ok(milestones.some(([phase])=>phase==='PDF_COMMITTING'));
+ assert.ok(!milestones.some(([phase])=>phase==='PDF_COMMITTED'));
+ await run('commit'+arg);
+ await run('export'+arg+' --target chat');
+ assert.deepEqual(milestones.filter(([phase])=>phase.startsWith('PDF_')),[
+  ['PDF_SOURCE_SAVED',undefined,undefined],['PDF_COMMITTING',undefined,undefined],
+  ['PDF_COMMITTING',undefined,undefined],['PDF_COMMITTED',undefined,undefined],
+  ['PDF_EXPORTING',undefined,undefined],['PDF_EXPORTED',undefined,undefined]
+ ]);
+});
