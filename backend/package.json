@@ -6,8 +6,10 @@
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
+    "@myriaddreamin/typst-ts-web-compiler": "0.7.0",
     "@neondatabase/serverless": "1.2.2",
-    "jose": "6.3.1"
+    "jose": "6.3.1",
+    "pdfjs-dist": "5.4.624"
   },
   "devDependencies": {
     "pg": "8.23.1"

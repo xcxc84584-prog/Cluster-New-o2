@@ -1,0 +1,114 @@
+"""Actual PDF.js render in the built Worker assets, without remote dependencies."""
+import functools
+import http.server
+import os
+from pathlib import Path
+import threading
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1] / 'backend/dist'
+
+def fixture_pdf():
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    for text in ('First page', 'Second page searchable'):
+        stream = f'BT /F1 15 Tf 24 350 Td ({text}) Tj ET'.encode()
+        objects.append(b'<< /Length '+str(len(stream)).encode()+b' >>\nstream\n'+stream+b'\nendstream')
+    data = b'%PDF-1.4\n'
+    offsets = []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += f'{i} 0 obj\n'.encode()+obj+b'\nendobj\n'
+    xref = len(data)
+    data += f'xref\n0 {len(objects)+1}\n0000000000 65535 f \n'.encode()
+    data += b''.join(f'{n:010d} 00000 n \n'.encode() for n in offsets)
+    return data+f'trailer\n<< /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+def main():
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler,directory=str(ROOT))
+    with http.server.ThreadingHTTPServer(('127.0.0.1',0),handler) as server,sync_playwright() as p:
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+        page=browser.new_page(viewport={'width':360,'height':740})
+        shell='<meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{--bg:#242130;--ink:#fafafa;--surface:#303040;--line:#777;--muted:#ddd}</style><link rel="stylesheet" href="/assets/chat/markdown-viewer.css"><link rel="stylesheet" href="/assets/chat/pdf-viewer.css">'
+        page.route('**/fixture.html',lambda route:route.fulfill(body=shell,content_type='text/html'))
+        page.goto(f'http://127.0.0.1:{server.server_port}/fixture.html')
+        page.evaluate('''async bytes=>{
+          const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
+          const blob=new Blob([Uint8Array.from(bytes)],{type:'application/pdf'});
+          window.rangeReads=0;window.viewer=createPdfViewer({getBlob:async()=>{throw Error('Unexpected full-file read')},getRange:()=>async(begin,end)=>{window.rangeReads++;return new Uint8Array(await blob.slice(begin,end).arrayBuffer())},download:async()=>{}});
+          await viewer.open({name:'fixture.pdf',size:blob.size});
+        }''',list(fixture_pdf()))
+        expect(page.locator('.pdfv-sheet')).to_have_count(2)
+        expect(page.locator('.pdfv-sheet canvas').first).to_be_visible()
+        expect(page.locator('.pdfv-text').first).to_contain_text('First page')
+        assert page.evaluate('rangeReads')>0
+        page.locator('[data-p=page]').fill('2')
+        expect(page.locator('[data-page="2"] canvas')).to_be_in_viewport()
+        page.locator('[data-p=settings]').click()
+        page.locator('[data-p=palette]').check()
+        expect(page.locator('.pdfv')).to_have_class('mdv pdfv pdfv-colored')
+        expect(page.locator('[data-page="2"] canvas')).to_be_in_viewport()
+        page.locator('[data-p=query]').fill('searchable')
+        expect(page.locator('[data-p=count]')).to_have_text('1/1')
+        page.locator('[data-p=close]').click()
+        expect(page.locator('.pdfv')).not_to_be_visible()
+        # Exercise the production Typst WASM browser worker, its packaged CJK font,
+        # PDF.js validation, and the actual viewer with generated searchable text.
+        result=page.evaluate("""async()=>{
+          const {renderPdf}=await import('/assets/chat/pdf-render.mjs');
+          const result=await renderPdf({text:'# 學習筆記\\n\\nEnglish PDF composition. 中文內容。',name:'生成.pdf',maxBytes:2000000,guard:()=>{}});
+          const blob=new Blob([result.bytes],{type:'application/pdf'});
+          const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
+          window.generated=createPdfViewer({getBlob:async()=>blob,download:async()=>{}});
+          await generated.open({name:'生成.pdf',size:blob.size});
+          return {pages:result.pages,size:blob.size,quality:result.quality};
+        }""")
+        assert result['pages']==1 and result['size']>1000
+        assert result['quality']['rasterPages']==[1] and result['quality']['textFingerprint']
+        example=page.evaluate('''async bytes=>{const {analyzeExample}=await import('/assets/chat/pdf-analysis.mjs');return analyzeExample({bytes:Uint8Array.from(bytes),name:'example.pdf',guard:()=>{}})}''',list(fixture_pdf()))
+        assert example['kind']=='pdf' and example['rasterPages']==[1,2] and example['features']['bodyPt']==15
+        expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('English PDF composition.')
+        expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
+        # Native Typst supports equations and custom layout in the same sandbox.
+        native=page.evaluate("""async()=>{
+          const {renderPdf}=await import('/assets/chat/pdf-render.mjs');
+          const result=await renderPdf({text:'= Native Typst\\n\\n$ integral_0^1 x dif x = 1/2 $\\n\\n#rect(width: 50pt, height: 15pt, fill: blue)',name:'math.pdf',format:'typst',style:'ref-ams',maxBytes:2000000,guard:()=>{}});
+          return {pages:result.pages,engine:result.engine,size:result.bytes.length};
+        }""")
+        assert native['pages']==1 and native['engine']=='typst-wasm' and native['size']>1000
+        # Real encrypted IndexedDB, >8 MiB, cross-block range, interrupted stage,
+        # manifest reload and room deletion. Use deterministic bytes independent
+        # of the compiler size so the large-object path is always exercised.
+        streamed=page.evaluate("""async()=>{
+          const {openChatStore}=await import('/assets/chat/storage.mjs');
+          const {scan}=await import('/assets/stream/core.mjs');
+          const actor='pdf-stream-test',room='stream-room';
+          const store=await openChatStore(actor);await store.claim(room,{create:true});
+          const artifacts=store.artifactStore(room), bytes=new Uint8Array(9*1024*1024+17);
+          for(let i=0;i<bytes.length;i++)bytes[i]=i%251;
+          const blob=new Blob([bytes]),sha256=await scan(blob,{verify:()=>{}});
+          const stream=await artifacts.binary.stage(blob,sha256);
+          const meta={stream,size:blob.size,sha256};
+          await artifacts.save({schema:1,docs:[{kind:'pdf',commit:meta}],receipts:[]});
+          await artifacts.binary.stage(blob,sha256); // simulate orphan before manifest commit
+          const state=await artifacts.load();const part=await artifacts.binary.read(state.docs[0].commit,1024*1024-8,32);
+          const opened=await artifacts.binary.open(meta);
+          const get=r=>new Promise((a,b)=>{r.onsuccess=()=>a(r.result);r.onerror=b});
+          const db=await get(indexedDB.open('cluster-o2-chat-v1'));
+          const count=await get(db.transaction('artifactStreams').objectStore('artifactStreams').count());
+          const hash=await scan(opened,{verify:()=>{}});
+          await artifacts.save({schema:1,docs:[],receipts:[]});
+          const remaining=await get(db.transaction('artifactChunks').objectStore('artifactChunks').count());
+          db.close();store.close();
+          return {match:part.every((v,i)=>v===bytes[1024*1024-8+i]),hash:hash===sha256,count,remaining};
+        }""")
+        assert streamed=={'match':True,'hash':True,'count':1,'remaining':0},streamed
+        browser.close()
+if __name__=='__main__':
+    main()

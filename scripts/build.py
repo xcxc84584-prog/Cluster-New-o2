@@ -2,6 +2,8 @@
 from html import escape
 from pathlib import Path
 import os
+import json
+import gzip
 import re
 import shutil
 from urllib.parse import urlsplit
@@ -47,6 +49,39 @@ def render(pages, origin):
     return markup.replace("/* O2_ENTRY */",(ROOT/"ui"/"entry.js").read_text(encoding="utf-8"),1)
 
 
+def safe_typst_compiler(source):
+    """Replace the pinned wasm-bindgen dynamic constructors with fixed callbacks.
+
+    Dummy access/registry callbacks must not evaluate arbitrary JavaScript. Fail
+    closed on any new callback or changed upstream binding; keep strict CSP.
+    """
+    replacements = {
+        "const ret = new Function(getStringFromWasm0(arg0, arg1));": """const body = getStringFromWasm0(arg0, arg1);
+        let ret;
+        switch (body) {
+            case "return 0": ret = () => 0; break;
+            case "return true": ret = () => true; break;
+            case "return this": ret = () => globalThis; break;
+            case "throw new Error('Dummy AccessModel, please initialize compiler with withAccessModel()')":
+                ret = () => { throw new Error("Dummy AccessModel, please initialize compiler with withAccessModel()"); }; break;
+            case "throw new Error('Dummy Registry, please initialize compiler with withPackageRegistry()')":
+                ret = () => { throw new Error("Dummy Registry, please initialize compiler with withPackageRegistry()"); }; break;
+            default: throw new Error("PDF_UNSUPPORTED_COMPILER_CALLBACK");
+        }""",
+        "const ret = new Function(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3));": """const args = getStringFromWasm0(arg0, arg1);
+        const body = getStringFromWasm0(arg2, arg3);
+        if (args !== "path" || body !== "return path") throw new Error("PDF_UNSUPPORTED_COMPILER_CALLBACK");
+        const ret = path => path;""",
+    }
+    for old, new in replacements.items():
+        if source.count(old) != 1:
+            raise ValueError("Unsupported Typst WASM binding: review callback shim")
+        source = source.replace(old, new)
+    if re.search(r"\bnew\s+Function\s*\(", source):
+        raise ValueError("Unexpected dynamic Typst compiler constructor")
+    return source
+
+
 def build():
     origin = api_origin(os.environ.get("O2_API_ORIGIN","").strip())
     for pages,out in ((True,ROOT/"pages-dist"),(False,ROOT/"backend"/"dist")):
@@ -77,6 +112,40 @@ def build():
             shutil.copytree(ROOT/"modules"/"core",out/"assets"/"core",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"artifact",out/"assets"/"artifact",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"chat",out/"assets"/"chat",dirs_exist_ok=True)
+            pdfjs = ROOT/"backend"/"node_modules"/"pdfjs-dist"
+            pdfout = out/"assets"/"pdfjs"
+            pdfout.mkdir(exist_ok=True)
+            for name in ("pdf.min.mjs", "pdf.worker.min.mjs"):
+                shutil.copyfile(pdfjs/"build"/name, pdfout/name)
+            for name in ("cmaps", "standard_fonts", "wasm", "iccs"):
+                if (pdfjs/name).is_dir():
+                    shutil.copytree(pdfjs/name,pdfout/name,dirs_exist_ok=True)
+            shutil.copyfile(pdfjs/"LICENSE",pdfout/"LICENSE")
+            compiler = ROOT/"backend"/"node_modules"/"@myriaddreamin"/"typst-ts-web-compiler"/"pkg"
+            typstout = out/"assets"/"typst"
+            shutil.rmtree(typstout,ignore_errors=True)
+            shutil.rmtree(out/"assets"/"pdfkit",ignore_errors=True)
+            typstout.mkdir(exist_ok=True)
+            (typstout/"compiler.mjs").write_text(safe_typst_compiler((compiler/"typst_ts_web_compiler.mjs").read_text(encoding="utf-8")),encoding="utf-8")
+            wasm = compiler/"typst_ts_web_compiler_bg.wasm"
+            # Cloudflare static assets are capped at 25 MiB each.
+            compressed = gzip.compress(wasm.read_bytes(), compresslevel=6, mtime=0)
+            chunk_size = 8*1024*1024
+            count = (len(compressed)+chunk_size-1)//chunk_size
+            for i in range(count):
+                (typstout/f"wasm-{i}.bin").write_bytes(compressed[i*chunk_size:(i+1)*chunk_size])
+            (typstout/"manifest.json").write_text(json.dumps({"size":wasm.stat().st_size,"wireSize":len(compressed),"parts":count,"compression":"gzip","version":"0.7.0"}))
+            apache=Path("/usr/share/common-licenses/Apache-2.0")
+            if apache.is_file(): shutil.copyfile(apache,typstout/"COMPILER-LICENSE")
+            font = Path(os.environ.get("CLUSTER_PDF_FONT","/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"))
+            bold = Path(os.environ.get("CLUSTER_PDF_BOLD_FONT",str(font.parent/"NotoSansCJK-Bold.ttc")))
+            math = Path(os.environ.get("CLUSTER_PDF_MATH_FONT","/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"))
+            for source,name in [(font,"NotoSansCJK-Regular.ttc"),(bold,"NotoSansCJK-Bold.ttc"),(math,"math.ttf")]:
+                if source.is_file(): shutil.copyfile(source,typstout/name)
+                else: print(f"PDF generation font unavailable: {source}")
+            for path,name in [(Path("/usr/share/doc/fonts-noto-cjk/copyright"),"FONT-LICENSE"),(Path("/usr/share/doc/fonts-dejavu-extra/copyright"),"MATH-LICENSE")]:
+                if path.is_file(): shutil.copyfile(path,typstout/name)
+
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 

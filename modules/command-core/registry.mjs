@@ -75,7 +75,13 @@ export const MOUNTED_MD_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIRE
  return Object.freeze({...c,id:'md '+c.action.replace('.',' '),policyId:c.id,internalOnly:true,
   required,optional:Object.freeze(c.optional.filter(key=>!required.includes(key)&&key!=='encoding'))});
 }));
-export const UI_COMMANDS=Object.freeze([...policyCommands,...MOUNTED_MD_COMMANDS]);
+const PDF_ACTIONS=Object.freeze(['file.inspect','file.read','file.create','file.write','file.delete']);
+export const MOUNTED_PDF_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIRECT'&&PDF_ACTIONS.includes(c.action)).map(c=>{
+ const required=Object.freeze([...new Set([...c.required,'path',...(['file.write','file.delete'].includes(c.action)?['if-version']:[]),...(c.action==='file.create'?['data']:[])])]);
+ return Object.freeze({...c,id:'pdf '+c.action.replace('.',' '),policyId:c.id,internalOnly:true,required,
+  optional:Object.freeze(c.optional.filter(key=>!required.includes(key)&&key!=='encoding'))});
+}));
+export const UI_COMMANDS=Object.freeze([...policyCommands,...MOUNTED_MD_COMMANDS,...MOUNTED_PDF_COMMANDS]);
 export const registeredCommandFor=id=>policyCommands.find(c=>c.id===canonical(id));
 export const nodes=Object.freeze([...new Set([...policyCommands.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
 const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
@@ -98,8 +104,8 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
   else {token+=ch;inToken=true;}
  }
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
- const md=internal&&words[0]==='md';
- if(md){
+ const md=internal&&words[0]==='md',pdf=internal&&words[0]==='pdf';
+ if(md||pdf){
   if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND');
   words.splice(0,1,'wps','direct');
  }
@@ -132,5 +138,15 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
   if(c.action.startsWith('file.')&&(!/\.(md|markdown)$/i.test(args.path||'')||args.encoding==='base64'))throw fail('INVALID_PATH');
   if(MD_VERSION_REQUIRED.includes(c.action)&&!args['if-version'])throw fail('VERSION_REQUIRED');
  }
- return Object.freeze({...(md?{md:true}:{}),api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
+ if(pdf){
+  if(!PDF_ACTIONS.includes(c.action))throw fail('UNKNOWN_COMMAND');
+  if(!/\.pdf$/i.test(args.path||''))throw fail('INVALID_PATH');
+  if(['file.write','file.delete'].includes(c.action)&&!/^[a-f0-9]{64}$/.test(args['if-version']||''))throw fail('VERSION_REQUIRED');
+  if(['file.read','file.create','file.write'].includes(c.action)){
+   if(args.encoding!==undefined&&args.encoding!=='base64')throw fail('UNSUPPORTED_ENCODING');
+   args.encoding='base64';
+  }
+  if(['file.create','file.write'].includes(c.action)&&(!args.data||args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT');
+ }
+ return Object.freeze({...(md?{md:true}:{}),...(pdf?{pdf:true}:{}),api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
 }

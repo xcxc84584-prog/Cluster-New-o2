@@ -15,8 +15,8 @@ const fixture=(options={})=>{
 };
 
 test('Markdown registry, localized descriptors, and strict argument grammar',()=>{
- assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md']);
- assert.equal(artifactCliRegistry.commands.length,9);
+ assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf','artifact.pdf.template','artifact.pdf.reference']);
+ assert.equal(artifactCliRegistry.commands.filter(c=>c.mode==='md').length,9);
  for(const entry of artifactCliRegistry.commands)for(const lang of ['zh','en','fr','ja','es','hi'])assert.ok(entry.description[lang]);
  assert.equal(parseArtifactCommand('artifact md create --name "雙語 README.md"').params.name,'雙語 README.md');
  for(const invalid of [
@@ -134,4 +134,110 @@ test('serialized parallel dispatch and bounded task calls',async()=>{
  assert.equal(a.artifact_id,b.artifact_id);assert.equal((await store.load()).docs.length,1);
  for(let i=0;i<CHAT_POLICY.maxArtifactCalls-1;i++)assert.equal((await run('inspect --id '+a.artifact_id,{...req,callId:'read-'+i})).status,'SUCCESS');
  assert.equal((await run('read --id '+a.artifact_id,{...req,callId:'overflow'})).error.code,'ARTIFACT_TOOL_LIMIT');
+});
+
+test('PDF lifecycle creates real searchable binary, with version and type isolation',async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const {default:init,TypstCompilerBuilder}=await import('@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler.mjs');
+ const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
+ const {composePdf}=await import('../../modules/artifact/pdf-compose.mjs');
+ let fonts;try{fonts=await Promise.all([process.env.CLUSTER_PDF_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',process.env.CLUSTER_PDF_BOLD_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',process.env.CLUSTER_PDF_MATH_FONT||'/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf'].map(path=>readFile(path)))}catch{t.skip('Typst fonts not installed');return}
+ const wasm=await readFile(new URL('../node_modules/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm',import.meta.url));
+ let published;
+ const {cli,store}=fixture({renderPdf:async opts=>{const r=await composePdf({init,TypstCompilerBuilder},{...opts,wasm,fonts});const doc=await getDocument({data:r.bytes.slice()}).promise;try{const text=(await (await doc.getPage(1)).getTextContent()).items.map(x=>x.str).join('');assert.match(text,/學習筆記/);return {...r,pages:doc.numPages,engine:'typst-wasm'}}finally{await doc.destroy()}}, exportAttachment:async item=>{published=item}});
+ const run=(cmd,extra={})=>cli.run({source:'web',command:'artifact pdf '+cmd,...extra});
+ assert.equal((await run('create --name bad.pdf --style unsupported')).error.code,'PDF_STYLE_INVALID');
+ const c=await run('create --name report.pdf --style technical');assert.equal(c.status,'SUCCESS');assert.equal(c.artifact.style,'technical');const arg=' --id '+c.artifact_id;
+ assert.equal((await cli.run({source:'web',command:'artifact md read'+arg})).error.code,'ARTIFACT_NOT_FOUND');
+ assert.equal((await run('compose'+arg+' --content-ref content_inline',{content:'# 學習筆記\n\nEnglish PDF composition. 中文內容。'})).status,'SUCCESS');
+ assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+ const v=await run('render'+arg);assert.equal(v.status,'SUCCESS');assert.equal(v.artifact.pages,1);
+ const commit=await run('commit'+arg);assert.equal(commit.status,'SUCCESS');assert.equal(commit.version,1);
+ assert.equal((await run('export'+arg+' --target chat')).status,'SUCCESS');
+ const binary=Buffer.from(published.data,'base64');assert.equal(binary.subarray(0,5).toString(),'%PDF-');assert.equal(binary.length,commit.size);
+ const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(binary).digest('hex'),commit.sha256);
+ assert.equal((await run('append'+arg+' --content-ref content_inline',{content:'\n\nMore.'})).status,'SUCCESS');
+ assert.equal((await run('export'+arg+' --target chat')).error.code,'ARTIFACT_COMMIT_REQUIRED');
+ assert.equal((await store.load()).docs[0].commit.version,1);
+ const bad=await run('create --name broken.pdf --format typst');
+ await run('write --id '+bad.artifact_id+' --content-ref content_inline',{content:'#not-a-real-variable()'});
+ const error=await run('render --id '+bad.artifact_id);assert.equal(error.error.code,'PDF_TYPST_COMPILE_FAILED');assert.match(error.error.diagnostic,/unknown variable/);
+});
+
+test('user-owned template prompt registration is separate from room artifacts; missing body is reported and removed explicitly',async()=>{
+ let index={schema:1,templates:[]};const bodies=new Map();
+ const templateStore={run:async(fn,guard)=>fn({index:structuredClone(index),read:async id=>bodies.get(id)??null,
+ commit:async(next,changes,verify)=>{verify();index=structuredClone(next);for(const b of changes.puts??[])bodies.set(b.id,b.value);for(const id of changes.remove??[])bodies.delete(id);}})};
+ const {cli,store}=fixture({templateStore});
+ const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf template '+command,...extra});
+ const c=await run('register-text --name Notes --text "# Notes"');assert.equal(c.status,'SUCCESS');const id=c.template.id;
+ const extra=await run('register-text --name Business --content-ref content_inline',{content:'## Line 1\n\nLine 2'});assert.equal(extra.status,'SUCCESS');
+ assert.equal((await run('register-text --name Invalid --text " "') ).error.code,'PDF_TEMPLATE_INVALID_PROMPT');
+ assert.equal((await run('register-text --name Off --text off',{source:'chat'})).error.code,'PDF_TEMPLATE_USER_ONLY');
+ assert.equal((await run('use --template-id '+id,{source:'chat'})).content,'# Notes');
+ assert.equal(await store.load(),null);assert.equal((await run('list')).templates.length,2);
+ bodies.delete(id);
+ const missing=await run('use --template-id '+id);assert.equal(missing.error.code,'PDF_TEMPLATE_PATH_MISSING');assert.equal(missing.missing[0].path,'indexeddb://pdf-templates/'+id+'/prompt.md');assert.equal(missing.missing[0].file,'prompt.md');
+ assert.deepEqual((await run('unregister-missing')).removed,[id]);
+ assert.equal((await run('list')).templates.length,1);
+ assert.equal((await run('unregister --template-id '+extra.template.id)).status,'SUCCESS');
+ assert.equal((await run('list')).templates.length,0);
+});
+
+test('registered templates combine uploaded examples and mounted prompt by reference; missing paths and permission errors are distinguished',async()=>{
+ let index={schema:1,templates:[]};const bodies=new Map(),mounts=new Map([['prompt.md',new TextEncoder().encode('# Mounted prompt')]]);
+ const templateStore={run:async(fn,guard)=>fn({index:structuredClone(index),read:async id=>bodies.get(id)??null,
+ commit:async(next,changes,verify)=>{verify();index=structuredClone(next);for(const b of changes.puts??[])bodies.set(b.id,b.value);for(const id of changes.remove??[])bodies.delete(id);}})};
+ const {digest,encode}=await import('../../modules/stream/core.mjs');let denied=false;
+ const templateMount=async command=>{
+  if(denied)return {status:'ERROR',error:'RWXD_DENIED'};
+  const path=JSON.parse(command.match(/--path ("[^"]+")/)[1]),bytes=mounts.get(path);
+  if(!bytes)return {status:'ERROR',error:'FILE_NOT_FOUND'};
+  if(command.includes('file inspect'))return {status:'SUCCESS',result:{bytes:bytes.length,version:digest(bytes)}};
+  const offset=Number(command.match(/--offset (\d+)/)[1]),length=Number(command.match(/--length (\d+)/)[1]),part=bytes.slice(offset,offset+length);
+  return {status:'SUCCESS',result:{data:encode(part),sha256:digest(part)}};
+ };
+ const {cli}=fixture({templateStore,templateMount});
+ const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf template '+command,...extra});
+ const uploaded=await run('register-upload --name Study',{uploads:[new File([Uint8Array.of(1,2,3)],'example.bin')]});
+ assert.equal(uploaded.status,'SUCCESS');const id=uploaded.template.id,fid=uploaded.template.files[0].id;
+ const mounted=await run('register-mount --template-id '+id+' --resource root --path prompt.md --role prompt');
+ assert.equal(mounted.status,'SUCCESS');assert.equal(mounted.template.files.length,2);
+ assert.equal(bodies.size,1);
+ const use=await run('use --template-id '+id,{source:'chat'});assert.equal(use.content,'# Mounted prompt');assert.equal(use.examples.length,1);
+ assert.deepEqual([...Buffer.from((await run('read-file --template-id '+id+' --file-id '+fid)).content,'base64')],[1,2,3]);
+ denied=true;assert.equal((await run('unregister-missing')).error.code,'RWXD_DENIED');assert.equal(index.templates.length,1);denied=false;
+ mounts.delete('prompt.md');const missing=await run('use --template-id '+id);assert.equal(missing.error.code,'PDF_TEMPLATE_PATH_MISSING');assert.equal(missing.missing[0].path,'mount://root/prompt.md');
+ assert.deepEqual((await run('unregister-missing')).removed,[id]);assert.equal(bodies.size,0);
+});
+test('reference catalog is independent, version pinned, readonly and has valid native styles',async()=>{
+ const {cli,store}=fixture();const call=command=>cli.run({source:'web',command:'artifact pdf reference '+command});
+ const list=await call('list');assert.equal(list.status,'SUCCESS');assert.equal(list.references.length,5);
+ const r=await call('use --reference-id charged-ieee');assert.equal(r.reference.license,'MIT-0');assert.equal(r.reference.revision.length,40);
+ assert.equal(await store.load(),null);assert.equal((await call('use --reference-id nope')).error.code,'PDF_REFERENCE_NOT_FOUND');
+ const c=await cli.run({source:'web',command:'artifact pdf create --name paper.pdf --style '+r.reference.style+' --format typst'});assert.equal(c.status,'SUCCESS');assert.equal(c.artifact.format,'typst');
+});
+
+test('PDF repair rejects content loss and non-improvements; streamed binary metadata excludes base64',async()=>{
+ const bytes=new TextEncoder().encode('%PDF-1.7 fake test PDF');
+ const records=new Map();let exported;
+ const store={state:null,async load(){return this.state},async save(s,guard){guard();this.state=structuredClone(s)},binary:{
+  async stage(blob,hash,guard){guard();const id=crypto.randomUUID();records.set(id,blob);return id},
+  async open(meta,guard){guard();return records.get(meta.stream)}
+ }};
+ const {cli}=fixture({store,exportAttachment:async r=>{exported=r},renderPdf:async({text})=>({bytes,pages:1,quality:{score:text==='original'?5:text==='notbetter'?5:0,textFingerprint:text==='loss'?'other':'same'}})});
+ const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf '+command,...extra});
+ const c=await run('create --name test.pdf'),arg=' --id '+c.artifact_id;
+ await run('write'+arg+' --content-ref content_inline',{content:'original'});
+ const check=await run('render'+arg);assert.equal(check.quality.score,5);
+ const candidate=arg+' --if-revision 1 --content-ref content_inline';
+ assert.equal((await run('repair'+candidate,{content:'loss'})).error.code,'PDF_REPAIR_CONTENT_CHANGED');
+ assert.equal((await run('repair'+candidate,{content:'notbetter'})).error.code,'PDF_REPAIR_NO_IMPROVEMENT');
+ assert.equal(store.state.docs[0].draft,'original');
+ assert.equal((await run('repair'+candidate,{content:'fixed'})).quality.score,0);
+ assert.equal(store.state.docs[0].revision,2);
+ assert.equal(store.state.docs[0].rendered.data,undefined);
+ assert.equal((await run('commit'+arg)).status,'SUCCESS');
+ assert.equal((await run('export'+arg+' --target chat')).status,'SUCCESS');
+ assert.ok(exported.blob instanceof Blob);assert.equal(await exported.blob.text(),new TextDecoder().decode(bytes));
 });

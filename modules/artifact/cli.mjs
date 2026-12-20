@@ -1,13 +1,16 @@
 import {CHAT_POLICY,resolveProfile} from '../core/ai-profile.mjs';
 import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
-export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin]);
+import {pdfArtifactPlugin,pdfUsage} from './pdf.mjs';
+import {templateArtifactPlugin} from './templates.mjs';
+import {referenceArtifactPlugin} from './references.mjs';
+export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
 // This release has no external Artifact transport.
 const sources=new Set(['chat','web']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
-const writes=new Set(['create','write','append','validate','commit','export','delete']);
+const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render','repair']);
 function tokens(input){
  if(typeof input!=='string'||!input.trim()||input.length>MAX_ARTIFACT_COMMAND_CHARS||/[\u0000-\u0008\u000a-\u001f\u007f]/u.test(input))throw artifactError('ARTIFACT_INVALID_COMMAND');
  const out=[];let i=0;
@@ -28,17 +31,18 @@ function tokens(input){
    }
   }
   out.push({value,quoted:Boolean(q)});
-  if(out.length>13)throw artifactError('ARTIFACT_INVALID_COMMAND');
+  if(out.length>19)throw artifactError('ARTIFACT_INVALID_COMMAND');
  }
  return out;
 }
 export function parseArtifactCommand(input,registry=artifactCliRegistry){
  const t=tokens(input);
- if(t.length<3||t.slice(0,3).some(x=>x.quoted||!/^[a-z][a-z0-9-]*$/.test(x.value)))throw artifactError('ARTIFACT_INVALID_COMMAND');
- const resolved=registry.resolve(t.slice(0,3).map(x=>x.value).join('.'));
+ const depth=['template','reference'].includes(t[2]?.value)?4:3;
+ if(t.length<depth||t.slice(0,depth).some(x=>x.quoted||!/^[a-z][a-z0-9-]*$/.test(x.value)))throw artifactError('ARTIFACT_INVALID_COMMAND');
+ const resolved=registry.resolve(t.slice(0,depth).map(x=>x.value).join('.'));
  if(!resolved)throw artifactError('ARTIFACT_UNKNOWN_COMMAND');
  const params=Object.create(null), allowed=new Set([...resolved.command.required,...resolved.command.optional]);
- for(let i=3;i<t.length;i+=2){
+ for(let i=depth;i<t.length;i+=2){
   const arg=t[i],value=t[i+1],key=arg.value.slice(2);
   if(arg.quoted||!arg.value.startsWith('--')||!allowed.has(key)||!value||(!value.quoted&&value.value.startsWith('--'))||Object.hasOwn(params,key))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
   params[key]=value.value;
@@ -62,7 +66,7 @@ function payload(ref,content){
 function result(command,artifactId=null,artifact=null,error=null){
  return {status:error?'ERROR':'SUCCESS',command:command??null,artifact_id:artifactId,version:artifact?.version??null,size:artifact?.size??null,sha256:artifact?.sha256??null,error:error?{code:error}:null,...(artifact?{artifact}:{})};
 }
-export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now}){
+export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore,templateMount,analyzeExample}){
  if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
  let tail=Promise.resolve(),queued=0;
  const taskCalls=new Map();
@@ -78,7 +82,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    for(const key of ['taskId','messageId','callId'])if(input[key]!=null&&(typeof input[key]!=='string'||!ident.test(input[key])))throw artifactError('ARTIFACT_INVALID_REQUEST');
    ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal};
    route=parseArtifactCommand(input.command,registry);
-   ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??null};
+   ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??route.params['template-id']??null};
    began=true;if(!await log('START',null,ctx.artifactId))throw artifactError('AUDIT_UNAVAILABLE');
    const content=payload(route.params['content-ref'],input.content);
    // Profile is derived from the host's internal task level, never parsed from
@@ -99,7 +103,11 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     throw artifactError('ARTIFACT_DENIED');
    };
    guard();
-   const saved=await store.load();
+   if(['template','reference'].includes(route.command.parts[2])){
+    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress:input.progress});
+    const {error,...data}=out;answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
+   }
+   const saved=await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
    const state=saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
    const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId]);
@@ -117,18 +125,20 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress,renderPdf,binaryStore:store.binary});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
-   answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+d.draftSize+(d.commit?.size??0),0);
+   if(out.quality)answer.quality=out.quality;
+   if(out.range)answer.range=out.range;
+   answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+pdfUsage(d),0);
    answer.operation_id=operationId;
    if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.splice(0,state.receipts.length-CHAT_POLICY.artifactReceipts);}
    guard();
    if(out.dirty||key&&!out.error)await store.save(state,guard);
    return answer;
   }catch(error){
-   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||'ARTIFACT_STORAGE_FAILED');return answer;
+   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
   }finally{
    if(!began)await log('START',null,ctx.artifactId);
    await log('END',answer?.error?.code??null,answer?.artifact_id??ctx.artifactId);

@@ -29,11 +29,11 @@ function budget(state,doc,max=MAX_TOTAL_BYTES){
  let total=0;
  for(const item of state.docs){
   const value=item.id===doc.id?doc:item;
-  total+=value.draftSize+(value.commit?.size??0);
+  total+=value.draftSize+(value.commit?.size??0)+(value.rendered?.size??0);
  }
  if(total>max)throw artifactError('ARTIFACT_ROOM_LIMIT');
 }
-function metadata(doc){return {id:doc.id,name:doc.name,state:doc.state,version:doc.commit?.version??0,size:doc.draftSize,sha256:doc.draftSha,committed_size:doc.commit?.size??null,committed_sha256:doc.commit?.sha256??null,draft_revision:doc.revision};}
+function metadata(doc){return {id:doc.id,name:doc.name,state:doc.state,version:doc.commit?.version??0,size:doc.kind==='pdf'?(doc.rendered?.size??(['READY','EXPORTED','FAILED'].includes(doc.state)?doc.commit?.size:null)??doc.draftSize):doc.draftSize,sha256:doc.kind==='pdf'?(doc.rendered?.sha256??(['READY','EXPORTED','FAILED'].includes(doc.state)?doc.commit?.sha256:null)??doc.draftSha):doc.draftSha,committed_size:doc.commit?.size??null,committed_sha256:doc.commit?.sha256??null,draft_revision:doc.revision,...(doc.kind==='pdf'?{kind:'pdf',style:doc.style??'academic',format:doc.format??'markdown',engine:doc.rendered?.engine??doc.commit?.engine??null,source_size:doc.draftSize,source_sha256:doc.draftSha,pages:doc.rendered?.pages??doc.commit?.pages??null,rendered_size:doc.rendered?.size??doc.commit?.size??null,binary_storage:doc.rendered?.stream||doc.commit?.stream?'STREAM':null}: {})};}
 async function execute({action},params,{state,content,request,exportAttachment,guard,now,progress}){
  const fileLimit=request.profileLimits?.artifactFileBytes??MAX_MARKDOWN_BYTES;
  const roomLimit=request.profileLimits?.artifactRoomBytes??MAX_TOTAL_BYTES;
@@ -44,7 +44,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const doc={id:'art_'+crypto.randomUUID().replaceAll('-',''),name:filename(params.name),state:'DRAFT',draft:'',draftSize:digest.size,draftSha:digest.sha256,revision:0,commit:null,validated:null,updated:now()};
   state.docs.push(doc);budget(state,doc,roomLimit);return {doc,dirty:true};
  }
- const i=state.docs.findIndex(doc=>doc.id===params.id);
+ const i=state.docs.findIndex(doc=>doc.id===params.id&&(!doc.kind||doc.kind==='md'));
  if(i<0)throw artifactError('ARTIFACT_NOT_FOUND');
  const doc=state.docs[i];
  if(params['if-version']!==undefined&&Number(params['if-version'])!==(doc.commit?.version??0))throw artifactError('ARTIFACT_VERSION_CONFLICT');

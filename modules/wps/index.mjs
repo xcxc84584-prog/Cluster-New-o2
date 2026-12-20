@@ -82,6 +82,12 @@ export function createWps({permissions,mounts}){
     const f=await (await file()).getFile();
     return {bytes:f.size,version:await checkVersion(f),mode:route({size:f.size,limit:max})};
    }
+   if(request.pdf&&action==='file.read'){
+    const f=await (await file()).getFile();
+    const offset=Number(args.offset??0),length=Number(args.length??Math.min(policy.previewBytes,f.size-offset));
+    const version=await checkVersion(f),r=await readRange(f,{offset,length},verify,progress);
+    return {...r,version,mode:'STREAM',next:offset+length<f.size?offset+length:null};
+   }
    let readSnapshot;
    if(action==='file.read'&&(request.md||args.offset!==undefined||args.length!==undefined)){
     const f=readSnapshot=await (await file()).getFile();
@@ -152,8 +158,9 @@ export function createWps({permissions,mounts}){
    if(action==='file.delete'){
     if(!path.length||args.confirm!=='yes')throw fail('NOT_SUPPORTED');
     const parent=await directory(path.slice(0,-1)),h=await parent.getFileHandle(path.at(-1));
-    const original=await h.getFile(),before=stamp(original);await verify();
+    const original=await h.getFile(),before=stamp(original);if(request.pdf)await checkVersion(original);await verify();
     const latest=await parent.getFileHandle(path.at(-1));
+    if(request.pdf)await checkVersion(await latest.getFile());
     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
    }
@@ -163,7 +170,8 @@ export function createWps({permissions,mounts}){
     let data;
     try{data=args.encoding==='base64'?Uint8Array.from(atob(args.data??''),c=>c.charCodeAt(0)):bytes.encode(args.data??'');}catch{throw fail('INVALID_ARGUMENT');}
     size(data.length);
-    const mode=request.md?route({size:data.length,limit:max}):null;
+    if(request.pdf&&new TextDecoder().decode(data.subarray(0,5))!=='%PDF-')throw fail('PDF_INVALID_OUTPUT');
+    const mode=(request.md||request.pdf)?route({size:data.length,limit:max}):null;
     const parent=await directory(path.slice(0,-1)),name=path.at(-1);
     async function assertAbsent(){
      try{await parent.getFileHandle(name);throw fail('FILE_ALREADY_EXISTS');}
@@ -204,6 +212,7 @@ export function createWps({permissions,mounts}){
     if(args.encoding==='base64'){try{data=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));}catch{throw fail('INVALID_ARGUMENT');}}
     else data=bytes.encode(args.data);
     size(data.length);
+    if(request.pdf&&new TextDecoder().decode(data.subarray(0,5))!=='%PDF-')throw fail('PDF_INVALID_OUTPUT');
     let h;
     if(path.length){
      const parent=await directory(path.slice(0,-1));
@@ -214,7 +223,7 @@ export function createWps({permissions,mounts}){
     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
     const append=action==='file.append',patch=action==='document.patch';
     const total=(append?original.size:0)+data.length;
-    const mode=patch?'STREAM':request.md?route({size:total,limit:max}):null;
+    const mode=patch?'STREAM':(request.md||request.pdf)?route({size:total,limit:max}):null;
     if(mode==='STREAM'&&!patch&&total>policy.stageBytes)throw fail('STREAM_SIZE_LIMIT');
     if(request.md&&mode==='STREAM'&&typeof context.actorId==='string'&&context.actorId){
      const options={keepExistingData:false,mode:'exclusive'};

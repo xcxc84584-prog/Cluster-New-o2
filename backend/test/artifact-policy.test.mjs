@@ -18,7 +18,9 @@ function fixture(){
 test('Artifact catalog uses the same policy tree while WPS syntax is not extended',()=>{
  const catalog=exportCommandCatalog('zh');
  const artifacts=UI_COMMANDS.filter(c=>c.id.startsWith('artifact '));
- assert.equal(artifacts.length,9);
+ assert.equal(artifacts.filter(c=>c.id.startsWith("artifact md ")).length,9);
+ assert.equal(artifacts.filter(c=>c.id.startsWith("artifact pdf ")&&!c.id.startsWith("artifact pdf template ")&&!c.id.startsWith("artifact pdf reference ")).length,14);
+ assert.equal(artifacts.filter(c=>c.id.startsWith("artifact pdf template ")).length,10);
  assert.equal(artifacts.every(c=>catalog.includes(c.id)&&catalog.includes(c.description.zh)),true);
  assert.match(catalog,/wps direct file read/);
  assert.match(catalog,/Remote queue control/);

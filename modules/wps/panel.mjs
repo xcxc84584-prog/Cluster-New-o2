@@ -112,7 +112,17 @@ function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg'
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
 export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0}){
  let lang=language,tab='tree',draft,target,pending=null,disposed=false;
- const open=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1))),details=new Set();
+ // Expansion is presentation state, independent of command policy. Scope it to
+ // the existing actor-specific browser key. An explicit refresh persists closure.
+ const memoryKey=core.policyStorageKey+':tree-expanded-v1';
+ const branchIds=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1)));
+ const leafIds=new Set(UI_COMMANDS.map(c=>c.id));
+ let remembered;
+ try{remembered=JSON.parse(localStorage.getItem(memoryKey)||'null')}catch{}
+ const restore=(items,valid)=>new Set(Array.isArray(items)?items.filter(id=>valid.has(id)):[]);
+ const open=restore(remembered?.open,branchIds),details=restore(remembered?.details,leafIds);
+ function rememberTree(){try{localStorage.setItem(memoryKey,JSON.stringify({open:[...open],details:[...details]}))}catch{/* Keep in-session state when storage is unavailable. */}}
+ rememberTree();
  const leaf=new Map(UI_COMMANDS.map(c=>[c.id,c])),branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
  const locale=()=>['zh','en','fr','ja','es','hi'][lang]||'en';
  const t=k=>words[k]?.[lang]||k;
@@ -152,12 +162,12 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    const descriptor=leaf.get(id)||branches.get(id);
    const segment=id.split(' ').at(-1),label=id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':segment;
    const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);r.dataset.command=id;
-   const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
+   const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);rememberTree();renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
    b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
    const policyId=descriptor?.policyId??id;
    r.append(b);
-   if(id==='md'||id.startsWith('md ')&&!isLeaf){
-    if(id==='md')r.append(el('small',internalCommandLabel(locale())));
+   if(['md','pdf'].includes(id)||!isLeaf&&/^(?:md|pdf) /.test(id)){
+    if(['md','pdf'].includes(id))r.append(el('small',internalCommandLabel(locale())));
    }else{
     const mode=core.effective(policyId,state),p=btn(mode,()=>edit(id,policyId));p.className='wps-mode';p.dataset.mode=mode;p.title=t(mode);
     const count=state.grants.filter(g=>g.command===policyId).length;if(count){p.title+=' · '+t('scoped')+': '+count;p.append(el('small',' · '+count));}
@@ -256,7 +266,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  auth.onclose=()=>{if(!auth.open)finish('reject');};
  $('close').onclick=()=>$('editor').close();$('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
  $('search').oninput=$('state').onchange=()=>runSafe(renderTree);
- $('refresh').onclick=()=>{open.clear();for(const c of UI_COMMANDS)for(const id of lineage(c.id).slice(0,-1))open.add(id);details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
+ $('refresh').onclick=()=>{open.clear();details.clear();rememberTree();$('search').value='';$('state').value='';runSafe(renderTree);};
  $('unify').onclick=()=>runSafe(()=>edit('wps'));
  $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommandCatalog(locale())],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  function showAgent(){
@@ -320,7 +330,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  $('settings').onsubmit=e=>{e.preventDefault();if(!remoteReady)return;runSafe(async()=>{await agent.setSettings(Object.fromEntries(remoteKeys.map(k=>[k,+$(k).value])));await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice('saved');});};
  let artifactRun=null;
  const artifactInput=()=>/^\s*artifact(?:\s|$)/.test($('input').value);
- const payloadCommand=()=>leaf.get($('input').value.trim().split(/\s+/,3).join(' '))?.required?.includes('content-ref');
+ const payloadCommand=()=>{const command=$('input').value.trim();const parts=command.split(/\s+/);const spec=leaf.get(parts.slice(0,['template','reference'].includes(parts[2])?4:3).join(' '));return spec?.required?.includes('content-ref')||spec?.optional?.includes('content-ref')&&/(?:^|\s)--content-ref(?:\s|$)/.test(command);};
  function syncInput(){
   const artifact=artifactInput();
   $('payloadRow').hidden=!artifact||!payloadCommand();$('mountControls').hidden=artifact;
@@ -343,7 +353,24 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
       if(!ref&&!/(?:^|\s)--content-ref(?:\s|$)/.test(command))command+=' --content-ref content_inline';
       content=ref?{ref:ref[1]||ref[2]||ref[3],text:$('payload').value}:$('payload').value;
      }
-     result=await executeArtifact({command,content,signal:artifactRun.signal});
+     let uploads;
+     if(/^\s*artifact\s+pdf\s+template\s+register-upload(?:\s|$)/.test(command)){
+      // Only the user's trusted CLI submit opens the existing native picker.
+      if(typeof window.showOpenFilePicker==='function'){
+       const selected=await window.showOpenFilePicker({multiple:true});
+       uploads=await Promise.all(selected.map(handle=>handle.getFile()));
+      }else{
+       uploads=await new Promise((resolve,reject)=>{
+        const input=document.createElement('input');input.type='file';input.multiple=true;input.hidden=true;
+        const clean=()=>input.remove();
+        input.addEventListener('change',()=>{const files=Array.from(input.files);clean();resolve(files)},{once:true});
+        input.addEventListener('cancel',()=>{clean();reject(Object.assign(Error('CANCELLED'),{code:'CANCELLED'}))},{once:true});
+        artifactRun.signal.addEventListener('abort',()=>{clean();reject(Object.assign(Error('CANCELLED'),{code:'CANCELLED'}))},{once:true});
+        document.body.append(input);input.click();
+       });
+      }
+     }
+     result=await executeArtifact({command,content,uploads,signal:artifactRun.signal});
     }
     if(result?.status==='SUCCESS'){$('payload').value='';notice('');}
     else if(result?.error?.code==='ARTIFACT_OPEN_CHAT_FIRST')notice(result.error.code);

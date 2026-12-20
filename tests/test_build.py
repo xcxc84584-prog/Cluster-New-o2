@@ -46,6 +46,16 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/wps/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/wps").exists())
 
+    def test_typst_binding_fails_closed_without_dynamic_eval(self):
+        binding = (builder.ROOT/"backend/node_modules/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler.mjs").read_text()
+        result = builder.safe_typst_compiler(binding)
+        self.assertNotRegex(result, r"\bnew\s+Function\s*\(")
+        self.assertIn("PDF_UNSUPPORTED_COMPILER_CALLBACK", result)
+        with self.assertRaises(ValueError):
+            builder.safe_typst_compiler(binding + "\nnew Function('return 1')")
+        with self.assertRaises(ValueError):
+            builder.safe_typst_compiler("unrecognized binding")
+
     def test_both_views_offer_only_google_and_guest(self):
         for static in (True,False):
             html = builder.render(static, "")

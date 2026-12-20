@@ -3,6 +3,8 @@
 import {CHAT_POLICY} from '../core/ai-profile.mjs';
 import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 import {createArtifactCli} from '../artifact/cli.mjs';
+import {analyzeExample} from './pdf-analysis.mjs';
+import {renderPdf} from './pdf-render.mjs';
 const mdType='text/markdown';
 const enc=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
@@ -26,6 +28,8 @@ export function markdownText(file,{preview=false}={}){
  return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes,{stream:true});
 }
 function fileFor(record){
+ if(record.kind==='pdf'&&record.blob instanceof Blob)return {name:record.name,type:'application/pdf',size:record.size,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID(),_blob:record.blob};
+ if(record.kind==='pdf'){const raw=atob(record.data),bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));if(bytes.length!==record.size)throw fail('PDF_SIZE_MISMATCH');return {name:record.name,type:'application/pdf',size:record.size,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID(),_blob:new Blob([bytes],{type:'application/pdf'})};}
  const bytes=enc.encode(record.text);
  const meta={name:record.name,type:mdType,size:bytes.length,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID()};
  if(bytes.length>RENDER_POLICY.markdownRenderBytes)return {...meta,_blob:new Blob([bytes],{type:mdType})};
@@ -33,9 +37,9 @@ function fileFor(record){
  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
  return {...meta,data:'data:text/markdown;base64,'+btoa(raw)};
 }
-export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish}){
+export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish,templateStore,templateMount}){
  let context=null, serial=Promise.resolve();
- const cli=createArtifactCli({actorId,roomId,store,authorize,audit,
+ const cli=createArtifactCli({actorId,roomId,store,authorize,audit,renderPdf,templateStore,templateMount,analyzeExample,
   exportAttachment:async record=>{
    if(!context?.target)throw fail('ARTIFACT_TARGET_UNAVAILABLE');
    await publish(context.target,fileFor(record),record.guard);

@@ -1,4 +1,6 @@
 """Real Chromium + encrypted IndexedDB; provider responses are fixtures, not live."""
+import base64
+import hashlib
 import json
 import os
 import re
@@ -24,11 +26,23 @@ def main():
         try:
             origin=server.stdout.readline().strip()
             assert origin
-            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            # The fixture uses a one-day self-signed certificate. Chromium's
+            # dedicated module workers do not reliably inherit the context's
+            # ignore_https_errors setting for their own module/fetch requests.
+            # Trust ONLY the ephemeral fixture certificate SPKI at launch.
+            pub=subprocess.check_output(['openssl','x509','-in',paths[1],'-pubkey','-noout'])
+            der=subprocess.check_output(['openssl','pkey','-pubin','-outform','DER'],input=pub)
+            spki=base64.b64encode(hashlib.sha256(der).digest()).decode()
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),
+                                      args=['--ignore-certificate-errors-spki-list='+spki])
             context=browser.new_context(ignore_https_errors=True,accept_downloads=True,
                 viewport={'width': 375,'height': 790})
             page=context.new_page(); errors=[]; failures=[]; results=[]
             page.on('pageerror',lambda e:errors.append(str(e)))
+            browser_diagnostics=[]
+            page.on('console',lambda m:browser_diagnostics.append(m.text) if m.type in ('error','warning') else None)
+            page.on('requestfailed',lambda r:browser_diagnostics.append(str(r.failure)+' '+r.url))
+            page.on('response',lambda r:browser_diagnostics.append(str(r.status)+' '+r.url) if r.status>=400 else None)
             def model(route):
                 try:
                     b=route.request.post_data_json
@@ -70,6 +84,15 @@ def main():
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
+            registered=f.locator('body').evaluate("""el=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template register-text --name Notes --text "# Study notes"'})""")
+            assert registered['status']=='SUCCESS', registered
+            template_id=registered['template']['id']
+            prompt=f.locator('body').evaluate("""(el,id)=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template use --template-id '+id})""",template_id)
+            assert prompt['content']=='# Study notes'
+            upload=f.locator('body').evaluate("""(el,id)=>{const w=el.ownerDocument.defaultView;return w.clusterArtifactWeb({command:'artifact pdf template register-upload --template-id '+id,uploads:[new w.File([new Uint8Array([1,2,3])],'example.bin')]})}""",template_id)
+            assert upload['status']=='SUCCESS' and len(upload['template']['files'])==2, upload
+            catalog=f.locator('body').evaluate("""el=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf reference list'})""")
+            assert catalog['status']=='SUCCESS' and len(catalog['references'])==5
             f.locator('#msg').fill('Generate a Markdown attachment.')
             f.locator('#send').click()
             card=f.locator('.msgrow:not(.self) .attachment-card')
@@ -81,7 +104,7 @@ def main():
             expect(card.get_by_role('button')).to_have_count(1)
             expect(card.get_by_role('button',name='Download')).to_have_count(0)
             card.get_by_role('button',name='View').click()
-            viewer=f.locator('dialog.mdv')
+            viewer=f.locator('dialog.mdv:not(.pdfv)')
             expect(viewer).to_be_visible()
             with page.expect_download() as original:
                 f.locator('#mdv-download').click()
@@ -162,6 +185,24 @@ def main():
             assert isolated['error']['code']=='ARTIFACT_NOT_FOUND', isolated
             expect(card).to_contain_text('Design Notes.md')
             twin.close()
+            generated=f.locator('body').evaluate("""async el=>{
+              const w=el.ownerDocument.defaultView;
+              const run=(command,content)=>w.clusterArtifactWeb({command,content});
+              const c=await run('artifact pdf create --name Typst.pdf --format typst --style ref-ams');
+              if(c.status!=='SUCCESS')return c;
+              const arg=' --id '+c.artifact_id;
+              const v=await run('artifact pdf compose'+arg+' --content-ref content_inline','= 學習筆記\\n\\n$ x^2 $');
+              if(v.status!=='SUCCESS')return v;
+              const r=await run('artifact pdf render'+arg);if(r.status!=='SUCCESS')return r;
+              const commit=await run('artifact pdf commit'+arg);if(commit.status!=='SUCCESS')return commit;
+              return run('artifact pdf export'+arg+' --target chat');
+            }""")
+            assert generated['status']=='SUCCESS' and generated['artifact']['engine']=='typst-wasm', (generated, browser_diagnostics[-20:], errors)
+            pdfcard=f.locator('.attachment-card').filter(has_text='Typst.pdf')
+            expect(pdfcard).to_be_visible()
+            pdfcard.get_by_role('button',name='View').click()
+            expect(f.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
+            f.locator('.pdfv [data-p=close]').click()
             assert not errors and not failures, (errors,failures)
             # Neither original nor edited document bodies go in unified logs.
             audit=page.evaluate("()=>Object.keys(localStorage).filter(k=>k.startsWith('cluster-o2:user-log:')).map(k=>localStorage.getItem(k)).join('')")
