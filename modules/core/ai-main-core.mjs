@@ -20,7 +20,7 @@ export const CHAT_POLICY=Object.freeze({
  artifactQueue:48,artifactReceipts:512,artifactTaskCache:128,
  verifyMs:15*second,maxKeyLength:1024,maxModelIdLength:128,maxCallIdLength:200,
  maxArtifactRefs:8,taskRetentionMs:7*24*60*minute,taskActivePerActor:4,
- maxRepeatedTool:3,contextMessageOverhead:128,quotaReserveOverhead:512,
+ maxRepeatedTool:3,minOutputTokens:16,
  chainId:'CHAT_V2',streamCheckpointMs:350,
 });
 const p=CHAT_POLICY;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chatRoute} from '../src/plugins/chat-api.mjs';
+import {chatRoute as route} from '../src/plugins/chat-api.mjs';
 import {CHAT_POLICY,PROFILE_VERSION,PROFILE_LEVELS,PROFILE_PARAMETERS,resolveProfile,normalizeConfig,profileSnapshot} from '../../modules/core/ai-profile.mjs';
 import {createChatLinker} from '../../modules/chat/linker.mjs';
 import {createArtifactCli} from '../../modules/artifact/cli.mjs';
@@ -9,6 +9,8 @@ const env={OPENAI_MODEL:'fixture-model',OPENAI_API_KEY:'fixture-key'};
 const req=body=>new Request('https://cluster.test/api/v1/chat',{method:'POST',headers:{Origin:'https://cluster.test',Cookie:'__Host-cluster-o2='+ 'A'.repeat(43),'Content-Type':'application/json'},body:JSON.stringify({actorId:actor.id,...body})});
 const sse=events=>new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
 const provider=(output=[],usage={total_tokens:7,input_tokens:4,output_tokens:3})=>sse([{type:'response.completed',response:{status:'completed',output,usage}}]);
+const chatRoute=(request,env,db,{fetcher,count=()=>Response.json({input_tokens:4})}={})=>
+ route(request,env,db,{fetcher:(url,options)=>url.endsWith('/responses/input_tokens')?count(url,options):fetcher(url,options)});
 const base=(level='L3')=>({op:'stream',taskId:crypto.randomUUID(),roomId,round:1,requestId:crypto.randomUUID(),model:'web',messages:[{role:'user',content:'hi'}],tools:true,profileLevel:level,profileVersion:PROFILE_VERSION});
 const fixture=()=>{
  const tasks=new Map(),records=[],sessions={valid:true};let admitted=0;
@@ -173,6 +175,75 @@ test('V3 migrates saved V2 levels, bounds INF per provider and reserves only ava
   assert.equal(JSON.parse(o.body).max_output_tokens,150000);return provider();
  }});
  assert.match(await r.text(),/\[DONE\]/);
+});
+
+test('managed Web counts exact inputs every round, settles actual usage, and retries in the same room',async()=>{
+ const f=fixture(),b=base('INF'),fn={type:'function_call',id:'fn1',call_id:'call1',name:'wps',arguments:'{"command":"wps direct system status"}'};
+ let used=5524,counted=[],runs=[],results=[],calls=0;
+ f.db.chatUsage=async()=>used;
+ const begin=f.db.beginChatRound;
+ f.db.beginChatRound=async x=>{
+  if(used+x.reserved>x.quota)return {decision:'QUOTA'};
+  runs.push(x);return begin(x);
+ };
+ const finish=f.db.finishChatRound;
+ f.db.finishChatRound=async x=>{results.push(x);used+=x.actual??0;return finish(x)};
+ const data={...b,messages:[{role:'user',content:'測試'.repeat(1400)}]};
+ let countForRound=150;
+ const count=async(url,o)=>{
+  assert.equal(url,'https://api.openai.com/v1/responses/input_tokens');
+  assert.equal(o.method,'POST');assert.equal(o.redirect,'manual');assert.equal(o.headers.Authorization,'Bearer fixture-key');
+  const payload=JSON.parse(o.body);assert.equal(payload.max_output_tokens,undefined);
+  counted.push(payload);return Response.json({input_tokens:countForRound});
+ };
+ const first=await chatRoute(req(data),env,f.db,{count,fetcher:async(_,o)=>{
+  const {model,input,tools,parallel_tool_calls,max_output_tokens}=JSON.parse(o.body);
+  assert.deepEqual(counted[0],{model,input,tools,parallel_tool_calls});
+  assert.equal(max_output_tokens,4326);
+  return provider([fn],{total_tokens:180,input_tokens:150,output_tokens:30});
+ }});
+ assert.match(await first.text(),/tool_calls/);
+ assert.equal(used,5704);assert.equal(runs[0].reserved,4476);
+ const second={...b,round:2,requestId:crypto.randomUUID(),contexts:[[fn]],messages:[...data.messages,
+  {role:'assistant',content:null,tool_calls:[{id:fn.call_id,type:'function',function:{name:fn.name,arguments:fn.arguments}}]},
+  {role:'tool',tool_call_id:fn.call_id,content:'fixture tool result'}]};
+ countForRound=4290;
+ const stopped=await chatRoute(req(second),env,f.db,{count,fetcher:()=>assert.fail('must not generate')});
+ assert.equal(stopped.status,429);assert.equal((await stopped.json()).error.code,'DAILY_QUOTA_EXCEEDED');
+ assert.equal(counted[1].input.at(-1).output,'fixture tool result');assert.equal(used,5704);
+ await f.db.cancelChatTask(actor.id,b.taskId,roomId);
+ countForRound=12;
+ const retry={...base('INF'),messages:[{role:'user',content:'Try again'}]};
+ const reply=await chatRoute(req(retry),env,f.db,{count,fetcher:async(_,o)=>{
+  calls++;assert.equal(JSON.parse(o.body).max_output_tokens,4284);
+  return provider([],{total_tokens:16,input_tokens:12,output_tokens:4});
+ }});
+ assert.match(await reply.text(),/\[DONE\]/);assert.equal(calls,1);assert.equal(used,5720);
+ assert.deepEqual(results.map(x=>x.actual),[180,16]);assert.equal(retry.roomId,b.roomId);assert.notEqual(retry.taskId,b.taskId);
+});
+
+test('quota-capped incomplete stream settles reported use, emits a recoverable error, and never releases a tool',async()=>{
+ const f=fixture(),b=base('INF'),settled=[];
+ f.db.chatUsage=async()=>9960;
+ const finish=f.db.finishChatRound;
+ f.db.finishChatRound=async x=>{settled.push(x);return finish(x)};
+ const res=await chatRoute(req(b),env,f.db,{count:()=>Response.json({input_tokens:10}),fetcher:async(_,o)=>{
+  assert.equal(JSON.parse(o.body).max_output_tokens,30);
+  return sse([{type:'response.output_text.delta',delta:'Partial'},
+   {type:'response.incomplete',response:{status:'incomplete',incomplete_details:{reason:'max_output_tokens'},usage:{input_tokens:10,output_tokens:30,total_tokens:40}}}]);
+ }});
+ const out=await res.text();
+ assert.match(out,/Partial/);assert.match(out,/DAILY_QUOTA_EXCEEDED/);
+ assert.doesNotMatch(out,/tool_calls|\[DONE\]/);
+ assert.equal(settled[0].actual,40);assert.equal(settled[0].outcome,'FAILED');
+});
+
+test('exact count unavailable fails without estimating, reserving or generating',async()=>{
+ for(const count of [()=>new Response(null,{status:403}),()=>Response.json({input_tokens:'12'}),()=>{throw Error('unreachable')} ]){
+  const f=fixture();
+  const result=await chatRoute(req(base()),env,f.db,{count,fetcher:()=>assert.fail('must not generate without a count')});
+  assert.equal(result.status,503);assert.equal((await result.json()).error.code,'MODEL_TOKEN_COUNT_UNAVAILABLE');assert.equal(f.admitted(),0);
+ }
 });
 
 test('resource domains stay separate and device space bounds only transfer staging',()=>{

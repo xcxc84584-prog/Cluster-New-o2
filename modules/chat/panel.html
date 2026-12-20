@@ -709,6 +709,7 @@ send=async function(){
  if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
  if(sourceHasAttachments(messages)){setNotice('attachmentsLocal');return}
  const id=chatId,config={...bound,key:secrets.get(id)||''},runId=crypto.randomUUID();
+ messages.at(-1).modelTaskId=runId;
  const snapshot=profileSnapshot({taskId:runId,actorId:host.actor,roomId:id,modelId:bound.modelId||webModelId||CHAT_POLICY.defaultWebModel,profileLevel:bound.profileLevel,modelMode:bound.model});
  let source;
  sending=true;
@@ -778,8 +779,19 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   addAnswer();log.state=1;collapsed=true;saveChat();await flushChat();
  },getOutput:()=>answer.text});
  }catch(e){
+  if(e.code==='DAILY_QUOTA_EXCEEDED'){
+   // Preserve the visible conversation and attachments, but don't auto-resend
+   // the rejected prompt/partial reply as context for the user's next task.
+   const trigger=messages.findLast(m=>m.role==='user'&&m.modelTaskId===runId);
+   if(trigger)trigger.quotaStopped=true;
+   if(paint.added)answer.quotaStopped=true;
+  }
   log.state=2;log.rows.filter(r=>r.state==='running').forEach(r=>r.state='stopped');
-  if(!disposed){setNotice(controller.signal.aborted?'stopped':'apiError');if(!controller.signal.aborted)$('notice').append(' · '+(e.code||'UNAVAILABLE'))}
+  if(!disposed){
+   if(controller.signal.aborted)setNotice('stopped');
+   else if(e.code==='DAILY_QUOTA_EXCEEDED')setNotice('taskQuotaExceeded');
+   else {setNotice('apiError');$('notice').append(' · '+(e.code||'UNAVAILABLE'))}
+  }
  }
  finally{
   if(log.state!==1&&!disposed)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
@@ -796,6 +808,11 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
 $('send').onclick=send;
 const labels={zh:['實際 API 模型 ID','驗證成功','需要重新綁定金鑰','模型 API 錯誤','儲存失敗，停止送出','附件僅保存本地，未傳給模型','停止','生成已停止','請先完成當前任務','每日額度','此帳號在此瀏覽器的全域用量'],en:['Actual API model ID','Verified','Rebind API key','Model API error','Storage failed; sending stopped','Attachments are local only, not sent','Stop','Generation stopped','Finish current task first','Daily quota','Account-wide usage in this browser'],fr:['ID réel du modèle API','Vérifié','Relier la clé API','Erreur API','Échec du stockage','Pièces jointes locales uniquement','Arrêter','Génération arrêtée','Terminer la tâche en cours','Quota quotidien','Usage du compte dans ce navigateur'],ja:['実際のAPIモデルID','検証済み','APIキーを再設定','モデルAPIエラー','保存失敗・送信停止','添付はローカルのみ','停止','生成を停止','現在のタスクを完了してください','日次上限','このブラウザーでのアカウント全体の使用量'],es:['ID real del modelo API','Verificado','Vincular clave API','Error de API','Error de almacenamiento','Adjuntos solo locales','Detener','Generación detenida','Termina la tarea actual','Cuota diaria','Uso de la cuenta en este navegador'],hi:['वास्तविक API मॉडल ID','सत्यापित','API कुंजी फिर जोड़ें','मॉडल API त्रुटि','भंडारण विफल','अटैचमेंट केवल स्थानीय','रोकें','निर्माण रुका','पहले मौजूदा कार्य पूरा करें','दैनिक सीमा','इस ब्राउज़र में खाते का कुल उपयोग']};
 for(const [l,v] of Object.entries(labels))Object.assign(dict[l],Object.fromEntries(['modelId','verified','rebind','apiError','storageError','attachmentsLocal','stop','stopped','runningChat','dailyQuota','totalDescription'].map((k,i)=>[k,v[i]])));
+for(const [l,copy] of Object.entries({
+ zh:'剩餘Token額度不足以完成任務', en:'Not enough tokens left to complete the task.',
+ fr:'Solde de jetons insuffisant pour terminer la tâche.', ja:'タスクを完了するための残りトークンが不足しています。',
+ es:'No quedan suficientes tokens para completar la tarea.', hi:'कार्य पूरा करने के लिए पर्याप्त टोकन शेष नहीं हैं।',
+}))dict[l].taskQuotaExceeded=copy;
 for(const [l,text] of Object.entries({zh:'先前的聊天室目前無法開啟，這裡已開啟新聊天。',en:'The previous chat is unavailable. A new chat is ready here.',fr:'Le chat précédent est indisponible. Vous pouvez démarrer un nouveau chat ici.',ja:'前のチャットを開けません。ここでは新しいチャットを開始できます。',es:'El chat anterior no está disponible. Aquí puedes iniciar uno nuevo.',hi:'पिछली चैट उपलब्ध नहीं है। यहाँ नई चैट शुरू करें।'}))dict[l].roomInOtherTab=text;
 for(const [l,v] of Object.entries({
  zh:['不配置模型','自定義選擇','選擇主模型','AI 能力等級','恢復任務'],

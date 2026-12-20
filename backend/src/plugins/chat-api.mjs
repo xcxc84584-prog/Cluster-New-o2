@@ -195,26 +195,46 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  const payload={model,input,stream:true,store:false,include:['reasoning.encrypted_content'],max_output_tokens:limits.outputTokens,...(tools?{tools:[wpsTool,...(limits.artifactFileBytes?[artifactTool]:[])],parallel_tool_calls:false}:{})};
  // Apply deployment-verified model capabilities, never client-supplied ceilings.
  const cap=env.AI_OUTPUT_CAPS?.[model]??CHAT_POLICY.unverifiedOutputCap;
- if(!Number.isSafeInteger(cap)||cap<16)return err('INVALID_MODEL_CAP',503);
+ if(!Number.isSafeInteger(cap)||cap<CHAT_POLICY.minOutputTokens)return err('INVALID_MODEL_CAP',503);
  const providerLimits=resolveProfile(profile.level,{provider:{outputTokens:cap}});
  payload.max_output_tokens=providerLimits.domains.ai.outputTokens;
+ if(byteSize(payload)>limits.requestBytes)return err(PROFILE_ERRORS.request,413);
+ const quota=web?(actor.kind==='visitor'?guestLimit:memberLimit):0;
+ let remaining=null,inputTokens=null,quotaBound=false;
+ const quotaError=async()=>{await audit('ERROR','DAILY_QUOTA_EXCEEDED',429);return err('DAILY_QUOTA_EXCEEDED',429)};
  if(web){
   let used;
   try{used=Number(await db.chatUsage(actor.id))}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
   if(!Number.isSafeInteger(used)||used<0)return err('CHAT_STORAGE_UNAVAILABLE',503);
-  const available=(actor.kind==='visitor'?guestLimit:memberLimit)-used-byteSize(payload)
-    -messages.length*CHAT_POLICY.contextMessageOverhead-CHAT_POLICY.quotaReserveOverhead;
-  if(available<16)return err('DAILY_QUOTA_EXCEEDED',429);
+  remaining=quota-used;
+  if(remaining<CHAT_POLICY.minOutputTokens)return quotaError();
+  // Count the identical model/input/tools at the provider. HTTP bytes are
+  // a transport limit only; they must never be used as an input token estimate.
+  const countBody={model,input,...(tools?{tools:payload.tools,parallel_tool_calls:payload.parallel_tool_calls}:{})};
+  const signal=AbortSignal.any([request.signal,AbortSignal.timeout(CHAT_POLICY.verifyMs)]);
+  try{
+   const count=await fetcher(upstream+'/responses/input_tokens',{method:'POST',headers:auth,body:JSON.stringify(countBody),redirect:'manual',signal});
+   if(!count.ok){await count.body?.cancel();throw Error('INPUT_COUNT_UNAVAILABLE')}
+   inputTokens=(await count.json()).input_tokens;
+   if(!Number.isSafeInteger(inputTokens)||inputTokens<0)throw Error('INVALID_INPUT_COUNT');
+  }catch{
+   await audit('ERROR','MODEL_TOKEN_COUNT_UNAVAILABLE');
+   return err('MODEL_TOKEN_COUNT_UNAVAILABLE',503);
+  }
+  const available=remaining-inputTokens;
+  if(available<CHAT_POLICY.minOutputTokens)return quotaError();
+  quotaBound=available<=payload.max_output_tokens;
   payload.max_output_tokens=resolveProfile(profile.level,{provider:{outputTokens:cap},account:{outputTokens:available}}).domains.ai.outputTokens;
  }
  const wire=JSON.stringify(payload);
- if(byteSize(wire)>limits.requestBytes)return err(PROFILE_ERRORS.request,413);
  const snapshot=profileSnapshot({taskId:body.taskId,actorId:actor.id,roomId:body.roomId,modelId:model,modelMode:body.model,profileLevel:profile.level});
- const reserved=web?byteSize(wire)+messages.length*CHAT_POLICY.contextMessageOverhead+payload.max_output_tokens+CHAT_POLICY.quotaReserveOverhead:0;
+ // Hold a hard generation bound atomically across tabs; settle with actual
+ // provider usage, not this hold. No charge is applied by the count endpoint.
+ const reserved=web?inputTokens+payload.max_output_tokens:0;
  const roundKey={actor:actor.id,task:body.taskId,request:body.requestId,round:body.round};
  let admission;
  try{
-  admission=await db.beginChatRound({...roundKey,room:body.roomId,snapshot,prior:await digest(JSON.stringify(contexts)),usedTools,bytes:bodyBytes,reserved,quota:web?(actor.kind==='visitor'?guestLimit:memberLimit):0});
+  admission=await db.beginChatRound({...roundKey,room:body.roomId,snapshot,prior:await digest(JSON.stringify(contexts)),usedTools,bytes:bodyBytes,reserved,quota});
   if(admission?.decision!=='OK'){
    const code=admission?.decision==='QUOTA'?'DAILY_QUOTA_EXCEEDED':admission?.decision==='DUPLICATE'?'DUPLICATE_REQUEST':admission?.decision||'CHAT_STORAGE_UNAVAILABLE';
    await audit('ERROR',code);return err(code,code==='DAILY_QUOTA_EXCEEDED'||code==='AI_TASK_BUSY'||code===PROFILE_ERRORS.budget?429:409);
@@ -222,17 +242,20 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  }catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  const authoritative=admission.snapshot;
  const finish=async(outcome,options={})=>db.finishChatRound({...roundKey,outcome,...options});
- const failRound=async(code,status,httpStatus=null)=>{
-  try{await finish('FAILED')}catch{}
+ const failRound=async(code,status,httpStatus=null,actual=null)=>{
+  try{await finish(actual===null?'UNKNOWN_OUTCOME':'FAILED',{actual})}catch{}
   await audit('ERROR',code,httpStatus);return err(code,status);
  };
- if(!Number.isFinite(admission.remainingMs)||admission.remainingMs<=0)return failRound(PROFILE_ERRORS.deadline,408);
+ if(!Number.isFinite(admission.remainingMs)||admission.remainingMs<=0)return failRound(PROFILE_ERRORS.deadline,408,null,0);
  const modelSignal=AbortSignal.any([request.signal,AbortSignal.timeout(Math.min(limits.modelMs,Math.max(1,admission.remainingMs)))]);
  let response;
  try{response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
  catch{return failRound(modelSignal.aborted?'MODEL_CONNECTION_TIMEOUT':'PROVIDER_UNAVAILABLE',502)}
- if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status);
- if(!response.ok||!response.body||!response.headers.get('content-type')?.includes('text/event-stream'))return failRound('PROVIDER_REJECTED',502,response.status);
+ if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status,0);
+ if(!response.ok||!response.body||!response.headers.get('content-type')?.includes('text/event-stream')){
+  void response.body?.cancel().catch(()=>{});
+  return failRound('PROVIDER_REJECTED',502,response.status,response.status>=400&&response.status<500&&response.status!==408?0:null);
+ }
  const decoder=new TextDecoder(),encoder=new TextEncoder();let buf='',terminal=null,received=0;
  const emit=(c,data)=>c.enqueue(encoder.encode('data: '+JSON.stringify(data)+'\n\n'));
  const transform=new TransformStream({start(controller){emit(controller,{snapshot:authoritative,requestOutputLimit:payload.max_output_tokens})},transform(chunk,controller){
@@ -255,7 +278,14 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
   const usage={input_tokens:validCount(u?.input_tokens),output_tokens:validCount(u?.output_tokens),cached_tokens:validCount(u?.input_tokens_details?.cached_tokens),reasoning_tokens:validCount(u?.output_tokens_details?.reasoning_tokens),total_tokens:validCount(u?.total_tokens),response_bytes:received};
   const actual=usage.total_tokens===null?null:web?usage.total_tokens:0;
   if(usage.input_tokens!==null&&usage.output_tokens!==null)emit(controller,{model:r.model||model,usage:{prompt_tokens:usage.input_tokens,completion_tokens:usage.output_tokens,prompt_tokens_details:{cached_tokens:usage.cached_tokens},completion_tokens_details:{reasoning_tokens:usage.reasoning_tokens},total_tokens:usage.total_tokens},choices:[]});
+  if(web&&(actual===null||usage.input_tokens===null||usage.output_tokens===null||actual!==usage.input_tokens+usage.output_tokens)){
+   await sendError('MODEL_USAGE_UNAVAILABLE','UNKNOWN_OUTCOME');return;
+  }
+  if(web&&(actual>remaining||(quotaBound&&terminal.type==='response.incomplete'&&r?.incomplete_details?.reason==='max_output_tokens'))){
+   await sendError('DAILY_QUOTA_EXCEEDED','FAILED',usage,actual);return;
+  }
   if(usage.output_tokens!==null&&usage.output_tokens>payload.max_output_tokens){await sendError(PROFILE_ERRORS.budget,'FAILED',usage,actual);return}
+  if(web&&actual>reserved){await sendError('MODEL_USAGE_MISMATCH','FAILED',usage,actual);return}
   if(terminal.type!=='response.completed'||r?.status!=='completed'){await sendError('MODEL_INCOMPLETE','FAILED',usage,actual);return}
   let items,calls;
   try{
@@ -263,6 +293,11 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
    const previous=new Set(contexts.flat().filter(i=>i.type==='function_call').map(i=>i.call_id));
    if(calls.length>CHAT_POLICY.maxCallsPerResponse||new Set(calls.map(i=>i.call_id)).size!==calls.length||calls.some(i=>previous.has(i.call_id)))throw Error('INVALID_FUNCTION_CALL');
   }catch{await sendError('INVALID_RESPONSE_ITEMS','FAILED',usage,actual);return}
+  // Do not dispatch a new tool action when this task cannot afford another
+  // model round. Actual usage has already been received; settle it first.
+  if(web&&calls.length&&remaining-actual<CHAT_POLICY.minOutputTokens){
+   await sendError('DAILY_QUOTA_EXCEEDED','FAILED',usage,actual);return;
+  }
   if(calls.length&&(!tools||calls.length>limits.tools-usedTools||calls.some(i=>i.name==='artifact_cli'&&!limits.artifactFileBytes))){await sendError(tools?PROFILE_ERRORS.tools:'TOOLS_DISABLED','FAILED',usage,actual);return}
   // Revalidate the live session before releasing any model-directed operation.
   try{

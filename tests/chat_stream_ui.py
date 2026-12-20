@@ -25,6 +25,14 @@ FIXTURE = r"""(() => {
   if(typeof input!=='string'||!input.endsWith('/api/v1/chat'))return originalFetch(input,init);
   const body=JSON.parse(init.body);
   if(body.op!=='stream')return Promise.resolve(Response.json({output:{used:0,limit:100000,modelId:'fixture-stream'}}));
+  if(perf.quotaMode){
+   (perf.quotaTasks||=[]).push({task:body.taskId,room:body.roomId,history:body.messages});
+   if(perf.quotaMode==='reject'){perf.quotaMode='retry';return Promise.resolve(Response.json({error:{code:'DAILY_QUOTA_EXCEEDED'}},{status:429}));}
+   if(perf.quotaMode==='retry'){
+    const event=JSON.stringify({choices:[{delta:{content:'Retry succeeded'},finish_reason:'stop'}]});
+    return Promise.resolve(new Response('data: '+event+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}}));
+   }
+  }
   const enc=new TextEncoder();
   let timer;
   const stream=new ReadableStream({
@@ -250,6 +258,21 @@ def main():
             page.reload()
             expect(f.locator('body')).to_have_attribute('data-ready','true')
             expect(f.locator('.msgrow:not(.self) h1').last).to_have_text('Partial kept')
+            page.evaluate("()=>{streamFixture.quotaMode='reject'}")
+            prompt = 'Task stopped by quota'
+            f.locator('#msg').fill(prompt)
+            f.locator('#send').tap()
+            expect(f.locator('#notice')).to_have_text('剩餘Token額度不足以完成任務')
+            expect(f.locator('#send')).to_have_attribute('aria-label','送出')
+            f.locator('#msg').fill('Short retry in same room')
+            f.locator('#send').tap()
+            expect(f.locator('.msgrow:not(.self) .markdown').last).to_have_text('Retry succeeded')
+            expect(f.locator('#notice')).to_be_empty()
+            expect(f.locator('#workspace')).to_contain_text(prompt)
+            first, second = page.evaluate('()=>streamFixture.quotaTasks')
+            assert first['room'] == second['room'] and first['task'] != second['task']
+            assert not any(prompt in m['content'] for m in second['history'])
+            print('Mobile Chromium: quota warning, retained history, fresh task and successful resend')
             assert not errors,errors
             print(f"{data['deltas']} deltas, {data['paint']} text paints, {data['writes']} room writes, scroll preserved")
             browser.close()

@@ -18,7 +18,7 @@ if(process.env.O2_RUN_REAL_PROVIDER!=='approved'||!key||!/^[A-Za-z0-9_.:-]{1,128
 const PROOF=['create','write','append','validate','commit','export'];
 const expected=/^artifact md (create|write|append|validate|commit|export|read|inspect|delete)$/;
 const sessions=new Map(), reservations=new Map(), providerEvents=[], returned=new Map(),tasks=new Map();
-let used=0,origin,issued=false,streams=0,confirmed=0;
+let used=0,origin,issued=false,streams=0,counts=0,confirmed=0;
 const store={
  agent:memoryAgent(sessions),
  ready:async()=>true,
@@ -59,12 +59,14 @@ const store={
 // outcome metadata from dispatcher returns; never retain source or headers.
 const nativeFetch=globalThis.fetch.bind(globalThis);
 globalThis.fetch=async (url,init)=>{
- if(url!=='https://api.openai.com/v1/responses'||init?.method!=='POST'||init.redirect!=='manual'||++streams>10)
+ const count=url==='https://api.openai.com/v1/responses/input_tokens';
+ if((!count&&url!=='https://api.openai.com/v1/responses')||init?.method!=='POST'||init.redirect!=='manual'||(count?++counts:++streams)>10)
   throw Error('LIVE_PROVIDER_ROUTE_OR_BUDGET');
  const payload=JSON.parse(init.body);
- if(payload.model!==model||payload.store!==false||!payload.tools?.some(t=>t.name==='artifact_cli')||
+ if(payload.model!==model||(!count&&payload.store!==false)||!payload.tools?.some(t=>t.name==='artifact_cli')||
     payload.input?.some(item=>item.type==='function_call'&&item.name!=='artifact_cli'))
   throw Error('LIVE_PROVIDER_WRONG_MODEL_OR_MISSING_TOOL');
+ if(count)return nativeFetch(url,init);
  for(const item of payload.input||[]){
   if(item.type!=='function_call_output'||returned.has(item.call_id))continue;
   let x;try{x=JSON.parse(item.output);}catch{continue;}

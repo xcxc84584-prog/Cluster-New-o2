@@ -26,7 +26,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
     }
     audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
    }else{
-    log('chain','STARTED');await checkpointState('STARTED');log('input','STARTED');const input=await processInput(messages.slice(-limits.history),{runId});log('input','SUCCESS');
+    log('chain','STARTED');await checkpointState('STARTED');log('input','STARTED');const input=await processInput(messages.filter(m=>m.quotaStopped!==true).slice(-limits.history),{runId});log('input','SUCCESS');
     history=input.map(m=>{
      const refs=m.role==='assistant'?(m.files||[]).filter(f=>/^art_[0-9a-f]{32}$/.test(f.artifactId||'')&&Number.isSafeInteger(f.artifactVersion))
       .slice(0,CHAT_POLICY.maxArtifactRefs).map(f=>({name:f.name,id:f.artifactId,version:f.artifactVersion})):[];
@@ -41,8 +41,9 @@ export function createChatLinker({request,tool,audit=()=>true}){
     const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
     const response=await requestModel(async(body,sig)=>{meter.requestBytes+=byteSize(JSON.stringify({...body,actorId:snapshot?.actorId||''}));return request(body,sig)},config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
     let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
-    for await(const e of response.events){const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
-    const result=response.result();addUsage(roundUsage);log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
+    try{for await(const e of response.events){const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+    }finally{addUsage(roundUsage)}
+    const result=response.result();log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
     if(result.finish!=='tool_calls'){
      if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');await checkpointState('COMPLETE');log('chain','SUCCESS');return;
     }
@@ -98,7 +99,9 @@ export function createChatLinker({request,tool,audit=()=>true}){
   }catch(e){
    const error=timer.aborted&&!userSignal.aborted?fault(PROFILE_ERRORS.deadline):e;
    log('chain',userSignal.aborted?'CANCELLED':'ERROR',error.code||'CHAT_FAILED');
-   try{await checkpointState((operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':userSignal.aborted?'CANCELLED':'FAILED',{error:error.code||'CHAT_FAILED'});}catch{}
+   // The Worker explicitly rejected or settled a quota-limited round. There is
+   // no active provider call to recover or tool continuation to replay.
+   try{await checkpointState(error.code==='DAILY_QUOTA_EXCEEDED'?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':userSignal.aborted?'CANCELLED':'FAILED',{error:error.code||'CHAT_FAILED'});}catch{}
    throw error;
   }
  }});
