@@ -3,7 +3,8 @@ import { createUsageLedger } from './usage-ledger.mjs';
 import { isViewableImage } from './image-viewer.mjs';
 import {isMarkdownFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
-import {STORAGE_POLICY,RENDER_POLICY} from '../core/ai-main-core.mjs';
+import {scan} from '../stream/core.mjs';
+import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -14,7 +15,7 @@ const committed = t => new Promise((resolve, reject) => {
  t.oncomplete = resolve;
  t.onabort = () => reject(t.error || Error('CHAT_TRANSACTION_ABORTED'));
 });
-const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks'];
+const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams'];
 export const MESSAGE_PAGE = 20;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
@@ -48,7 +49,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 4);
+  const r = indexedDB.open('cluster-o2-chat-v1', 5);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -63,6 +64,7 @@ export async function openChatStore(actor) {
     r.result.createObjectStore('fileBodies');
    }
    if(ev.oldVersion<4)r.result.createObjectStore('fileChunks');
+   if(ev.oldVersion<5){r.result.createObjectStore('artifactChunks');r.result.createObjectStore('artifactStreams');}
   };
   db = await new Promise((resolve, reject) => {
    r.onblocked = () => { abandoned = true; reject(Error('CHAT_CLOSE_OLD_TAB')); };
@@ -106,15 +108,83 @@ export async function openChatStore(actor) {
    const lease=claims.get(id), assertOwner=()=>{
     if(!lease||closed||claims.get(id)!==lease)throw fault('CHAT_ROOM_NOT_OWNED');
    };
-   return Object.freeze({
-    async load(){assertOwner();const k=artifactKey(id),value=await unseal(k,await get('actors',k));assertOwner();return value;},
-    async save(state,guard=()=>{}){
-     assertOwner();
-     const k=artifactKey(id),value=await seal(k,state);
-     return underMutation(()=>{assertOwner();guard();return write(['actors'],s=>s('actors').put(value,k));});
+   const chunkBytes=TRANSFER_POLICY.chunkBytes;
+   const manifestKey=ref=>[actor,id,ref], blockKey=(ref,i)=>[actor,id,ref,i];
+   const aad=(ref,i)=>JSON.stringify(['artifact-stream-v1',actor,id,ref,i]);
+   const refRange=ref=>IDBKeyRange.bound([actor,id,ref],[actor,id,ref,[]],true,true);
+   const streamRange=()=>IDBKeyRange.bound([actor,id],[actor,id,[]],true,true);
+   const refs=state=>new Set((state?.docs??[]).flatMap(d=>[d.rendered?.stream,d.commit?.stream]).filter(Boolean));
+   const stale=async state=>{const retained=refs(state);const keys=await request(db.transaction('artifactStreams').objectStore('artifactStreams').getAllKeys(streamRange()));return keys.filter(k=>!retained.has(k[2]))};
+   const purge=(s,keys)=>{for(const k of keys){s('artifactStreams').delete(k);s('artifactChunks').delete(refRange(k[2]))}};
+   async function manifest(record){
+    const ref=record.stream,meta=await unseal(aad(ref,-1),await get('artifactStreams',manifestKey(ref)));
+    if(!meta||meta.size!==record.size||meta.sha256!==record.sha256||meta.count!==Math.ceil(meta.size/chunkBytes))throw fault('ARTIFACT_STREAM_MISSING');
+    return meta;
+   }
+   const binary=Object.freeze({
+    async read(record,offset,length,verify=()=>{}){
+     assertOwner();verify();const meta=await manifest(record),result=new Uint8Array(length);
+     if(offset<0||length<1||offset+length>meta.size||length>65536)throw fault('ARTIFACT_INVALID_ARGUMENTS');
+     for(let i=Math.floor(offset/chunkBytes);i<=Math.floor((offset+length-1)/chunkBytes);i++){
+      assertOwner();verify();const start=i*chunkBytes,bytes=await unsealBytes(aad(record.stream,i),await get('artifactChunks',blockKey(record.stream,i)));
+      if(!bytes||bytes.length!==Math.min(chunkBytes,meta.size-start))throw fault('ARTIFACT_STREAM_MISSING');
+      const lo=Math.max(offset,start),hi=Math.min(offset+length,start+bytes.length);result.set(bytes.subarray(lo-start,hi-start),lo-offset);
+     }
+     assertOwner();verify();return result;
     },
+    async stage(blob,sha256,verify=()=>{},progress=()=>{}){
+     assertOwner();verify();const ref=crypto.randomUUID(),key=manifestKey(ref);
+     // Journal before writing blocks. An interrupted stage is never visible in
+     // the room manifest and is garbage-collected on its next owned load.
+     await write(['artifactStreams'],s=>s('artifactStreams').put({pending:true},key));
+     try{
+      const actual=await scan(blob,{verify:()=>{assertOwner();verify()},progress,phase:'TRANSFERRING',consume:async(bytes,offset)=>{
+       const i=offset/chunkBytes,record=await sealBytes(aad(ref,i),bytes);assertOwner();verify();
+       await write(['artifactChunks'],s=>s('artifactChunks').put(record,blockKey(ref,i)));
+      }});
+      if(actual!==sha256)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
+      const record=await seal(aad(ref,-1),{size:blob.size,sha256,count:Math.ceil(blob.size/chunkBytes)});
+      assertOwner();verify();await write(['artifactStreams'],s=>s('artifactStreams').put(record,key));return ref;
+     }catch(e){if(!closed&&claims.get(id)===lease)await write(['artifactStreams','artifactChunks'],s=>purge(s,[key])).catch(()=>{});throw e}
+    },
+    async open(record,verify=()=>{},progress=()=>{}){
+     assertOwner();verify();const ref=record.stream;
+     const meta=await manifest(record);
+     const parts=[];
+     for(let i=0,offset=0;i<meta.count;i++,offset+=chunkBytes){
+      assertOwner();verify();const bytes=await unsealBytes(aad(ref,i),await get('artifactChunks',blockKey(ref,i)));
+      if(!bytes||bytes.length!==Math.min(chunkBytes,meta.size-offset))throw fault('ARTIFACT_STREAM_MISSING');
+      parts.push(new Blob([bytes]));progress('REASSEMBLING',offset+bytes.length,meta.size);
+     }
+     const blob=new Blob(parts,{type:'application/pdf'});
+     if(await scan(blob,{verify:()=>{assertOwner();verify()},progress})!==record.sha256)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
+     return blob;
+    }
+   });
+   async function save(state,verify=()=>{}){
+    assertOwner();const k=artifactKey(id),value=await seal(k,state);
+    return underMutation(async()=>{const keys=await stale(state);assertOwner();verify();return write(['actors','artifactStreams','artifactChunks'],s=>{s('actors').put(value,k);purge(s,keys)});});
+   }
+   return Object.freeze({
+    binary,
+    async load(verify=()=>{}){
+     assertOwner();verify();const k=artifactKey(id),value=await unseal(k,await get('actors',k));assertOwner();
+     await underMutation(async()=>{const keys=await stale(value);assertOwner();if(keys.length)await write(['artifactStreams','artifactChunks'],s=>purge(s,keys))});
+     // Migrate earlier V33 inline PDF outputs on the next owned read.
+     let migrated=false;
+     for(const d of value?.docs??[])if(d.kind==='pdf')for(const output of [d.rendered,d.commit]){
+      if(!output?.data||output.stream)continue;
+      const parts=[];for(let i=0;i<output.data.length;i+=4*65536)parts.push(new Blob([Uint8Array.from(atob(output.data.slice(i,i+4*65536)),c=>c.charCodeAt(0))]));
+      const blob=new Blob(parts,{type:'application/pdf'});if(blob.size!==output.size)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
+      output.stream=await binary.stage(blob,output.sha256,()=>{assertOwner();verify()});delete output.data;migrated=true;
+     }
+     if(migrated)await save(value,()=>{assertOwner();verify()});
+     return value;
+    },
+    save,
    });
   }
+
   function templateStore(){
    const indexKey=JSON.stringify(['pdf-template-index.v1',actor]),bodyKey=id=>JSON.stringify(['pdf-template-body.v1',actor,id]);
    return Object.freeze({run:(fn,guard)=>navigator.locks.request('cluster-o2-pdf-template:'+actor,async()=>{
@@ -526,7 +596,7 @@ export async function openChatStore(actor) {
        for(const id of chosen){
         s('actors').delete(artifactKey(id));
         for(const name of ['rooms','history','search'])s(name).delete(roomKey(id));
-        for(const name of ['messagePages','fileBodies','fileChunks'])s(name).delete(sliceRange(id));
+        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams'])s(name).delete(sliceRange(id));
        }
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);

@@ -52,3 +52,36 @@ Remaining: browser CI for true integrated native picker and rendering, automatic
 visual extraction for arbitrary binary examples, large artifact persistence
 and direct artifact-to-mounted export. User-facing diagnostics are symbolic;
 no document source or raw compiler exception is written into system logs.
+
+## Phase 6 — visual analysis, quality loop and binary Stream
+
+- Registered templates automatically extract layout on `use`; explicit
+  `artifact pdf template analyze --template-id ID` reruns extraction.
+  PDF examples sample up to 12 distributed pages (including first/last), measure
+  page size, approximate margins, text size/columns, and raster ink/accent colors.
+  Raster images and textual Markdown/Typst examples have format-specific features.
+  Other files remain registered and return NO_SAFE_RENDERER instead of invented
+  features. Mounted bytes are read in 64 KiB ranges under existing WPS permissions
+  and checked against the current content version. Analysis remains local.
+- Every generated PDF receives text geometry checks on all pages and rendered
+  raster checks on up to 12 pages. Quality feedback reports page numbers,
+  overflow, unusually small text, blank pages and edge ink. These are heuristic
+  diagnostics, not a proof of visual correctness. The provider tool instructions
+  request at most two repair attempts. `artifact pdf repair --id ID --if-revision REV
+  --content-ref content_inline` renders the complete candidate before replacing
+  the draft; rejects unchanged/worse scores or changed extracted text fingerprint.
+  This conservative fingerprint may reject a legitimate reflow with new page
+  numbers or reading order. It does not prove graphic or mathematical equivalence.
+- `artifact pdf check --id ID` returns the current report. Commit/export remain
+  possible with review flags (e.g. intentional full-bleed pages); AI must disclose
+  remaining flags. No extra paid vision call or template-management UI.
+- IndexedDB schema 5 stores PDF binary blocks separately, AES-GCM per 1 MiB block
+  and authenticated manifests bound to actor/room/stream/index. SHA-256 verified
+  at staging and export. Atomic metadata commit promotes the staged binary and
+  removes obsolete streams; orphan stages collected on next owned read. Existing
+  inline PDFs migrate on first access. `artifact pdf stream-read --id ID --offset N
+  --length N [--if-version N]` reads up to 64 KiB from a committed PDF with range
+  checksum (after policy authorization). Chat attachments remain independent of
+  artifact deletion. Typst WASM still materializes source and output in memory;
+  PDF.js needs bytes for visual checks, and existing attachment export assembles
+  a Blob. This is local binary streaming, not resumable remote WASM compilation.

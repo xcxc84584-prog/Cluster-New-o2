@@ -217,3 +217,27 @@ test('reference catalog is independent, version pinned, readonly and has valid n
  assert.equal(await store.load(),null);assert.equal((await call('use --reference-id nope')).error.code,'PDF_REFERENCE_NOT_FOUND');
  const c=await cli.run({source:'web',command:'artifact pdf create --name paper.pdf --style '+r.reference.style+' --format typst'});assert.equal(c.status,'SUCCESS');assert.equal(c.artifact.format,'typst');
 });
+
+test('PDF repair rejects content loss and non-improvements; streamed binary metadata excludes base64',async()=>{
+ const bytes=new TextEncoder().encode('%PDF-1.7 fake test PDF');
+ const records=new Map();let exported;
+ const store={state:null,async load(){return this.state},async save(s,guard){guard();this.state=structuredClone(s)},binary:{
+  async stage(blob,hash,guard){guard();const id=crypto.randomUUID();records.set(id,blob);return id},
+  async open(meta,guard){guard();return records.get(meta.stream)}
+ }};
+ const {cli}=fixture({store,exportAttachment:async r=>{exported=r},renderPdf:async({text})=>({bytes,pages:1,quality:{score:text==='original'?5:text==='notbetter'?5:0,textFingerprint:text==='loss'?'other':'same'}})});
+ const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf '+command,...extra});
+ const c=await run('create --name test.pdf'),arg=' --id '+c.artifact_id;
+ await run('write'+arg+' --content-ref content_inline',{content:'original'});
+ const check=await run('render'+arg);assert.equal(check.quality.score,5);
+ const candidate=arg+' --if-revision 1 --content-ref content_inline';
+ assert.equal((await run('repair'+candidate,{content:'loss'})).error.code,'PDF_REPAIR_CONTENT_CHANGED');
+ assert.equal((await run('repair'+candidate,{content:'notbetter'})).error.code,'PDF_REPAIR_NO_IMPROVEMENT');
+ assert.equal(store.state.docs[0].draft,'original');
+ assert.equal((await run('repair'+candidate,{content:'fixed'})).quality.score,0);
+ assert.equal(store.state.docs[0].revision,2);
+ assert.equal(store.state.docs[0].rendered.data,undefined);
+ assert.equal((await run('commit'+arg)).status,'SUCCESS');
+ assert.equal((await run('export'+arg+' --target chat')).status,'SUCCESS');
+ assert.ok(exported.blob instanceof Blob);assert.equal(await exported.blob.text(),new TextDecoder().decode(bytes));
+});

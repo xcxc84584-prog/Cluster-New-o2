@@ -66,9 +66,12 @@ def main():
           const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
           window.generated=createPdfViewer({getBlob:async()=>blob,download:async()=>{}});
           await generated.open({name:'生成.pdf',size:blob.size});
-          return {pages:result.pages,size:blob.size};
+          return {pages:result.pages,size:blob.size,quality:result.quality};
         }""")
         assert result['pages']==1 and result['size']>1000
+        assert result['quality']['rasterPages']==[1] and result['quality']['textFingerprint']
+        example=page.evaluate('''async bytes=>{const {analyzeExample}=await import('/assets/chat/pdf-analysis.mjs');return analyzeExample({bytes:Uint8Array.from(bytes),name:'example.pdf',guard:()=>{}})}''',list(fixture_pdf()))
+        assert example['kind']=='pdf' and example['rasterPages']==[1,2] and example['features']['bodyPt']==15
         expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('English PDF composition.')
         expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
         # Native Typst supports equations and custom layout in the same sandbox.
@@ -78,6 +81,33 @@ def main():
           return {pages:result.pages,engine:result.engine,size:result.bytes.length};
         }""")
         assert native['pages']==1 and native['engine']=='typst-wasm' and native['size']>1000
+        # Real encrypted IndexedDB, >8 MiB, cross-block range, interrupted stage,
+        # manifest reload and room deletion. Use deterministic bytes independent
+        # of the compiler size so the large-object path is always exercised.
+        streamed=page.evaluate("""async()=>{
+          const {openChatStore}=await import('/assets/chat/storage.mjs');
+          const {scan}=await import('/assets/stream/core.mjs');
+          const actor='pdf-stream-test',room='stream-room';
+          const store=await openChatStore(actor);await store.claim(room,{create:true});
+          const artifacts=store.artifactStore(room), bytes=new Uint8Array(9*1024*1024+17);
+          for(let i=0;i<bytes.length;i++)bytes[i]=i%251;
+          const blob=new Blob([bytes]),sha256=await scan(blob,{verify:()=>{}});
+          const stream=await artifacts.binary.stage(blob,sha256);
+          const meta={stream,size:blob.size,sha256};
+          await artifacts.save({schema:1,docs:[{kind:'pdf',commit:meta}],receipts:[]});
+          await artifacts.binary.stage(blob,sha256); // simulate orphan before manifest commit
+          const state=await artifacts.load();const part=await artifacts.binary.read(state.docs[0].commit,1024*1024-8,32);
+          const opened=await artifacts.binary.open(meta);
+          const get=r=>new Promise((a,b)=>{r.onsuccess=()=>a(r.result);r.onerror=b});
+          const db=await get(indexedDB.open('cluster-o2-chat-v1'));
+          const count=await get(db.transaction('artifactStreams').objectStore('artifactStreams').count());
+          const hash=await scan(opened,{verify:()=>{}});
+          await artifacts.save({schema:1,docs:[],receipts:[]});
+          const remaining=await get(db.transaction('artifactChunks').objectStore('artifactChunks').count());
+          db.close();store.close();
+          return {match:part.every((v,i)=>v===bytes[1024*1024-8+i]),hash:hash===sha256,count,remaining};
+        }""")
+        assert streamed=={'match':True,'hash':True,'count':1,'remaining':0},streamed
         browser.close()
 if __name__=='__main__':
     main()

@@ -1,3 +1,4 @@
+import {analyzePdf} from './pdf-analysis.mjs';
 // Rendering lives in a disposable worker. Verify real PDF page structure before commit.
 export async function renderPdf({text,name,style,format,signal,progress,guard,maxBytes}){
  const fail=code=>Object.assign(Error(code),{artifactCode:code});
@@ -17,10 +18,6 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
    worker.postMessage({text,name,style,format,maxBytes});if(signal?.aborted)abort();
   });
  }finally{worker.terminate()}
- guard();const lib=await import('../pdfjs/pdf.min.mjs');
- const dir=new URL('../pdfjs/',import.meta.url).href;lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
- const loading=lib.getDocument({data:result.bytes.slice(),isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/'});
- const stop=()=>void loading.destroy().catch(()=>{});
- signal?.addEventListener('abort',stop,{once:true});
- try{const doc=await loading.promise;guard();if(doc.numPages<1||doc.numPages>2000)throw fail('PDF_PAGE_LIMIT');for(let i=1;i<=doc.numPages;i++){guard();const page=await doc.getPage(i);page.cleanup();progress?.('INSPECTING',i,doc.numPages)}return {...result,pages:doc.numPages,engine:"typst-wasm"}}finally{signal?.removeEventListener('abort',stop);await loading.destroy().catch(()=>{})}
+ guard();const analysis=await analyzePdf(result.bytes.slice(),{guard,signal,progress,allText:true});
+ return {...result,...analysis,engine:'typst-wasm'};
 }

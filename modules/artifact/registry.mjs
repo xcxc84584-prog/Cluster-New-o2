@@ -29,7 +29,11 @@ const pdf=(action,mdAction=action,required,optional)=>{
 export const PDF_NODES=Object.freeze([spec(['artifact','pdf'],i18n('PDF 文件命令','PDF document commands','Commandes PDF','PDF 文書コマンド','Comandos PDF','PDF दस्तावेज़ कमांड'))]);
 export const PDF_COMMANDS=Object.freeze([
  ...ARTIFACT_COMMANDS.map(c=>pdf(c.action)),
- pdf('compose','write'),pdf('render','validate')
+ pdf('compose','write'),pdf('render','validate'),
+ spec(['artifact','pdf','stream-read'],i18n('讀取已提交 PDF 的二進位區段','Read committed PDF binary range','Lire une plage binaire PDF','確定 PDF の範囲を読む','Leer rango binario PDF','PDF बाइनरी खंड पढ़ें'),['id','offset','length'],['if-version']),
+ spec(['artifact','pdf','check'],i18n('讀取 PDF 排版檢查','Read PDF layout check','Lire le contrôle de mise en page','PDF レイアウト診断','Leer revisión de diseño','PDF लेआउट जाँच'),['id']),
+ spec(['artifact','pdf','repair'],i18n('驗證候選修復排版','Validate candidate layout repair','Valider la correction de mise en page','レイアウト修正を検証','Validar reparación de diseño','लेआउट सुधार सत्यापित करें'),['id','content-ref','if-revision']),
+
 ]);
 const tmpl=(action,words,required=[],optional=[])=>spec(['artifact','pdf','template',action],i18n(...words),required,optional);
 export const TEMPLATE_NODES=Object.freeze([spec(['artifact','pdf','template'],i18n('自主註冊模板','Registered templates','Modèles enregistrés','登録テンプレート','Plantillas registradas','पंजीकृत टेम्पलेट'))]);
@@ -38,6 +42,7 @@ export const TEMPLATE_COMMANDS=Object.freeze([
  tmpl('register-upload',['選取本地模板文件','Register local template files','Enregistrer des fichiers locaux','ローカルテンプレートを登録','Registrar archivos locales','स्थानीय टेम्पलेट फ़ाइलें पंजीकृत करें'],[],['name','template-id','role']),
  tmpl('register-mount',['註冊掛載模板文件','Register mounted template file','Enregistrer un fichier monté','マウント済みファイルを登録','Registrar archivo montado','माउंटेड टेम्पलेट पंजीकृत करें'],['resource','role'],['path','name','template-id']),
  tmpl('read-file',['讀取模板文件區段','Read template file range','Lire une plage du fichier','テンプレートファイルの範囲を読む','Leer rango de archivo','टेम्पलेट फ़ाइल का भाग पढ़ें'],['template-id','file-id'],['offset','length']),
+ tmpl('analyze',['提取 Example 排版特徵','Extract example layout features','Extraire les caractéristiques de mise en page','例のレイアウト特徴を抽出','Extraer características de diseño','उदाहरण लेआउट विशेषताएँ'],['template-id']),
  tmpl('list',['列出已註冊模板','List registered templates','Lister les modèles enregistrés','登録済みテンプレート一覧','Listar plantillas registradas','पंजीकृत टेम्पलेट सूची']),
  tmpl('inspect',['檢查模板及缺失文件','Check template and missing files','Vérifier le modèle et les fichiers manquants','テンプレートと不足ファイルの確認','Comprobar plantilla y archivos ausentes','टेम्पलेट और गुम फ़ाइलें जाँचें'],['template-id']),
  tmpl('use',['讀取模板提示詞','Read template prompt','Lire la consigne du modèle','テンプレート指示を読む','Leer instrucción de plantilla','टेम्पलेट निर्देश पढ़ें'],['template-id']),

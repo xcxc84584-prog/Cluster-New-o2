@@ -34,7 +34,7 @@ async function readMount(tool,file,info,offset,length,guard){
  const latest=await inspectMount(tool,file,guard);if(!latest||latest.version!==info.version)throw fail('PDF_TEMPLATE_FILE_CHANGED');return bytes;
 }
 function missingFile(file){return {path:file.path,file:file.name,role:file.role}}
-export async function runTemplates(command,params,{templateStore,request,content,uploads,templateMount,guard,now}){
+export async function runTemplates(command,params,{templateStore,request,content,uploads,templateMount,guard,now,analyzeExample,progress}){
  if(typeof templateStore?.run!=='function')throw fail('PDF_TEMPLATE_STORAGE_UNAVAILABLE');
  const action=command.action,mutating=['register-text','register-upload','register-mount','unregister','unregister-missing'].includes(action);
  if(mutating&&request.source!=='web')throw fail('PDF_TEMPLATE_USER_ONLY');
@@ -104,9 +104,9 @@ export async function runTemplates(command,params,{templateStore,request,content
    await commit({...index,templates:[...items.filter(t=>t.id!==id),item]},{puts},guard);return {template:item};
   }
   if(action==='list')return {templates:items};
-  if(['inspect','use','read-file'].includes(action)){
+  if(['inspect','use','read-file','analyze'].includes(action)){
    const item=find(),files=filesOf(item),missing=[],states=[];
-   for(const file of files){const state=await checkFile(item,file,action==='use'&&file.role==='prompt'||action==='read-file'&&file.id===params['file-id']);states.push(state);missing.push(...state.missing)}
+   for(const file of files){const state=await checkFile(item,file,(action==='use'||action==='analyze')||action==='read-file'&&file.id===params['file-id']);states.push(state);missing.push(...state.missing)}
    if(missing.length)return {template:item,missing,error:'PDF_TEMPLATE_PATH_MISSING'};
    if(action==='inspect')return {template:item,missing:[]};
    async function readBytes(file,state,offset,length){return file.source==='mount'?readMount(tool,file,state.info,offset,length,guard):state.bytes.subarray(offset,offset+length)}
@@ -117,10 +117,20 @@ export async function runTemplates(command,params,{templateStore,request,content
     const bytes=length?await readBytes(file,state,offset,length):new Uint8Array();
     return {template:item,file,encoding:'base64',content:encode(bytes),offset,size,next:offset+length<size?offset+length:null};
    }
+   const analyses=[];
+   if(typeof analyzeExample==='function')for(let i=0;i<files.length;i++){
+    const file=files[i],state=states[i];if(file.role!=='example')continue;
+    const size=state.info?.bytes??file.size,parts=new Uint8Array(size);
+    for(let offset=0;offset<size;offset+=65536){guard();parts.set(await readBytes(file,state,offset,Math.min(65536,size-offset)),offset)}
+    const sha256=digest(parts);if(sha256!==(state.info?.version??file.sha256))throw fail('PDF_TEMPLATE_FILE_CHANGED');
+    try{analyses.push({fileId:file.id,name:file.name,sha256,features:await analyzeExample({bytes:parts,name:file.name,guard,signal:request.signal,progress})})}
+    catch(e){guard();analyses.push({fileId:file.id,name:file.name,sha256,error:e?.artifactCode??'PDF_EXAMPLE_ANALYSIS_FAILED'})}
+   }
+   if(action==='analyze')return {template:item,analyses,missing:[]};
    const prompts=[];
    for(let i=0;i<files.length;i++){const file=files[i],state=states[i];if(file.role!=='prompt')continue;const size=state.info?.bytes??file.size;if(size>maxPrompt||size<1)throw fail('PDF_TEMPLATE_INVALID_PROMPT');const bytes=await readBytes(file,state,0,size);prompts.push(promptText(new TextDecoder('utf-8',{fatal:true}).decode(bytes)))}
    const text=prompts.join('\n\n---\n\n');if(new TextEncoder().encode(text).length>maxPrompt)throw fail('PDF_TEMPLATE_LIMIT');
-   return {template:item,missing:[],content:text,examples:files.filter(f=>f.role==='example')};
+   return {template:item,missing:[],content:text,analyses,examples:files.filter(f=>f.role==='example')};
   }
   if(action==='unregister'){
    const item=find();await commit({...index,templates:items.filter(t=>t.id!==item.id)},{remove:filesOf(item).filter(f=>f.source==='indexeddb').map(f=>bodyId(item,f))},guard);return {removed:[item.id]};

@@ -10,7 +10,7 @@ export const MAX_ARTIFACT_COMMAND_CHARS=1024;
 const sources=new Set(['chat','web']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
-const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render']);
+const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render','repair']);
 function tokens(input){
  if(typeof input!=='string'||!input.trim()||input.length>MAX_ARTIFACT_COMMAND_CHARS||/[\u0000-\u0008\u000a-\u001f\u007f]/u.test(input))throw artifactError('ARTIFACT_INVALID_COMMAND');
  const out=[];let i=0;
@@ -66,7 +66,7 @@ function payload(ref,content){
 function result(command,artifactId=null,artifact=null,error=null){
  return {status:error?'ERROR':'SUCCESS',command:command??null,artifact_id:artifactId,version:artifact?.version??null,size:artifact?.size??null,sha256:artifact?.sha256??null,error:error?{code:error}:null,...(artifact?{artifact}:{})};
 }
-export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore,templateMount}){
+export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore,templateMount,analyzeExample}){
  if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
  let tail=Promise.resolve(),queued=0;
  const taskCalls=new Map();
@@ -104,10 +104,10 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    };
    guard();
    if(['template','reference'].includes(route.command.parts[2])){
-    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now});
+    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress:input.progress});
     const {error,...data}=out;answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
-   const saved=await store.load();
+   const saved=await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
    const state=saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
    const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId]);
@@ -125,10 +125,12 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress,renderPdf});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress,renderPdf,binaryStore:store.binary});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
+   if(out.quality)answer.quality=out.quality;
+   if(out.range)answer.range=out.range;
    answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+pdfUsage(d),0);
    answer.operation_id=operationId;
    if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.splice(0,state.receipts.length-CHAT_POLICY.artifactReceipts);}
@@ -136,7 +138,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(out.dirty||key&&!out.error)await store.save(state,guard);
    return answer;
   }catch(error){
-   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||'ARTIFACT_STORAGE_FAILED');if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
+   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
   }finally{
    if(!began)await log('START',null,ctx.artifactId);
    await log('END',answer?.error?.code??null,answer?.artifact_id??ctx.artifactId);

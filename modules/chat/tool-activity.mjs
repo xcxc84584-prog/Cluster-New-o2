@@ -2,6 +2,7 @@ const phases={
  TYPST_LOADING:['載入排版引擎','Loading typesetter','Chargement du moteur','組版エンジン読込','Cargando motor','टाइपसेटर लोड हो रहा है'],
  TYPST_INIT:['初始化','Initializing','Initialisation','初期化','Inicializando','आरंभ'],
  TYPST_COMPILE:['編譯 PDF','Compiling PDF','Compilation PDF','PDF コンパイル','Compilando PDF','PDF संकलन'],
+ VISUAL_CHECK:['排版視覺檢查','Visual layout check','Contrôle visuel','視覚レイアウト検査','Revisión visual','दृश्य लेआउट जाँच'],
  INSPECTING:['驗證頁面','Checking pages','Vérification des pages','ページ検証','Verificando páginas','पृष्ठ जाँच'],
  SLICING:['切片','Slicing','Découpage','分割','División','खंड बनाना'],
  REASSEMBLING:['重組','Reassembling','Réassemblage','再構成','Reconstrucción','पुनर्संयोजन'],
@@ -17,7 +18,7 @@ export function paintActivity(node,row,lang){
  const label=phases[row.phase][['zh','en','fr','ja','es','hi'].indexOf(lang)]||phases[row.phase][1];
  let detail=node.querySelector('.phase');
  if(!detail){detail=document.createElement('small');detail.className='phase';node.querySelector('div').append(detail)}
- const pdf=row.phase.startsWith('TYPST_')||row.phase==='INSPECTING';
+ const pdf=row.phase.startsWith('TYPST_')||['INSPECTING','VISUAL_CHECK'].includes(row.phase);
  detail.textContent=(pdf?'PDF · ':'STREAM · ')+label;
  if(row.total>0&&Number.isSafeInteger(row.done)&&row.done>=0&&row.done<=row.total){
   const bar=document.createElement('progress');bar.max=row.total;bar.value=row.done;bar.setAttribute('aria-label',label);
