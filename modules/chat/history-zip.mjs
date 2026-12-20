@@ -154,3 +154,35 @@ export async function buildHistoryZip(rooms,{attachmentChunks}={}) {
  if (!count) throw corrupt();
  return zip.finish();
 }
+
+// File downloads are flat, native bytes, and never a restorable chat archive.
+export function nativeFileNames(names) {
+ const used=new Set();
+ return names.map(value=>{
+  const clean=String(value).normalize('NFC').replace(/[<>:"/\\|?*%\p{Cc}\p{Cf}]/gu,'_')
+   .replace(/^[. ]+|[. ]+$/g,'')||'file';
+  const dot=clean.lastIndexOf('.');
+  const ext=dot>0&&clean.length-dot<=32?clean.slice(dot):'';
+  const stem=ext?clean.slice(0,dot):clean;
+  const base=/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(stem)?'_'+stem:stem;
+  let i=1;
+  while(true){
+   const suffix=i===1?'':' ('+i+')';
+   const name=Array.from(base).slice(0,100-ext.length-suffix.length).join('')+suffix+ext;
+   const key=name.toLowerCase();
+   if(!used.has(key)){used.add(key);return name;}
+   i++;
+  }
+ });
+}
+export async function buildNativeFilesZip(files, readChunks) {
+ if(!files.length||files.length>MAX_ENTRIES)throw limited();
+ const names=nativeFileNames(files.map(f=>f.name));
+ const zip=writer();
+ for(const [index,file] of files.entries()){
+  if(!Number.isSafeInteger(file.size)||file.size<0)throw corrupt();
+  await zip.add(names[index],file.size,readChunks(file));
+  await pause();
+ }
+ return zip.finish();
+}
