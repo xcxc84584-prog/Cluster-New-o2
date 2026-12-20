@@ -100,7 +100,7 @@ def run_browser(browser, origin, bootstrap, expect):
         expect(card).to_have_count(1, timeout=300_000)
         expect(card.locator(".attachment-badge")).to_have_text("MD")
         expect(frame.locator(".runhead")).to_contain_text("Completed", timeout=190_000)
-        card.get_by_role("button", name="View").click()
+        card.locator("button.attachment-hit").click()
         expect(frame.locator("dialog.mdv")).to_be_visible()
         with page.expect_download() as download:
             frame.locator("#mdv-download").click()
@@ -108,7 +108,7 @@ def run_browser(browser, origin, bootstrap, expect):
         require(download.value.suggested_filename == NAME and initial == EXPECTED, "UNEXPECTED_DOWNLOAD")
         page.reload()
         expect(card).to_have_count(1, timeout=20_000)
-        card.get_by_role("button", name="View").click()
+        card.locator("button.attachment-hit").click()
         expect(frame.locator("dialog.mdv")).to_be_visible()
         with page.expect_download() as reloaded:
             frame.locator("#mdv-download").click()

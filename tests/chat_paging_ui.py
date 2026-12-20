@@ -124,7 +124,7 @@ def main():
             expect(attachments).to_have_count(2)
             expect(attachments.filter(has_text='old evidence.pdf').locator('button')).to_have_count(1)
             assert body.evaluate('()=>pageReads.files') == 0
-            attachments.filter(has_text='old note.md').locator('.attachment-button').click()
+            attachments.filter(has_text='old note.md').locator('.attachment-hit').click()
             expect(frame.locator('#mdv-preview h1')).to_have_text('Saved note')
             # Viewing a paged-in Markdown file reads only that file, not the PDF.
             assert body.evaluate('()=>pageReads.files') == 1

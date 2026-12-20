@@ -103,7 +103,7 @@ def main():
             assert results[-1]['version']==1 and results[-1]['size']==len(FULL.encode())
             expect(card.get_by_role('button')).to_have_count(1)
             expect(card.get_by_role('button',name='Download')).to_have_count(0)
-            card.get_by_role('button',name='View').click()
+            card.locator('button.attachment-hit').click()
             viewer=f.locator('dialog.mdv:not(.pdfv)')
             expect(viewer).to_be_visible()
             with page.expect_download() as original:
@@ -169,7 +169,7 @@ def main():
             expect(drawer).not_to_have_class(re.compile(r'\bopen\b'))
             page.reload()
             expect(card).to_contain_text('Design Notes.md')
-            card.get_by_role('button',name='View').click()
+            card.locator('button.attachment-hit').click()
             expect(viewer).to_be_visible()
             with page.expect_download() as final_download:
                 f.locator('#mdv-download').click()
@@ -200,7 +200,7 @@ def main():
             assert generated['status']=='SUCCESS' and generated['artifact']['engine']=='typst-wasm', (generated, browser_diagnostics[-20:], errors)
             pdfcard=f.locator('.attachment-card').filter(has_text='Typst.pdf')
             expect(pdfcard).to_be_visible()
-            pdfcard.get_by_role('button',name='View').click()
+            pdfcard.locator('button.attachment-hit').click()
             expect(f.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
             f.locator('.pdfv [data-p=close]').click()
             assert not errors and not failures, (errors,failures)
