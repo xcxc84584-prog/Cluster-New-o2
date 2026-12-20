@@ -1,0 +1,109 @@
+"""Real Chromium + Worker router; fixture persistence, no production secrets."""
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from playwright.sync_api import sync_playwright, expect
+
+ROOT=Path(__file__).resolve().parents[1]
+
+def main():
+    with TemporaryDirectory() as tmp, sync_playwright() as p:
+        key,cert=[str(Path(tmp)/x) for x in ('key.pem','cert.pem')]
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1','-subj','/CN=127.0.0.1','-keyout',key,'-out',cert],check=True,capture_output=True)
+        server=subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),key,cert,'database'],stdout=subprocess.PIPE,text=True)
+        try:
+            origin=server.stdout.readline().strip()
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            ctx=browser.new_context(ignore_https_errors=True,viewport={'width':375,'height':740},reduced_motion='reduce')
+            page=ctx.new_page();errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(origin+'/database')
+            login=page.locator('#databaseLogin');expect(login).to_be_visible()
+            expect(page.locator('#rows .entry')).to_have_count(0)
+            page.locator('#databasePassword').fill('incorrect')
+            page.locator('#databaseLoginSubmit').click()
+            expect(page.locator('#databaseLoginStatus')).not_to_be_empty()
+            page.locator('#databasePassword').fill('fixture-database-admin-password')
+            page.locator('#databaseLoginSubmit').click()
+            expect(login).to_be_hidden()
+            for control in ('#deleteResults','#userTab','#chatNav','#wpsNav','#permissionNav'):
+                expect(page.locator(control)).to_be_hidden()
+            page.locator('#navToggle').click()
+            expect(page.locator('#logNav')).to_be_visible()
+            page.locator('#logNav').click()
+            page.locator('#type').select_option('Plugin')
+            page.locator('#query').fill('fixture')
+            expect(page.locator('#rows .entry')).to_have_count(25)
+            expect(page.locator('#metrics')).to_contain_text('62')
+            first=page.locator('#rows .entry').first.get_attribute('data-event')
+            # Reaching the bottom advances one bounded cursor window.
+            with page.expect_request(lambda r:r.url.endswith('/api/v1/database/logs') and 'before' in r.post_data_json):
+                page.locator('#rows').evaluate('el=>el.scrollTop=el.scrollHeight')
+            expect(page.locator('#page')).to_have_text('2')
+            expect(page.locator('#rows .entry')).to_have_count(25)
+            assert page.locator('#rows').evaluate('el=>el.scrollTop')==0
+            assert page.locator('#rows .entry').first.get_attribute('data-event')!=first
+            page.locator('#prev').click()
+            expect(page.locator('#page')).to_have_text('1')
+            assert page.locator('#rows .entry').first.get_attribute('data-event')==first
+            page.locator('#next').click()
+            expect(page.locator('#page')).to_have_text('2')
+            page.locator('#next').click()
+            expect(page.locator('#rows .entry')).to_have_count(12)
+            expect(page.locator('#next')).to_be_disabled()
+            page.locator('#rows .entry').first.locator('summary').first.click()
+            chain=page.locator('#rows .entry').first.locator('[data-chain]')
+            chain.locator('summary').click()
+            expect(chain.locator('.node')).to_have_count(25)
+            # Query server-wide, not just current visible page, and export all batches.
+            page.locator('#type').select_option('ALL')
+            page.locator('#query').fill('Rare oldest fixture')
+            expect(page.locator('#rows .entry')).to_have_count(1)
+            expect(page.locator('#rows')).to_contain_text('Rare oldest fixture')
+            with page.expect_download() as d:
+                page.locator('#export').click()
+            assert 'Rare oldest fixture' in d.value.path().read_text()
+            page.locator('#type').select_option('Plugin')
+            page.locator('#query').fill('fixture')
+            expect(page.locator('#metrics')).to_contain_text('62')
+            expect(page.locator('#refresh')).to_be_enabled()
+            first=page.locator('#rows .entry').first.get_attribute('data-event')
+            assert ctx.request.post(origin+'/__fixture/database-late-event').ok
+            with page.expect_response(lambda r:r.url.endswith('/api/v1/database/logs') and
+                                      'reconcile' in r.request.post_data_json) as delta:
+                page.locator('#refresh').click()
+            output=delta.value.json()['output']
+            assert len(output['items'])==1 and len(output['order'])==25
+            expect(page.locator('#rows')).to_contain_text('Late committed fixture')
+            expect(page.locator('#metrics')).to_contain_text('63')
+            assert page.locator('#rows .entry').first.get_attribute('data-event')==first
+            assert len(set(output['order']))==25
+            seen=set(output['order'])
+            for number in (2,3):
+                page.locator('#next').click()
+                expect(page.locator('#page')).to_have_text(str(number))
+                ids=set(page.locator('#rows .entry').evaluate_all('rows=>rows.map(row=>row.dataset.event)'))
+                assert not seen.intersection(ids)
+                seen.update(ids)
+            assert len(seen)==63
+            for width in (320,375,1280):
+                page.set_viewport_size({'width':width,'height':740})
+                for lang in range(6):
+                    page.evaluate("""(lang)=>{const l=document.querySelector('#lang');l.value=String(lang);l.dispatchEvent(new Event('change'))}""",lang)
+                    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),(width,lang)
+            page.locator('#toolbarToggle').click()
+            expect(page.locator('#toolbarToggle')).to_have_attribute('aria-expanded','false')
+            page.reload()
+            expect(login).to_be_hidden()
+            expect(page.locator('#toolbarToggle')).to_have_attribute('aria-expanded','false')
+            page.locator('#toolbarToggle').click()
+            page.locator('#settingsToggle').click()
+            page.locator('#logout').click()
+            expect(login).to_be_visible()
+            expect(page.locator('#rows .entry')).to_have_count(0)
+            assert not errors,errors
+            browser.close()
+        finally:
+            server.terminate();server.wait(timeout=10)
+
+if __name__=='__main__': main()

@@ -398,6 +398,80 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal(await store.cancelChatTask(quotaActor,task,room),true);
     assert.equal(await store.finishChatRound({actor:quotaActor,task,request:next.request,round:2,outcome:'COMPLETE'}),false);
     await assert.rejects(client.query('SELECT * FROM cluster_o2_chat.ai_tasks'));
+    // V29: role-isolated global query, compatible migration, bounded sparse scanning,
+    // lossless dictionary encoding and exact receipt cursors.
+    await client.query('RESET ROLE');
+    const adminSql=await readFile(new URL('../../db/010_database_admin.sql',import.meta.url),'utf8');
+    await client.query(adminSql);await client.query(adminSql);
+    await client.query('SET ROLE cluster_o2_google_worker');
+    const adminEnv={...env,DATABASE_PASSWORD:'fixture-only-admin-secret'};
+    const adminCall=(op,body={},cookie='')=>worker.fetch(new Request(origin+'/api/v1/database/'+op,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(body)}),adminEnv);
+    assert.equal((await adminCall('logs',{},compactCookie)).status,401);
+    const adminLogin=await adminCall('login',{password:adminEnv.DATABASE_PASSWORD});
+    assert.equal(adminLogin.status,200,await adminLogin.clone().text());
+    const adminCookie=adminLogin.headers.get('Set-Cookie').split(';')[0];
+    assert.equal((await adminCall('session',{},adminCookie)).status,200);
+    const readPage=async body=>{const r=await adminCall('logs',body,adminCookie);assert.equal(r.status,200,await r.clone().text());return (await r.json()).output;};
+    const unpack=p=>p.items.map(i=>({...p.bodies[i.body],...i.extra}));
+    const legacy=await readPage({filters:[{type:'USER ID',q:previous.id}],and:true});
+    assert(unpack(legacy).some(e=>e.actor_id===previous.id));
+    const visitor=await readPage({filters:[{type:'USER ID',q:v3.profile.id}],and:true});
+    assert(unpack(visitor).some(e=>e.actor_id===v3.profile.id));
+    const actors=[crypto.randomUUID(),crypto.randomUUID()],chain=crypto.randomUUID();
+    const makeEvent=(i,message)=>({schema_version:1,project_id:'cluster-new-o2',plugin_id:'fixture',task_id:'fixture.admin',
+      event_id:crypto.randomUUID(),timestamp_utc:'2026-12-20T00:00:00.123Z',actor_id:actors[i%2],event_type:'FIXTURE',category:'EC',severity:'INFO',status:'SUCCESS',message,attributes:{source:'fixture'},chain_run_id:chain});
+    const rare=makeEvent(0,'admin sparse needle');
+    await store.recordSystemEvent(rare);
+    await store.recordSystemEvents(Array.from({length:1100},(_,i)=>makeEvent(i,'admin duplicate body')));
+    const firstPage=await readPage({});assert.equal(firstPage.items.length,25);assert(firstPage.more);assert(firstPage.bodies.length<firstPage.items.length);
+    const nextPage=await readPage({before:firstPage.next});assert.equal(nextPage.items.length,25);
+    assert(!unpack(firstPage).some(e=>unpack(nextPage).some(n=>n.event_id===e.event_id)));
+    const previousPage=await readPage({after:nextPage.head,previous:true});assert.deepEqual(unpack(previousPage).map(e=>e.event_id),unpack(firstPage).map(e=>e.event_id));
+    const sparseFilter={filters:[{type:'ALL',q:'admin sparse needle'}],and:true};
+    const sparse=await readPage(sparseFilter);assert.equal(sparse.items.length,0);assert(sparse.more);assert(sparse.next);
+    const found=await readPage({...sparseFilter,before:sparse.next});assert.equal(unpack(found)[0].event_id,rare.event_id);
+    const latest=makeEvent(0,'late arrival');await store.recordSystemEvent(latest);
+    const refreshed=await readPage({after:firstPage.head});assert(unpack(refreshed).some(e=>e.event_id===latest.event_id));
+    // A second DB transaction receives an event, then commits only after
+    // another session has advanced the receipt cursor past it.
+    const slow=new Client({connectionString:process.env.O2_TEST_PG_URL});
+    const delayed=makeEvent(1,'committed behind the cursor');
+    await slow.connect();
+    try{
+      await slow.query('SET ROLE cluster_o2_google_worker');
+      await slow.query('BEGIN');
+      const slowStore=makeStore({query:(sql,args)=>slow.query(sql,args).then(r=>r.rows)});
+      await slowStore.recordSystemEvent(delayed);
+      const newest=makeEvent(0,'committed first');await store.recordSystemEvent(newest);
+      const baseline=await readPage({});
+      assert.equal(unpack(baseline)[0].event_id,newest.event_id);
+      assert(!unpack(baseline).some(e=>e.event_id===delayed.event_id));
+      await slow.query('COMMIT');
+      const oldDelta=await readPage({after:baseline.head});
+      assert(!unpack(oldDelta).some(e=>e.event_id===delayed.event_id));
+      const repaired=await readPage({reconcile:unpack(baseline).map(e=>e.event_id)});
+      assert.deepEqual(unpack(repaired).map(e=>e.event_id),[delayed.event_id]);
+      assert.deepEqual(repaired.order.slice(0,2),[newest.event_id,delayed.event_id]);
+      const continuation=await readPage({before:repaired.next});
+      assert(!unpack(continuation).some(e=>repaired.order.includes(e.event_id)));
+    }finally{await slow.end();}
+    const detail=await adminCall('chain',{chain},adminCookie);assert.equal(detail.status,200);assert.equal((await detail.json()).output.items.length,25);
+    const summary=await adminCall('summary',{filters:[{type:'Plugin',q:'fixture'}],and:true,marks:[{type:'ALL',q:'duplicate'}]},adminCookie);
+    assert.equal(summary.status,200,await summary.clone().text());assert((await summary.json()).output.total>=1102);
+    const download=await adminCall('export',{filters:[{type:'Plugin',q:'fixture'}]},adminCookie);
+    assert.equal(download.status,200);assert.equal((await download.json()).output.items.length,100);
+    for(const table of ['cluster_o2_log.events','cluster_o2_log.occurrences','cluster_o2_log.bodies','cluster_o2_admin.sessions','cluster_o2_admin.records']){
+      await assert.rejects(client.query('SELECT * FROM '+table),{code:'42501'});
+      // UNION view is non-updatable (55000) even before privilege checks; confirm the ACL independently.
+      assert.equal((await client.query("SELECT has_table_privilege(current_user,$1,'DELETE') AS allowed",[table])).rows[0].allowed,false);
+      await assert.rejects(client.query('DELETE FROM '+table));
+    }
+    await client.query('RESET ROLE');
+    const compressedAdmin=(await client.query("SELECT count(*)::int AS n,count(distinct body_id)::int AS bodies FROM cluster_o2_log.occurrences WHERE extra->>'chain_run_id'=$1",[chain])).rows[0];
+    assert.equal(compressedAdmin.n,1104);assert.equal(compressedAdmin.bodies,5);
+    await client.query('SET ROLE cluster_o2_google_worker');
+    assert.equal((await adminCall('logout',{},adminCookie)).status,200);assert.equal((await adminCall('logs',{},adminCookie)).status,401);
+
 
 
 

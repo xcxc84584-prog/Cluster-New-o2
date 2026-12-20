@@ -89,7 +89,7 @@ def main():
                 """e=>{const a=e.getBoundingClientRect(),b=e.firstElementChild.getBoundingClientRect();
                 return Math.abs((a.left+a.right)-(b.left+b.right))<=3;}""")
             page.set_viewport_size({'width':320,'height':570})
-            assert dialog.evaluate(FULL)
+            page.wait_for_function(FULL, arg=dialog.element_handle())
             assert dialog.evaluate('''el=>{
               const box=s=>el.querySelector(s).getBoundingClientRect();
               const h=box('.mdv-header'),title=box('#mdv-title'),size=box('#mdv-size'),

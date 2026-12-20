@@ -1,3 +1,4 @@
+import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
 import {systemEvent} from './log-contract.mjs';
 import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
@@ -9,7 +10,7 @@ import {ROUTES,APP_VERSION} from './core/main-core.mjs';
 import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
-const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html']]);
+const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html'],['/database','/workspace.html']]);
 const STATIC = new Set([...['panel.html','artifact-host.mjs','markdown-viewer.mjs','markdown-viewer.css','linker.mjs','storage.mjs','stream-checkpoint.mjs','history.mjs','history-zip.mjs','history.css','usage-ledger.mjs','attachment-cards.css','attachment-cards.mjs','image-viewer.mjs','image-viewer.css','wps-linker.mjs','markdown-parser/task.mjs','markdown-parser/math.mjs','markdown-parser/fonts/stix-two-math.woff2','markdown-parser/fonts/OFL.txt','markdown-parser/vendor/katex-0.19.1.mjs','markdown-parser/svg.mjs','ai-chat-interface/task.mjs','ai-io-processor/input.mjs','ai-io-processor/output.mjs'].map(name=>'/assets/chat/'+name),'/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
@@ -67,6 +68,7 @@ export function makeWorker(createStore = storeFor, exchange) {
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
+      if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb());
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
       if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());

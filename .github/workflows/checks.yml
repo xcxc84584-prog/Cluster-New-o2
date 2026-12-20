@@ -80,3 +80,5 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/artifact_chat_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/database_admin_ui.py
+        if: ${{ !cancelled() }}
