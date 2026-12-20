@@ -176,7 +176,7 @@ function renderPending(){
 }
 $('attachInput').onchange=async()=>{if(!ready||hasWork()){$('attachInput').value='';return}fileIO=true;try{for(const f of $('attachInput').files){if(f.size>STORAGE_POLICY.attachmentUploadBytes||pending.reduce((n,f)=>n+f.size,0)+f.size>STORAGE_POLICY.attachmentPendingBytes)throw Error();
  const descriptor={name:f.name,type:f.type,size:f.size};
- if(isMarkdownFile(descriptor)&&f.size>RENDER_POLICY.markdownRenderBytes){pending.push({...descriptor,_file:crypto.randomUUID(),_blob:f});continue;}
+ if(isPdfFile(descriptor)||isMarkdownFile(descriptor)&&f.size>RENDER_POLICY.markdownRenderBytes){pending.push({...descriptor,_file:crypto.randomUUID(),_blob:f});continue;}
  const data=await new Promise((res,rej)=>{const r=new FileReader();r.onload=()=>res(r.result);r.onerror=rej;r.readAsDataURL(f)});pending.push({name:f.name,type:f.type,size:f.size,data})}setNotice()}catch{setNotice('error')}finally{fileIO=false;$('attachInput').value='';renderPending();saveChat()}};
 function send(){const value=$('msg').value;if(!value.trim()&&!pending.length)return;messages.push({role:'user',format:'md',text:value,files:pending,time:new Date().toISOString(),favorite:false});pending=[];syncChatName();$('msg').value='';view='chat';renderPending();renderMessages();renderMenu();setNotice();$('workspace').scrollTop=$('workspace').scrollHeight}$('send').onclick=send;
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
@@ -197,6 +197,7 @@ function canPreviewImage(file){
 function canPreview(file){return isPdfFile(file)||isMarkdownFile(file)||canPreviewImage(file)}
 const markdownViewer=createMarkdownViewer({renderMarkdown:renderMD,download:downloadExactFile,save:saveMarkdownAttachment,language:lang});
 const pdfViewer=createPdfViewer({language:lang,download:downloadExactFile,getBlob:async f=>{
+ if(f._chunked||f._blob instanceof Blob)return store.markdownBlob(chatId,f);
  const loaded=await loadFile(f),raw=atob(loaded.data.slice(loaded.data.indexOf(',')+1));
  if(raw.length!==f.size)throw Error('PDF_SIZE_MISMATCH');
  return new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/pdf'});
@@ -850,7 +851,7 @@ function artifactsForRoom(room){
    if(disposed||room!==chatId)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
    const msg=target.choose(next);
    const at=target.original?msg.files.indexOf(target.original):
-    msg.files.findIndex(f=>f.artifactId===next.artifactId);
+    msg.files.findIndex(f=>f.artifactId===next.artifactId&&(!isPdfFile(next)||f.artifactVersion===next.artifactVersion));
    if(target.original&&at<0)throw artifactFail('ARTIFACT_ATTACHMENT_CHANGED');
    if(at>=0&&msg.files[at].artifactId===next.artifactId&&msg.files[at].artifactVersion===next.artifactVersion){
     target.updated=msg.files[at];return;

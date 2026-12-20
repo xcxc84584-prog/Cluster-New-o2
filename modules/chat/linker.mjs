@@ -30,7 +30,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
     history=input.map(m=>{
      const refs=m.role==='assistant'?(m.files||[]).filter(f=>/^art_[0-9a-f]{32}$/.test(f.artifactId||'')&&Number.isSafeInteger(f.artifactVersion))
       .slice(0,CHAT_POLICY.maxArtifactRefs).map(f=>({name:f.name,id:f.artifactId,version:f.artifactVersion})):[];
-     return {role:m.role==='assistant'?'assistant':'user',content:m.text+(refs.length?'\n\n[Cluster Markdown attachment references] '+JSON.stringify(refs):'')};
+     return {role:m.role==='assistant'?'assistant':'user',content:m.text+(refs.length?'\n\n[Cluster Artifact attachment references] '+JSON.stringify(refs):'')};
     });
    }
    for(let round=meter.rounds;round<limits.rounds;round++){
@@ -61,9 +61,10 @@ export function createChatLinker({request,tool,audit=()=>true}){
      if(call.function?.name==='artifact_cli'){
       const started=performance.now(),id=call.id;
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
-       const action=typeof args?.command==='string'?args.command.match(/^artifact md (create|read|inspect|write|append|validate|commit|export|delete)\b/)?.[1]:null;
+       const match=typeof args?.command==='string'?args.command.match(/^artifact (md|pdf) (create|read|inspect|write|append|validate|commit|export|delete|compose|render)\b/):null;
+       const action=match?.[2];
        const op=({read:'READ',inspect:'SEARCH',write:'UPDATE',append:'UPDATE',create:'WRITE',delete:'DELETE'})[action]||'USE';
-       const emitArtifact=data=>emit({type:'tool',id,op,target:action?'MD · '+action:'artifact_cli',data});
+       const emitArtifact=data=>emit({type:'tool',id,op,target:action?match[1].toUpperCase()+' · '+action:'artifact_cli',data});
       emitArtifact({state:'running'});
       if(!artifact || ++meter.artifactCalls>CHAT_POLICY.maxArtifactCalls)result={status:'ERROR',error:{code:artifact?'ARTIFACT_CALL_LIMIT':'ARTIFACT_UNAVAILABLE'}};
       else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||

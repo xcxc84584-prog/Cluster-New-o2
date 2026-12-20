@@ -81,7 +81,7 @@ def main():
             expect(card.get_by_role('button')).to_have_count(1)
             expect(card.get_by_role('button',name='Download')).to_have_count(0)
             card.get_by_role('button',name='View').click()
-            viewer=f.locator('dialog.mdv')
+            viewer=f.locator('dialog.mdv:not(.pdfv)')
             expect(viewer).to_be_visible()
             with page.expect_download() as original:
                 f.locator('#mdv-download').click()

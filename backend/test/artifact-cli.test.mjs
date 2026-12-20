@@ -15,8 +15,8 @@ const fixture=(options={})=>{
 };
 
 test('Markdown registry, localized descriptors, and strict argument grammar',()=>{
- assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md']);
- assert.equal(artifactCliRegistry.commands.length,9);
+ assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf']);
+ assert.equal(artifactCliRegistry.commands.filter(c=>c.mode==='md').length,9);
  for(const entry of artifactCliRegistry.commands)for(const lang of ['zh','en','fr','ja','es','hi'])assert.ok(entry.description[lang]);
  assert.equal(parseArtifactCommand('artifact md create --name "雙語 README.md"').params.name,'雙語 README.md');
  for(const invalid of [
@@ -134,4 +134,26 @@ test('serialized parallel dispatch and bounded task calls',async()=>{
  assert.equal(a.artifact_id,b.artifact_id);assert.equal((await store.load()).docs.length,1);
  for(let i=0;i<CHAT_POLICY.maxArtifactCalls-1;i++)assert.equal((await run('inspect --id '+a.artifact_id,{...req,callId:'read-'+i})).status,'SUCCESS');
  assert.equal((await run('read --id '+a.artifact_id,{...req,callId:'overflow'})).error.code,'ARTIFACT_TOOL_LIMIT');
+});
+
+test('PDF lifecycle creates real searchable binary, with version and type isolation',async t=>{
+ const {readFile}=await import('node:fs/promises');
+ const {default:PDFDocument}=await import('pdfkit');
+ const {composePdf}=await import('../../modules/artifact/pdf-compose.mjs');
+ let font;try{font=await readFile(process.env.CLUSTER_PDF_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')}catch{t.skip('CJK font not installed');return}
+ let published;
+ const {cli,store}=fixture({renderPdf:opts=>composePdf(PDFDocument,{...opts,font}),exportAttachment:async item=>{published=item}});
+ const run=(cmd,extra={})=>cli.run({source:'web',command:'artifact pdf '+cmd,...extra});
+ const c=await run('create --name report.pdf');assert.equal(c.status,'SUCCESS');const arg=' --id '+c.artifact_id;
+ assert.equal((await cli.run({source:'web',command:'artifact md read'+arg})).error.code,'ARTIFACT_NOT_FOUND');
+ assert.equal((await run('compose'+arg+' --content-ref content_inline',{content:'# 學習筆記\n\nEnglish PDF composition. 中文內容。'})).status,'SUCCESS');
+ assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+ const v=await run('render'+arg);assert.equal(v.status,'SUCCESS');assert.equal(v.artifact.pages,1);
+ const commit=await run('commit'+arg);assert.equal(commit.status,'SUCCESS');assert.equal(commit.version,1);
+ assert.equal((await run('export'+arg+' --target chat')).status,'SUCCESS');
+ const binary=Buffer.from(published.data,'base64');assert.equal(binary.subarray(0,5).toString(),'%PDF-');assert.equal(binary.length,commit.size);
+ const {createHash}=await import('node:crypto');assert.equal(createHash('sha256').update(binary).digest('hex'),commit.sha256);
+ assert.equal((await run('append'+arg+' --content-ref content_inline',{content:'\n\nMore.'})).status,'SUCCESS');
+ assert.equal((await run('export'+arg+' --target chat')).error.code,'ARTIFACT_COMMIT_REQUIRED');
+ assert.equal((await store.load()).docs[0].commit.version,1);
 });

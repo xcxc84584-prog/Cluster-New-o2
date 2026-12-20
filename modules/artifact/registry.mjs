@@ -20,6 +20,17 @@ export const ARTIFACT_COMMANDS=Object.freeze([
  md('export',['匯出已提交版本為 Chat 附件','Export a committed version to Chat','Exporter une version validée vers le chat','確定版をチャット添付に出力','Exportar una versión confirmada al chat','जमा किया संस्करण चैट में निर्यात करें'],['id','target']),
  md('delete',['刪除 Artifact 文件','Delete an artifact document','Supprimer un document généré','成果物の文書を削除','Eliminar un documento generado','आर्टिफ़ैक्ट दस्तावेज़ हटाएँ'],['id']),
 ]);
+// PDF source commands share the Artifact lifecycle but never operate on MD IDs.
+const pdf=(action,mdAction=action,required,optional)=>{
+ const original=ARTIFACT_COMMANDS.find(c=>c.action===mdAction);
+ const descriptions=Object.fromEntries(locales.map(l=>[l,original.description[l].replaceAll('Markdown','PDF')]));
+ return spec(['artifact','pdf',action],Object.freeze(descriptions),required??original.required,optional??original.optional);
+};
+export const PDF_NODES=Object.freeze([spec(['artifact','pdf'],i18n('PDF 文件命令','PDF document commands','Commandes PDF','PDF 文書コマンド','Comandos PDF','PDF दस्तावेज़ कमांड'))]);
+export const PDF_COMMANDS=Object.freeze([
+ ...ARTIFACT_COMMANDS.map(c=>pdf(c.action)),
+ pdf('compose','write'),pdf('render','validate')
+]);
 export function createCliRegistry(plugins){
  const entries=new Map(),nodes=new Map();
  for(const plugin of plugins){

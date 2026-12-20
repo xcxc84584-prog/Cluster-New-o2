@@ -26,6 +26,7 @@ jobs:
           node-version: '22'
       - run: npm ci --ignore-scripts
         working-directory: backend
+      - run: sudo apt-get update && sudo apt-get install -y fonts-noto-cjk
       - run: python scripts/build.py
         env:
           O2_API_ORIGIN: ${{ vars.O2_API_ORIGIN }}

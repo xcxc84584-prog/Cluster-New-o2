@@ -57,6 +57,20 @@ def main():
         expect(page.locator('[data-p=count]')).to_have_text('1/1')
         page.locator('[data-p=close]').click()
         expect(page.locator('.pdfv')).not_to_be_visible()
+        # Exercise the production PDFKit browser worker, its packaged CJK font,
+        # PDF.js validation, and the actual viewer with generated searchable text.
+        result=page.evaluate("""async()=>{
+          const {renderPdf}=await import('/assets/chat/pdf-render.mjs');
+          const result=await renderPdf({text:'# 學習筆記\\n\\nEnglish PDF composition. 中文內容。',name:'生成.pdf',maxBytes:2000000,guard:()=>{}});
+          const blob=new Blob([result.bytes],{type:'application/pdf'});
+          const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
+          window.generated=createPdfViewer({getBlob:async()=>blob,download:async()=>{}});
+          await generated.open({name:'生成.pdf',size:blob.size});
+          return {pages:result.pages,size:blob.size};
+        }""")
+        assert result['pages']==1 and result['size']>1000
+        expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('English PDF composition.')
+        expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
         browser.close()
 if __name__=='__main__':
     main()

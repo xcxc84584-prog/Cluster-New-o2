@@ -1,0 +1,55 @@
+// PDF lifecycle: source is text, render and commit are separately authenticated bytes.
+// Persist base64 in the existing encrypted JSON artifact store, and publish raw Blob chunks.
+import {CHAT_POLICY,RENDER_POLICY} from '../core/ai-main-core.mjs';
+import {artifactError,artifactDigest} from './markdown.mjs';
+import {PDF_NODES,PDF_COMMANDS} from './registry.mjs';
+import {encode,scan} from '../stream/core.mjs';
+const enc=new TextEncoder();
+export const pdfUsage=d=>d.draftSize+(d.commit?.size??0)+(d.rendered?.size??0);
+function assertBudget(state,next,limit){if(state.docs.reduce((sum,d)=>sum+pdfUsage(d.id===next.id?next:d),0)>limit)throw artifactError('ARTIFACT_ROOM_LIMIT')}
+function source(s,limit){if(typeof s!=='string'||s.includes('\0')||/[\uD800-\uDFFF]/u.test(s))throw artifactError('ARTIFACT_INVALID_MARKDOWN');if(enc.encode(s).length>limit)throw artifactError('ARTIFACT_TOO_LARGE');return s}
+const fileName=s=>{if(typeof s!=='string'||s!==s.trim()||s.length>128||!/^.+\.pdf$/i.test(s)||s.startsWith('.')||s.includes('..')||/[\\/<>:"|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(s)||/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(s))throw artifactError('ARTIFACT_INVALID_NAME');return s.normalize('NFC')};
+async function execute({action},p,{state,content,request,exportAttachment,guard,now,progress,renderPdf}){
+ const limit=request.profileLimits?.artifactFileBytes??CHAT_POLICY.artifactFileBytes, room=request.profileLimits?.artifactRoomBytes??CHAT_POLICY.artifactRoomBytes;
+ if(!limit||!room)throw artifactError('ARTIFACT_PROFILE_DISABLED');
+ if(action==='create'){
+  if(state.docs.length>=CHAT_POLICY.artifactDocuments)throw artifactError('ARTIFACT_ROOM_LIMIT');
+  let d=await artifactDigest(''),doc={kind:'pdf',id:'art_'+crypto.randomUUID().replaceAll('-',''),name:fileName(p.name),state:'DRAFT',draft:'',draftSize:0,draftSha:d.sha256,revision:0,commit:null,rendered:null,updated:now()};state.docs.push(doc);return {doc,dirty:true};
+ }
+ const i=state.docs.findIndex(d=>d.kind==='pdf'&&d.id===p.id);if(i<0)throw artifactError('ARTIFACT_NOT_FOUND');const doc=state.docs[i];
+ if(p['if-version']!==undefined&&Number(p['if-version'])!==(doc.commit?.version??0)||p['if-revision']!==undefined&&Number(p['if-revision'])!==doc.revision)throw artifactError('ARTIFACT_VERSION_CONFLICT');
+ if(action==='read')return {doc,content:source(doc.draft,limit)};
+ if(action==='inspect')return {doc};
+ if(action==='delete'){state.docs.splice(i,1);return {doc:{...doc,state:'DELETED'},dirty:true}}
+ if(['write','compose','append'].includes(action)){
+  const draft=source(action==='append'?doc.draft+content:content,limit),digest=await artifactDigest(draft);
+  const next={...doc,draft,draftSize:digest.size,draftSha:digest.sha256,revision:doc.revision+1,state:'DRAFT',rendered:null,updated:now()};assertBudget(state,next,room);state.docs[i]=next;return {doc:next,dirty:true};
+ }
+ if(action==='validate'||action==='render'){
+  source(doc.draft,limit);
+  if(doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc};
+  if(typeof renderPdf!=='function')throw artifactError('PDF_RENDER_UNAVAILABLE');
+  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw artifactError(e?.artifactCode||'PDF_RENDER_FAILED')}
+  guard();const bytes=rendered?.bytes,pages=rendered?.pages;
+  if(!(bytes instanceof Uint8Array)||bytes.length<16||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-'||!Number.isInteger(pages)||pages<1||pages>RENDER_POLICY.pdfMaxPages)throw artifactError('PDF_INVALID_OUTPUT');
+  if(bytes.length>limit)throw artifactError('ARTIFACT_TOO_LARGE');
+  const blob=new Blob([bytes],{type:'application/pdf'}),sha256=await scan(blob,{verify:guard,progress});
+  const next={...doc,rendered:{data:encode(bytes),size:bytes.length,sha256,pages,sourceSha:doc.draftSha},state:'VALIDATING',updated:now()};assertBudget(state,next,room);state.docs[i]=next;return {doc:next,dirty:true};
+ }
+ if(action==='commit'){
+  if(doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc};
+  if(doc.state!=='VALIDATING'||doc.rendered?.sourceSha!==doc.draftSha)throw artifactError('ARTIFACT_VALIDATE_REQUIRED');
+  if(doc.rendered.size>limit)throw artifactError('ARTIFACT_TOO_LARGE');
+  const next={...doc,commit:{...doc.rendered,version:(doc.commit?.version??0)+1},rendered:null,state:'READY',updated:now()};
+  assertBudget(state,next,room);state.docs[i]=next;return {doc:next,dirty:true};
+ }
+ if(action==='export'){
+  if(!doc.commit||doc.commit.sourceSha!==doc.draftSha||!['READY','EXPORTED','FAILED'].includes(doc.state))throw artifactError('ARTIFACT_COMMIT_REQUIRED');
+  if(doc.commit.size>limit)throw artifactError('ARTIFACT_TOO_LARGE');assertBudget(state,doc,room);
+  if(typeof exportAttachment!=='function')throw artifactError('ARTIFACT_EXPORT_UNAVAILABLE');
+  guard();try{await exportAttachment({artifact_id:doc.id,name:doc.name,kind:'pdf',...doc.commit,request,guard})}catch{guard();doc.state='FAILED';doc.updated=now();return {doc,dirty:true,error:'ARTIFACT_EXPORT_FAILED'}}
+  doc.state='EXPORTED';doc.updated=now();return {doc,dirty:true};
+ }
+ throw artifactError('ARTIFACT_UNKNOWN_COMMAND');
+}
+export const pdfArtifactPlugin=Object.freeze({nodes:PDF_NODES,commands:PDF_COMMANDS,execute});

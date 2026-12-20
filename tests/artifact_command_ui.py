@@ -110,6 +110,7 @@ def main():
         page.reload()
         page.evaluate(SETUP)
         expect(row('artifact md write')).to_be_visible()
+        page.evaluate('fixture.localize(1)')
         row('artifact md').locator('.wps-name').click()
         expect(page.locator('[data-command^="artifact md "]')).to_have_count(0)
         row('artifact md').locator('.wps-name').click()

@@ -1,13 +1,14 @@
 import {CHAT_POLICY,resolveProfile} from '../core/ai-profile.mjs';
 import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
-export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin]);
+import {pdfArtifactPlugin,pdfUsage} from './pdf.mjs';
+export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
 // This release has no external Artifact transport.
 const sources=new Set(['chat','web']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
-const writes=new Set(['create','write','append','validate','commit','export','delete']);
+const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render']);
 function tokens(input){
  if(typeof input!=='string'||!input.trim()||input.length>MAX_ARTIFACT_COMMAND_CHARS||/[\u0000-\u0008\u000a-\u001f\u007f]/u.test(input))throw artifactError('ARTIFACT_INVALID_COMMAND');
  const out=[];let i=0;
@@ -62,7 +63,7 @@ function payload(ref,content){
 function result(command,artifactId=null,artifact=null,error=null){
  return {status:error?'ERROR':'SUCCESS',command:command??null,artifact_id:artifactId,version:artifact?.version??null,size:artifact?.size??null,sha256:artifact?.sha256??null,error:error?{code:error}:null,...(artifact?{artifact}:{})};
 }
-export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now}){
+export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf}){
  if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
  let tail=Promise.resolve(),queued=0;
  const taskCalls=new Map();
@@ -117,11 +118,11 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress,renderPdf});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
-   answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+d.draftSize+(d.commit?.size??0),0);
+   answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+pdfUsage(d),0);
    answer.operation_id=operationId;
    if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.splice(0,state.receipts.length-CHAT_POLICY.artifactReceipts);}
    guard();

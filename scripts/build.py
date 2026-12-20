@@ -86,6 +86,21 @@ def build():
                 if (pdfjs/name).is_dir():
                     shutil.copytree(pdfjs/name,pdfout/name,dirs_exist_ok=True)
             shutil.copyfile(pdfjs/"LICENSE",pdfout/"LICENSE")
+            pdfkit = ROOT/"backend"/"node_modules"/"pdfkit"
+            kitout = out/"assets"/"pdfkit"
+            kitout.mkdir(exist_ok=True)
+            shutil.copyfile(pdfkit/"js"/"pdfkit.standalone.js",kitout/"pdfkit.standalone.js")
+            shutil.copyfile(pdfkit/"LICENSE",kitout/"LICENSE")
+            font = Path(os.environ.get("CLUSTER_PDF_FONT","/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"))
+            if font.is_file():
+                shutil.copyfile(font,kitout/"NotoSansCJK-Regular.ttc")
+                license = font.parent/"LICENSE"
+                if not license.is_file():
+                    license = Path("/usr/share/doc/fonts-noto-cjk/copyright")
+                if license.is_file(): shutil.copyfile(license,kitout/"FONT-LICENSE")
+            else:
+                print("PDF generation font unavailable; set CLUSTER_PDF_FONT to NotoSansCJK-Regular.ttc")
+
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 

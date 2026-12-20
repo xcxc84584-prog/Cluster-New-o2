@@ -122,7 +122,7 @@ def main():
             rows.first.locator('.attachment-group').click()
             attachments=frame.locator('.attachment-list .attachment-row')
             expect(attachments).to_have_count(2)
-            expect(attachments.filter(has_text='old evidence.pdf').locator('button')).to_have_count(0)
+            expect(attachments.filter(has_text='old evidence.pdf').locator('button')).to_have_count(1)
             assert body.evaluate('()=>pageReads.files') == 0
             attachments.filter(has_text='old note.md').locator('.attachment-button').click()
             expect(frame.locator('#mdv-preview h1')).to_have_text('Saved note')
