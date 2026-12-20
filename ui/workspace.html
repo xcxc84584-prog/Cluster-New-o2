@@ -232,6 +232,10 @@ body>header{display:block;padding:0;border-bottom:0;overflow:visible;--toolbar-c
 /* Database mode shares the workspace and log components. Only role-specific controls differ. */
 html[data-database-admin] #userTab,html[data-database-admin] #deleteResults,html[data-database-admin] #chatNav,html[data-database-admin] #permissionNav,html[data-database-admin] #wpsNav{display:none!important}
 html[data-database-admin] #logPage .logscope{margin-top:12px}
+/* One cursor window, no accumulating history or off-screen layout work. */
+html[data-database-admin] #rows{max-height:min(55dvh,600px);overflow:auto;overscroll-behavior-y:contain;scrollbar-gutter:stable}
+html[data-database-admin] #rows .entry{content-visibility:auto;contain-intrinsic-block-size:auto 46px}
+html[data-database-admin] #rows:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 #databaseLogin form{display:grid;gap:12px}
 #databaseLogin input{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--control-border);border-radius:8px;background:var(--bg);color:var(--fg)}
 #databaseLogin button{min-height:44px}

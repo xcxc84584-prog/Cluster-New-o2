@@ -2,6 +2,7 @@
 import {ADMIN_POLICY as P} from '../core/main-core.mjs';
 import {getCookie} from '../google-oauth.mjs';
 import {systemEnvelope} from '../log-contract.mjs';
+const summaries=new Map(), pendingSummaries=new Map();
 const COOKIE='__Host-cluster-o2-admin';
 const encoder=new TextEncoder();
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -65,6 +66,29 @@ async function audit(db,event,status){
  const item=systemEnvelope(null,event,status,{source:'backend/src/plugins/database-admin-api.mjs'});
  await db.recordSystemEvent({...item,plugin_id:'database-admin',task_id:'database.admin',chain_id:null,trace_id:null,span_id:null});
 }
+// Cache aggregates only, not raw logs. SQL checks authorization on misses;
+ // cache hits recheck the live session and cannot extend its lifetime.
+async function readSummary(db,origin,hash,fs,and,marks,fresh){
+ const key=JSON.stringify([origin,hash,fs,and,marks]);
+ const running=pendingSummaries.get(key);
+ if(running)return running;
+ const now=Date.now();
+ for(const [key,entry] of summaries)if(entry.until<=now)summaries.delete(key);
+ const cached=summaries.get(key);
+ if(!fresh&&cached){
+  if(!await db.admin.valid(hash)){summaries.delete(key);throw Object.assign(Error(),{code:'28000'});}
+  return cached.value;
+ }
+ if(pendingSummaries.size>=P.summaryConcurrent)throw Object.assign(Error(),{code:'ADMIN_BUSY'});
+ const result=(async()=>{
+  const value=await db.admin.summary(hash,fs,and,marks);
+  if(summaries.size>=P.summaryCacheEntries)summaries.delete(summaries.keys().next().value);
+  summaries.set(key,{value,until:Date.now()+P.summaryCacheMs});
+  return value;
+ })();
+ pendingSummaries.set(key,result);
+ try{return await result;}finally{pendingSummaries.delete(key);}
+}
 export async function databaseAdminRoute(request,env,db){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
  if(!['login','session','logout','logs','summary','chain','export'].includes(op))return error(404,'ROUTE_NOT_FOUND');
@@ -87,16 +111,16 @@ export async function databaseAdminRoute(request,env,db){
    if(tokenPattern.test(token||''))await db.admin.revoke(await sessionHash(key,env,token));
    if(!await db.admin.issue(hash))return error(503,'ADMIN_UNAVAILABLE');
    try{await audit(db,'DATABASE_LOGIN','SUCCESS')}catch(e){await db.admin.revoke(hash);throw e;}
-   return ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars}},{'Set-Cookie':cookie(fresh,P.sessionSeconds)});
+   return ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars,scrollLookaheadPx:P.scrollLookaheadPx}},{'Set-Cookie':cookie(fresh,P.sessionSeconds)});
   }
   if(!tokenPattern.test(token||''))return authError();
   const hash=await sessionHash(key,env,token);
-  if(op==='session')return await db.admin.valid(hash)?ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars}}):authError();
+  if(op==='session')return await db.admin.valid(hash)?ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars,scrollLookaheadPx:P.scrollLookaheadPx}}):authError();
   if(op==='logout'){
    await db.admin.revoke(hash);await audit(db,'DATABASE_LOGOUT','SUCCESS');return ok({revoked:true},clear);
   }
   const fs=filters(body.filters),and=body.and===true;
-  if(op==='summary')return ok({...await db.admin.summary(hash,fs,and,filters(body.marks)),hours:P.statisticsHours});
+  if(op==='summary')return ok({...await readSummary(db,env.O2_ORIGIN,hash,fs,and,filters(body.marks),body.fresh===true),hours:P.statisticsHours});
   const before=cursor(body.before),after=cursor(body.after);
   const chain=op==='chain'?body.chain:null;
   if(op==='chain'&&(typeof chain!=='string'||!chain||chain.length>P.queryChars))return error(400,'INVALID_REQUEST');
@@ -108,6 +132,7 @@ export async function databaseAdminRoute(request,env,db){
   return ok(pageOutput(rows,size,reverse));
  }catch(e){
   if(e?.code==='28000')return authError();
+  if(e?.code==='ADMIN_BUSY')return error(429,'ADMIN_BUSY',{'Retry-After':'1'});
   if(e.message==='BAD_INPUT')return error(400,'INVALID_REQUEST');
   // Never log request payloads, headers, secrets or database exception contents.
   return error(503,'ADMIN_UNAVAILABLE');

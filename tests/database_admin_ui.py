@@ -36,8 +36,12 @@ def main():
             expect(page.locator('#rows .entry')).to_have_count(25)
             expect(page.locator('#metrics')).to_contain_text('62')
             first=page.locator('#rows .entry').first.get_attribute('data-event')
-            page.locator('#next').click()
+            # Reaching the bottom advances one bounded cursor window.
+            with page.expect_request(lambda r:r.url.endswith('/api/v1/database/logs') and 'before' in r.post_data_json):
+                page.locator('#rows').evaluate('el=>el.scrollTop=el.scrollHeight')
             expect(page.locator('#page')).to_have_text('2')
+            expect(page.locator('#rows .entry')).to_have_count(25)
+            assert page.locator('#rows').evaluate('el=>el.scrollTop')==0
             assert page.locator('#rows .entry').first.get_attribute('data-event')!=first
             page.locator('#prev').click()
             expect(page.locator('#page')).to_have_text('1')

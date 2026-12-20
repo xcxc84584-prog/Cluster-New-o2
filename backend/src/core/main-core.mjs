@@ -13,5 +13,6 @@ export const ADMIN_POLICY = Object.freeze({
   sessionSeconds:1800, passwordMinBytes:16, passwordMaxBytes:1024,
   loginWindowSeconds:600, loginPerSubject:5, loginGlobal:30,
   bodyBytes:16384, filters:16, queryChars:200, pageSize:25, exportSize:100,
-  statisticsHours:24, statisticsScan:5000, queryScan:1000
+  statisticsHours:24, statisticsScan:5000, queryScan:1000,
+  summaryCacheMs:5000, summaryCacheEntries:24, summaryConcurrent:4, scrollLookaheadPx:2
 });

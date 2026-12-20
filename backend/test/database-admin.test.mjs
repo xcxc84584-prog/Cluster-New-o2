@@ -5,15 +5,15 @@ import {packRows} from '../src/plugins/database-admin-api.mjs';
 const origin='https://worker.test',password='fixture-admin-password-only';
 const env={O2_ENABLED:'1',O2_ORIGIN:origin,O2_FLOW_KEY:'a1'.repeat(32),O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',O2_DATABASE_URL:'postgresql://fake:fixture@ep-example.neon.tech/test',DATABASE_PASSWORD:password,ASSETS:{fetch:async r=>new Response(new URL(r.url).pathname)}};
 function makeFixture(){
- const sessions=new Set(),events=[],calls=[];let attempts=0;
+ const sessions=new Set(),events=[],calls=[],summaries=[];let attempts=0;
  const worker=makeWorker(()=>({admin:{
   admit:async()=>++attempts<=5,issue:async h=>{sessions.add(h);return true},
   valid:async h=>sessions.has(h),revoke:async h=>sessions.delete(h),
   page:async(h,p)=>{if(!sessions.has(h))throw Object.assign(Error(),{code:'28000'});calls.push(p);return {rows:[],scanMore:false,scanHead:null,scanTail:null}},
-  summary:async h=>{if(!sessions.has(h))throw Object.assign(Error(),{code:'28000'});return {total:0,bins:[]}}
+  summary:async h=>{if(!sessions.has(h))throw Object.assign(Error(),{code:'28000'});summaries.push(h);return {total:0,bins:[]}}
  },recordSystemEvent:async e=>events.push(e),session:async()=>null}));
  const call=(op,body={},cookie='',overrides={})=>worker.fetch(new Request(origin+'/api/v1/database/'+op,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json',...overrides.headers},body:JSON.stringify(body)}),{...env,...overrides.env});
- return {worker,call,events,sessions,calls};
+ return {worker,call,events,sessions,calls,summaries};
 }
 test('admin route serves the shared shell, isolated password session, authorization and revocation',async()=>{
  const {worker,call,sessions,events,calls}=makeFixture();
@@ -50,4 +50,17 @@ test('lossless transport dictionary preserves every occurrence and cursor precis
  const packed=packRows(rows);assert.equal(packed.bodies.length,1);
  assert.deepEqual(packed.items.map(x=>({...packed.bodies[x.body],...x.extra})),rows.map(x=>x.envelope));
  assert.deepEqual(packed.items.map(x=>x.cursor.at),rows.map(x=>x.received));
+});
+
+test('only identical authenticated summary queries coalesce, refresh bypasses cache, and revocation beats cache',async()=>{
+ const {call,summaries}=makeFixture();
+ const login=await call('login',{password}),cookie=login.headers.get('Set-Cookie').split(';')[0];
+ const statuses=await Promise.all(Array.from({length:4},()=>call('summary',{},cookie)));
+ assert(statuses.every(r=>r.status===200));assert.equal(summaries.length,1);
+ assert.equal((await call('summary',{fresh:true},cookie)).status,200);assert.equal(summaries.length,2);
+ const other=await call('login',{password}),otherCookie=other.headers.get('Set-Cookie').split(';')[0];
+ assert.equal((await call('summary',{},otherCookie)).status,200);assert.equal(summaries.length,3);
+ await call('logout',{},cookie);
+ assert.equal((await call('summary',{},cookie)).status,401);
+ assert.equal((await call('summary',{},otherCookie)).status,200);assert.equal(summaries.length,3);
 });
