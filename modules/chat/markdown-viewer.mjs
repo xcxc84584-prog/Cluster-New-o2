@@ -56,7 +56,6 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  document.body.append(dialog);
  const by=id=>dialog.querySelector('#mdv-'+id);
  const source=by('source'), preview=by('preview'), outline=by('outline'), outlineList=by('outline-list'), query=by('query');
- const compact=()=>dialog.clientWidth<=760;
  let lang='en',file,editable=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
  let marks=[],matches=[],active=-1,truncated=false,timer,searchDirty=false,status=null,previewFailed=false;
  let viewportHost=window,outlineRoots=[],selectedChapter=null;
@@ -128,10 +127,9 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
      if(mode==='source')switchMode('preview');
      chapterButtons.get(selectedChapter)?.removeAttribute('aria-current');
      selectedChapter=index;chapterButtons.get(index)?.setAttribute('aria-current','location');
-     if(compact())focusOutline(false);
-     const target=headings[index];
-     scrollTo(target);
-     if(compact()&&target){target.tabIndex=-1;target.focus({preventScroll:true});}
+     // Navigation must not change the user's outline visibility or steal
+     // focus from the list. This also applies to the compact overlay.
+     scrollTo(headings[index]);
     };
     if(children.length){
      const toggle=element('button','mdv-outline-branch'), kids=group(children,depth+1);
