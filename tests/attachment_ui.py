@@ -56,6 +56,14 @@ def main():
             expect(page.locator('#chatStartup')).to_be_hidden()
             expect(page.locator('#chatFrame')).to_be_visible()
             page.unroute('**/assets/chat/image-viewer.mjs')
+            if f.locator('#plus').get_attribute('aria-expanded')=='true':
+                f.locator('#plus').tap()
+            f.locator('#plus').tap()
+            expect(f.locator('#plus')).to_have_attribute('aria-expanded','true')
+            f.locator('#msg').tap()
+            expect(f.locator('#plus')).to_have_attribute('aria-expanded','false')
+            assert f.locator('#msg').evaluate('e=>e===e.ownerDocument.activeElement')
+
             def send_committed():
                 # A send paints its row before the IndexedDB transaction finishes.
                 # Wait for the actual commit before adding another attachment.

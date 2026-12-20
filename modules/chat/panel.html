@@ -163,6 +163,17 @@ paths.history='M3 12a9 9 0 1 0 3-7M3 4v8h8M12 7v5l3 2';
 const sets=()=>({main:[['attach','attach','attach'],['file','file','file'],['chat','chat','chat'],['agent','agent','agent'],[enter?'enter':'newline',enter?'enter':'newline','enter']],agent:[['back','back','main'],['model','config','config'],['usage','usage','usage']],file:[['back','back','main'],['upload','import','import'],['download','export','export'],['doc','markdown','markdown']],chat:[['back','back','main'],['chat','chat','view:chat'],['image','images','view:images'],['doc','docs','view:docs'],['favorite','favorites','view:favorites']]});
 function button(i,label,fn,cls=''){const b=document.createElement('button');b.className=cls;b.innerHTML=icon(i);const span=document.createElement('span');span.textContent=label;b.append(span);b.onclick=fn;b.title=label;return b}
 function renderMenu(animation=false){$('shell').classList.toggle('open',open);$('shell').inert=!open;$('plus').setAttribute('aria-expanded',String(open));$('plus').setAttribute('aria-label',t(open?'collapse':'expand'));const entries=sets()[menu];$('tools').style.setProperty('--count',entries.length);$('tools').replaceChildren(...entries.map(([i,k,a])=>{const b=button(i,t(k),()=>action(a),'tool'+(a==='view:'+view?' active':''));if(a.startsWith('view:'))b.setAttribute('aria-pressed',String(a==='view:'+view));return b}));if(animation){$('tools').classList.remove('switching');void $('tools').offsetWidth;$('tools').classList.add('switching')}}
+const outsideMenu=new AbortController();
+function collapseChatMenu(event){
+ if(!open||view!=='chat'||event.defaultPrevented)return;
+ const path=event.composedPath();
+ if(path.includes($('shell'))||path.includes($('plus'))||path.some(node=>node?.tagName==='DIALOG'))return;
+ open=false;renderMenu();
+}
+document.addEventListener('click',collapseChatMenu,{signal:outsideMenu.signal});
+try{
+ if(window.parent!==window)window.parent.document.addEventListener('click',collapseChatMenu,{signal:outsideMenu.signal});
+}catch{}
 function action(a){if(fileIO&&selectionMode)return;if(selectionMode&&(a.startsWith('view:')||a==='main'))endSelect();if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){view='chat';syncChatName();renderMessages()}renderMenu(true);return}if(a.startsWith('view:')){view=a.slice(5);menu='chat';open=true;syncChatName();renderMenu(true);renderMessages();if(view!=='chat')void loadLibrary();return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!running&&!sending)$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
 function setNotice(k=''){$('notice').textContent=k?t(k):''}
 function localize(){localizeMessageEditor();document.documentElement.lang=lang==='zh'?'zh-Hant':lang;document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelectorAll('.close').forEach(e=>{e.innerHTML=icon('close');e.setAttribute('aria-label',t('close'))});$('msg').placeholder=t('placeholder');$('msg').setAttribute('aria-label',t('placeholder'));$('key').placeholder='API KEY';$('send').setAttribute('aria-label',t('send'));$('billDownload').innerHTML=icon('download');$('billDownload').append(document.createTextNode(t('download')));renderMenu();renderUsage();renderMessages();renderBinding();renderRange();$('historyButton').innerHTML=icon('history');$('historyButton').title=t('chatHistory');$('historyButton').setAttribute('aria-label',t('chatHistory'));$('newChat').innerHTML=icon('newChat');$('newChat').setAttribute('aria-label',t('newChat'));$('newChat').title=t('newChat');syncChatName();renderModelOptions();historyUI.localize();imageViewer.localize();markdownViewer.setLanguage(lang);pdfViewer.setLanguage(lang);attachmentCards.localize();renderPending();syncModel()}
@@ -1192,7 +1203,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- disposed=true;controller?.abort();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
+ disposed=true;controller?.abort();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();outsideMenu.abort();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
  return saving.finally(()=>store?.close());
 };
 localize();
