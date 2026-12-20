@@ -73,3 +73,18 @@ test('MD UTF-8 index, literal search and patch preserve CRLF, BOM, fences and so
  assert.deepEqual(Buffer.concat(chunks),Buffer.from(text.replace('內容','修訂')));
  await assert.rejects(patchSource(b,{offset:1,length:1,data:''},{},ctx),{code:'INVALID_RANGE'});
 });
+
+test('mounted Markdown auto routes to bounded UTF-8 continuation without changing explicit Direct',async()=>{
+ const content='a'.repeat(65535)+'漢'+'b'.repeat(64);
+ const file={getFile:async()=>new Blob([content])};
+ const root={kind:'directory',queryPermission:async()=>'granted',getFileHandle:async()=>file};
+ const wps=createWps({permissions:{get:async()=>({R:'A'})},mounts:{capability:async()=>({handle:root,kind:'directory',revision:1})}});
+ const run=(command,internal)=>wps.execute(parse(command,8,{internal}),{settings:{limitMiB:8},guard(){}});
+ const tail=' --resource root --path notes.md',md='md file read'+tail;
+ const first=await run(md,true);
+ assert.equal(first.mode,'STREAM');assert.equal(first.bytes,65535);assert.equal(first.next,65535);
+ assert.equal(first.version,digest(content));
+ const next=await run(md+' --offset '+first.next+' --if-version '+first.version,true);
+ assert.equal(first.text+next.text,content);assert.equal(next.next,null);
+ assert.equal((await run('wps direct file read'+tail,false)).text,content);
+});

@@ -81,17 +81,31 @@ export function createWps({permissions,mounts}){
     const f=await (await file()).getFile();
     return {bytes:f.size,version:await checkVersion(f),mode:route({size:f.size,limit:max})};
    }
-   if(action==='file.read'&&(args.offset!==undefined||args.length!==undefined)){
-    const f=await (await file()).getFile(),offset=Number(args.offset??0),length=Number(args.length??policy.previewBytes);
-    if(!Number.isSafeInteger(offset)||offset<0||offset>f.size||!Number.isSafeInteger(length)||length<=0||length>policy.previewBytes)throw fail('INVALID_RANGE');
-    if(args['if-version'])await checkVersion(f);
-    const b=new Uint8Array(await f.slice(offset,offset+length).arrayBuffer());
-    let text;
-    try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b)}catch{throw fail('UNSUPPORTED_ENCODING')}
-    await verify();return {text,bytes:b.length,offset,total:f.size,truncated:offset+b.length<f.size};
+   let readSnapshot;
+   if(action==='file.read'&&(request.md||args.offset!==undefined||args.length!==undefined)){
+    const f=readSnapshot=await (await file()).getFile();
+    const ranged=args.offset!==undefined||args.length!==undefined;
+    // Only the internal Markdown alias auto-switches. Explicit WPS Direct
+    // keeps its previous contract. Budget for worst-case JSON text escaping.
+    const directBudget=Math.min(max,policy.previewBytes);
+    const automatic=request.md&&route({size:f.size,wire:f.size,limit:directBudget})==='STREAM';
+    if(ranged||automatic){
+     const offset=Number(args.offset??0),length=Number(args.length??policy.previewBytes);
+     if(!Number.isSafeInteger(offset)||offset<0||offset>f.size||!Number.isSafeInteger(length)||length<=0||length>policy.previewBytes)throw fail('INVALID_RANGE');
+     const version=automatic||args['if-version']?await checkVersion(f):null;
+     const b=new Uint8Array(await f.slice(offset,offset+length).arrayBuffer());
+     const more=offset+b.length<f.size;
+     let text;
+     try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b,{stream:!!(request.md&&more)})}catch{throw fail('UNSUPPORTED_ENCODING')}
+     const read=request.md?bytes.encode(text).byteLength:b.length;
+     if(more&&!read)throw fail('INVALID_RANGE');
+     await verify();
+     return {text,bytes:read,offset,total:f.size,truncated:offset+read<f.size,
+      ...(request.md?{mode:'STREAM',next:offset+read<f.size?offset+read:null,...(version?{version}:{})}:{})};
+    }
    }
    if(action==='file.read'||action==='file.execute'){
-    const h=await file(),f=await h.getFile();if(args['if-version'])await checkVersion(f);size(f.size);guard();
+    const f=readSnapshot??await (await file()).getFile();if(args['if-version'])await checkVersion(f);size(f.size);guard();
     const data=await f.arrayBuffer();size(data.byteLength);await verify();
     if(action==='file.execute'){
      if(args.executor!=='sha256')throw fail('NOT_SUPPORTED');

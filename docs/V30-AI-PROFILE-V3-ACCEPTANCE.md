@@ -20,7 +20,7 @@ INF no longer implies that the user can use every global maximum: the Worker app
 
 Storage keeps per-file, aggregate room and document ceilings. Artifact and renderer remain independent. For large Markdown, the viewer decodes at most 512 KiB as an explicitly partial, read-only source preview beyond the 2 MiB full-render gate. The legacy encrypted attachment still loads in full at the storage boundary; blob-backed/range-decrypted Artifact storage is not implemented. Full download remains unchanged.
 
-Transfer staging uses the smaller of 256 MiB and estimated free browser storage less an 8 MiB reserve when available. This estimate is not a reservation or a deployment capacity claim. Quota errors still fail closed. The 8 MiB Direct threshold, one 1 MiB chunk at a time, existing MCP JSON limit and authorization gates remain. A 1 MiB raw chunk encoded as Base64 cannot fit a 1 MiB **model argument**; it belongs on a separate data path. Browser staged sessions bind the file path as well as actor, mount, revision and session. Internal chunk loops and rendering do not increment Chat's AI tool count; a separate model-issued tool call still counts normally. Large document index/search limit their output to a bounded page but currently scan the source for the version; they are not incremental persisted indexes.
+Transfer staging uses the smaller of 256 MiB and estimated free browser storage less an 8 MiB reserve when available. This estimate is not a reservation or a deployment capacity claim. Quota errors still fail closed. Internal mounted Markdown reads automatically switch to bounded UTF-8 windows when the provider-safe result size would not fit; they return a version and byte cursor. Explicit WPS Direct behavior is unchanged. The 8 MiB Direct threshold, one 1 MiB chunk at a time, existing MCP JSON limit and authorization gates remain. A 1 MiB raw chunk encoded as Base64 cannot fit a 1 MiB **model argument**; it belongs on a separate data path. Browser staged sessions bind the file path as well as actor, mount, revision and session. Internal chunk loops and rendering do not increment Chat's AI tool count; a separate model-issued tool call still counts normally. Large document index/search limit their output to a bounded page but currently scan the source for the version; they are not incremental persisted indexes.
 
 ## Measured, not simulated as production
 
@@ -33,3 +33,21 @@ Transfer staging uses the smaller of 256 MiB and estimated free browser storage 
 No physical-device capacity/RSS sweep, production Worker load test, real model context/maximum-output test, or external MCP end-to-end/NAS mount test. The 256 MiB stage ceiling is not verified as working capacity. A stable task snapshot and per-request quota/clamp are intentionally separate. This work does not add model context discovery, blob-backed large Artifact storage or fully generalized cross-tab/native filesystem recovery. Re-open any unstable environment tests rather than certifying or merging the draft.
 
 Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com/workers/runtime-apis/streams/); [tus resumable upload protocol](https://tus.io/protocols/resumable-upload) for offset/retry separation, without claiming wire compatibility.
+
+
+## Twelve-standard status for this review
+
+| Standard | Status | Evidence and outstanding work |
+|---|---|---|
+| 01 S classification/chunks | PARTIAL | Offset and independent digest tests; generalized data plane not covered. |
+| 02 S storage/history | PARTIAL | Chromium durable staging and reload; no cross-device backups or blob-backed Artifact migration. |
+| 03 V validation | PARTIAL | Hash, version, missing/corrupt chunks and UTF-8 tests; full fault/format matrix outstanding. |
+| 04 DS data security | PARTIAL | Scoped encrypted staging; full trust/key lifecycle matrix not certified. |
+| 05 DS permissions | PARTIAL | Existing RWXD tests and mount scope preserved; live native grants and full matrix unverified. |
+| 06 T transfer | PARTIAL | Bounded single-channel chunks and mounted Markdown read routing; full write routing and live MCP outstanding. |
+| 07 T recovery/session | PARTIAL | Real Chromium reload and replay test; native restarts, cross-device transport and other crash points unverified. |
+| 08 P Task unit | PARTIAL | Resource linker Code/Key File and tests; admin registry ingestion not added. |
+| 09 P component boundaries | PARTIAL | Existing WPS and Artifact gates remain; no complete adapter parity evaluation. |
+| 10 P plugins/events | PARTIAL | Existing Chat progress and chain hooks; all UI phases and lifecycle not certified. |
+| 11 P parameters/versions | PARTIAL | Central typed clamps, saved V2 migration and four domains; device/transport calibration and provider-context negotiation not complete. |
+| 12 Logging | PARTIAL | Effective output budget and counts at the existing usage event; full log retention and replay matrix not certified. |
