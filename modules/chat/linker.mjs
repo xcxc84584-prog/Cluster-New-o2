@@ -69,7 +69,15 @@ export function createChatLinker({request,tool,audit=()=>true}){
       else result=await artifact({command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
       emitArtifact({state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
      }else result=await invokeWPSTool(call,async(command,signal)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
-     const encoded=JSON.stringify(result);meter.resultBytes+=byteSize(encoded);
+     // A large local Artifact can be valid but its complete text may not fit
+     // into the next bounded provider request. Do not claim a truncated read.
+     let encoded=JSON.stringify(result);
+     if(typeof result?.content==='string'&&byteSize(encoded)+byteSize(history)+byteSize(contexts)>limits.requestBytes){
+      const {content,...metadata}=result;
+      result={...metadata,status:'ERROR',error:{code:'ARTIFACT_RESULT_LIMIT'},execution_status:result.status};
+      encoded=JSON.stringify(result);
+     }
+     meter.resultBytes+=byteSize(encoded);
      if(result?.artifact_usage_bytes!=null)meter.artifactBytes=result.artifact_usage_bytes;
      const unknown=[result?.status,result?.error,result?.error?.code].some(v=>typeof v==='string'&&v.includes('UNKNOWN_OUTCOME'));
      operation={...operation,status:unknown?'PENDING':'RECEIPT',receipt:result?.status||'ERROR',operationId:result?.id||result?.operation_id||null};

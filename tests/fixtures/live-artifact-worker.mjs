@@ -7,7 +7,7 @@ import {Readable} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
 import {makeWorker} from '../../backend/src/index.mjs';
 import {cookie,digest,getCookie,SESSION} from '../../backend/src/google-oauth.mjs';
-import {APP_VERSION} from '../../backend/src/core/main-core.mjs';
+import {APP_VERSION,CHAT_POLICY} from '../../backend/src/core/main-core.mjs';
 import {memoryAgent} from './agent-memory.mjs';
 
 const key=process.env.O2_LIVE_OPENAI_API_KEY, model=process.env.O2_LIVE_OPENAI_MODEL;
@@ -117,7 +117,7 @@ const server=createServer({key:tlsKey,cert},async(req,res)=>{
    finish(res,200,{version:APP_VERSION,proof:PROOF,streams,confirmed,providerEvents,results:[...returned.values()]});return;
   }
   const chunks=[];let size=0;
-  for await(const chunk of req){if((size+=chunk.length)>2*1024*1024){finish(res,413,{error:'FIXTURE_BODY_LIMIT'});return;}chunks.push(chunk);}
+  for await(const chunk of req){if((size+=chunk.length)>CHAT_POLICY.maxBodyBytes){finish(res,413,{error:'FIXTURE_BODY_LIMIT'});return;}chunks.push(chunk);}
   const request=new Request(new URL(req.url,origin),{method:req.method,headers:req.headers,signal:closed.signal,
    ...(!['GET','HEAD'].includes(req.method)?{body:Buffer.concat(chunks)}:{})});
   const result=await worker.fetch(request,env);

@@ -8,10 +8,13 @@ export const MODEL_MODES=Object.freeze(['none','web','luna','sol','custom']);
 export const CHAT_POLICY=Object.freeze({
  models:Object.freeze({luna:'gpt-6-luna',sol:'gpt-6.2-sol'}),
  defaultWebModel:'gpt-6-luna',defaultMode:'web',guestLimit:10000,memberLimit:100000,
- maxBodyBytes:2*MiB,maxCompletion:2048,maxHistory:500,maxRounds:12,maxTools:64,
+ // Higher levels now have real headroom. INF still has absolute safety limits.
+ maxBodyBytes:16*MiB,maxCompletion:65536,maxHistory:500,maxRounds:256,maxTools:256,
+ maxBufferedChatBytes:16*MiB,maxActiveChatStreams:16,maxActiveChatRequests:24,chatControlReserveBytes:64*KiB,maxChatControlBytes:8*KiB,maxProviderStreamBytes:32*MiB,maxProviderEventBytes:4*MiB,
  maxModelMs:180*second,maxTaskMs:15*minute,maxCallsPerResponse:16,maxProviderItems:64,
- maxToolArgumentBytes:1*MiB,maxToolResultBytes:512*KiB,maxArtifactCalls:24,
- artifactFileBytes:512*KiB,artifactRoomBytes:8*MiB,artifactDocuments:48,
+ maxToolArgumentBytes:1*MiB,maxToolResultBytes:512*KiB,maxArtifactCalls:128,
+ artifactFileBytes:16*MiB,artifactRoomBytes:32*MiB,artifactDocuments:48,
+ markdownRenderBytes:2*MiB,
  artifactQueue:48,artifactReceipts:512,artifactTaskCache:128,
  verifyMs:15*second,maxKeyLength:1024,maxModelIdLength:128,maxCallIdLength:200,
  maxArtifactRefs:8,taskRetentionMs:7*24*60*minute,taskActivePerActor:4,
@@ -37,5 +40,6 @@ export const PROFILE_ERRORS=Object.freeze({
  invalid:'INVALID_AI_PROFILE',version:'AI_PROFILE_VERSION_MISMATCH',invalidModel:'INVALID_MODEL',
  budget:'AI_PROFILE_BUDGET_EXCEEDED',request:'AI_REQUEST_SIZE_LIMIT',history:'AI_HISTORY_LIMIT',
  rounds:'TOOL_ROUND_LIMIT',tools:'AI_TOOL_LIMIT',deadline:'AI_TASK_TIMEOUT',
+ backpressure:'AI_REQUEST_BUSY',stream:'AI_STREAM_LIMIT',
  loop:'AI_TOOL_LOOP',snapshot:'AI_SNAPSHOT_MISMATCH',unknown:'UNKNOWN_OUTCOME',
 });

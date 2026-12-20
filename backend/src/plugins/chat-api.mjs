@@ -72,14 +72,66 @@ function inputItems(messages,contexts){
  }
  if(pending.size||round!==contexts.length)throw Error('CONTEXT_MISMATCH');return items;
 }
-async function boundedJson(request){
- if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Error();
- if(Number(request.headers.get('content-length'))>maxBodyBytes)throw Error();
- const reader=request.body?.getReader();if(!reader)throw Error();let size=0;const chunks=[];
- try{while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>maxBodyBytes)throw Error();chunks.push(value)}}finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
- return {body:JSON.parse(await new Blob(chunks).text()),size};
+// Bound aggregate retained chat JSON within this isolate, not just each request.
+// This is local backpressure, not an account quota or a Worker-wide guarantee.
+let retainedBytes=0,activeRequests=0,activeStreams=0;
+const limitError=code=>Object.assign(Error(code),{code});
+function requestLease(){
+ if(activeRequests>=CHAT_POLICY.maxActiveChatRequests)return null;
+ activeRequests++;let size=0,released=false,stream=false;
+ return {
+  add(bytes){
+   const total=retainedBytes+bytes;
+   // Reserve a small lane for control requests (especially cancel) when model
+   // streams have occupied the normal request budget. Large JSON cannot use it.
+   const control=size+bytes<=CHAT_POLICY.maxChatControlBytes&&total<=CHAT_POLICY.maxBufferedChatBytes+CHAT_POLICY.chatControlReserveBytes;
+   if(released||(total>CHAT_POLICY.maxBufferedChatBytes&&!control))throw limitError(PROFILE_ERRORS.backpressure);
+   retainedBytes+=bytes;size+=bytes;
+  },
+  markStream(){
+   if(released||activeStreams>=CHAT_POLICY.maxActiveChatStreams||retainedBytes>CHAT_POLICY.maxBufferedChatBytes)return false;
+   stream=true;activeStreams++;return true;
+  },
+  release(){if(!released){released=true;retainedBytes-=size;activeRequests--;if(stream)activeStreams--;}}
+ };
 }
-export async function chatRoute(request,env,db,{fetcher=fetch}={}){
+async function boundedJson(request,lease){
+ if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Error();
+ if(Number(request.headers.get('content-length'))>maxBodyBytes)throw limitError(PROFILE_ERRORS.request);
+ const reader=request.body?.getReader();if(!reader)throw Error();
+ let size=0;const chunks=[],decoder=new TextDecoder('utf-8',{fatal:true});
+ try{
+  while(true){
+   const {value,done}=await reader.read();if(done)break;
+   size+=value.byteLength;if(size>maxBodyBytes)throw limitError(PROFILE_ERRORS.request);
+   lease.add(value.byteLength);chunks.push(decoder.decode(value,{stream:true}));
+  }
+  chunks.push(decoder.decode());const text=chunks.join('');chunks.length=0;
+  return {body:JSON.parse(text),size};
+ }finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
+}
+export async function chatRoute(request,env,db,options={}){
+ // Reject obviously invalid requests without occupying scarce body capacity.
+ if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
+ if(request.headers.get('Origin')!==new URL(request.url).origin)return err('ACCESS_DENIED',403);
+ const lease=requestLease();if(!lease)return err(PROFILE_ERRORS.backpressure,429);
+ try{
+  const response=await runChatRoute(request,env,db,options,lease);
+  if(!response.body||!response.headers.get('content-type')?.includes('text/event-stream')){
+   lease.release();return response;
+  }
+  const reader=response.body.getReader();
+  const body=new ReadableStream({
+   async pull(controller){
+    try{const {value,done}=await reader.read();if(done){lease.release();reader.releaseLock();controller.close()}else controller.enqueue(value)}
+    catch(error){lease.release();controller.error(error);}
+   },
+   async cancel(reason){try{await reader.cancel(reason)}finally{lease.release();}}
+  });
+  return new Response(body,{status:response.status,headers:response.headers});
+ }catch(error){lease.release();throw error;}
+}
+async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return err('ACCESS_DENIED',403);
  if(!db)return err('AUTH_UNAVAILABLE',503);
@@ -87,7 +139,7 @@ export async function chatRoute(request,env,db,{fetcher=fetch}={}){
  let actor,body,bodyBytes;const sessionHash=await digest(token);
  try{actor=await db.session(sessionHash);}catch{return err('AUTH_UNAVAILABLE',503)}
  if(!actor)return err('AUTH_REQUIRED',401);
- try{({body,size:bodyBytes}=await boundedJson(request));if(!body||typeof body!=='object'||Array.isArray(body))throw Error()}catch{return err('INVALID_REQUEST',400)}
+ try{({body,size:bodyBytes}=await boundedJson(request,lease));if(!body||typeof body!=='object'||Array.isArray(body))throw Error()}catch(e){return e?.code===PROFILE_ERRORS.request?err(e.code,413):e?.code===PROFILE_ERRORS.backpressure?err(e.code,429):err('INVALID_REQUEST',400)}
  // Bind a local chat snapshot to the same authenticated actor across tabs.
  if(typeof body.actorId!=='string'||body.actorId!==actor.id)return err('CHAT_ACTOR_MISMATCH',403);
  if(body.op==='quota'){try{return json({limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await db.chatUsage(actor.id)),modelId:webModel(env),configured:validKey(webKey(env))&&validModelId(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
@@ -123,6 +175,7 @@ export async function chatRoute(request,env,db,{fetcher=fetch}={}){
   await audit('SUCCESS',null,r.status);return json({modelId:model,quota});
  }
  if(body.op!=='stream'||!uuid.test(body.requestId||'')||typeof body.tools!=='boolean')return err('INVALID_REQUEST');
+ if(!lease.markStream())return err(PROFILE_ERRORS.backpressure,429);
  // Versioned task protocol: old pages must reload, rather than silently using
  // an unmetered continuation. The server never accepts client limit values.
  if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||'')||!Number.isSafeInteger(body.round)||body.profileVersion!==PROFILE_VERSION||typeof body.profileLevel!=='string')return err('AI_PROFILE_UPGRADE_REQUIRED',409);
@@ -169,8 +222,8 @@ export async function chatRoute(request,env,db,{fetcher=fetch}={}){
  const decoder=new TextDecoder(),encoder=new TextEncoder();let buf='',terminal=null,received=0;
  const emit=(c,data)=>c.enqueue(encoder.encode('data: '+JSON.stringify(data)+'\n\n'));
  const transform=new TransformStream({start(controller){emit(controller,{snapshot:authoritative})},transform(chunk,controller){
-  modelSignal.throwIfAborted();received+=chunk.byteLength;if(received>maxBodyBytes)throw Error('STREAM_LIMIT');
-  buf+=decoder.decode(chunk,{stream:true});if(buf.length>maxBodyBytes)throw Error('STREAM_LIMIT');
+  modelSignal.throwIfAborted();received+=chunk.byteLength;if(received>CHAT_POLICY.maxProviderStreamBytes)throw Error(PROFILE_ERRORS.stream);
+  buf+=decoder.decode(chunk,{stream:true});if(buf.length>CHAT_POLICY.maxProviderEventBytes)throw Error(PROFILE_ERRORS.stream);
   let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(!line.startsWith('data:'))continue;const data=line.slice(5).trim();if(!data||data==='[DONE]')continue;
    const event=JSON.parse(data);
    if(['response.output_text.delta','response.refusal.delta'].includes(event.type)&&typeof event.delta==='string')emit(controller,{choices:[{delta:{content:event.delta}}]});

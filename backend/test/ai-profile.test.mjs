@@ -30,7 +30,10 @@ const fixture=()=>{
 test('all nine target rows, clamps, default, immutable limits and fail-closed unknown provider caps',()=>{
  assert.equal(PROFILE_LEVELS.length,9);assert.equal(PROFILE_PARAMETERS.length,9);
  assert.equal(resolveProfile().level,'L3');
- assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.outputTokens),[512,1024,2048,2048,2048,2048,2048,2048,2048]);
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.outputTokens),[512,1024,2048,4096,8192,16384,32768,65536,65536]);
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.rounds),[1,3,6,12,24,48,96,128,256]);
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.requestBytes),[128,256,512,2048,2048,4096,8192,16384,16384].map(n=>n*1024));
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.artifactFileBytes),[0,64,256,512,1024,2048,8192,16384,16384].map(n=>n*1024));
  assert.equal(resolveProfile('L0').limits.tools,0);assert.equal(resolveProfile('L0').limits.artifactRoomBytes,0);
  assert.equal(resolveProfile('L1').limits.artifactFileBytes,65536);assert.equal(resolveProfile('INF').limits.rounds,CHAT_POLICY.maxRounds);
  assert.equal(resolveProfile('L7',{provider:{outputTokens:1000},account:{tools:3}}).limits.outputTokens,1000);
@@ -98,4 +101,58 @@ test('Artifact low profile rejects oversized content while user edits and existi
  assert.equal((await run(cmd,{content:'x'.repeat(65537)})).error.code,'ARTIFACT_TOO_LARGE');
  denied=true;assert.equal((await run(cmd,{profileLevel:'INF',content:'ok'})).error.code,'ARTIFACT_DENIED');
  denied=false;assert.equal((await run(cmd,{source:'web',content:'x'.repeat(65537)})).status,'SUCCESS');
+});
+
+test('large request levels enforce actual upstream bytes; no fixed 2 MiB cap',async()=>{
+ const f=fixture();
+ for(const [level,size,ok] of [['L3',3,false],['L4',3,false],['L5',3,true],['L6',7,true],['L7',15,true],['INF',15,true]]){
+  const b={...base(level),messages:[{role:'user',content:'x'.repeat(size*1024*1024)}]};
+  const r=await chatRoute(req(b),env,f.db,{fetcher:async(_,o)=>{assert.ok(ok);assert.ok(o.body.length>=size*1024*1024);return provider()}});
+  assert.equal(r.status,ok?200:413);if(ok)assert.match(await r.text(),/\[DONE\]/);
+ }
+});
+test('aggregate buffered request backpressure releases on cancel and rejects oversize',async()=>{
+ const f=fixture(),b=()=>({...base('L7'),messages:[{role:'user',content:'x'.repeat(9*1024*1024)}]});
+ const held=await chatRoute(req(b()),env,f.db,{fetcher:async()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('data: {}\n\n'))}}),{headers:{'Content-Type':'text/event-stream'}})});
+ assert.equal(held.status,200);
+ const refused=await chatRoute(req(b()),env,f.db,{fetcher:()=>assert.fail('aggregate limit exceeded')});
+ assert.equal(refused.status,429);assert.equal((await refused.json()).error.code,'AI_REQUEST_BUSY');
+ await held.body.cancel();
+ const recovered=await chatRoute(req(b()),env,f.db,{fetcher:async()=>provider()});assert.equal(recovered.status,200);await recovered.text();
+ const huge=await chatRoute(req({...base('INF'),messages:[{role:'user',content:'x'.repeat(CHAT_POLICY.maxBodyBytes)}]}),env,f.db,{fetcher:()=>assert.fail('hard limit exceeded')});
+ assert.equal(huge.status,413);
+});
+test('high tier Artifact supports larger files and commit, lower tier still denies',async()=>{
+ let value=null;
+ const cli=createArtifactCli({actorId:'a',roomId:'r',store:{load:async()=>structuredClone(value),save:async v=>{value=structuredClone(v)}},authorize:async()=>true,audit:()=>true});
+ const run=(level,command,content)=>cli.run({source:'chat',taskId:'large-artifact',callId:crypto.randomUUID(),command:'artifact md '+command,profileLevel:level,content});
+ const doc=await run('L7','create --name large.md');
+ const arg=' --id '+doc.artifact_id, contentRef=' --content-ref content_inline',size=CHAT_POLICY.artifactFileBytes;
+ assert.equal((await run('L3','write'+arg+contentRef,'x'.repeat(1024*1024))).error.code,'ARTIFACT_TOO_LARGE');
+ assert.equal((await run('L7','write'+arg+contentRef,'x'.repeat(size))).status,'SUCCESS');
+ assert.equal((await run('L7','append'+arg+contentRef,'x')).error.code,'ARTIFACT_TOO_LARGE');
+ assert.equal((await run('L7','validate'+arg)).status,'SUCCESS');
+ assert.equal((await run('L7','commit'+arg)).status,'SUCCESS');
+ assert.equal(value.docs[0].commit.size,size);
+});
+
+test('L4 actually permits more than twelve model calls with serialized tool budget',async()=>{
+ const f=fixture(),b=base('L4'),snap=profileSnapshot({taskId:b.taskId,actorId:actor.id,roomId,modelId:'fixture-model',modelMode:'web',profileLevel:'L4'});
+ let rounds=0,tools=0;
+ const linker=createChatLinker({request:body=>chatRoute(req(body),env,f.db,{fetcher:async()=>{
+  rounds++;
+  const call={type:'function_call',id:'fn'+rounds,call_id:'call'+rounds,name:'artifact_cli',arguments:JSON.stringify({command:'artifact md inspect --id art_'+rounds.toString(16).padStart(32,'0'),content:null})};
+  return provider(rounds<24?[call]:[]);
+ }}),tool:()=>assert.fail()});
+ await linker.run({messages:[{role:'user',text:'hello'}],config:{model:'web',profileLevel:'L4'},snapshot:snap,signal:new AbortController().signal,runId:snap.taskId,emit:()=>{},getOutput:()=>'',publish:async()=>{},artifact:async()=>{tools++;return {status:'SUCCESS'}}});
+ assert.equal(rounds,24);assert.equal(tools,23);assert.equal(f.tasks.get(b.taskId).state,'COMPLETE');
+});
+test('reported provider output cannot exceed selected level',async()=>{
+ const f=fixture();
+ const low=await chatRoute(req(base('L0')),env,f.db,{fetcher:async()=>provider([],{total_tokens:514,input_tokens:1,output_tokens:513})});
+ assert.match(await low.text(),/AI_PROFILE_BUDGET_EXCEEDED/);
+ const high=await chatRoute(req(base('L7')),env,f.db,{fetcher:async(_,o)=>{
+  assert.equal(JSON.parse(o.body).max_output_tokens,65536);return provider([],{total_tokens:65537,input_tokens:1,output_tokens:65536});
+ }});
+ assert.match(await high.text(),/\[DONE\]/);
 });

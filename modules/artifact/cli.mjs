@@ -82,7 +82,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    began=true;if(!await log('START',null,ctx.artifactId))throw artifactError('AUDIT_UNAVAILABLE');
    const content=payload(route.params['content-ref'],input.content);
    // Profile is derived from the host's internal task level, never parsed from
-   // CLI args or provider content. Manual web edits keep the existing hard caps.
+   // CLI args or provider content. Manual web edits use the shared system hard caps.
    if(ctx.source==='chat'){
     try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).limits};}catch{throw artifactError('INVALID_AI_PROFILE')}
     if(!ctx.profileLimits.artifactFileBytes)throw artifactError('ARTIFACT_PROFILE_DISABLED');

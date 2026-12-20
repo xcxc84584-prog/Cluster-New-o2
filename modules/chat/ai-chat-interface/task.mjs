@@ -8,7 +8,7 @@ export async function* streamResponse(response,signal){
  signal?.addEventListener('abort',abort,{once:true});
  try{
   while(true){signal?.throwIfAborted();const chunk=await reader.read();signal?.throwIfAborted();if(chunk.done)break;
-   buffer+=decoder.decode(chunk.value,{stream:true});if(buffer.length>CHAT_POLICY.maxBodyBytes)throw fail('STREAM_LIMIT');
+   buffer+=decoder.decode(chunk.value,{stream:true});if(buffer.length>CHAT_POLICY.maxProviderEventBytes)throw fail('STREAM_LIMIT');
    let i;while((i=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,i).trim();buffer=buffer.slice(i+1);if(!line.startsWith('data:'))continue;const data=line.slice(5).trim();if(data==='[DONE]'){done=true;break}if(data){const event=JSON.parse(data);if(event.error)throw fail(event.error.code||'PROVIDER_ERROR');yield event}}
    if(done)break;
   }
