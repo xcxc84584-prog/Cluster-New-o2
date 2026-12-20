@@ -72,6 +72,7 @@ def build():
                 target.mkdir(exist_ok=True)
                 for name in names:
                     shutil.copyfile(ROOT/"modules"/plugin/name,target/name)
+            shutil.copytree(ROOT/"modules"/"md",out/"assets"/"md",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"stream",out/"assets"/"stream",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"core",out/"assets"/"core",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"artifact",out/"assets"/"artifact",dirs_exist_ok=True)

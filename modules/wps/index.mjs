@@ -1,6 +1,7 @@
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
-import {scan,route,digest} from '../stream/core.mjs';
+import {locate,patchSource} from '../md/document.mjs';
+import {scan,route} from '../stream/core.mjs';
 import {transfer,readRange} from '../stream/session.mjs';
 import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const source='modules/wps/index.mjs';
@@ -71,6 +72,7 @@ export function createWps({permissions,mounts}){
     if(args['if-version']&&args['if-version']!==hash)throw fail('STREAM_VERSION_CONFLICT');
     return hash;
    };
+   if(action==='document.index'||action==='document.search')return locate(await (await file()).getFile(),args,{verify,progress});
    if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
    if(request.mode==='STREAM')return transfer(action.slice(7),args,{
     scope:[context.actorId,request.agentSession||null,id,initial.revision],file,verify,progress,markMutation:context.markMutation
@@ -177,7 +179,7 @@ export function createWps({permissions,mounts}){
      throw error;
     }
    }
-   if(action==='file.write'||action==='file.append'){
+   if(action==='file.write'||action==='file.append'||action==='document.patch'){
     let data;
     if(args.encoding==='base64'){try{data=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));}catch{throw fail('INVALID_ARGUMENT');}}
     else data=bytes.encode(args.data);
@@ -197,12 +199,15 @@ export function createWps({permissions,mounts}){
       const hash=await scan(original,{verify,progress,phase:'REASSEMBLING',consume:block=>stream.write(block)});
       if(hash!==args['if-version'])throw fail('STREAM_VERSION_CONFLICT');
      }
-     await stream.write(data);await verify();
+     let written=data.length;
+     if(action==='document.patch')written=await patchSource(original,args,stream,{verify,progress});
+     else await stream.write(data);
+     await verify();
      const latest=await file();
      if(args['if-version'])await checkVersion(await latest.getFile());
      if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
      await verify();context.markMutation();await stream.close();committed=true;
-     return {bytes:data.length,written:true};
+     return {bytes:written,written:true};
     }finally{if(!committed)try{await stream.abort();}catch{/* outcome is not claimed rolled back */}}
    }
    throw fail('UNKNOWN_COMMAND');

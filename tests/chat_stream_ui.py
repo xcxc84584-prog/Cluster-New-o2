@@ -78,6 +78,36 @@ def main():
             page.locator('#navToggle').click();page.locator('#chatNav').click()
             f = page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
+            # Exercise actual browser IndexedDB persistence and OPFS publication, not a native picker.
+            stage = """async (step) => {
+              const {transfer}=await import('/assets/stream/session.mjs');
+              const {digest,encode}=await import('/assets/stream/core.mjs');
+              const root=await navigator.storage.getDirectory();
+              const file=async()=>root.getFileHandle('stream.md',{create:true});
+              const source=new TextEncoder().encode('Markdown 測試');
+              const ctx={file,scope:['fixture','stream.md'],verify:async()=>{},progress:()=>{},markMutation:()=>{}};
+              if(step==='write'){
+                const {session}=await transfer('open',{size:source.length,sha256:digest(source),'if-version':digest('')},ctx);
+                sessionStorage.setItem('streamId',session);
+                const ack=await transfer('write',{session,index:0,offset:0,sha256:digest(source),data:encode(source)},ctx);
+                return ack.ack;
+              }
+              const session=sessionStorage.getItem('streamId');
+              const args={session,'idempotency-key':'op'};
+              try{await transfer('status',args,{...ctx,scope:['other']});return 'scope leak'}catch(e){if(e.code!=='STREAM_SESSION_NOT_FOUND')throw e}
+              await transfer('resume',args,ctx);
+              await transfer('commit',args,ctx);
+              await transfer('commit',args,ctx);
+              await transfer('close',args,ctx);
+              return (await (await file()).getFile()).text();
+            }"""
+            assert page.evaluate(stage,'write') == 'DURABLE'
+            recovery = context.new_page()
+            recovery.goto(origin+'/signin')
+            recovery.evaluate("id=>sessionStorage.setItem('streamId',id)", page.evaluate("sessionStorage.getItem('streamId')"))
+            recovery.reload()
+            assert recovery.evaluate(stage,'read') == 'Markdown 測試'
+            recovery.close()
             f.locator('#msg').fill('# Earlier message\n\n'+'\n\n'.join(
                 f'Paragraph {i}. This is intentional scrolling space.' for i in range(55)))
             f.locator('#send').tap()

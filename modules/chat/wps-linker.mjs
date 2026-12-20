@@ -1,7 +1,7 @@
 import {CHAT_POLICY,byteSize} from '../core/ai-profile.mjs';
 // Uses the public registered command parser, never shell execution.
 import {parse} from '../command-core/registry.mjs';
-const classification={'file.read':'READ','file.create':'WRITE','file.write':'UPDATE','file.delete':'DELETE','fold.create':'WRITE','fold.list':'SEARCH','mount.list':'SEARCH'};
+const classification={'document.index':'SEARCH','document.search':'SEARCH','document.patch':'UPDATE','file.inspect':'READ','file.append':'UPDATE','file.read':'READ','file.create':'WRITE','file.write':'UPDATE','file.delete':'DELETE','fold.create':'WRITE','fold.list':'SEARCH','mount.list':'SEARCH'};
 export function describeCall(call){
  if(call.function?.name!=='wps')throw Object.assign(Error('UNKNOWN_TOOL'),{code:'UNKNOWN_TOOL'});
  const args=JSON.parse(call.function.arguments);if(typeof args.command!=='string'||Object.keys(args).length!==1)throw Error('INVALID_TOOL_ARGUMENT');

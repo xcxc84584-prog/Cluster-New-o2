@@ -26,13 +26,18 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
     deadline=clock()+settings.timeoutSec*1000;
     const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(task.cancelled)throw fail('CANCELLED');if(clock()>=remoteDeadline||Date.now()>=wallDeadline)throw fail('TASK_EXPIRED');if(clock()>=deadline)throw fail('TIMEOUT');};
     check();if(verifyRemote)await verifyRemote();check();
-    if(request.action==='file.append'||request.action==='file.inspect'){
-     for(const op of request.action==='file.append'?['read','write']:['read'])
-      if(policy.effective('wps direct file '+op,snapshot)!=='AUTO')throw fail('COMMAND_DENIED');
-    }
-    if(request.mode==='STREAM'){
-     const base=request.action==='stream.read'?['read']:['read','write'];
-     for(const op of base)if(policy.effective('wps direct file '+op,snapshot)!=='AUTO')throw fail('COMMAND_DENIED');
+    const dependent=request.mode==='STREAM'||request.action.startsWith('document.')||['file.append','file.inspect'].includes(request.action);
+    if(dependent){
+     const base=['stream.read','file.inspect','document.index','document.search'].includes(request.action)?['read']:['read','write'];
+     for(const op of base){
+      const target={...request,command:'wps direct file '+op,action:'file.'+op,mode:'DIRECT'};
+      if(policy.effective(target.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
+      if(!policy.allowed(target,snapshot)){
+       const decision=await approve({kind:'command',request:target,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
+       check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
+       if(!['once','always'].includes(decision))throw fail('COMMAND_DENIED');
+      }
+     }
     }
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;

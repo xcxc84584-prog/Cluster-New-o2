@@ -26,11 +26,17 @@ const streamCommands=Object.entries(streamSpecs).map(([name,fields])=>Object.fre
  description:Object.freeze(['File stream','文件串流','Flux de fichier','ファイル転送','Flujo de archivo','फ़ाइल स्ट्रीम'].map(x=>x+' · '+name))
 }));
 Object.assign(descriptions,{
+ 'document.index':['Index Markdown headings','建立 Markdown 標題索引','Indexer les titres','見出し索引','Indexar títulos','शीर्षक सूचकांक'],
+ 'document.search':['Search Markdown','搜尋 Markdown','Rechercher Markdown','Markdown 検索','Buscar Markdown','Markdown खोजें'],
+ 'document.patch':['Patch Markdown','局部修改 Markdown','Modifier Markdown','Markdown 部分修正','Editar Markdown','Markdown संपादन'],
  'fold.delete':['Delete empty folder','刪除空目錄','Supprimer le dossier vide','空フォルダ削除','Eliminar carpeta vacía','खाली फ़ोल्डर हटाएँ'],
  'file.inspect':['Inspect file','檢視文件版本','Inspecter le fichier','ファイル情報','Inspeccionar archivo','फ़ाइल जाँचें'],
  'file.append':['Append text','追加文字','Ajouter du texte','追記','Añadir texto','पाठ जोड़ें']
 });
 const definitions=[
+ ['document.index','R',['resource','path'],['offset','if-version']],
+ ['document.search','R',['resource','path','query'],['offset','if-version']],
+ ['document.patch','RW',['resource','path','offset','length','data','if-version'],[]],
  ['fold.delete','D',['resource','path','confirm'],[]],
  ['file.inspect','R',['resource'],['path']],
  ['file.append','RW',['resource','data','if-version'],['path']],
@@ -71,7 +77,7 @@ const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDesc
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
- if(typeof text!=='string'||text.length>maxMiB*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(typeof text!=='string'||text.length>(/^wps\s+(?:s|stream)\s+write\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
  for(let i=0;i<text.length;i++){
   const ch=text[i];
@@ -83,7 +89,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
  const md=internal&&words[0]==='md';
  if(md){
-  if(!['file','fold'].includes(words[1]))throw fail('UNKNOWN_COMMAND');
+  if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND');
   words.splice(0,1,'wps','direct');
  }
  if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
@@ -109,8 +115,9 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(args.executor!==undefined&&args.executor!=='sha256')throw fail('NOT_SUPPORTED');
  if(args.confirm!==undefined&&args.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
  if(mode!=='stream'&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(c.action.startsWith('document.')&&!/\.(md|markdown)$/i.test(args.path||''))throw fail('INVALID_PATH');
  if(md){
-  if(!['file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete'].includes(c.action))throw fail('UNKNOWN_COMMAND');
+  if(!['document.index','document.search','document.patch','file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete'].includes(c.action))throw fail('UNKNOWN_COMMAND');
   if(c.action.startsWith('file.')&&(!/\.(md|markdown)$/i.test(args.path||'')||args.encoding==='base64'))throw fail('INVALID_PATH');
   if(['file.write','file.delete','file.append'].includes(c.action)&&!args['if-version'])throw fail('VERSION_REQUIRED');
  }

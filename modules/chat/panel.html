@@ -415,7 +415,7 @@ function restoreChat(c,reservation){
  rememberTabRoom(c?chatId:'');
  pagingEpoch++;loadingOlder=libraryLoading=false;olderCursor=reservation.older;
  nextMessageSeq=c?._nextSeq||0;
- messages=reservation.messages||[];bound=normalizeConfig((c ? c.bound : reservation.modelPreference)||{});
+ messages=reservation.messages||[];bound=normalizeConfig((c ? c.bound : reservation.modelPreference)||{profileLevel:PROFILE_LEVELS.at(-1)});
  customName=c?.customName||'';pending=c?.pending||[];$('msg').value=c?.draft||'';
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
  if(c?.run){runs[chatId]=c.run;if(c.run.state===0){c.run.state=2;if(c.run.checkpoint&&c.run.checkpoint.status!=='ROUND_READY')c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
