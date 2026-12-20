@@ -18,3 +18,6 @@
 .civ-controls output{min-width:54px;font-variant-numeric:tabular-nums}
 .civ-hint{margin:0 0 4px;min-height:1.4em;font-size:clamp(11px,3vw,13px)}
 @media(max-width:550px){.civ{inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;border-radius:0;border:0}.civ-header{padding-top:max(8px,env(safe-area-inset-top))}.civ-footer{padding-bottom:max(8px,env(safe-area-inset-bottom))}}
+
+/* One-finger scroll remains native; zoom is local to the viewer. */
+:where(.civ[data-local-viewer],.civ[data-local-viewer] *){touch-action:pan-x pan-y}

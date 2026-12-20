@@ -1,4 +1,5 @@
 // PDF.js is pinned and served locally. Palette affects display only, not the Blob.
+import {viewerZoom} from "./viewer-zoom.mjs";
 import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 export const isPdfFile=f=>/\.pdf$/i.test(f?.name||'')&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=STORAGE_POLICY.attachmentUploadBytes;
 export function paletteMatrix(bg,fg){
@@ -23,6 +24,7 @@ export function createPdfViewer({getBlob,getRange,download,language='en',engine=
  dialog.setAttribute('aria-label','PDF');
  document.body.append(dialog);
  const e=k=>dialog.querySelector('[data-p="'+k+'"]'),reader=e('reader'),pages=e('pages');
+ const zoom=viewerZoom(dialog,{region:()=>reader,draw:scale=>pages.style.setProperty('--viewer-zoom',scale)});
  const svg=document.createElementNS(ns,'svg'),defs=document.createElementNS(ns,'defs'),filter=document.createElementNS(ns,'filter'),matrix=document.createElementNS(ns,'feColorMatrix');
  filter.id='cluster-pdf-palette';filter.setAttribute('color-interpolation-filters','sRGB');matrix.setAttribute('type','matrix');filter.append(matrix);defs.append(filter);svg.append(defs);svg.style.cssText='position:absolute;width:0;height:0;pointer-events:none';dialog.append(svg);
  for(const [k,i] of [['settings',0],['download',1],['close',2],['prev',3],['next',4]]){
@@ -41,7 +43,7 @@ export function createPdfViewer({getBlob,getRange,download,language='en',engine=
  function jump(n){if(!Number.isInteger(n)||n<1||n>rows.length)return;setPage(n);if(document.activeElement!==e('page'))e('page').value=String(n);rows[n-1].el.scrollIntoView({block:'start',behavior:'instant'});}
  e('page').oninput=()=>jump(Number(e('page').value));e('page').onblur=()=>{e('page').value=String(active)};
  function release(row){row.job?.cancel();row.textLayer?.cancel();row.job=null;row.textLayer=null;if(row.canvas){row.canvas.width=row.canvas.height=0;row.canvas=null}row.el.replaceChildren();row.done=false;}
- function clear(){generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
+ function clear(){zoom.reset();generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
  function close(){clear();if(dialog.open)dialog.close();}
  e('close').onclick=close;dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
  e('download').onclick=()=>{if(file)Promise.resolve(download(file)).catch(()=>e('status').textContent=t(9))};
@@ -90,5 +92,5 @@ export function createPdfViewer({getBlob,getRange,download,language='en',engine=
  function next(delta){if(!matches.length){jump(active+delta);return}matchIndex=(matchIndex+delta+matches.length)%matches.length;jump(matches[matchIndex]);e('count').textContent=(matchIndex+1)+'/'+matches.length}
  e('prev').onclick=()=>next(-1);e('next').onclick=()=>next(1);
  e('query').oninput=()=>{clearTimeout(searchTimer);const seq=++searchSeq,q=e('query').value.trim().toLocaleLowerCase();matches=[];matchIndex=-1;e('count').textContent='';if(!q||!doc)return;searchTimer=setTimeout(async()=>{e('count').textContent=t(11);const pdf=doc;try{for(let n=1;n<=pdf.numPages;n++){if(seq!==searchSeq||doc!==pdf)return;const p=await pdf.getPage(n),text=await p.getTextContent();if(seq!==searchSeq)return;if(text.items.map(i=>i.str||'').join(' ').toLocaleLowerCase().includes(q))matches.push(n);if(!visible.has(rows[n-1]))p.cleanup()}if(seq!==searchSeq)return;if(matches.length){matchIndex=0;jump(matches[0]);e('count').textContent='1/'+matches.length}else e('count').textContent=t(10)}catch{if(seq===searchSeq)e('count').textContent=t(9)}},250)};
- localize();return {open,close,setLanguage:localize,dispose(){close();themeObserver.disconnect();dialog.remove()}};
+ localize();return {open,close,setLanguage:localize,dispose(){close();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
 }

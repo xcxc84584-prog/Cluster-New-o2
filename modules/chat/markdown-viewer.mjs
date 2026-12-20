@@ -1,4 +1,5 @@
 // Markdown attachment UI. All writes and downloads are delegated to the chat host.
+import {viewerZoom} from "./viewer-zoom.mjs";
 import {RENDER_POLICY} from "../core/ai-main-core.mjs";
 const labels = {
  zh:['Markdown 文件','目錄','瀏覽','原始碼','搜尋文件','上一筆','下一筆','下載','儲存','關閉','沒有標題','尚未儲存','儲存中…','已儲存','無法儲存，修改仍保留。','無法下載。','捨棄修改？','捨棄','繼續編輯','唯讀','無相符結果','無法顯示預覽，可切到原始碼。'],
@@ -60,6 +61,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  let lang='en',file,editable=false,large=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
  let marks=[],matches=[],active=-1,truncated=false,timer,searchDirty=false,status=null,previewFailed=false;
  let viewportHost=window,outlineRoots=[],selectedChapter=null;
+ const zoom=viewerZoom(dialog,{region:()=>mode==='source'?source:preview,draw:scale=>dialog.style.setProperty('--viewer-zoom',scale)});
  const viewScroll={preview:0,source:0};
  const collapsed=new Set(),chapterButtons=new Map();
  const t=i=>(labels[lang]||labels.en)[i];
@@ -299,14 +301,14 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
    if(disposed||dialog.open||!attachment)return false;
    file=attachment;large=Number.isSafeInteger(file.size)&&file.size>RENDER_POLICY.markdownRenderBytes;editable=Boolean(!large&&allowEdit&&typeof save==='function');busy=false;status=null;
    query.value='';const raw=String(text??'');source.value=large?raw.slice(0,RENDER_POLICY.markdownSourcePreviewBytes):raw;saved=source.value;rendered=null;previewFailed=false;
-   viewScroll.preview=viewScroll.source=0;
+   zoom.reset();viewScroll.preview=viewScroll.source=0;
    focusOutline(false);switchMode(large?'source':'preview');dialog.showModal();viewportHost=window.frameElement?window.parent:window;
    position();watchPosition(true);preview.scrollTop=0;source.scrollTop=0;
    return true;
   },
   setLanguage,
   close:requestClose,
-  dispose(){disposed=true;watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
+  dispose(){disposed=true;zoom.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
  };
 }
 
