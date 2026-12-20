@@ -16,12 +16,35 @@ const descriptions={
  'system.status':['Show engine status','查詢 WPS 狀態','État du moteur','エンジン状態','Estado del motor','इंजन स्थिति'],
  'command.list':['List registered commands','列出註冊命令','Lister les commandes','コマンド一覧','Listar comandos','कमांड सूची']
 };
+const streamSpecs={
+ open:['size','sha256','if-version'],read:['offset','length'],write:['session','index','offset','sha256','data'],
+ status:['session'],checkpoint:['session'],pause:['session'],resume:['session'],commit:['session','idempotency-key'],cancel:['session'],close:['session']
+};
+const streamCommands=Object.entries(streamSpecs).map(([name,fields])=>Object.freeze({
+ id:'wps stream '+name,action:'stream.'+name,operation:name==='read'?'R':'RW',engine:'WPS',mode:'STREAM',version:VERSION,
+ required:Object.freeze(['resource',...fields]),optional:Object.freeze(['path']),
+ description:Object.freeze(['File stream','文件串流','Flux de fichier','ファイル転送','Flujo de archivo','फ़ाइल स्ट्रीम'].map(x=>x+' · '+name))
+}));
+Object.assign(descriptions,{
+ 'document.index':['Index Markdown headings','建立 Markdown 標題索引','Indexer les titres','見出し索引','Indexar títulos','शीर्षक सूचकांक'],
+ 'document.search':['Search Markdown','搜尋 Markdown','Rechercher Markdown','Markdown 検索','Buscar Markdown','Markdown खोजें'],
+ 'document.patch':['Patch Markdown','局部修改 Markdown','Modifier Markdown','Markdown 部分修正','Editar Markdown','Markdown संपादन'],
+ 'fold.delete':['Delete empty folder','刪除空目錄','Supprimer le dossier vide','空フォルダ削除','Eliminar carpeta vacía','खाली फ़ोल्डर हटाएँ'],
+ 'file.inspect':['Inspect file','檢視文件版本','Inspecter le fichier','ファイル情報','Inspeccionar archivo','फ़ाइल जाँचें'],
+ 'file.append':['Append text','追加文字','Ajouter du texte','追記','Añadir texto','पाठ जोड़ें']
+});
 const definitions=[
- ['file.read','R',['resource'],['path','encoding']],
+ ['document.index','R',['resource','path'],['offset','if-version']],
+ ['document.search','R',['resource','path','query'],['offset','if-version']],
+ ['document.patch','RW',['resource','path','offset','length','data','if-version'],[]],
+ ['fold.delete','D',['resource','path','confirm'],[]],
+ ['file.inspect','R',['resource'],['path']],
+ ['file.append','RW',['resource','data','if-version'],['path']],
+ ['file.read','R',['resource'],['path','encoding','offset','length','if-version']],
  ['file.create','WX',['resource','path'],['data','encoding']],
- ['file.write','W',['resource','data'],['path','encoding']],
+ ['file.write','W',['resource','data'],['path','encoding','if-version']],
  ['file.execute','X',['resource','executor'],['path']],
- ['file.delete','D',['resource','confirm'],['path']],
+ ['file.delete','D',['resource','confirm'],['path','if-version']],
  ['fold.list','R',['resource'],['path']],
  ['fold.create','W',['resource','path'],[]],
  ['permission.get',null,['resource'],['path']],
@@ -30,7 +53,7 @@ const definitions=[
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})));
+})).concat(streamCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -42,19 +65,30 @@ export const commandFor=id=>COMMANDS.find(c=>c.id===canonical(id));
 export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
 // The catalog is compiled from each registered plugin; WPS's parser remains WPS-only.
 export const ARTIFACT_ROOTS=Object.freeze(artifactCliRegistry.nodes.map(spec=>Object.freeze({...spec,id:spec.path})));
-export const UI_COMMANDS=Object.freeze([...COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
-export const registeredCommandFor=id=>UI_COMMANDS.find(c=>c.id===canonical(id));
-export const nodes=Object.freeze([...new Set([...UI_COMMANDS.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
+const MD_ACTIONS=Object.freeze(['document.index','document.search','document.patch','file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete']);
+const MD_VERSION_REQUIRED=Object.freeze(['file.write','file.delete','file.append']);
+const policyCommands=Object.freeze([...COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
+// Aliases are for discovery and execution through the internal parser only.
+// They share their backing WPS policy and never create separate permission keys.
+export const MOUNTED_MD_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIRECT'&&MD_ACTIONS.includes(c.action)).map(c=>{
+ const required=Object.freeze([...new Set([...c.required,...(c.action.startsWith('file.')?['path']:[]),...(MD_VERSION_REQUIRED.includes(c.action)?['if-version']:[])])]);
+ return Object.freeze({...c,id:'md '+c.action.replace('.',' '),policyId:c.id,internalOnly:true,
+  required,optional:Object.freeze(c.optional.filter(key=>!required.includes(key)&&key!=='encoding'))});
+}));
+export const UI_COMMANDS=Object.freeze([...policyCommands,...MOUNTED_MD_COMMANDS]);
+export const registeredCommandFor=id=>policyCommands.find(c=>c.id===canonical(id));
+export const nodes=Object.freeze([...new Set([...policyCommands.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
 const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-const directNotes=Object.freeze(['Modes: direct (d), stream (s, reserved), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
-const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),'','`'+usage(c)+'`','']);
+const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
+export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
+const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
-export function parse(text,maxMiB=DEFAULTS.limitMiB){
- if(typeof text!=='string'||text.length>maxMiB*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
+export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
+ if(typeof text!=='string'||text.length>(/^wps\s+(?:s|stream)\s+write\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
  for(let i=0;i<text.length;i++){
   const ch=text[i];
@@ -64,15 +98,21 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB){
   else {token+=ch;inToken=true;}
  }
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
+ const md=internal&&words[0]==='md';
+ if(md){
+  if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND');
+  words.splice(0,1,'wps','direct');
+ }
  if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode&&mode!=='direct')throw fail('MODE_NOT_IMPLEMENTED');
- if(!mode)words.splice(1,0,'direct');else words[1]='direct';
- const c=commandFor(words.slice(0,4).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
+ if(mode==='collab'||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(!mode)words.splice(1,0,'direct');else words[1]=mode;
+ const depth=mode==='stream'?3:4;
+ const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
  // Positionals in schema order (resource, data/executor where applicable), or named flags.
  const args=Object.create(null),keys=[...c.required,...c.optional];
  let position=0;
- for(let i=4;i<words.length;i++){
+ for(let i=depth;i<words.length;i++){
   let k,v;
   if(words[i].startsWith('--')){k=words[i].slice(2);if(++i>=words.length)throw fail('INVALID_ARGUMENT');v=words[i];}
   else {while(Object.hasOwn(args,keys[position]))position++;k=keys[position++];v=words[i];}
@@ -85,6 +125,12 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB){
  if(args.encoding==='base64'&&args.data!==undefined&&(args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT');
  if(args.executor!==undefined&&args.executor!=='sha256')throw fail('NOT_SUPPORTED');
  if(args.confirm!==undefined&&args.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
- if(args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
- return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
+ if(mode!=='stream'&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(c.action.startsWith('document.')&&!/\.(md|markdown)$/i.test(args.path||''))throw fail('INVALID_PATH');
+ if(md){
+  if(!MD_ACTIONS.includes(c.action))throw fail('UNKNOWN_COMMAND');
+  if(c.action.startsWith('file.')&&(!/\.(md|markdown)$/i.test(args.path||'')||args.encoding==='base64'))throw fail('INVALID_PATH');
+  if(MD_VERSION_REQUIRED.includes(c.action)&&!args['if-version'])throw fail('VERSION_REQUIRED');
+ }
+ return Object.freeze({...(md?{md:true}:{}),api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
 }

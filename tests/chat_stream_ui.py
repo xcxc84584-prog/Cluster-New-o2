@@ -6,6 +6,7 @@ so that the test can scroll before allowing a sequence of further SSE bursts.
 import os
 from pathlib import Path
 import subprocess
+from time import perf_counter
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
@@ -78,6 +79,123 @@ def main():
             page.locator('#navToggle').click();page.locator('#chatNav').click()
             f = page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
+            # Exercise actual browser IndexedDB persistence and OPFS publication, not a native picker.
+            stage = """async (step) => {
+              const {transfer}=await import('/assets/stream/session.mjs');
+              const {digest,encode}=await import('/assets/stream/core.mjs');
+              const root=await navigator.storage.getDirectory();
+              const file=async()=>root.getFileHandle('stream.md',{create:true});
+              const source=new TextEncoder().encode('Markdown 測試'.repeat(111000));
+              const ctx={file,scope:['fixture','stream.md'],verify:async()=>{},progress:()=>{},markMutation:()=>{}};
+              if(step==='write'){
+                const {session,chunkBytes}=await transfer('open',{size:source.length,sha256:digest(source),'if-version':digest('')},ctx);
+                sessionStorage.setItem('streamId',session);
+                const receipts=[];
+                for(let index=0,offset=0;offset<source.length;index++,offset+=chunkBytes){
+                  const bytes=source.subarray(offset,offset+chunkBytes);
+                  const ack=await transfer('write',{session,index,offset,sha256:digest(bytes),data:encode(bytes)},ctx);
+                  receipts.push(ack.ack);
+                }
+                return {bytes:source.length,receipts};
+              }
+              const session=sessionStorage.getItem('streamId');
+              const args={session,'idempotency-key':'op'};
+              try{await transfer('status',args,{...ctx,scope:['other']});return 'scope leak'}catch(e){if(e.code!=='STREAM_SESSION_NOT_FOUND')throw e}
+              await transfer('resume',args,ctx);
+              await transfer('commit',args,ctx);
+              await transfer('commit',args,ctx);
+              await transfer('close',args,ctx);
+              const result=await (await file()).getFile();
+              return {bytes:result.size,identical:digest(new Uint8Array(await result.arrayBuffer()))===digest(source)};
+            }"""
+            started=perf_counter()
+            written=page.evaluate(stage,'write')
+            assert written['receipts']==['DURABLE','DURABLE']
+            assert written['bytes']==len('Markdown 測試'.encode())*111000
+            stream_id=page.evaluate("sessionStorage.getItem('streamId')")
+            assert stream_id
+            recovery = context.new_page()
+            # /signin may redirect after a restored login. Seed the ID before
+            # any page script, then recover from a stable same-origin document.
+            recovery.add_init_script(f"sessionStorage.setItem('streamId', {stream_id!r})")
+            recovery.goto(origin+'/__fixture/client-callback?stream-recovery=1')
+            recovery.reload()
+            assert recovery.evaluate(stage,'read') == {'bytes':written['bytes'],'identical':True}
+            print(f"IDB → reload → OPFS: {written['bytes']} bytes; {perf_counter()-started:.3f}s")
+            # Real OPFS temporary writer underneath the WPS mount adapter;
+            # the permission adapter is controlled, not a native picker test.
+            auto = recovery.evaluate("""async()=>{
+              const {createWps}=await import('/assets/wps/index.mjs');
+              const {parse}=await import('/assets/command-core/registry.mjs');
+              const {digest,scan}=await import('/assets/stream/core.mjs');
+              const origin=await navigator.storage.getDirectory();
+              const path='large-autowrite.md';
+              const original='a'.repeat(8*1024*1024+1);
+              const file=await origin.getFileHandle(path,{create:true});
+              const writer=await file.createWritable();await writer.write(original);await writer.close();
+              const dir={kind:'directory',queryPermission:async()=> 'granted',
+                getFileHandle:(...args)=>origin.getFileHandle(...args)};
+              const wps=createWps({permissions:{get:async()=>({R:'A',W:'A'})},
+                mounts:{capability:async()=>({handle:dir,kind:'directory',revision:1})}});
+              const op=parse('md file append --resource root --path '+path+' --data tail --if-version '+digest(original),8,{internal:true});
+              let cancel=false,mutations=0,chunkCount=0;
+              const ctx={settings:{limitMiB:8},guard:()=>{if(cancel)throw new DOMException('fixture','AbortError')},
+                markMutation:()=>mutations++};
+              let code=null;
+              try{await wps.execute(op,{...ctx,progress:phase=>{if(phase==='REASSEMBLING')cancel=true}})}
+              catch(e){code=e.code}
+              cancel=false;
+              const intact=await scan(await file.getFile(),{verify:async()=>{}})===digest(original);
+              const t=performance.now();
+              const result=await wps.execute(op,{...ctx,progress:phase=>{if(phase==='REASSEMBLING')chunkCount++}});
+              const ms=performance.now()-t;
+              const identical=await scan(await file.getFile(),{verify:async()=>{}})===digest(original+'tail');
+              await origin.removeEntry(path);
+              return {code,intact,mode:result.mode,bytes:result.totalBytes,mutations,chunkCount,identical,ms};
+            }""")
+            assert auto['code']=='CANCELLED' and auto['intact']
+            assert auto['mode']=='STREAM' and auto['bytes']==8*1024*1024+5
+            assert auto['mutations']==1 and auto['chunkCount']==9 and auto['identical']
+            print(f"Mounted Markdown auto append via OPFS: {auto['bytes']} bytes, {auto['chunkCount']} chunks; {auto['ms']:.1f}ms")
+            journal = """async step=>{
+              const {createWps}=await import('/assets/wps/index.mjs');
+              const {parse}=await import('/assets/command-core/registry.mjs');
+              const {digest,scan}=await import('/assets/stream/core.mjs');
+              const root=await navigator.storage.getDirectory(),path='journal-resume.md';
+              const original='m'.repeat(8*1024*1024+1);
+              const handle=await root.getFileHandle(path,{create:step==='stage'});
+              if(step==='stage'){const w=await handle.createWritable();await w.write(original);await w.close();}
+              const dir={kind:'directory',queryPermission:async()=> 'granted',getFileHandle:(...a)=>root.getFileHandle(...a)};
+              const wps=createWps({permissions:{get:async()=>({R:'A',W:'A'})},
+                mounts:{capability:async()=>({handle:dir,kind:'directory',revision:1})}});
+              const spec=parse('md file append --resource root --path '+path+' --data tail --if-version '+digest(original),8,{internal:true});
+              const chunks=[],put=IDBObjectStore.prototype.put;
+              IDBObjectStore.prototype.put=function(value,key){
+                if(typeof key==='string'&&/^md-[a-f0-9]+[/][0-9]+$/.test(key))chunks.push(Number(key.split('/').at(-1)));
+                return put.call(this,value,key);
+              };
+              let interrupt=false,mutations=0,code=null,first=null,replay=null;
+              const ctx={actorId:'browser-journal-fixture',settings:{limitMiB:8},
+                guard:()=>{if(interrupt)throw new DOMException('simulated tab loss','AbortError')},
+                markMutation:()=>mutations++,progress:phase=>{if(step==='stage'&&phase==='TRANSFERRING')interrupt=true}};
+              try{
+                try{first=await wps.execute(spec,ctx)}catch(e){code=e.code;}
+                if(step==='resume')replay=await wps.execute(spec,ctx);
+                const textHash=await scan(await handle.getFile(),{verify:async()=>{}});
+                return {chunks,mutations,code,first,replay,
+                        identical:textHash===digest(step==='stage'?original:original+'tail')};
+              }finally{IDBObjectStore.prototype.put=put;}
+            }"""
+            interrupted=recovery.evaluate(journal,'stage')
+            assert interrupted['code']=='CANCELLED' and interrupted['chunks']==[0], interrupted
+            assert interrupted['mutations']==0 and interrupted['identical']
+            recovery.reload()
+            resumed=recovery.evaluate(journal,'resume')
+            assert resumed['code'] is None and resumed['chunks']==list(range(1,9))
+            assert resumed['first']['written'] and resumed['replay']['replayed']
+            assert resumed['mutations']==1 and resumed['identical']
+            print('Automatic Markdown reload: reused first durable chunk, persisted 8 missing, published once')
+            recovery.close()
             f.locator('#msg').fill('# Earlier message\n\n'+'\n\n'.join(
                 f'Paragraph {i}. This is intentional scrolling space.' for i in range(55)))
             f.locator('#send').tap()

@@ -13,7 +13,7 @@ const base=(level='L3')=>({op:'stream',taskId:crypto.randomUUID(),roomId,round:1
 const fixture=()=>{
  const tasks=new Map(),records=[],sessions={valid:true};let admitted=0;
  const db={
-  session:async()=>sessions.valid?actor:null,recordSystemEvent:async e=>records.push(e),
+  chatUsage:async()=>0,session:async()=>sessions.valid?actor:null,recordSystemEvent:async e=>records.push(e),
   beginChatRound:async x=>{
    const old=tasks.get(x.task),compare=s=>JSON.stringify({...s,createdAt:null});
    if(old&&(old.state!=='READY'||x.round!==old.round+1||x.prior!==old.next||x.usedTools!==old.tools))return {decision:'UNKNOWN_OUTCOME'};
@@ -30,9 +30,9 @@ const fixture=()=>{
 test('all nine target rows, clamps, default, immutable limits and fail-closed unknown provider caps',()=>{
  assert.equal(PROFILE_LEVELS.length,9);assert.equal(PROFILE_PARAMETERS.length,9);
  assert.equal(resolveProfile().level,'L3');
- assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.outputTokens),[512,1024,2048,4096,8192,16384,32768,65536,65536]);
- assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.rounds),[1,3,6,12,24,48,96,128,256]);
- assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.requestBytes),[128,256,512,2048,2048,4096,8192,16384,16384].map(n=>n*1024));
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.outputTokens),[512,4096,8192,16384,32768,65536,131072,262144,262144]);
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.rounds),[1,8,16,32,64,128,256,512,512]);
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.requestBytes),[128,1024,2048,4096,8192,16384,16384,16384,16384].map(n=>n*1024));
  assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.artifactFileBytes),[0,64,256,512,1024,2048,8192,16384,16384].map(n=>n*1024));
  assert.equal(resolveProfile('L0').limits.tools,0);assert.equal(resolveProfile('L0').limits.artifactRoomBytes,0);
  assert.equal(resolveProfile('L1').limits.artifactFileBytes,65536);assert.equal(resolveProfile('INF').limits.rounds,CHAT_POLICY.maxRounds);
@@ -60,9 +60,9 @@ test('custom verification uses only the fixed provider endpoint, validates actua
 test('Worker resolves all levels, rejects forged limits and no-model/legacy stream',async()=>{
  const f=fixture();
  for(const level of PROFILE_LEVELS){
-  const body=base(level);
+  const body={...base(level),model:'luna',key:'fixture-key'};
   const r=await chatRoute(req(body),env,f.db,{fetcher:async(_,o)=>{
-   const payload=JSON.parse(o.body);assert.equal(payload.max_output_tokens,resolveProfile(level).limits.outputTokens);
+   const payload=JSON.parse(o.body);assert.equal(payload.max_output_tokens,Math.min(65536,resolveProfile(level).limits.outputTokens));
    if(level==='L0')assert.equal(payload.tools,undefined);return provider();
   }});
   assert.equal(r.status,200);assert.match(await r.text(),/\[DONE\]/);assert.equal(f.tasks.get(body.taskId).state,'COMPLETE');
@@ -105,14 +105,14 @@ test('Artifact low profile rejects oversized content while user edits and existi
 
 test('large request levels enforce actual upstream bytes; no fixed 2 MiB cap',async()=>{
  const f=fixture();
- for(const [level,size,ok] of [['L3',3,false],['L4',3,false],['L5',3,true],['L6',7,true],['L7',15,true],['INF',15,true]]){
-  const b={...base(level),messages:[{role:'user',content:'x'.repeat(size*1024*1024)}]};
+ for(const [level,size,ok] of [['L3',5,false],['L4',9,false],['L3',3,true],['L4',7,true],['L5',3,true],['L6',7,true],['L7',15,true],['INF',15,true]]){
+  const b={...base(level),model:'luna',key:'fixture-key',messages:[{role:'user',content:'x'.repeat(size*1024*1024)}]};
   const r=await chatRoute(req(b),env,f.db,{fetcher:async(_,o)=>{assert.ok(ok);assert.ok(o.body.length>=size*1024*1024);return provider()}});
   assert.equal(r.status,ok?200:413);if(ok)assert.match(await r.text(),/\[DONE\]/);
  }
 });
 test('aggregate buffered request backpressure releases on cancel and rejects oversize',async()=>{
- const f=fixture(),b=()=>({...base('L7'),messages:[{role:'user',content:'x'.repeat(9*1024*1024)}]});
+ const f=fixture(),b=()=>({...base('L7'),model:'luna',key:'fixture-key',messages:[{role:'user',content:'x'.repeat(9*1024*1024)}]});
  const held=await chatRoute(req(b()),env,f.db,{fetcher:async()=>new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('data: {}\n\n'))}}),{headers:{'Content-Type':'text/event-stream'}})});
  assert.equal(held.status,200);
  const refused=await chatRoute(req(b()),env,f.db,{fetcher:()=>assert.fail('aggregate limit exceeded')});
@@ -137,7 +137,7 @@ test('high tier Artifact supports larger files and commit, lower tier still deni
 });
 
 test('L4 actually permits more than twelve model calls with serialized tool budget',async()=>{
- const f=fixture(),b=base('L4'),snap=profileSnapshot({taskId:b.taskId,actorId:actor.id,roomId,modelId:'fixture-model',modelMode:'web',profileLevel:'L4'});
+ const f=fixture();f.db.session=async()=>({...actor,kind:'member'});const b=base('L4'),snap=profileSnapshot({taskId:b.taskId,actorId:actor.id,roomId,modelId:'fixture-model',modelMode:'web',profileLevel:'L4'});
  let rounds=0,tools=0;
  const linker=createChatLinker({request:body=>chatRoute(req(body),env,f.db,{fetcher:async()=>{
   rounds++;
@@ -151,8 +151,50 @@ test('reported provider output cannot exceed selected level',async()=>{
  const f=fixture();
  const low=await chatRoute(req(base('L0')),env,f.db,{fetcher:async()=>provider([],{total_tokens:514,input_tokens:1,output_tokens:513})});
  assert.match(await low.text(),/AI_PROFILE_BUDGET_EXCEEDED/);
- const high=await chatRoute(req(base('L7')),env,f.db,{fetcher:async(_,o)=>{
+ const high=await chatRoute(req({...base('L7'),model:'luna',key:'fixture-key'}),env,f.db,{fetcher:async(_,o)=>{
   assert.equal(JSON.parse(o.body).max_output_tokens,65536);return provider([],{total_tokens:65537,input_tokens:1,output_tokens:65536});
  }});
  assert.match(await high.text(),/\[DONE\]/);
+});
+test('V3 migrates saved V2 levels, bounds INF per provider and reserves only available quota',async()=>{
+ assert.equal(normalizeConfig({model:'web',profileVersion:'2',profileLevel:'INF'}).profileVersion,'3');
+ const f=fixture();let reserved;const begin=f.db.beginChatRound;
+ f.db.beginChatRound=x=>{reserved=x.reserved;return begin(x)};
+ f.db.chatUsage=async()=>6000;
+ const reply=await chatRoute(req(base('INF')),env,f.db,{fetcher:async(_,o)=>{
+  const n=JSON.parse(o.body).max_output_tokens;
+  assert.ok(n>=16&&n<4000);return provider();
+ }});
+ assert.match(await reply.text(),/\[DONE\]/);assert.ok(reserved<=4000);
+ f.db.chatUsage=async()=>10000;
+ assert.equal((await chatRoute(req(base('INF')),env,f.db,{fetcher:()=>assert.fail()})).status,429);
+ const byok={...base('INF'),model:'custom',modelId:'demo',key:'fixture'};
+ const r=await chatRoute(req(byok),{AI_OUTPUT_CAPS:{demo:150000}},f.db,{fetcher:async(_,o)=>{
+  assert.equal(JSON.parse(o.body).max_output_tokens,150000);return provider();
+ }});
+ assert.match(await r.text(),/\[DONE\]/);
+});
+
+test('resource domains stay separate and device space bounds only transfer staging',()=>{
+ const l0=resolveProfile('L0'),inf=resolveProfile('INF',{provider:{outputTokens:32000},account:{outputTokens:9000},storageFreeBytes:10*1024*1024});
+ assert.equal(l0.domains.ai.tools,0);
+ assert.equal(l0.domains.storage.artifactFileBytes,0);
+ assert.equal(inf.domains.ai.outputTokens,9000);
+ assert.deepEqual(inf.clamps.outputTokens.bindings,['ACCOUNT_LIMIT']);
+ assert.equal(inf.domains.transfer.stageBytes,2*1024*1024);
+ assert.deepEqual(inf.domains.transfer.stageBindings,['DEVICE_STORAGE']);
+ assert.equal(inf.domains.storage.artifactFileBytes,16*1024*1024);
+ assert.equal(inf.domains.render.markdownRenderBytes,2*1024*1024);
+ assert.equal(resolveProfile('INF',{storageFreeBytes:0}).domains.transfer.stageBytes,0);
+ assert.equal(resolveProfile('INF').domains.transfer.stageBytes,256*1024*1024);
+});
+
+test('large Markdown preview decodes only a bounded UTF-8 prefix without damaging full content',async()=>{
+ const {markdownText}=await import('../../modules/chat/artifact-host.mjs');
+ const text='漢'.repeat(800000),bytes=Buffer.from(text);
+ const file={name:'large.md',artifactId:'fixture',size:bytes.length,data:'data:text/markdown;base64,'+bytes.toString('base64')};
+ const result=markdownText(file,{preview:true});
+ assert.equal(Buffer.byteLength(result),3*Math.floor((512*1024)/3));
+ assert.equal(result,text.slice(0,result.length));
+ assert.equal(markdownText(file),text);
 });

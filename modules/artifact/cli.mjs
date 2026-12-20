@@ -84,7 +84,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    // Profile is derived from the host's internal task level, never parsed from
    // CLI args or provider content. Manual web edits use the shared system hard caps.
    if(ctx.source==='chat'){
-    try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).limits};}catch{throw artifactError('INVALID_AI_PROFILE')}
+    try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).domains.storage};}catch{throw artifactError('INVALID_AI_PROFILE')}
     if(!ctx.profileLimits.artifactFileBytes)throw artifactError('ARTIFACT_PROFILE_DISABLED');
    }
    if(input.signal?.aborted)throw artifactError('ARTIFACT_CANCELLED');
@@ -117,7 +117,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;

@@ -1,0 +1,12 @@
+{
+  "task_id":"TASK-CORE-AI-PROFILE-003",
+  "version":"3",
+  "release":"V30",
+  "code_file":"modules/core/resource-policy-linker.mjs",
+  "components":["modules/core/ai-main-core.mjs","modules/core/ai-profile.mjs","backend/src/plugins/chat-api.mjs","modules/stream/session.mjs","modules/chat/artifact-host.mjs","modules/chat/linker.mjs"],
+  "logic":["choose the minimum of hard, profile and trusted ceilings","do not treat device capacity as model capacity","deduct a local staging reserve when storage is measurable"],
+  "api":["capResource(target,hard,sources)","resourceDomains(limits,{storageFreeBytes})","estimateStorageFree(storage)","resolveProfile(level,{provider,account,storageFreeBytes})"],
+  "event_chain":{"source":"modules/chat/linker.mjs","chain_id":"CHAT_V2","key":"chain_run_id","events":["CHAIN_START","MODEL_USAGE","CHECKPOINT","CHAIN_END"],"measures":["request_output_token_limit","input_tokens","output_tokens","rounds","tools"],"no_payload":true},
+  "migration":{"from":["unversioned","2"],"to":"3","preserves":["profileLevel","paused intent","encrypted credentials"],"old_active_tasks":"version mismatch; no unmetered replay","sql_required":false},
+  "tests":["backend/test/ai-profile.test.mjs","backend/test/stream-v30.test.mjs","tests/chat_stream_ui.py"]
+}

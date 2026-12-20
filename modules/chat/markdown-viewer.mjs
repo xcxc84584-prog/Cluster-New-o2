@@ -1,5 +1,5 @@
 // Markdown attachment UI. All writes and downloads are delegated to the chat host.
-import {CHAT_POLICY} from "../core/ai-profile.mjs";
+import {RENDER_POLICY} from "../core/ai-main-core.mjs";
 const labels = {
  zh:['Markdown 文件','目錄','瀏覽','原始碼','搜尋文件','上一筆','下一筆','下載','儲存','關閉','沒有標題','尚未儲存','儲存中…','已儲存','無法儲存，修改仍保留。','無法下載。','捨棄修改？','捨棄','繼續編輯','唯讀','無相符結果','無法顯示預覽，可切到原始碼。'],
  en:['Markdown document','Outline','Preview','Source','Search document','Previous match','Next match','Download','Save','Close','No headings','Unsaved changes','Saving…','Saved','Could not save. Your edits are still here.','Could not download.','Discard unsaved changes?','Discard','Keep editing','Read only','No matches','Preview unavailable. Switch to Source.'],
@@ -297,8 +297,8 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  return {
   open({file:attachment,text,editable:allowEdit=false}){
    if(disposed||dialog.open||!attachment)return false;
-   file=attachment;large=Number.isSafeInteger(file.size)&&file.size>CHAT_POLICY.markdownRenderBytes;editable=Boolean(!large&&allowEdit&&typeof save==='function');busy=false;status=null;
-   query.value='';const raw=String(text??'');source.value=large?raw.slice(0,CHAT_POLICY.markdownRenderBytes/4):raw;saved=source.value;rendered=null;previewFailed=false;
+   file=attachment;large=Number.isSafeInteger(file.size)&&file.size>RENDER_POLICY.markdownRenderBytes;editable=Boolean(!large&&allowEdit&&typeof save==='function');busy=false;status=null;
+   query.value='';const raw=String(text??'');source.value=large?raw.slice(0,RENDER_POLICY.markdownSourcePreviewBytes):raw;saved=source.value;rendered=null;previewFailed=false;
    viewScroll.preview=viewScroll.source=0;
    focusOutline(false);switchMode(large?'source':'preview');dialog.showModal();viewportHost=window.frameElement?window.parent:window;
    position();watchPosition(true);preview.scrollTop=0;source.scrollTop=0;

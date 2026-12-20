@@ -1,4 +1,5 @@
 import {CHAT_POLICY} from '../core/ai-profile.mjs';
+import {route,scan} from '../stream/core.mjs';
 import {ARTIFACT_COMMANDS,ARTIFACT_NODES} from './registry.mjs';
 export const MAX_MARKDOWN_BYTES=CHAT_POLICY.artifactFileBytes;
 const MAX_DOCUMENTS=CHAT_POLICY.artifactDocuments, MAX_TOTAL_BYTES=CHAT_POLICY.artifactRoomBytes;
@@ -7,6 +8,11 @@ export function artifactError(code){return Object.assign(new Error(code),{artifa
 export async function artifactDigest(value){
  const bytes=enc.encode(value),hash=await crypto.subtle.digest('SHA-256',bytes);
  return {size:bytes.byteLength,sha256:Array.from(new Uint8Array(hash),x=>x.toString(16).padStart(2,'0')).join('')};
+}
+async function draftDigest(text,guard,progress){
+ const blob=new Blob([text]);
+ if(route({size:blob.size})==='DIRECT')return artifactDigest(text);
+ return {size:blob.size,sha256:await scan(blob,{verify:guard,progress})};
 }
 function validText(value,max=MAX_MARKDOWN_BYTES){
  if(typeof value!=='string')throw artifactError('ARTIFACT_CONTENT_REQUIRED');
@@ -28,7 +34,7 @@ function budget(state,doc,max=MAX_TOTAL_BYTES){
  if(total>max)throw artifactError('ARTIFACT_ROOM_LIMIT');
 }
 function metadata(doc){return {id:doc.id,name:doc.name,state:doc.state,version:doc.commit?.version??0,size:doc.draftSize,sha256:doc.draftSha,committed_size:doc.commit?.size??null,committed_sha256:doc.commit?.sha256??null,draft_revision:doc.revision};}
-async function execute({action},params,{state,content,request,exportAttachment,guard,now}){
+async function execute({action},params,{state,content,request,exportAttachment,guard,now,progress}){
  const fileLimit=request.profileLimits?.artifactFileBytes??MAX_MARKDOWN_BYTES;
  const roomLimit=request.profileLimits?.artifactRoomBytes??MAX_TOTAL_BYTES;
  if(!fileLimit||!roomLimit)throw artifactError('ARTIFACT_PROFILE_DISABLED');
@@ -47,7 +53,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
  if(action==='inspect')return {doc};
  if(action==='delete'){state.docs.splice(i,1);return {doc:{...doc,state:'DELETED'},dirty:true};}
  if(action==='write'||action==='append'){
-  const draft=validText(action==='write'?content:doc.draft+content,fileLimit),digest=await artifactDigest(draft);
+  const draft=validText(action==='write'?content:doc.draft+content,fileLimit),digest=await draftDigest(draft,guard,progress);
   const next={...doc,draft,draftSize:digest.size,draftSha:digest.sha256,revision:doc.revision+1,state:'DRAFT',validated:null,updated:now()};
   budget(state,next,roomLimit);state.docs[i]=next;return {doc:next,dirty:true};
  }

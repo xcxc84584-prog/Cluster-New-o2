@@ -1,9 +1,14 @@
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
+import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
+import {resumeMarkdownWrite} from '../md/write-journal.mjs';
+import {scan,route,digest} from '../stream/core.mjs';
+import {transfer,readRange} from '../stream/session.mjs';
+import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const source='modules/wps/index.mjs';
 const known=new Map([['NotFoundError','FILE_NOT_FOUND'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
 const bytes=new TextEncoder();
-const requiredMode=op=>['W','D','WX'].includes(op)?'readwrite':'read';
+const requiredMode=op=>['W','D','WX','RW'].includes(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
 // Trusted data-operation verifier. Linker only checks the API contract.
 export function createWps({permissions,mounts}){
@@ -16,7 +21,7 @@ export function createWps({permissions,mounts}){
   }
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
-   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:false,collab:false,lps:false};
+   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,lps:false};
    if(action==='command.list')return {commands:COMMANDS.map(c=>({command:c.id,usage:usage(c)}))};
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];
@@ -26,7 +31,7 @@ export function createWps({permissions,mounts}){
    if(path.length&&initial.kind!=='directory')throw fail('INVALID_PATH');
    if(action==='permission.get'){const policy=await permissions.get(id);if(context.verifyRemote)await context.verifyRemote();guard();return {resource:id,policy};}
    const op=commandFor(request.command).operation;
-   const needed=op==='X'?['R','X']:op==='WX'?['W','X']:[op];
+   const needed=op==='X'?['R','X']:op==='RW'?['R','W']:op==='WX'?['W','X']:[op];
    const parentId=action==='file.create'?path.slice(0,-1).reduce(childId,args.resource):null;
    const parentPolicy=parentId?await permissions.get(parentId):null;
    if(parentPolicy&&needed.some(right=>parentPolicy[right]==='-'))throw fail('RWXD_DENIED');
@@ -62,8 +67,46 @@ export function createWps({permissions,mounts}){
    await verify({recover:true});
    async function directory(parts){let h=root;for(const name of parts){guard();h=await h.getDirectoryHandle(name);}return h;}
    async function file(){if(!path.length){if(initial.kind!=='file')throw fail('INVALID_PATH');return root;}return (await directory(path.slice(0,-1))).getFileHandle(path.at(-1));}
+   const progress=context.progress||(()=>{});
+   const checkVersion=async f=>{
+    const hash=await scan(f,{verify,progress});
+    if(args['if-version']&&args['if-version']!==hash)throw fail('STREAM_VERSION_CONFLICT');
+    return hash;
+   };
+   if(action==='document.index'||action==='document.search')return locate(await (await file()).getFile(),args,{verify,progress});
+   if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
+   if(request.mode==='STREAM')return transfer(action.slice(7),args,{
+    scope:[context.actorId,request.agentSession||null,id,initial.revision,path],file,verify,progress,markMutation:context.markMutation
+   });
+   if(action==='file.inspect'){
+    const f=await (await file()).getFile();
+    return {bytes:f.size,version:await checkVersion(f),mode:route({size:f.size,limit:max})};
+   }
+   let readSnapshot;
+   if(action==='file.read'&&(request.md||args.offset!==undefined||args.length!==undefined)){
+    const f=readSnapshot=await (await file()).getFile();
+    const ranged=args.offset!==undefined||args.length!==undefined;
+    // Only the internal Markdown alias auto-switches. Explicit WPS Direct
+    // keeps its previous contract. Budget for worst-case JSON text escaping.
+    const directBudget=Math.min(max,policy.previewBytes);
+    const automatic=request.md&&route({size:f.size,wire:f.size,limit:directBudget})==='STREAM';
+    if(ranged||automatic){
+     const offset=Number(args.offset??0),length=Number(args.length??policy.previewBytes);
+     if(!Number.isSafeInteger(offset)||offset<0||offset>f.size||!Number.isSafeInteger(length)||length<=0||length>policy.previewBytes)throw fail('INVALID_RANGE');
+     const version=automatic||args['if-version']?await checkVersion(f):null;
+     const b=new Uint8Array(await f.slice(offset,offset+length).arrayBuffer());
+     const more=offset+b.length<f.size;
+     let text;
+     try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b,{stream:!!(request.md&&more)})}catch{throw fail('UNSUPPORTED_ENCODING')}
+     const read=request.md?bytes.encode(text).byteLength:b.length;
+     if(more&&!read)throw fail('INVALID_RANGE');
+     await verify();
+     return {text,bytes:read,offset,total:f.size,truncated:offset+read<f.size,
+      ...(request.md?{mode:'STREAM',next:offset+read<f.size?offset+read:null,...(version?{version}:{})}:{})};
+    }
+   }
    if(action==='file.read'||action==='file.execute'){
-    const h=await file(),f=await h.getFile();size(f.size);guard();
+    const f=readSnapshot??await (await file()).getFile();if(args['if-version'])await checkVersion(f);size(f.size);guard();
     const data=await f.arrayBuffer();size(data.byteLength);await verify();
     if(action==='file.execute'){
      if(args.executor!=='sha256')throw fail('NOT_SUPPORTED');
@@ -85,6 +128,7 @@ export function createWps({permissions,mounts}){
     const entries=[];let total=2;
     for await(const [name,h] of dir.entries()){
      guard();
+     if((await permissions.get(childId(id,name))).R!=='A')continue;
      const item={name,kind:h.kind,resource_id:childId(id,name)};
      total+=bytes.encode(JSON.stringify(item)).length+1;size(total);entries.push(item);
     }
@@ -97,19 +141,29 @@ export function createWps({permissions,mounts}){
     catch(e){if(e.name!=='NotFoundError')throw e;}
     await verify();context.markMutation();await dir.getDirectoryHandle(path.at(-1),{create:true});return {created:true};
    }
+   if(action==='fold.delete'){
+    const parent=await directory(path.slice(0,-1)),name=path.at(-1);
+    const dir=await parent.getDirectoryHandle(name);
+    for await(const item of dir.entries())throw fail('DIRECTORY_NOT_EMPTY');
+    await verify();
+    if(!await dir.isSameEntry(await parent.getDirectoryHandle(name)))throw fail('CONFLICT');
+    await verify();context.markMutation();await parent.removeEntry(name,{recursive:false});return {deleted:true};
+   }
    if(action==='file.delete'){
     if(!path.length||args.confirm!=='yes')throw fail('NOT_SUPPORTED');
     const parent=await directory(path.slice(0,-1)),h=await parent.getFileHandle(path.at(-1));
-    const before=stamp(await h.getFile());await verify();
+    const original=await h.getFile(),before=stamp(original);await verify();
     const latest=await parent.getFileHandle(path.at(-1));
     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
    }
    if(action==='file.create'){
+    if(request.md&&args.data?.includes('\0'))throw fail('ARTIFACT_INVALID_MARKDOWN');
     if(!path.length||initial.kind!=='directory')throw fail('INVALID_PATH');
     let data;
     try{data=args.encoding==='base64'?Uint8Array.from(atob(args.data??''),c=>c.charCodeAt(0)):bytes.encode(args.data??'');}catch{throw fail('INVALID_ARGUMENT');}
     size(data.length);
+    const mode=request.md?route({size:data.length,limit:max}):null;
     const parent=await directory(path.slice(0,-1)),name=path.at(-1);
     async function assertAbsent(){
      try{await parent.getFileHandle(name);throw fail('FILE_ALREADY_EXISTS');}
@@ -123,12 +177,14 @@ export function createWps({permissions,mounts}){
      if(original.size!==0)throw fail('CONFLICT');
      if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
      stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});
-     await stream.write(data);await verify();
-     const latest=await parent.getFileHandle(name);
+     if(mode==='STREAM')await writeMarkdownBlob(new Blob([data]),stream,{verify,progress});
+     else await stream.write(data);
+     await verify();const latest=await parent.getFileHandle(name);
      if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
-     await verify();await stream.close();committed=true;
+     await verify();if(mode==='STREAM')progress('COMMITTING',data.length,data.length);
+     await stream.close();committed=true;
      // No separate ACL write: the registry resolves effective ancestor rights by path.
-     return {created:true,bytes:data.length,resource:id};
+     return {created:true,bytes:data.length,resource:id,...(mode?{mode}:{})};
     }catch(error){
      if(stream&&!committed)try{await stream.abort();}catch{/* only remove a verified untouched entry */}
      if(h&&before&&!committed&&error.code!=='CONFLICT'){
@@ -142,7 +198,8 @@ export function createWps({permissions,mounts}){
      throw error;
     }
    }
-   if(action==='file.write'){
+   if(action==='file.write'||action==='file.append'||action==='document.patch'){
+    if(request.md&&args.data?.includes('\0'))throw fail('ARTIFACT_INVALID_MARKDOWN');
     let data;
     if(args.encoding==='base64'){try{data=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));}catch{throw fail('INVALID_ARGUMENT');}}
     else data=bytes.encode(args.data);
@@ -153,15 +210,44 @@ export function createWps({permissions,mounts}){
      try{h=await parent.getFileHandle(path.at(-1));}
      catch(e){if(e.name==='NotFoundError')throw fail('FILE_NOT_FOUND');throw e;}
     }else h=await file();
-    const before=stamp(await h.getFile());await verify();
+    const original=await h.getFile(),before=stamp(original);await verify();
     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
-    const stream=await h.createWritable({keepExistingData:false});let committed=false;
+    const append=action==='file.append',patch=action==='document.patch';
+    const total=(append?original.size:0)+data.length;
+    const mode=patch?'STREAM':request.md?route({size:total,limit:max}):null;
+    if(mode==='STREAM'&&!patch&&total>policy.stageBytes)throw fail('STREAM_SIZE_LIMIT');
+    if(request.md&&mode==='STREAM'&&typeof context.actorId==='string'&&context.actorId){
+     const options={keepExistingData:false,mode:'exclusive'};
+     return await resumeMarkdownWrite({
+      scope:[context.actorId,request.agentSession??null,id,initial.revision,path],
+      base:args['if-version'],descriptor:[action,args.offset??null,args.length??null,digest(data)],
+      async current(){await verify();const latest=await file();if(!await h.isSameEntry(latest))throw fail('CONFLICT');return latest.getFile();},
+      async prepare(live){const blob=patch?await patchBlob(live,args):new Blob(append?[live,data]:[data]);return {blob,resultBytes:patch?blob.size:data.length};},
+      writer:()=>h.createWritable(options),verify,progress,markMutation:context.markMutation
+     });
+    }
+    if(args['if-version'])await checkVersion(original);await verify();
+    const stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});let committed=false;
     try{
-     await stream.write(data);await verify();
+     let written=data.length;
+     if(patch)written=await patchSource(original,args,stream,{verify,progress});
+     else if(mode==='STREAM'){
+      await writeMarkdownBlob(new Blob(append?[original,data]:[data]),stream,{verify,progress});
+     }else{
+      if(append){
+       const hash=await scan(original,{verify,progress,phase:'REASSEMBLING',consume:block=>stream.write(block)});
+       if(hash!==args['if-version'])throw fail('STREAM_VERSION_CONFLICT');
+      }
+      await stream.write(data);
+     }
+     await verify();
      const latest=await file();
+     if(args['if-version'])await checkVersion(await latest.getFile());
      if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
-     await verify();context.markMutation();await stream.close();committed=true;
-     return {bytes:data.length,written:true};
+     await verify();context.markMutation();
+     if(mode==='STREAM')progress('COMMITTING',patch?written:total,patch?written:total);
+     await stream.close();committed=true;
+     return {bytes:written,written:true,...(mode?{mode,totalBytes:patch?written:total}:{})};
     }finally{if(!committed)try{await stream.abort();}catch{/* outcome is not claimed rolled back */}}
    }
    throw fail('UNKNOWN_COMMAND');

@@ -85,16 +85,20 @@ async function* decodeAttachment(data, start) {
  }
 }
 
-async function addAttachment(zip, file, folder, number) {
- if (!file || typeof file.name !== 'string' || typeof file.data !== 'string' ||
+async function addAttachment(zip, file, folder, number, binary) {
+ if (!file || typeof file.name !== 'string' || (!binary && typeof file.data !== 'string') ||
      !Number.isSafeInteger(file.size) || file.size < 0) throw corrupt();
  if (file.name.length > 4096 || (typeof file.type === 'string' && file.type.length > 1024)) throw limited();
+ const path = 'attachments/' + number + '-' + cleanFileName(file.name);
+ if(binary){
+  await zip.add(folder+path,file.size,binary);
+  return {name:file.name,path,type:typeof file.type==='string'?file.type:'',size:file.size};
+ }
  const comma = file.data.indexOf(',');
  if (comma < 5 || comma > 1024 || !/^data:[^,]*;base64$/i.test(file.data.slice(0, comma))) throw corrupt();
  const length = file.data.length - comma - 1;
  const padding = length && file.data.endsWith('==') ? 2 : length && file.data.endsWith('=') ? 1 : 0;
  if (length % 4 || length / 4 * 3 - padding !== file.size) throw corrupt();
- const path = 'attachments/' + number + '-' + cleanFileName(file.name);
  await zip.add(folder + path, file.size, decodeAttachment(file.data, comma + 1));
  return {name: file.name, path, type: typeof file.type === 'string' ? file.type : '', size: file.size};
 }
@@ -113,7 +117,7 @@ const links = files => files.map((file, i) =>
  * Read one selected room at a time. Callers must apply the actor/confirmation boundary before iterating.
  * A single unreadable record rejects the entire download, rather than silently omitting content.
  */
-export async function buildHistoryZip(rooms) {
+export async function buildHistoryZip(rooms,{attachmentChunks}={}) {
  const zip = writer();
  let count = 0;
  for await (const room of rooms) {
@@ -123,6 +127,7 @@ export async function buildHistoryZip(rooms) {
   const title = typeof room.customName === 'string' ? room.customName : '';
   const markdown = ['# ' + (safeHeading(title) || 'Cluster Chat'), ''];
   const metadata = {format: 'cluster-chat-history-v15', title, updatedAt: stamp(room.time), messages: [], draft: null};
+  const binary=file=>file._chunked&&attachmentChunks?attachmentChunks(room,file):null;
   let nextFile = 0, characters = title.length;
   for (const message of room.messages) {
    if (!message || typeof message.text !== 'string' || !Array.isArray(message.files)) throw corrupt();
@@ -131,7 +136,7 @@ export async function buildHistoryZip(rooms) {
    const role = message.role === 'assistant' ? 'assistant' : 'user', time = stamp(message.time);
    const meta = {role, time, favorite: message.favorite === true, attachments: []};
    markdown.push('## ' + role + (time ? ' · ' + safeHeading(time) : ''), '', message.text, '');
-   for (const file of message.files) meta.attachments.push(await addAttachment(zip, file, folder, ++nextFile));
+   for (const file of message.files) meta.attachments.push(await addAttachment(zip, file, folder, ++nextFile, binary(file)));
    markdown.push(...links(meta.attachments), '');
    metadata.messages.push(meta);
   }
@@ -139,7 +144,7 @@ export async function buildHistoryZip(rooms) {
   if (characters + draft.length > MAX_BYTES) throw limited();
   if (draft || pending.length) {
    metadata.draft = {attachments: []};
-   for (const file of pending) metadata.draft.attachments.push(await addAttachment(zip, file, folder, ++nextFile));
+   for (const file of pending) metadata.draft.attachments.push(await addAttachment(zip, file, folder, ++nextFile, binary(file)));
    markdown.push('## Draft', '', draft, '', ...links(metadata.draft.attachments), '');
   }
   await textEntry(zip, folder + 'chat.md', markdown.join('\n'));

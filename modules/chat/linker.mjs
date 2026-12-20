@@ -40,8 +40,8 @@ export function createChatLinker({request,tool,audit=()=>true}){
     const toolsAllowed=meter.tools<limits.tools&&round+1<limits.rounds;
     const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
     const response=await requestModel(async(body,sig)=>{meter.requestBytes+=byteSize(JSON.stringify({...body,actorId:snapshot?.actorId||''}));return request(body,sig)},config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
-    let roundUsage=null;const modelStarted=performance.now();
-    for await(const e of response.events){const {part,usage,model,snapshot:confirmed}=response.consume(e);if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+    let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
+    for await(const e of response.events){const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
     const result=response.result();addUsage(roundUsage);log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
     if(result.finish!=='tool_calls'){
      if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');await checkpointState('COMPLETE');log('chain','SUCCESS');return;
@@ -59,16 +59,18 @@ export function createChatLinker({request,tool,audit=()=>true}){
      let result;
      if(call.function?.name==='artifact_cli'){
       const started=performance.now(),id=call.id;
-      const emitArtifact=data=>emit({type:'tool',id,op:'USE',target:'artifact_cli',data});
-      emitArtifact({state:'running'});
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
+       const action=typeof args?.command==='string'?args.command.match(/^artifact md (create|read|inspect|write|append|validate|commit|export|delete)\b/)?.[1]:null;
+       const op=({read:'READ',inspect:'SEARCH',write:'UPDATE',append:'UPDATE',create:'WRITE',delete:'DELETE'})[action]||'USE';
+       const emitArtifact=data=>emit({type:'tool',id,op,target:action?'MD · '+action:'artifact_cli',data});
+      emitArtifact({state:'running'});
       if(!artifact || ++meter.artifactCalls>CHAT_POLICY.maxArtifactCalls)result={status:'ERROR',error:{code:artifact?'ARTIFACT_CALL_LIMIT':'ARTIFACT_UNAVAILABLE'}};
       else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
        Object.keys(args).some(k=>k!=='command'&&k!=='content')||!(args.content==null||typeof args.content==='string'))
        result={status:'ERROR',error:{code:'INVALID_ARGUMENT'}};
-      else result=await artifact({command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
-      emitArtifact({state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
-     }else result=await invokeWPSTool(call,async(command,signal)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
+      else result=await artifact({progress:(phase,done,total)=>emitArtifact({state:'running',intermediate:true,phase,done,total}),command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
+      emitArtifact({intermediate:false,state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
+     }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
      // A large local Artifact can be valid but its complete text may not fit
      // into the next bounded provider request. Do not claim a truncated read.
      let encoded=JSON.stringify(result);

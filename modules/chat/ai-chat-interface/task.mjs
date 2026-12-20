@@ -29,6 +29,6 @@ export async function requestModel(request,config,messages,tools,signal,contexts
   for(const c of delta?.tool_calls||[]){if(!Number.isInteger(c.index)||c.index<0||c.index>=CHAT_POLICY.maxCallsPerResponse)throw fail('TOOL_LIMIT');const prev=calls.get(c.index)||{id:'',type:'function',function:{name:'',arguments:''}};if(c.id)prev.id+=c.id;if(c.function?.name)prev.function.name+=c.function.name;if(c.function?.arguments)prev.function.arguments+=c.function.arguments;if(prev.function.arguments.length>CHAT_POLICY.maxToolArgumentBytes)throw fail('TOOL_LIMIT');calls.set(c.index,prev)}
   const part=delta?.content||'';text+=part;
   const u=event.usage,usage=u&&[u.prompt_tokens,u.completion_tokens,u.prompt_tokens_details?.cached_tokens??0].every(n=>Number.isSafeInteger(n)&&n>=0)?usageOf(u):null;
-  return {part,usage,model,snapshot:event.snapshot??null};
+  return {part,usage,model,snapshot:event.snapshot??null,requestOutputLimit:Number.isSafeInteger(event.requestOutputLimit)&&event.requestOutputLimit>=0?event.requestOutputLimit:null};
  },result(){if(!finish)throw fail('STREAM_INTERRUPTED');return {text,calls:[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v),finish,model,providerItems}}};
 }
