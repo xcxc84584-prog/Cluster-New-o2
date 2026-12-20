@@ -35,10 +35,10 @@ test('compiler pool reuses a healthy worker and terminates a cancelled job',asyn
  Object.defineProperty(globalThis,'navigator',{value:{deviceMemory:8},configurable:true});
  const env=new EventTarget();globalThis.addEventListener=env.addEventListener.bind(env);globalThis.removeEventListener=env.removeEventListener.bind(env);
  globalThis.matchMedia=()=>({matches:true});
- let made=0,terminated=0,hold=false;
+ let made=0,terminated=0,hold=false,linear=65536;
  globalThis.Worker=class{
   constructor(){made++}
-  postMessage(){if(!hold)queueMicrotask(()=>this.onmessage?.({data:{error:'PDF_TYPST_COMPILE_FAILED'}}))}
+  postMessage(){if(!hold)queueMicrotask(()=>this.onmessage?.({data:{error:'PDF_TYPST_COMPILE_FAILED',wasmLinearBytes:linear}}))}
   terminate(){terminated++}
  };
  try{
@@ -54,6 +54,14 @@ test('compiler pool reuses a healthy worker and terminates a cancelled job',asyn
   hold=false;
   await assert.rejects(renderPdf(args),/PDF_TYPST_COMPILE_FAILED/);
   assert.equal(made,2);
+  linear=512*1024*1024;
+  const stats=[];
+  await assert.rejects(renderPdf({...args,observePdf:e=>stats.push(e)}),/PDF_TYPST_COMPILE_FAILED/);
+  assert.equal(terminated,2);
+  assert.ok(stats.includes('PDF_RESOURCE_BUDGET_EXCEEDED'));
+  linear=65536;
+  await assert.rejects(renderPdf(args),/PDF_TYPST_COMPILE_FAILED/);
+  assert.equal(made,3);
  }finally{
   env.dispatchEvent(new Event('pagehide'));
   if(nav)Object.defineProperty(globalThis,'navigator',nav);else delete globalThis.navigator;

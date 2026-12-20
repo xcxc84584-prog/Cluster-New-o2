@@ -60,10 +60,11 @@ export function buildTypstSource({text,name,style='academic',format='markdown'})
  }
  flush();if(code!==null)throw fail('PDF_UNCLOSED_CODE');return header+'\n'+out.join('');
 }
-export async function composePdf({init,TypstCompilerBuilder}, {wasm,fonts,text,name,style,format,maxBytes,progress=()=>{}}){
- if(!wasm||!fonts?.length)throw fail('PDF_FONT_UNAVAILABLE');
+export async function composePdf({init,TypstCompilerBuilder}, {wasm,fonts,initialized=null,onInitialized,text,name,style,format,maxBytes,progress=()=>{}}){
+ if((!wasm&&!initialized)||!fonts?.length)throw fail('PDF_FONT_UNAVAILABLE');
  const source=buildTypstSource({text,name,style,format});
- await init({module_or_path:wasm});progress('TYPST_INIT',1,3);
+ if(!initialized){initialized=await init({module_or_path:wasm});onInitialized?.(initialized);}
+ progress('TYPST_INIT',1,3);
  const builder=new TypstCompilerBuilder();
  // No packages, network, filesystem or callbacks. Only memory source and fonts.
  builder.set_dummy_access_model();

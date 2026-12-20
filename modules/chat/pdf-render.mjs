@@ -18,7 +18,7 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
  active++;
  if(reused)observePdf?.('PDF_WORKER_REUSE');
  observePdf?.('PDF_COMPILE_START');
- let reusable=false;
+ let reusable=false,wasmLinearBytes=null;
  let result;
  try{
   result=await new Promise((resolve,reject)=>{
@@ -29,7 +29,7 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
    globalThis.addEventListener?.('pagehide',abort,{once:true});
    deadline=setTimeout(()=>done(reject,fail('PDF_RENDER_TIMEOUT')),policy.deadlineMs);
    timer=setInterval(()=>{try{guard()}catch(e){done(reject,e)}},policy.guardIntervalMs);
-   worker.onmessage=({data})=>{try{guard();if(data.phase)progress?.(data.phase,data.done,data.total);else if(data.error)done(reject,Object.assign(fail(data.error),{diagnostic:data.error==='PDF_TYPST_COMPILE_FAILED'&&typeof data.diagnostic==='string'?data.diagnostic.slice(0,512):undefined}));else done(resolve,data)}catch(e){done(reject,e)}};
+   worker.onmessage=({data})=>{try{guard();if(Number.isSafeInteger(data.wasmLinearBytes)&&data.wasmLinearBytes>0)wasmLinearBytes=data.wasmLinearBytes;if(data.phase)progress?.(data.phase,data.done,data.total);else if(data.error)done(reject,Object.assign(fail(data.error),{diagnostic:data.error==='PDF_TYPST_COMPILE_FAILED'&&typeof data.diagnostic==='string'?data.diagnostic.slice(0,512):undefined}));else done(resolve,data)}catch(e){done(reject,e)}};
    worker.onerror=()=>done(reject,fail('PDF_WORKER_LOAD_FAILED'));
    worker.onmessageerror=()=>done(reject,fail('PDF_WORKER_LOAD_FAILED'));
    try{worker.postMessage({text,name,style,format,maxBytes})}catch(e){done(reject,e)}
@@ -40,7 +40,11 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
  finally{
   observePdf?.('PDF_COMPILE_END');
   active--;worker.onmessage=worker.onerror=worker.onmessageerror=null;
-  if(desktop&&reusable&&++slot.jobs<policy.maxJobs&&!signal?.aborted)recycle(slot);else{worker.terminate();observePdf?.('PDF_WORKER_RELEASE')}
+  // The allocator may keep its historical high-water mark after a job.
+  // Refuse to park a large or unmeasurable live WASM heap between jobs.
+  const fitsIdle=wasmLinearBytes!==null&&wasmLinearBytes<=policy.idleWasmBytes;
+  if(desktop&&reusable&&!fitsIdle)observePdf?.('PDF_RESOURCE_BUDGET_EXCEEDED');
+  if(desktop&&reusable&&fitsIdle&&++slot.jobs<policy.maxJobs&&!signal?.aborted)recycle(slot);else{worker.terminate();observePdf?.('PDF_WORKER_RELEASE')}
  }
  guard();let analysis;try{analysis=await analyzePdf(result.bytes,{guard,signal,progress,allText:true,level,retainBytes:true})}catch(e){guard();throw e?.artifactCode?e:fail('PDF_VISUAL_CHECK_FAILED')}
  return {...result,...analysis,engine:'typst-wasm'};

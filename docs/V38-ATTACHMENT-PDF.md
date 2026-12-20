@@ -18,7 +18,7 @@ Baseline: V37 `d7d8bf429f0fa1599fee76b4738cc163f5244d64`. No Neon SQL migration.
 
 ## MainCore parameters and CLI
 
-`INTERACTION_POLICY`: hold 480 ms, movement tolerance 9 CSS px, adaptive action target width 48 px. Grid stays single-row when possible; otherwise chooses equal-length rows without reordering the controls. In Chat, clicking outside the bottom menu collapses it without consuming the target action; the separate document/image navigation is unchanged. `RENDER_POLICY.pdfViewer`: 32/64/128 MiB canvas budgets, DPR caps 1.5/2/3, viewport preload margins 0/420/760 px. `pdfIndex`: schema 1, 128 KiB per indexed page, 2 MiB memory, 16 MiB cached ciphertext, max 4,096 entries per actor. `PDF_COMPILER_POLICY`: 120 s deadline, 300 ms authorization check, 15 s idle recycling, max eight jobs per worker, 128 MiB checked engine assets. `PDF_TEMPLATE_POLICY`: existing capacity limits centralized; 1 MiB / 64-entry versioned feature cache. `PDF_QUALITY_POLICY`: deterministic raster caps by profile, 90 s analysis timeout and two model repair attempts per task in this execution context.
+`INTERACTION_POLICY`: hold 480 ms, movement tolerance 9 CSS px, adaptive action target width 48 px. Grid stays single-row when possible; otherwise chooses equal-length rows without reordering the controls. In Chat, clicking outside the bottom menu collapses it without consuming the target action; the separate document/image navigation is unchanged. `RENDER_POLICY.pdfViewer`: 32/64/128 MiB canvas budgets, DPR caps 1.5/2/3, viewport preload margins 0/420/760 px. `pdfIndex`: schema 1, 128 KiB per indexed page, 2 MiB memory, 16 MiB cached ciphertext, max 4,096 entries per actor. `PDF_COMPILER_POLICY`: 120 s deadline, 300 ms authorization check, 15 s idle recycling, max eight jobs per worker, 128 MiB checked engine assets; 256 MiB post-job WASM linear-memory ceiling for keeping a worker idle. `PDF_TEMPLATE_POLICY`: existing capacity limits centralized; 1 MiB / 64-entry versioned feature cache. `PDF_QUALITY_POLICY`: deterministic raster caps by profile, 90 s analysis timeout and two model repair attempts per task in this execution context.
 
 Existing `artifact pdf inspect`, `check`, `repair`, `stream-read`, and `template analyze` are reused. No unregistered commands or permission expansion. Indexing is tied to local viewer search and is not externally addressable by CLI; resource status is not added. Command-tree expand/refresh code stays unchanged.
 
@@ -33,7 +33,7 @@ Single run per case in local headless Chromium. Synthetic text fixtures, same re
 | 1,000 | 156,325 | 281.3 | 294.9 | 2 |
 | 2,000 | 314,325 | 261.4 | 262.3 | 1 |
 
-All V38 cases jump to the final page without rendering every page and release all Canvas elements on close. Reproduce with `python tests/pdf_viewer_scale.py` after build. Not measured: browser-process peak memory, hardware pressure, worker warm/cold statistical timings, fresh/cached indexing wall time, stream throughput, production model quality, and template cache hit rate under production load.
+All V38 cases jump to the final page without rendering every page and release all Canvas elements on close. Reproduce with `python tests/pdf_viewer_scale.py` after build. Not measured: browser-process peak memory, hardware pressure, worker warm/cold statistical timings (single-sample V37/V38 data are in the acceptance report), fresh/cached indexing wall time, stream throughput, production model quality, and template cache hit rate under production load.
 
 ## Acceptance boundaries
 

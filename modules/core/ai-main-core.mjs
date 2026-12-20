@@ -50,7 +50,7 @@ export const PROFILE_ERRORS=Object.freeze({
 });
 
 export const INTERACTION_POLICY=Object.freeze({holdMs:480,movePx:9,actionMinWidth:48,auditIntervalMs:1500});
-export const PDF_COMPILER_POLICY=Object.freeze({deadlineMs:120000,guardIntervalMs:300,idleMs:15000,maxJobs:8,desktopMemoryGiB:8,desktopConcurrency:2,assetBytes:128*1024*1024,sourceChars:16*MiB});
+export const PDF_COMPILER_POLICY=Object.freeze({deadlineMs:120000,guardIntervalMs:300,idleMs:15000,idleWasmBytes:256*MiB,maxJobs:8,desktopMemoryGiB:8,desktopConcurrency:2,assetBytes:128*1024*1024,sourceChars:16*MiB});
 // Deterministic PDF layout analysis; semantic/vision capability is negotiated separately.
 export const PDF_QUALITY_POLICY=Object.freeze({samplePages:12,repairAttempts:2,rasterSide:480,maxIssues:32,maxItems:20000,timeoutMs:90000,rangeBytes:65536,rasterCaps:Object.freeze([0,0,0,0,4,12,2000,2000,2000])});
 

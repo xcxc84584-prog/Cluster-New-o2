@@ -1,7 +1,11 @@
 import init,{TypstCompilerBuilder} from '../typst/compiler.mjs';
 import {composePdf} from './pdf-compose.mjs';
 import {PDF_COMPILER_POLICY as policy} from '../core/ai-main-core.mjs';
-let busy=false,assets;
+let busy=false,assets,initialized;
+const linearBytes=()=>{
+ const memory=initialized?.memory;
+ return memory instanceof WebAssembly.Memory&&Number.isSafeInteger(memory.buffer.byteLength)?memory.buffer.byteLength:null;
+};
 async function fetchBytes(path){const r=await fetch(new URL(path,import.meta.url));if(!r.ok)throw Object.assign(Error('PDF_ENGINE_ASSET_MISSING'),{artifactCode:'PDF_ENGINE_ASSET_MISSING'});return new Uint8Array(await r.arrayBuffer())}
 self.onmessage=async({data})=>{
  if(busy)return;busy=true;let stage='PDF_ENGINE_ASSET_MISSING';
@@ -19,8 +23,8 @@ self.onmessage=async({data})=>{
   assets={wasm,fonts};
   }
   stage='PDF_ENGINE_INIT_FAILED';
-  const result=await composePdf({init,TypstCompilerBuilder},{...data,...assets,progress:(phase,done,total)=>self.postMessage({phase,done,total})});
-  self.postMessage({bytes:result.bytes},[result.bytes.buffer]);
- }catch(e){self.postMessage({error:e?.artifactCode||stage,diagnostic:e?.artifactCode==='PDF_TYPST_COMPILE_FAILED'?e.diagnostic:undefined})}
+  const result=await composePdf({init,TypstCompilerBuilder},{...data,...assets,initialized,onInitialized:exports=>{initialized=exports;assets.wasm=null},progress:(phase,done,total)=>self.postMessage({phase,done,total})});
+  self.postMessage({bytes:result.bytes,wasmLinearBytes:linearBytes()},[result.bytes.buffer]);
+ }catch(e){self.postMessage({error:e?.artifactCode||stage,wasmLinearBytes:linearBytes(),diagnostic:e?.artifactCode==='PDF_TYPST_COMPILE_FAILED'?e.diagnostic:undefined})}
  finally{busy=false}
 };
