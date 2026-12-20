@@ -2,6 +2,7 @@ import importlib.util
 from pathlib import Path
 import re
 import unittest
+from unittest.mock import patch
 
 source = Path(__file__).resolve().parents[1] / 'scripts' / 'build.py'
 spec = importlib.util.spec_from_file_location("o2_build", source)
@@ -45,6 +46,18 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/command-core/index.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/wps/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/wps").exists())
+
+    def test_pdfjs_and_fonts_are_required_worker_assets(self):
+        builder.build(worker_only=True)
+        root=builder.ROOT/"backend/dist/assets"
+        for name in ("pdf.min.mjs","pdf.worker.min.mjs","LICENSE"):
+            self.assertGreater((root/"pdfjs"/name).stat().st_size, 0)
+        for name in ("NotoSansCJK-Regular.ttc","NotoSansCJK-Bold.ttc","math.ttf","FONT-LICENSE","MATH-LICENSE"):
+            self.assertIn((root/"typst"/name).stat().st_size, range(1,25*1024*1024+1))
+
+    def test_pages_only_never_prepares_worker_dependencies(self):
+        with patch.object(builder,"worker_dependencies",side_effect=AssertionError), patch.object(builder,"font_assets",side_effect=AssertionError):
+            builder.build(pages_only=True)
 
     def test_typst_binding_fails_closed_without_dynamic_eval(self):
         binding = (builder.ROOT/"backend/node_modules/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler.mjs").read_text()

@@ -1,4 +1,6 @@
 """Build GitHub Pages and Worker assets using the supplied V13 design reference."""
+import argparse
+from hashlib import sha256
 from html import escape
 from pathlib import Path
 import os
@@ -6,6 +8,8 @@ import json
 import gzip
 import re
 import shutil
+import subprocess
+import tempfile
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,9 +86,85 @@ def safe_typst_compiler(source):
     return source
 
 
-def build():
+# Pinned Debian Bookworm packages. Download/extract to the build workspace,
+# never install system packages or rely on fonts preinstalled by the host.
+FONT_PACKAGES = (
+    (
+        "pool/main/f/fonts-noto-cjk/fonts-noto-cjk_20220127+repack1-1_all.deb",
+        "4a2515eb6db3978b897fef9709ed0d2b1f4c6c4df4d83d6c4ef65f71f1b1f502",
+        {"usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc": "NotoSansCJK-Regular.ttc",
+         "usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc": "NotoSansCJK-Bold.ttc",
+         "usr/share/doc/fonts-noto-cjk/copyright": "FONT-LICENSE"},
+    ), (
+        "pool/main/f/fonts-dejavu/fonts-dejavu-extra_2.37-6_all.deb",
+        "6cb7ed32de6df209c065e9e5cc5154a2f36d4c334d9a0af534fabb67d38ab75b",
+        {"usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf": "math.ttf",
+         "usr/share/doc/fonts-dejavu-extra/copyright": "MATH-LICENSE"},
+    ),
+)
+
+
+def worker_dependencies():
+    backend = ROOT/"backend"
+    modules = backend/"node_modules"
+    locks = json.loads((backend/"package-lock.json").read_text())["packages"]
+    def present():
+        for name in locks[""]["dependencies"]:
+            path = modules/name/"package.json"
+            if not path.is_file() or json.loads(path.read_text()).get("version") != locks["node_modules/"+name]["version"]:
+                return False
+        return True
+    if not present():
+        print("Installing locked Worker dependencies before preparing PDF assets", flush=True)
+        subprocess.run(["npm", "ci", "--ignore-scripts"], cwd=backend, check=True)
+        if not present():
+            raise RuntimeError("Worker dependencies do not match backend/package-lock.json")
+
+
+def font_assets():
+    cache = ROOT/"backend"/".pdf-font-cache"
+    cache.mkdir(exist_ok=True)
+    result = {}
+    for url, checksum, paths in FONT_PACKAGES:
+        dest = cache/checksum
+        if not all((dest/name).is_file() and (dest/name).stat().st_size > 0 for name in paths.values()):
+            print("Preparing pinned PDF fonts: "+url.rsplit("/", 1)[-1], flush=True)
+            with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                tmp = Path(tmp)
+                archive = tmp/"fonts.deb"
+                subprocess.run(["curl", "--fail", "--silent", "--show-error", "--location",
+                                "--proto", "=https", "--retry", "2", "--connect-timeout", "15",
+                                "--max-time", "120", "--output", str(archive),
+                                "https://deb.debian.org/debian/"+url], check=True)
+                with archive.open("rb") as source:
+                    digest = sha256()
+                    for block in iter(lambda: source.read(1024*1024), b""):
+                        digest.update(block)
+                if digest.hexdigest() != checksum:
+                    raise RuntimeError("PDF font package checksum mismatch: "+url)
+                extracted = tmp/"extracted"
+                subprocess.run(["dpkg-deb", "--extract", str(archive), str(extracted)], check=True)
+                staging = tmp/"prepared"
+                staging.mkdir()
+                for path, name in paths.items():
+                    shutil.copyfile(extracted/path, staging/name)
+                shutil.rmtree(dest, ignore_errors=True)
+                staging.rename(dest)
+        for name in paths.values():
+            path = dest/name
+            if not 0 < path.stat().st_size <= 25*1024*1024:
+                raise RuntimeError("Invalid Cloudflare PDF asset size: "+name)
+            result[name] = path
+    return result
+
+def build(*, pages_only=False, worker_only=False):
+    if not pages_only:
+        worker_dependencies()
+        fonts = font_assets()
     origin = api_origin(os.environ.get("O2_API_ORIGIN","").strip())
     for pages,out in ((True,ROOT/"pages-dist"),(False,ROOT/"backend"/"dist")):
+        if (pages and worker_only) or (not pages and pages_only):
+            continue
         (out/"assets").mkdir(parents=True,exist_ok=True)
         (out/("index.html" if pages else "signin.html")).write_text(render(pages,origin if pages else ""),encoding="utf-8")
         shutil.copyfile(ROOT/"ui"/"theme.js",out/"assets"/"theme.js")
@@ -137,19 +217,16 @@ def build():
             (typstout/"manifest.json").write_text(json.dumps({"size":wasm.stat().st_size,"wireSize":len(compressed),"parts":count,"compression":"gzip","version":"0.7.0"}))
             apache=Path("/usr/share/common-licenses/Apache-2.0")
             if apache.is_file(): shutil.copyfile(apache,typstout/"COMPILER-LICENSE")
-            font = Path(os.environ.get("CLUSTER_PDF_FONT","/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"))
-            bold = Path(os.environ.get("CLUSTER_PDF_BOLD_FONT",str(font.parent/"NotoSansCJK-Bold.ttc")))
-            math = Path(os.environ.get("CLUSTER_PDF_MATH_FONT","/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"))
-            for source,name in [(font,"NotoSansCJK-Regular.ttc"),(bold,"NotoSansCJK-Bold.ttc"),(math,"math.ttf")]:
-                if source.is_file(): shutil.copyfile(source,typstout/name)
-                else: print(f"PDF generation font unavailable: {source}")
-            for path,name in [(Path("/usr/share/doc/fonts-noto-cjk/copyright"),"FONT-LICENSE"),(Path("/usr/share/doc/fonts-dejavu-extra/copyright"),"MATH-LICENSE")]:
-                if path.is_file(): shutil.copyfile(path,typstout/name)
-
+            for name, source in fonts.items():
+                shutil.copyfile(source, typstout/name)
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 
 
 if __name__ == "__main__":
-    build()
+    parser = argparse.ArgumentParser()
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pages-only", action="store_true")
+    mode.add_argument("--worker-only", action="store_true")
+    build(**vars(parser.parse_args()))
 
