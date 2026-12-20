@@ -14,5 +14,5 @@ self.onmessage=async({data})=>{
   const fonts=await Promise.all(['NotoSansCJK-Regular.ttc','NotoSansCJK-Bold.ttc','math.ttf'].map(f=>fetchBytes('../typst/'+f)));
   const result=await composePdf({init,TypstCompilerBuilder},{...data,wasm,fonts,progress:(phase,done,total)=>self.postMessage({phase,done,total})});
   self.postMessage({bytes:result.bytes},[result.bytes.buffer]);
- }catch(e){self.postMessage({error:e?.artifactCode||'PDF_RENDER_FAILED'})}
+ }catch(e){self.postMessage({error:e?.artifactCode||'PDF_RENDER_FAILED',diagnostic:e?.artifactCode==='PDF_TYPST_COMPILE_FAILED'?e.diagnostic:undefined})}
 };

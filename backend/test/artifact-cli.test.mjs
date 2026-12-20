@@ -159,6 +159,9 @@ test('PDF lifecycle creates real searchable binary, with version and type isolat
  assert.equal((await run('append'+arg+' --content-ref content_inline',{content:'\n\nMore.'})).status,'SUCCESS');
  assert.equal((await run('export'+arg+' --target chat')).error.code,'ARTIFACT_COMMIT_REQUIRED');
  assert.equal((await store.load()).docs[0].commit.version,1);
+ const bad=await run('create --name broken.pdf --format typst');
+ await run('write --id '+bad.artifact_id+' --content-ref content_inline',{content:'#not-a-real-variable()'});
+ const error=await run('render --id '+bad.artifact_id);assert.equal(error.error.code,'PDF_TYPST_COMPILE_FAILED');assert.match(error.error.diagnostic,/unknown variable/);
 });
 
 test('user-owned template prompt registration is separate from room artifacts; missing body is reported and removed explicitly',async()=>{

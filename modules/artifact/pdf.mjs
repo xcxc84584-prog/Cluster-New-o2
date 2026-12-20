@@ -32,7 +32,7 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
   source(doc.draft,limit);
   if(doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc};
   if(typeof renderPdf!=='function')throw artifactError('PDF_RENDER_UNAVAILABLE');
-  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,style:doc.style??'academic',format:doc.format??'markdown',signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw artifactError(e?.artifactCode||'PDF_RENDER_FAILED')}
+  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,style:doc.style??'academic',format:doc.format??'markdown',signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw Object.assign(artifactError(e?.artifactCode||'PDF_RENDER_FAILED'),{diagnostic:e?.diagnostic})}
   guard();const bytes=rendered?.bytes,pages=rendered?.pages;
   if(!(bytes instanceof Uint8Array)||bytes.length<16||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-'||!Number.isInteger(pages)||pages<1||pages>RENDER_POLICY.pdfMaxPages)throw artifactError('PDF_INVALID_OUTPUT');
   if(bytes.length>limit)throw artifactError('ARTIFACT_TOO_LARGE');

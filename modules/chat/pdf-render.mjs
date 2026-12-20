@@ -12,7 +12,7 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
    signal?.addEventListener('abort',abort,{once:true});
    deadline=setTimeout(()=>done(reject,fail('PDF_RENDER_TIMEOUT')),120000);
    timer=setInterval(()=>{try{guard()}catch(e){done(reject,e)}},300);
-   worker.onmessage=({data})=>{try{guard();if(data.phase)progress?.(data.phase,data.done,data.total);else if(data.error)done(reject,fail(data.error));else done(resolve,data)}catch(e){done(reject,e)}};
+   worker.onmessage=({data})=>{try{guard();if(data.phase)progress?.(data.phase,data.done,data.total);else if(data.error)done(reject,Object.assign(fail(data.error),{diagnostic:data.error==='PDF_TYPST_COMPILE_FAILED'&&typeof data.diagnostic==='string'?data.diagnostic.slice(0,512):undefined}));else done(resolve,data)}catch(e){done(reject,e)}};
    worker.onerror=()=>done(reject,fail('PDF_RENDER_FAILED'));
    worker.postMessage({text,name,style,format,maxBytes});if(signal?.aborted)abort();
   });

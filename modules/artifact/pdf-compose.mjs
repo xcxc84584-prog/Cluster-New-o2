@@ -22,7 +22,7 @@ const inline=s=>{
 };
 export function buildTypstSource({text,name,style='academic',format='markdown'}){
  if(typeof text!=='string'||!text.trim())throw fail('PDF_EMPTY_SOURCE');
- const p=PDF_STYLES[style];if(!p)throw fail('PDF_STYLE_INVALID');
+ const p=PDF_STYLES[style];if(!Object.hasOwn(PDF_STYLES,style))throw fail('PDF_STYLE_INVALID');
  const header=`#set document(title: ${q(name.replace(/\\.pdf$/i,''))})
 #set page(paper: "${p.paper}", margin: ${p.margin}, columns: ${p.columns}, numbering: "1", number-align: right, header: [#line(length: 100%, stroke: 0.7pt + rgb("${p.accent}"))])
 #set text(font: ("Noto Sans CJK TC", "DejaVu Math TeX Gyre"), size: ${p.size}pt, fill: rgb("#252932"), lang: "zh")
@@ -71,7 +71,16 @@ export async function composePdf({init,TypstCompilerBuilder}, {wasm,fonts,text,n
  const compiler=await builder.build();
  try{
   compiler.add_source('/main.typ',source);progress('TYPST_COMPILE',2,3);
-  const compiled=compiler.compile('/main.typ',[],'pdf',1);
+  let compiled;
+  try{compiled=compiler.compile('/main.typ',[],'pdf',1)}
+  catch(error){
+   const e=fail('PDF_TYPST_COMPILE_FAILED');
+   // Only compilation messages, not raw exception traces. The caller sees
+   // bounded diagnostics to repair source; the audit sink receives only code.
+   const messages=Array.from(String(error).matchAll(/message: "((?:\\.|[^"\\])*)"/g),m=>m[1]).slice(0,4).join('; ');
+   if(messages)e.diagnostic=messages.slice(0,512);
+   throw e;
+  }
   if(!(compiled?.result instanceof Uint8Array))throw fail('PDF_TYPST_COMPILE_FAILED');
   const bytes=compiled.result;
   if(bytes.length>maxBytes)throw fail('ARTIFACT_TOO_LARGE');

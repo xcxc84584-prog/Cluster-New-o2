@@ -136,7 +136,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(out.dirty||key&&!out.error)await store.save(state,guard);
    return answer;
   }catch(error){
-   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||'ARTIFACT_STORAGE_FAILED');return answer;
+   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||'ARTIFACT_STORAGE_FAILED');if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
   }finally{
    if(!began)await log('START',null,ctx.artifactId);
    await log('END',answer?.error?.code??null,answer?.artifact_id??ctx.artifactId);
