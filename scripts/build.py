@@ -27,6 +27,11 @@ def app_version():
     return re.search(r"export const APP_VERSION = '([^']+)';", source).group(1)
 
 
+def toolbar_collapse_ms():
+    source = (ROOT/"backend"/"src"/"core"/"main-core.mjs").read_text(encoding="utf-8")
+    return int(re.search(r"export const TOOLBAR_COLLAPSE_MS = (\d+);", source).group(1))
+
+
 def render(pages, origin):
     markup = (ROOT / "ui" / "v13-reference.html").read_text(encoding="utf-8")
     markup,count = re.subn(r'(<div class="brand">)<svg\b.*?</svg>',r'\1<div data-portal-host></div>',markup,count=1,flags=re.S)
@@ -54,7 +59,7 @@ def build():
             (out/".nojekyll").touch()
         else:
             version = app_version()
-            workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version))
+            workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version)).replace("{{TOOLBAR_COLLAPSE_MS}}",str(toolbar_collapse_ms()))
             (out/"workspace.html").write_text(workspace,encoding="utf-8")
             shutil.copyfile(ROOT/"ui"/"permission-host.mjs",out/"assets"/"permission-host.mjs")
             shutil.copyfile(ROOT/"ui"/"agent-bridge.mjs",out/"assets"/"agent-bridge.mjs")

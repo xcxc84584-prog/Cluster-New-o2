@@ -49,19 +49,18 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  const dialog=document.createElement('dialog');
  dialog.className='mdv';
  // Static markup only. File names, diagnostics and search content never enter HTML.
- dialog.innerHTML='<div class="mdv-header"><div class="mdv-meta"><span class="mdv-tag" aria-hidden="true">MD</span><div><h2 id="mdv-title"></h2><small id="mdv-size"></small></div></div><button type="button" id="mdv-download"></button><button type="button" id="mdv-close" autofocus>×</button></div>'
-  +'<div class="mdv-tools"><button type="button" id="mdv-toc" aria-controls="mdv-outline"></button><button type="button" id="mdv-mode"></button><input id="mdv-query" type="search" maxlength="128" autocomplete="off"><button type="button" id="mdv-prev">↑</button><button type="button" id="mdv-next">↓</button></div>'
-  +'<div class="mdv-main"><nav id="mdv-outline" aria-labelledby="mdv-outline-title" hidden><div class="mdv-outline-header"><h3 id="mdv-outline-title"></h3><button type="button" id="mdv-outline-close">×</button></div><div id="mdv-outline-list"></div></nav><article class="markdown" id="mdv-preview"></article><textarea id="mdv-source" spellcheck="false" hidden></textarea></div>'
-  +'<div class="mdv-bottom"><div class="mdv-readout"><span id="mdv-count" role="status"></span><span id="mdv-status" role="status"></span></div><button type="button" id="mdv-save" hidden></button></div>'
+ dialog.innerHTML='<div class="mdv-header"><button type="button" id="mdv-toc" aria-controls="mdv-outline"></button><div class="mdv-meta"><h2 id="mdv-title"></h2><small id="mdv-size"></small></div><div class="mdv-header-actions"><button type="button" id="mdv-download"></button><button type="button" id="mdv-close" autofocus>×</button></div></div>'
+  +'<div class="mdv-main"><nav id="mdv-outline" aria-labelledby="mdv-outline-title" hidden><div class="mdv-outline-header"><h3 id="mdv-outline-title"></h3><button type="button" id="mdv-outline-close">×</button></div><div id="mdv-outline-list"></div></nav><article class="markdown" id="mdv-preview"></article><textarea id="mdv-source" spellcheck="false" hidden></textarea><span id="mdv-status" role="status"></span></div>'
+  +'<div class="mdv-tools"><button type="button" id="mdv-save"></button><button type="button" id="mdv-mode"></button><div class="mdv-search"><input id="mdv-query" type="search" maxlength="128" autocomplete="off"><span id="mdv-count" role="status"></span></div><button type="button" id="mdv-prev">↑</button><button type="button" id="mdv-next">↓</button></div>'
   +'<div class="mdv-confirm" id="mdv-confirm" hidden><span id="mdv-confirm-text"></span><button type="button" id="mdv-keep"></button><button type="button" id="mdv-discard"></button></div>';
  dialog.setAttribute('aria-labelledby','mdv-title');
  document.body.append(dialog);
  const by=id=>dialog.querySelector('#mdv-'+id);
  const source=by('source'), preview=by('preview'), outline=by('outline'), outlineList=by('outline-list'), query=by('query');
- const compact=()=>dialog.clientWidth<=760;
  let lang='en',file,editable=false,large=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
  let marks=[],matches=[],active=-1,truncated=false,timer,searchDirty=false,status=null,previewFailed=false;
  let viewportHost=window,outlineRoots=[],selectedChapter=null;
+ const viewScroll={preview:0,source:0};
  const collapsed=new Set(),chapterButtons=new Map();
  const t=i=>(labels[lang]||labels.en)[i];
  const dirty=()=>source.value!==saved;
@@ -101,8 +100,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
    const size=Number.isSafeInteger(file.size)?file.size:utf8.encode(saved).length;
    by('size').textContent=size<1024?size+' B':new Intl.NumberFormat(lang,{maximumFractionDigits:1}).format(size/1024)+' KiB';
   }
-  by('save').hidden=!editable;
-  by('save').disabled=!dirty()||busy;
+  by('save').disabled=!editable||!dirty()||busy;
   source.readOnly=!editable||busy;
   by('download').disabled=typeof download!=='function';
   by('toc').disabled=by('mode').disabled=large;
@@ -114,6 +112,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   marks=[];matches=[];active=-1;truncated=false;
  }
  function renderOutline(){
+  const previousScroll=outlineList.scrollTop;
   chapterButtons.clear();
   if(!outlineRoots.length){
    const empty=element('p','mdv-outline-empty');empty.textContent=t(10);outlineList.replaceChildren(empty);return;
@@ -131,10 +130,8 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
      if(mode==='source')switchMode('preview');
      chapterButtons.get(selectedChapter)?.removeAttribute('aria-current');
      selectedChapter=index;chapterButtons.get(index)?.setAttribute('aria-current','location');
-     if(compact())focusOutline(false);
-     const target=headings[index];
-     scrollTo(target);
-     if(compact()&&target){target.tabIndex=-1;target.focus({preventScroll:true});}
+     // Heading navigation is independent of the user's outline visibility.
+     scrollTo(headings[index]);
     };
     if(children.length){
      const toggle=element('button','mdv-outline-branch'), kids=group(children,depth+1);
@@ -157,6 +154,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
    return list;
   }
   outlineList.replaceChildren(group(outlineRoots));
+  outlineList.scrollTop=previousScroll;
  }
  function updatePreview(){
   if(rendered===source.value)return;
@@ -174,7 +172,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  }
  function updateReadout(){
   by('prev').disabled=by('next').disabled=matches.length===0;
-  by('count').textContent=query.value.trim()?matches.length?(active<0?'':(active+1)+'/')+matches.length+(truncated?'+':''):t(20):'';
+  const count=by('count');count.textContent=query.value.trim()?matches.length?(active<0?'':(active+1)+'/')+matches.length+(truncated?'+':''):t(20):'';count.title=count.textContent;
  }
  function scan(){
   clearTimeout(timer);searchDirty=false;clearMatches();
@@ -220,10 +218,12 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   updateReadout();
  }
  function switchMode(next){
+  if(dialog.open&&mode!==next)viewScroll[mode]=(mode==='source'?source:preview).scrollTop;
   mode=next;
   source.hidden=mode!=='source';preview.hidden=mode!=='preview';
   if(mode==='preview')updatePreview();
   scan();renderControls();
+  (mode==='source'?source:preview).scrollTop=viewScroll[mode];
  }
  function position(){
   if(!dialog.open)return;
@@ -299,6 +299,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
    if(disposed||dialog.open||!attachment)return false;
    file=attachment;large=Number.isSafeInteger(file.size)&&file.size>CHAT_POLICY.markdownRenderBytes;editable=Boolean(!large&&allowEdit&&typeof save==='function');busy=false;status=null;
    query.value='';const raw=String(text??'');source.value=large?raw.slice(0,CHAT_POLICY.markdownRenderBytes/4):raw;saved=source.value;rendered=null;previewFailed=false;
+   viewScroll.preview=viewScroll.source=0;
    focusOutline(false);switchMode(large?'source':'preview');dialog.showModal();viewportHost=window.frameElement?window.parent:window;
    position();watchPosition(true);preview.scrollTop=0;source.scrollTop=0;
    return true;

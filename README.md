@@ -1,4 +1,6 @@
-# Cluster New-o2 · V27 / AI Profile
+# Cluster New-o2 · V28 / Workspace UI
+
+V28 全域工具欄與 Markdown Viewer（[UI 變更與驗收](docs/V28-WORKSPACE-UI.md)）。
 
 V27 模型配置、資源上限、相容性及資料庫部署門檻：[AI Profile V27](docs/V27-AI-PROFILE.md)。以下保留 Google 登入基礎部署說明。
 
