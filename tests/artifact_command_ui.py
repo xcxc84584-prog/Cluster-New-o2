@@ -60,6 +60,10 @@ def main():
             b = row(path).locator('.wps-name')
             if b.get_attribute('aria-expanded') == 'false':
                 b.click()
+        expand('pdf')
+        expand('pdf file')
+        expect(row('pdf file read')).to_be_visible()
+        expect(row('pdf').locator('.wps-mode')).to_have_count(0)
         expand('artifact')
         expand('artifact md')
         expand('wps')

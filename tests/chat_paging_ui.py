@@ -177,7 +177,10 @@ def main():
             with ZipFile(archive.value.path()) as zipped:
                 names=[n for n in zipped.namelist() if n.endswith('-chunked.md')]
                 assert len(names)==1 and zipped.read(names[0])==large
-            assert body.evaluate('()=>pageReads.chunks')==2+2*expected
+                pdfs=[n for n in zipped.namelist() if n.endswith('-old evidence.pdf')]
+                assert len(pdfs)==1 and zipped.read(pdfs[0])==bytes(750000)
+            # The old PDF is now also stored/exported in two encrypted chunks.
+            assert body.evaluate('()=>pageReads.chunks')==2+2*expected+2
             frame.locator('#historyClose').click()
             # A valid ciphertext from a different chunk must not authenticate here.
             swap="""async () => {

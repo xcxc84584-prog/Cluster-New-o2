@@ -166,8 +166,8 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
    const policyId=descriptor?.policyId??id;
    r.append(b);
-   if(id==='md'||id.startsWith('md ')&&!isLeaf){
-    if(id==='md')r.append(el('small',internalCommandLabel(locale())));
+   if(['md','pdf'].includes(id)||!isLeaf&&/^(?:md|pdf) /.test(id)){
+    if(['md','pdf'].includes(id))r.append(el('small',internalCommandLabel(locale())));
    }else{
     const mode=core.effective(policyId,state),p=btn(mode,()=>edit(id,policyId));p.className='wps-mode';p.dataset.mode=mode;p.title=t(mode);
     const count=state.grants.filter(g=>g.command===policyId).length;if(count){p.title+=' · '+t('scoped')+': '+count;p.append(el('small',' · '+count));}
