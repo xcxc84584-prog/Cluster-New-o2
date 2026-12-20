@@ -1,53 +1,95 @@
+import {CHAT_POLICY,PROFILE_ERRORS,resolveProfile,remainingMs,fault,byteSize} from "../core/ai-profile.mjs";
 import {processInput} from './ai-io-processor/input.mjs';
 import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool} from './wps-linker.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
- return Object.freeze({async run({messages,config,signal,runId,emit,publish,getOutput,artifact}){
-  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set();
-  const log=(task,status,error=null)=>audit({plugin_id:'chat',task_id:task,chain_id:'CHAT_V1',chain_run_id:runId,category:'EC',event_type:'CHAT_TASK',status,error_code:error,message:task+' '+status,attributes:{source},duration_ms:Math.round(performance.now()-started)});
+ return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,snapshot=null,resume=null,checkpoint=async()=>{}}){
+  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map();
+  const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
+  const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
+  const signal=AbortSignal.any([userSignal,timer]);
+  const meter={rounds:0,tools:0,artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
+  const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
+  const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(performance.now()-started)})};
+  const usageKeys={inputTokens:'input',outputTokens:'output',cachedTokens:'cached',reasoningTokens:'reasoning',totalTokens:'total'};
+  const addUsage=usage=>{meter.usageSamples=(meter.usageSamples||0)+1;meter.unknownUsage={...meter.unknownUsage};for(const [key,field] of Object.entries(usageKeys)){const value=usage?.[field];if(!Number.isSafeInteger(value)||value<0){meter.unknownUsage[key]=true;meter[key]=null;}else if(!meter.unknownUsage[key])meter[key]=(meter[key]??0)+value;}};
+  const log=(task,status,error=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter}},duration_ms:Math.round(performance.now()-started)});
   try{
-   log('input','STARTED');const input=await processInput(messages,{runId});log('input','SUCCESS');
-   const contexts=[];const history=input.map(m=>{
-    // Reply to follow-up requests about existing artifacts without sending
-    // the IndexedDB attachment bodies to the provider automatically.
-    const refs=m.role==='assistant'?(m.files||[]).filter(f=>/^art_[0-9a-f]{32}$/.test(f.artifactId||'')&&Number.isSafeInteger(f.artifactVersion))
-     .slice(0,8).map(f=>({name:f.name,id:f.artifactId,version:f.artifactVersion})):[];
-    return {role:m.role==='assistant'?'assistant':'user',content:m.text+
-     (refs.length?'\n\n[Cluster Markdown attachment references] '+JSON.stringify(refs):'')};
-   });
-   let artifactCalls=0;
-   for(let round=0;round<12;round++){
-    signal.throwIfAborted();log('model','STARTED');
+   if(resume&&(!snapshot||resume.status!=='ROUND_READY'||!Array.isArray(resume.history)||!Array.isArray(resume.contexts)||resume.contexts.length!==meter.rounds||meter.rounds>=limits.rounds||remainingMs(snapshot)<=0))throw fault(PROFILE_ERRORS.snapshot);
+   const contexts=resume?structuredClone(resume.contexts):[];
+   let history;
+   if(resume){
+    history=structuredClone(resume.history);
+    for(const m of history)for(const c of m.tool_calls||[]){
+     seen.add(c.id);const signature=c.function?.name+'\u001f'+c.function?.arguments;repeats.set(signature,(repeats.get(signature)||0)+1);
+    }
+    audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
+   }else{
+    log('chain','STARTED');await checkpointState('STARTED');log('input','STARTED');const input=await processInput(messages.slice(-limits.history),{runId});log('input','SUCCESS');
+    history=input.map(m=>{
+     const refs=m.role==='assistant'?(m.files||[]).filter(f=>/^art_[0-9a-f]{32}$/.test(f.artifactId||'')&&Number.isSafeInteger(f.artifactVersion))
+      .slice(0,CHAT_POLICY.maxArtifactRefs).map(f=>({name:f.name,id:f.artifactId,version:f.artifactVersion})):[];
+     return {role:m.role==='assistant'?'assistant':'user',content:m.text+(refs.length?'\n\n[Cluster Markdown attachment references] '+JSON.stringify(refs):'')};
+    });
+   }
+   for(let round=meter.rounds;round<limits.rounds;round++){
+    signal.throwIfAborted();meter.rounds++;await checkpointState('MODEL_PENDING');log('model','STARTED');
     // The old per-room setting is intentionally ignored. The tool still runs only
     // through the validated, actor-scoped WPS host and its permission/approval gates.
-    const response=await requestModel(request,config,history,true,signal,contexts);
-    for await(const e of response.events){const {part,usage,model}=response.consume(e);if(part)emit({type:'delta',text:part});if(usage){emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-started),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached}})}}
-    const result=response.result();log('model','SUCCESS');
+    const toolsAllowed=meter.tools<limits.tools&&round+1<limits.rounds;
+    const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
+    const response=await requestModel(async(body,sig)=>{meter.requestBytes+=byteSize(JSON.stringify({...body,actorId:snapshot?.actorId||''}));return request(body,sig)},config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
+    let roundUsage=null;const modelStarted=performance.now();
+    for await(const e of response.events){const {part,usage,model,snapshot:confirmed}=response.consume(e);if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+    const result=response.result();addUsage(roundUsage);log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
     if(result.finish!=='tool_calls'){
-     if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');return;
+     if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');await checkpointState('COMPLETE');log('chain','SUCCESS');return;
     }
+    if(!toolsAllowed||result.calls.length>limits.tools-meter.tools)throw fault(PROFILE_ERRORS.tools);
     if(!result.calls.length)throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});
     contexts.push(result.providerItems||[]);history.push({role:'assistant',content:result.text||null,tool_calls:result.calls});
     for(const call of result.calls){
      signal.throwIfAborted();if(!call.id||seen.has(call.id))throw Object.assign(Error('DUPLICATE_TOOL_CALL'),{code:'DUPLICATE_TOOL_CALL'});seen.add(call.id);
+     const signature=call.function?.name+''+call.function?.arguments;
+     const count=(repeats.get(signature)||0)+1;repeats.set(signature,count);
+     if(count>CHAT_POLICY.maxRepeatedTool)throw fault(PROFILE_ERRORS.loop);
+     meter.tools++;operation={id:call.id,kind:call.function?.name,status:'PENDING'};
+     await checkpointState('TOOL_PENDING');
      let result;
      if(call.function?.name==='artifact_cli'){
       const started=performance.now(),id=call.id;
       const emitArtifact=data=>emit({type:'tool',id,op:'USE',target:'artifact_cli',data});
       emitArtifact({state:'running'});
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
-      if(!artifact || ++artifactCalls>24)result={status:'ERROR',error:{code:artifact?'ARTIFACT_CALL_LIMIT':'ARTIFACT_UNAVAILABLE'}};
+      if(!artifact || ++meter.artifactCalls>CHAT_POLICY.maxArtifactCalls)result={status:'ERROR',error:{code:artifact?'ARTIFACT_CALL_LIMIT':'ARTIFACT_UNAVAILABLE'}};
       else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
        Object.keys(args).some(k=>k!=='command'&&k!=='content')||!(args.content==null||typeof args.content==='string'))
        result={status:'ERROR',error:{code:'INVALID_ARGUMENT'}};
-      else result=await artifact({command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal});
+      else result=await artifact({command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
       emitArtifact({state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
-     }else result=await invokeWPSTool(call,async(command,signal)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:'CHAT_V1',chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
-     history.push({role:'tool',tool_call_id:call.id,content:JSON.stringify(result)});
+     }else result=await invokeWPSTool(call,async(command,signal)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
+     const encoded=JSON.stringify(result);meter.resultBytes+=byteSize(encoded);
+     if(result?.artifact_usage_bytes!=null)meter.artifactBytes=result.artifact_usage_bytes;
+     const unknown=[result?.status,result?.error,result?.error?.code].some(v=>typeof v==='string'&&v.includes('UNKNOWN_OUTCOME'));
+     operation={...operation,status:unknown?'PENDING':'RECEIPT',receipt:result?.status||'ERROR',operationId:result?.id||result?.operation_id||null};
+     if(unknown)throw fault(PROFILE_ERRORS.unknown);
+     receipts.push(operation);
+     await checkpointState('TOOL_COMPLETE');
+     history.push({role:'tool',tool_call_id:call.id,content:encoded});
     }
+    // Only this boundary is resumable. History and provider continuation are
+    // temporarily sealed by the existing actor-scoped room store, never logged.
+    // A crash after MODEL_PENDING or TOOL_PENDING remains indeterminate.
+    await checkpointState('ROUND_READY',{history:structuredClone(history),contexts:structuredClone(contexts)});
+    audit({plugin_id:'chat',task_id:'checkpoint',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:'CHECKPOINT',status:'SUCCESS',message:'Completed round checkpoint committed.',attributes:{source,rounds:meter.rounds,tools:meter.tools}});
    }
    throw Object.assign(Error('TOOL_ROUND_LIMIT'),{code:'TOOL_ROUND_LIMIT'});
-  }catch(e){log('chain',signal.aborted?'CANCELLED':'ERROR',e.code||'CHAT_FAILED');throw e}
+  }catch(e){
+   const error=timer.aborted&&!userSignal.aborted?fault(PROFILE_ERRORS.deadline):e;
+   log('chain',userSignal.aborted?'CANCELLED':'ERROR',error.code||'CHAT_FAILED');
+   try{await checkpointState((operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':userSignal.aborted?'CANCELLED':'FAILED',{error:error.code||'CHAT_FAILED'});}catch{}
+   throw error;
+  }
  }});
 }

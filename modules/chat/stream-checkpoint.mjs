@@ -1,7 +1,8 @@
+import {CHAT_POLICY} from '../core/ai-profile.mjs';
 // Streaming text can be recovered from a periodic checkpoint. Other mutations
 // (tool execution, accounting, completion) still use the room writer directly.
 export function createStreamCheckpoint({
- delay = 350, setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
+ delay = CHAT_POLICY.streamCheckpointMs, setTimer = setTimeout, clearTimer = clearTimeout, onError = () => {},
 } = {}) {
  let pending = null, timer = null, inflight = null, closed = false;
 

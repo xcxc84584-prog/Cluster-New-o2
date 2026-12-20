@@ -1,4 +1,6 @@
-# Cluster New-o2 · V13 / Google 登入
+# Cluster New-o2 · V27 / AI Profile
+
+V27 模型配置、資源上限、相容性及資料庫部署門檻：[AI Profile V27](docs/V27-AI-PROFILE.md)。以下保留 Google 登入基礎部署說明。
 
 這一階段是新版的登入、基礎頁面與 Logo。V13 介面保留六語、配色、Portal SVG 動效與訪客預覽。**Google 登入是唯一會員入口**；第一次登入以經過驗證的 Google `sub` 建立帳號，之後沿用同一帳號。沒有本專案的帳密表單、獨立註冊入口、密碼雜湊或密碼重設流程。訪客在已連線 Worker 上可登入，未設定 Worker 的 Pages 仍僅供預覽。
 

@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {chatRoute} from '../src/plugins/chat-api.mjs';
+import {CHAT_POLICY,PROFILE_VERSION,PROFILE_LEVELS,PROFILE_PARAMETERS,resolveProfile,normalizeConfig,profileSnapshot} from '../../modules/core/ai-profile.mjs';
+import {createChatLinker} from '../../modules/chat/linker.mjs';
+import {createArtifactCli} from '../../modules/artifact/cli.mjs';
+const actor={id:crypto.randomUUID(),kind:'visitor'},roomId=crypto.randomUUID();
+const env={OPENAI_MODEL:'fixture-model',OPENAI_API_KEY:'fixture-key'};
+const req=body=>new Request('https://cluster.test/api/v1/chat',{method:'POST',headers:{Origin:'https://cluster.test',Cookie:'__Host-cluster-o2='+ 'A'.repeat(43),'Content-Type':'application/json'},body:JSON.stringify({actorId:actor.id,...body})});
+const sse=events=>new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
+const provider=(output=[],usage={total_tokens:7,input_tokens:4,output_tokens:3})=>sse([{type:'response.completed',response:{status:'completed',output,usage}}]);
+const base=(level='L3')=>({op:'stream',taskId:crypto.randomUUID(),roomId,round:1,requestId:crypto.randomUUID(),model:'web',messages:[{role:'user',content:'hi'}],tools:true,profileLevel:level,profileVersion:PROFILE_VERSION});
+const fixture=()=>{
+ const tasks=new Map(),records=[],sessions={valid:true};let admitted=0;
+ const db={
+  session:async()=>sessions.valid?actor:null,recordSystemEvent:async e=>records.push(e),
+  beginChatRound:async x=>{
+   const old=tasks.get(x.task),compare=s=>JSON.stringify({...s,createdAt:null});
+   if(old&&(old.state!=='READY'||x.round!==old.round+1||x.prior!==old.next||x.usedTools!==old.tools))return {decision:'UNKNOWN_OUTCOME'};
+   if(old&&compare(old.snapshot)!==compare(x.snapshot))return {decision:'AI_SNAPSHOT_MISMATCH'};
+   if(!old&&x.round!==1)return {decision:'AI_SNAPSHOT_MISMATCH'};
+   const state={state:'IN_FLIGHT',round:x.round,tools:x.usedTools,snapshot:old?.snapshot||x.snapshot};tasks.set(x.task,state);admitted++;
+   return {decision:'OK',snapshot:state.snapshot,remainingMs:state.snapshot.effectiveLimits.taskMs};
+  },
+  finishChatRound:async x=>{const t=tasks.get(x.task);if(!t||t.state!=='IN_FLIGHT')return false;Object.assign(t,{state:x.outcome,next:x.next,tools:t.tools+(x.calls||0),usage:x.usage});return true;},
+  cancelChatTask:async(_a,t,r)=>{const value=tasks.get(t);if(value?.snapshot.roomId!==r)return false;value.state='CANCELLED';return true;},
+ };
+ return {db,tasks,records,sessions,admitted:()=>admitted};
+};
+test('all nine target rows, clamps, default, immutable limits and fail-closed unknown provider caps',()=>{
+ assert.equal(PROFILE_LEVELS.length,9);assert.equal(PROFILE_PARAMETERS.length,9);
+ assert.equal(resolveProfile().level,'L3');
+ assert.deepEqual(PROFILE_LEVELS.map(l=>resolveProfile(l).limits.outputTokens),[512,1024,2048,2048,2048,2048,2048,2048,2048]);
+ assert.equal(resolveProfile('L0').limits.tools,0);assert.equal(resolveProfile('L0').limits.artifactRoomBytes,0);
+ assert.equal(resolveProfile('L1').limits.artifactFileBytes,65536);assert.equal(resolveProfile('INF').limits.rounds,CHAT_POLICY.maxRounds);
+ assert.equal(resolveProfile('L7',{provider:{outputTokens:1000},account:{tools:3}}).limits.outputTokens,1000);
+ assert.equal(resolveProfile('INF',{account:{tools:3}}).limits.tools,3);
+ assert.throws(()=>resolveProfile('L8'));assert.throws(()=>resolveProfile('INF',{provider:{outputTokens:null}}));
+ const s=profileSnapshot({taskId:'t',actorId:'a',roomId:'r',modelId:'x'});
+ assert.throws(()=>{s.effectiveLimits.tools=999});assert.equal(s.profileVersion,PROFILE_VERSION);
+});
+test('configuration migration keeps none and BYOK intent, rejects unrecognised versions',()=>{
+ const old=normalizeConfig({model:'luna',modelId:'old',replies:false});
+ assert.equal(old.model,'none');assert.equal(old.dormantModel,'luna');assert.equal(old.profileLevel,'L3');assert.ok(!('replies' in old));
+ assert.equal(normalizeConfig({model:'sol',modelId:'untrusted'}).modelId,CHAT_POLICY.models.sol);
+ assert.equal(normalizeConfig({model:'custom',modelId:'fixture-x'}).modelId,'fixture-x');
+ assert.throws(()=>normalizeConfig({model:'custom',modelId:'https://example.test'}));
+ assert.throws(()=>normalizeConfig({model:'web',profileVersion:'future'}));
+});
+test('custom verification uses only the fixed provider endpoint, validates actual returned id',async()=>{
+ const {db}=fixture();
+ const r=await chatRoute(req({op:'verify',model:'custom',modelId:'my-model',key:'fixture-byok'}),env,db,{fetcher:async(url,o)=>{
+  assert.equal(url,'https://api.openai.com/v1/models/my-model');assert.equal(o.redirect,'manual');assert.equal(o.headers.Authorization,'Bearer fixture-byok');return Response.json({id:'my-model'});
+ }});assert.equal(r.status,200);assert.equal((await r.json()).output.modelId,'my-model');
+ const invalid=await chatRoute(req({op:'verify',model:'custom',modelId:'https://evil.test',key:'fixture'}),env,db,{fetcher:()=>assert.fail()});assert.equal(invalid.status,400);
+});
+test('Worker resolves all levels, rejects forged limits and no-model/legacy stream',async()=>{
+ const f=fixture();
+ for(const level of PROFILE_LEVELS){
+  const body=base(level);
+  const r=await chatRoute(req(body),env,f.db,{fetcher:async(_,o)=>{
+   const payload=JSON.parse(o.body);assert.equal(payload.max_output_tokens,resolveProfile(level).limits.outputTokens);
+   if(level==='L0')assert.equal(payload.tools,undefined);return provider();
+  }});
+  assert.equal(r.status,200);assert.match(await r.text(),/\[DONE\]/);assert.equal(f.tasks.get(body.taskId).state,'COMPLETE');
+ }
+ for(const body of [{...base(),effectiveLimits:{outputTokens:999999}},{...base(),profileLevel:'L9'},{...base(),model:'none'},{...base(),profileVersion:'1'},{...base(),taskId:undefined}]){
+  const r=await chatRoute(req(body),env,f.db,{fetcher:()=>assert.fail('forged request reached provider')});assert.ok(r.status>=400);
+ }
+ const tooLarge=await chatRoute(req({...base('L0'),messages:[{role:'user',content:'x'.repeat(131072)}]}),env,f.db,{fetcher:()=>assert.fail()});assert.equal(tooLarge.status,413);
+ const tooMany=await chatRoute(req({...base('L0'),messages:Array.from({length:17},()=>({role:'user',content:'x'}))}),env,f.db,{fetcher:()=>assert.fail()});assert.equal(tooMany.status,413);
+});
+test('upstream unexpected tool at L0 cannot reach browser; revocation blocks tool release',async()=>{
+ const f=fixture(),call={type:'function_call',id:'fn1',call_id:'call1',name:'wps',arguments:'{"command":"wps direct system status"}'};
+ const r=await chatRoute(req(base('L0')),env,f.db,{fetcher:async()=>provider([call])});const text=await r.text();assert.match(text,/TOOLS_DISABLED/);assert.ok(!text.includes('tool_calls'));
+ const second=await chatRoute(req(base()),env,f.db,{fetcher:async()=>{f.sessions.valid=false;return provider([call]);}});assert.match(await second.text(),/AUTH_REQUIRED/);
+});
+test('persisted round checkpoint resumes next model without repeating any prior tool; ambiguous outcomes stop',async()=>{
+ const f=fixture(),body=base('L3'),snap=profileSnapshot({taskId:body.taskId,actorId:actor.id,roomId,modelId:'fixture-model',modelMode:'web',profileLevel:'L3'});
+ let toolCalls=0,rounds=0,saved,completed=false;
+ const fn={type:'function_call',id:'fn1',call_id:'call1',name:'wps',arguments:'{"command":"wps direct system status"}'};
+ const request=(b,signal)=>chatRoute(req(b),env,f.db,{fetcher:async()=>++rounds===1?provider([fn]):provider([])});
+ const controller=new AbortController(),linker=createChatLinker({request,tool:async()=>{toolCalls++;return {status:'SUCCESS',id:'operation-1'}}});
+ await assert.rejects(linker.run({messages:[{role:'user',text:'hello'}],config:{model:'web'},snapshot:snap,signal:controller.signal,runId:snap.taskId,emit:()=>{},getOutput:()=>'',publish:()=>assert.fail(),checkpoint:async state=>{
+  if(state.status==='ROUND_READY'){saved=structuredClone(state);controller.abort();}
+ }}));
+ assert.equal(saved.receipts[0].operationId,'operation-1');assert.equal(toolCalls,1);
+ await linker.run({messages:[],config:{model:'web'},snapshot:snap,resume:saved,signal:new AbortController().signal,runId:snap.taskId,emit:()=>{},getOutput:()=>'',publish:async()=>{completed=true}});
+ assert.equal(toolCalls,1);assert.equal(rounds,2);assert.ok(completed);assert.equal(f.tasks.get(body.taskId).state,'COMPLETE');
+});
+test('Artifact low profile rejects oversized content while user edits and existing permissions remain independent',async()=>{
+ let value=null,denied=false;
+ const cli=createArtifactCli({actorId:'a',roomId:'r',store:{load:async()=>structuredClone(value),save:async v=>{value=structuredClone(v)}},authorize:async()=>!denied,audit:()=>true});
+ const run=(command,extra={})=>cli.run({source:'chat',taskId:'task',callId:crypto.randomUUID(),command:'artifact md '+command,profileLevel:'L1',...extra});
+ assert.equal((await run('create --name test.md',{profileLevel:'L0'})).error.code,'ARTIFACT_PROFILE_DISABLED');
+ const doc=await run('create --name test.md');assert.equal(doc.status,'SUCCESS');
+ const cmd='write --id '+doc.artifact_id+' --content-ref content_inline';
+ assert.equal((await run(cmd,{content:'x'.repeat(65537)})).error.code,'ARTIFACT_TOO_LARGE');
+ denied=true;assert.equal((await run(cmd,{profileLevel:'INF',content:'ok'})).error.code,'ARTIFACT_DENIED');
+ denied=false;assert.equal((await run(cmd,{source:'web',content:'x'.repeat(65537)})).status,'SUCCESS');
+});

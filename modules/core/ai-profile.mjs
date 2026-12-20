@@ -1,0 +1,50 @@
+// Public registry / validation Task. SubCore callers import this API; all values
+// come from MainCore. Provider/account restrictions can only lower these limits.
+import {PROFILE_VERSION,PROFILE_LEVELS,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,PROFILE_PARAMETERS,PROFILE_ERRORS} from './ai-main-core.mjs';
+export {PROFILE_VERSION,PROFILE_LEVELS,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,PROFILE_PARAMETERS,PROFILE_ERRORS};
+export const fault=code=>Object.assign(new Error(code),{code});
+export const byteSize=value=>new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value)).byteLength;
+export const validModelId=value=>typeof value==='string'&&value.length<=CHAT_POLICY.maxModelIdLength&&/^[A-Za-z0-9_.:-]+$/.test(value);
+export const isByok=mode=>['luna','sol','custom'].includes(mode);
+export function resolveProfile(level=DEFAULT_PROFILE,{provider={},account={}}={}){
+ const i=PROFILE_LEVELS.indexOf(level);
+ if(i<0)throw fault(PROFILE_ERRORS.invalid);
+ const limits={},clamps={};
+ for(const d of PROFILE_PARAMETERS){
+  const target=d.values[i],upper=[d.hardLimit];
+  if(target!==null)upper.push(target);
+  for(const restriction of [provider,account])if(Object.hasOwn(restriction,d.id)){
+   const v=restriction[d.id];if(!Number.isSafeInteger(v)||v<0)throw fault(PROFILE_ERRORS.invalid);upper.push(v);
+  }
+  const effective=Math.min(...upper);limits[d.id]=effective;
+  if(target===null||effective<target)clamps[d.id]=Object.freeze({target,effective,reason:effective<d.hardLimit?'PROVIDER_OR_ACCOUNT_LIMIT':'SYSTEM_LIMIT'});
+ }
+ return Object.freeze({level,version:PROFILE_VERSION,limits:Object.freeze(limits),clamps:Object.freeze(clamps)});
+}
+export function normalizeConfig(raw={}){
+ const model=raw.model??CHAT_POLICY.defaultMode;
+ if(!MODEL_MODES.includes(model))throw fault(PROFILE_ERRORS.invalidModel);
+ if(raw.profileVersion!=null&&raw.profileVersion!==PROFILE_VERSION)throw fault(PROFILE_ERRORS.version);
+ const profile=resolveProfile(raw.profileLevel??DEFAULT_PROFILE);
+ // Preserve legacy explicit opt-out and its encrypted credential. Only the
+ // dormant model metadata is kept in the ordinary encrypted room configuration.
+ const paused=raw.replies===false&&model!=='none';
+ const dormant=paused?model:raw.dormantModel;
+ const mode=paused?'none':model;
+ const modelId=mode==='custom'?raw.modelId??'':CHAT_POLICY.models[mode]??(mode==='web'?raw.modelId??'':'');
+ if(mode==='custom'&&!validModelId(modelId))throw fault(PROFILE_ERRORS.invalidModel);
+ return {model:mode,modelId,profileLevel:profile.level,profileVersion:profile.version,
+  revision:Number.isSafeInteger(raw.revision)&&raw.revision>=0?raw.revision:0,
+  updatedAt:typeof raw.updatedAt==='string'?raw.updatedAt:null,
+  ...(mode==='none'&&MODEL_MODES.includes(dormant)&&dormant!=='none'?{dormantModel:dormant,dormantModelId:paused?raw.modelId??'':raw.dormantModelId??''}:{})};
+}
+export function profileSnapshot({taskId,actorId,roomId,modelId,modelMode=null,profileLevel=DEFAULT_PROFILE,createdAt=new Date().toISOString(),provider,account}){
+ const p=resolveProfile(profileLevel,{provider,account});
+ return Object.freeze({taskId,actorId,roomId,modelId,modelMode,profileLevel:p.level,profileVersion:p.version,effectiveLimits:p.limits,clamps:p.clamps,createdAt});
+}
+export function remainingMs(snapshot,now=Date.now()){
+ return Math.max(0,Date.parse(snapshot.createdAt)+snapshot.effectiveLimits.taskMs-now);
+}
+export function assertRequestSize(value,limit){
+ const bytes=byteSize(value);if(bytes>limit)throw fault(PROFILE_ERRORS.request);return bytes;
+}

@@ -1,6 +1,6 @@
 import {agentStore} from './agent-store.mjs';
 import {neon} from '@neondatabase/serverless';
-import {POLICY} from './core/main-core.mjs';
+import {POLICY,CHAT_POLICY} from './core/main-core.mjs';
 import {claimAuthRun,insertAuthEvents} from './log-store.mjs';
 
 export function configured(env) {
@@ -27,6 +27,14 @@ export function makeStore(sql) {
     recordSystemEvent,
     async reserveChat(actor,id,reserved,limit){return (await query("SELECT cluster_o2_chat.reserve($1,$2,$3,$4) AS decision",[actor,id,reserved,limit]))[0]?.decision},
     async settleChat(actor,id,actual){await query("SELECT cluster_o2_chat.settle($1,$2,$3)",[actor,id,actual])},
+    async beginChatRound({actor,task,room,request,round,snapshot,prior,usedTools,bytes,reserved,quota}){
+      return (await query("SELECT cluster_o2_chat.begin_ai_round($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12) AS result",[actor,task,room,request,round,JSON.stringify(snapshot),prior,usedTools,bytes,reserved,quota,CHAT_POLICY.taskActivePerActor]))[0]?.result;
+    },
+    async finishChatRound({actor,task,request,round,outcome,calls=0,next=null,usage=null,actual=null}){
+      return (await query("SELECT cluster_o2_chat.finish_ai_round($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) AS done",[actor,task,request,round,outcome,calls,next,JSON.stringify(usage),actual]))[0]?.done===true;
+    },
+    async cancelChatTask(actor,task,room){return (await query("SELECT cluster_o2_chat.cancel_ai_task($1,$2,$3) AS cancelled",[actor,task,room]))[0]?.cancelled===true;},
+    async sweepChatTasks(){if((await query("SELECT to_regprocedure('cluster_o2_chat.sweep_ai_tasks(bigint)') IS NOT NULL AS available"))[0]?.available)await query("SELECT cluster_o2_chat.sweep_ai_tasks($1)",[CHAT_POLICY.taskRetentionMs]);},
     async chatUsage(actor){return (await query("SELECT cluster_o2_chat.usage($1) AS used",[actor]))[0]?.used},
     async ready() {
       const [row] = await query(`SELECT EXISTS (

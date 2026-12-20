@@ -17,7 +17,7 @@ if(process.env.O2_RUN_REAL_PROVIDER!=='approved'||!key||!/^[A-Za-z0-9_.:-]{1,128
 
 const PROOF=['create','write','append','validate','commit','export'];
 const expected=/^artifact md (create|write|append|validate|commit|export|read|inspect|delete)$/;
-const sessions=new Map(), reservations=new Map(), providerEvents=[], returned=new Map();
+const sessions=new Map(), reservations=new Map(), providerEvents=[], returned=new Map(),tasks=new Map();
 let used=0,origin,issued=false,streams=0,confirmed=0;
 const store={
  agent:memoryAgent(sessions),
@@ -32,6 +32,21 @@ const store={
  settleChat:async(_actor,id,count)=>{
   used+=count-(reservations.get(id)??0);reservations.set(id,count);
  },
+ beginChatRound:async x=>{
+  const old=tasks.get(x.task);
+  if(old&&(old.state!=='READY'||x.round!==old.round+1||x.prior!==old.next||x.usedTools!==old.tools))return {decision:'UNKNOWN_OUTCOME'};
+  if(!old&&x.round!==1)return {decision:'AI_SNAPSHOT_MISMATCH'};
+  const decision=await store.reserveChat(x.actor,x.request,x.reserved,x.quota);
+  if(decision!=='OK')return {decision};
+  tasks.set(x.task,{round:x.round,state:'IN_FLIGHT',tools:x.usedTools,snapshot:old?.snapshot||x.snapshot});
+  return {decision,snapshot:old?.snapshot||x.snapshot,remainingMs:x.snapshot.effectiveLimits.taskMs};
+ },
+ finishChatRound:async x=>{
+  const task=tasks.get(x.task);if(!task||task.state!=='IN_FLIGHT'||task.round!==x.round)return false;
+  if(x.actual!=null)await store.settleChat(x.actor,x.request,x.actual);
+  Object.assign(task,{state:x.outcome,next:x.next,tools:task.tools+(x.calls||0)});return true;
+ },
+ cancelChatTask:async(_actor,task)=>{if(tasks.has(task))tasks.get(task).state='CANCELLED';return true;},
  recordSystemEvent:async e=>{
   if(e.event_type==='CHAT_PROVIDER_STREAM')providerEvents.push({status:e.status,code:e.error_code});
  },

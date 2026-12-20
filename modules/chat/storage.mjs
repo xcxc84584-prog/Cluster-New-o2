@@ -1,3 +1,4 @@
+import {normalizeConfig} from "../core/ai-profile.mjs";
 import { createUsageLedger } from './usage-ledger.mjs';
 import { isViewableImage } from './image-viewer.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
@@ -158,6 +159,13 @@ export async function openChatStore(actor) {
    const batches=[];
    for await(const batch of iterate(id))batches.push(batch);
    return batches.reverse().flat();
+  };
+  // AI context reads only the newest bounded pages; exports retain all history.
+  const recentMessages=async(id,limit)=>{
+   if(!Number.isSafeInteger(limit)||limit<1)throw fault('AI_HISTORY_LIMIT');
+   const batches=[];let count=0;
+   for await(const batch of iterate(id)){batches.push(batch);count+=batch.length;if(count>=limit)break;}
+   return batches.reverse().flat().slice(-limit);
   };
   const hydrate = async (id,messages) => {
    const out=[];
@@ -326,11 +334,11 @@ export async function openChatStore(actor) {
    return {...summary,pending,messages:await hydrate(id,await allMessages(id))};
   };
   const ledger = createUsageLedger({actor,db,get,write,seal,unseal,readHeader,mutate:underMutation});
-  const modelPreferenceId = actor + ':model-preference';
+  const modelPreferenceId = actor + ':model-preference', preferenceCredentialId=actor+':model-preference-credential';
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, allMessages, hydrate, artifactStore,
+   active, read, summaries, close, page, file, allMessages, recentMessages, hydrate, artifactStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
@@ -352,7 +360,7 @@ export async function openChatStore(actor) {
      const room = create ? header : await migrateRoom(id,header);
      if (closed || (create ? room !== null : room === null)) { release(); return null; }
      const preference = create ? await unseal(modelPreferenceId, await get('actors', modelPreferenceId)) : null;
-     const credential = create ? preference?.credential : (await readCredentials()).get(id);
+     const credential = create ? ((await unseal(preferenceCredentialId,await get('actors',preferenceCredentialId)))??preference?.credential) : (await readCredentials()).get(id);
      if (closed) { release(); return null; }
      claims.set(id, release);
      if (create && typeof credential === 'string' && credential) initialCredentials.set(id, credential);
@@ -380,17 +388,18 @@ export async function openChatStore(actor) {
       else throw fault('INVALID_CHAT_CREDENTIAL');
       sealedCredential = await seal(credentialId, [...values]);
      }
+     const previousPreference=rememberModel?await unseal(modelPreferenceId,await get('actors',modelPreferenceId)):null;
      const modelPreference = rememberModel ? await seal(modelPreferenceId, {
-      bound:{model:room.bound.model,modelId:room.bound.modelId,replies:room.bound.replies},
-      credential:effectiveCredential ?? null,
+      bound:{...normalizeConfig(room.bound),revision:Math.max(room.bound.revision,(previousPreference?.bound?.revision||0)+1)},
      }) : null;
+     const preferenceCredential=rememberModel?await seal(preferenceCredentialId,effectiveCredential??null):null;
      const pointer = await seal(pointerId, room.id);
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      await write(stores, s => {
       putRoom(s, entry);
       s('actors').put(pointer, pointerId);
       if (sealedCredential) s('actors').put(sealedCredential, credentialId);
-      if (modelPreference) s('actors').put(modelPreference, modelPreferenceId);
+      if (modelPreference) {s('actors').put(modelPreference, modelPreferenceId);s('actors').put(preferenceCredential,preferenceCredentialId);}
       ledger.put(s, usageEntry);
      });
      initialCredentials.delete(room.id);

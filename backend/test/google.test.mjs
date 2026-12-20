@@ -378,6 +378,27 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await store.settleChat(quotaActor,requestId,5);
     assert.equal(Number(await store.chatUsage(quotaActor)),1000);
     await assert.rejects(client.query('SELECT * FROM cluster_o2_chat.requests'));
+    // V27 profile admission is durable, actor-scoped and immutable.
+    await client.query('RESET ROLE');
+    const profileSql=await readFile(new URL('../../db/009_ai_profile.sql',import.meta.url),'utf8');
+    await client.query(profileSql);await client.query(profileSql);
+    await client.query('SET ROLE cluster_o2_google_worker');
+    const {profileSnapshot}=await import('../../modules/core/ai-profile.mjs');
+    const task=crypto.randomUUID(),room=crypto.randomUUID(),request=crypto.randomUUID();
+    const snapshot=profileSnapshot({taskId:task,actorId:quotaActor,roomId:room,modelId:'fixture',modelMode:'web',profileLevel:'L1'});
+    const admission={actor:quotaActor,task,room,request,round:1,snapshot,prior:'empty',usedTools:0,bytes:100,reserved:100,quota:10000};
+    assert.equal((await store.beginChatRound(admission)).decision,'OK');
+    assert.equal((await store.beginChatRound({...admission,request:crypto.randomUUID()})).decision,'UNKNOWN_OUTCOME');
+    assert.equal(await store.finishChatRound({actor:quotaActor,task,request,round:1,outcome:'READY',calls:1,next:'next',usage:{input_tokens:7},actual:9}),true);
+    const next={...admission,round:2,request:crypto.randomUUID(),prior:'next',usedTools:1};
+    assert.equal((await store.beginChatRound({...next,snapshot:{...snapshot,profileLevel:'INF'}})).decision,'AI_SNAPSHOT_MISMATCH');
+    assert.equal((await store.beginChatRound({...next,prior:'forged'})).decision,'UNKNOWN_OUTCOME');
+    assert.equal((await store.beginChatRound(next)).decision,'OK');
+    assert.equal(await store.cancelChatTask(quotaActor,task,crypto.randomUUID()),false);
+    assert.equal(await store.cancelChatTask(quotaActor,task,room),true);
+    assert.equal(await store.finishChatRound({actor:quotaActor,task,request:next.request,round:2,outcome:'COMPLETE'}),false);
+    await assert.rejects(client.query('SELECT * FROM cluster_o2_chat.ai_tasks'));
+
 
 
   } finally {await client.end()}
