@@ -439,7 +439,9 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.equal(download.status,200);assert.equal((await download.json()).output.items.length,100);
     for(const table of ['cluster_o2_log.events','cluster_o2_log.occurrences','cluster_o2_log.bodies','cluster_o2_admin.sessions','cluster_o2_admin.records']){
       await assert.rejects(client.query('SELECT * FROM '+table),{code:'42501'});
-      await assert.rejects(client.query('DELETE FROM '+table),{code:'42501'});
+      // UNION view is non-updatable (55000) even before privilege checks; confirm the ACL independently.
+      assert.equal((await client.query("SELECT has_table_privilege(current_user,$1,'DELETE') AS allowed",[table])).rows[0].allowed,false);
+      await assert.rejects(client.query('DELETE FROM '+table));
     }
     await client.query('RESET ROLE');
     const compressedAdmin=(await client.query("SELECT count(*)::int AS n,count(distinct body_id)::int AS bodies FROM cluster_o2_log.occurrences WHERE extra->>'chain_run_id'=$1",[chain])).rows[0];
