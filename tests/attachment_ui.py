@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
+import json
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -128,9 +130,56 @@ def main():
                 expect(viewer).to_contain_text(image['name'])
                 expect(viewer.get_by_role('button',name='Download')).to_be_enabled()
                 viewer.get_by_role('button',name='Close',exact=True).tap()
+            # Document download is independent of the restorable Chat ZIP.
+            md={'name':'測試.md','mimeType':'text/markdown','buffer':'# 原始內容\n'.encode()}
+            f.locator('#attachInput').set_input_files([md])
+            expect(f.locator('#pending .attachment-meta strong')).to_have_text(md['name'])
+            send_committed()
+            pdf_row=f.locator('.msgrow.self').nth(1).locator('.message-attachments')
+            pdf_row.dispatch_event('contextmenu',{ 'bubbles':True })
+            f.locator('#opGrid').get_by_role('button',name='Download',exact=True).click()
+            with page.expect_download() as single:
+                f.locator('#selection .commit').click()
+            assert single.value.suggested_filename==files[-2]['name']
+            assert Path(single.value.path()).read_bytes()==files[-2]['buffer']
+
+            f.locator('.msgrow.self').last.locator('.message-attachments').dispatch_event('contextmenu',{ 'bubbles':True })
+            f.locator('#opGrid').get_by_role('button',name='Download',exact=True).click()
+            with page.expect_download() as native_md:
+                f.locator('#selection .commit').click()
+            assert native_md.value.suggested_filename==md['name']
+            assert Path(native_md.value.path()).read_bytes()==md['buffer']
+
+            f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
+            f.locator('#tools').get_by_role('button',name='Documents',exact=True).evaluate('button=>button.click()')
+            expect(f.locator('#workspace .attachment-row')).to_have_count(3)
+            f.get_by_role('button',name='Select files',exact=True).click()
+            f.locator('#selection').get_by_role('button',name='Select all',exact=True).click()
+            with page.expect_download() as multi:
+                f.locator('#selection .commit').click()
+            assert multi.value.suggested_filename=='Cluster-Files.zip'
+            with ZipFile(multi.value.path()) as zipped:
+                names=zipped.namelist()
+                assert len(names)==3 and len(set(names))==3
+                assert zipped.read(md['name'])==md['buffer']
+                assert all(name.lower().endswith('.pdf') and zipped.read(name)==files[-2]['buffer']
+                           for name in names if name!=md['name'])
+                assert 'cluster-chat.json' not in names and zipped.testzip() is None
+
+            f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
+            f.locator('#tools').get_by_role('button',name='Back',exact=True).evaluate('button=>button.click()')
+            f.locator('#tools').get_by_role('button',name='Files',exact=True).evaluate('button=>button.click()')
+            with page.expect_download() as archive:
+                f.locator('#tools').get_by_role('button',name='Export ZIP',exact=True).evaluate('button=>button.click()')
+            with ZipFile(archive.value.path()) as zipped:
+                assert zipped.namelist()==['cluster-chat.json']
+                assert json.loads(zipped.read('cluster-chat.json'))['format']=='cluster-chat-v6'
+            f.locator('#zipInput').set_input_files(archive.value.path())
+            expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
             page.reload()
-            expect(f.locator('.message-attachments .attachment-group')).to_contain_text('3 files')
-            expect(f.locator('.message .markdown')).to_have_text('Separate text bubble')
+            expect(f.locator('.message-attachments .attachment-group')).to_have_count(2)
+            expect(f.locator('.message-attachments .attachment-group').first).to_contain_text('3 files')
+            expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
             assert not errors, errors
             browser.close()
         finally:
