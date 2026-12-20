@@ -3,7 +3,7 @@ import {composePdf} from './pdf-compose.mjs';
 let busy=false;
 async function fetchBytes(path){const r=await fetch(new URL(path,import.meta.url));if(!r.ok)throw Object.assign(Error('PDF_ENGINE_ASSET_MISSING'),{artifactCode:'PDF_ENGINE_ASSET_MISSING'});return new Uint8Array(await r.arrayBuffer())}
 self.onmessage=async({data})=>{
- if(busy)return;busy=true;
+ if(busy)return;busy=true;let stage='PDF_ENGINE_ASSET_MISSING';
  try{
   const manifest=await fetch(new URL('../typst/manifest.json',import.meta.url)).then(r=>{if(!r.ok)throw Error('PDF_ENGINE_ASSET_MISSING');return r.json()});
   const compressed=new Uint8Array(manifest.wireSize);let at=0;
@@ -12,7 +12,8 @@ self.onmessage=async({data})=>{
   const wasm=new Uint8Array(await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
   if(wasm.length!==manifest.size)throw Error('PDF_ENGINE_ASSET_MISSING');
   const fonts=await Promise.all(['NotoSansCJK-Regular.ttc','NotoSansCJK-Bold.ttc','math.ttf'].map(f=>fetchBytes('../typst/'+f)));
+  stage='PDF_ENGINE_INIT_FAILED';
   const result=await composePdf({init,TypstCompilerBuilder},{...data,wasm,fonts,progress:(phase,done,total)=>self.postMessage({phase,done,total})});
   self.postMessage({bytes:result.bytes},[result.bytes.buffer]);
- }catch(e){self.postMessage({error:e?.artifactCode||'PDF_RENDER_FAILED',diagnostic:e?.artifactCode==='PDF_TYPST_COMPILE_FAILED'?e.diagnostic:undefined})}
+ }catch(e){self.postMessage({error:e?.artifactCode||stage,diagnostic:e?.artifactCode==='PDF_TYPST_COMPILE_FAILED'?e.diagnostic:undefined})}
 };

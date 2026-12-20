@@ -1,4 +1,6 @@
 """Real Chromium + encrypted IndexedDB; provider responses are fixtures, not live."""
+import base64
+import hashlib
 import json
 import os
 import re
@@ -24,11 +26,23 @@ def main():
         try:
             origin=server.stdout.readline().strip()
             assert origin
-            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            # The fixture uses a one-day self-signed certificate. Chromium's
+            # dedicated module workers do not reliably inherit the context's
+            # ignore_https_errors setting for their own module/fetch requests.
+            # Trust ONLY the ephemeral fixture certificate SPKI at launch.
+            pub=subprocess.check_output(['openssl','x509','-in',paths[1],'-pubkey','-noout'])
+            der=subprocess.check_output(['openssl','pkey','-pubin','-outform','DER'],input=pub)
+            spki=base64.b64encode(hashlib.sha256(der).digest()).decode()
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),
+                                      args=['--ignore-certificate-errors-spki-list='+spki])
             context=browser.new_context(ignore_https_errors=True,accept_downloads=True,
                 viewport={'width': 375,'height': 790})
             page=context.new_page(); errors=[]; failures=[]; results=[]
             page.on('pageerror',lambda e:errors.append(str(e)))
+            browser_diagnostics=[]
+            page.on('console',lambda m:browser_diagnostics.append(m.text) if m.type in ('error','warning') else None)
+            page.on('requestfailed',lambda r:browser_diagnostics.append(str(r.failure)+' '+r.url))
+            page.on('response',lambda r:browser_diagnostics.append(str(r.status)+' '+r.url) if r.status>=400 else None)
             def model(route):
                 try:
                     b=route.request.post_data_json
@@ -183,7 +197,7 @@ def main():
               const commit=await run('artifact pdf commit'+arg);if(commit.status!=='SUCCESS')return commit;
               return run('artifact pdf export'+arg+' --target chat');
             }""")
-            assert generated['status']=='SUCCESS' and generated['artifact']['engine']=='typst-wasm', generated
+            assert generated['status']=='SUCCESS' and generated['artifact']['engine']=='typst-wasm', (generated, browser_diagnostics[-20:], errors)
             pdfcard=f.locator('.attachment-card').filter(has_text='Typst.pdf')
             expect(pdfcard).to_be_visible()
             pdfcard.get_by_role('button',name='View').click()
