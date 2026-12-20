@@ -1,13 +1,18 @@
-import '../pdfkit/pdfkit.standalone.js';
+import init,{TypstCompilerBuilder} from '../typst/compiler.mjs';
 import {composePdf} from './pdf-compose.mjs';
 let busy=false;
+async function fetchBytes(path){const r=await fetch(new URL(path,import.meta.url));if(!r.ok)throw Object.assign(Error('PDF_ENGINE_ASSET_MISSING'),{artifactCode:'PDF_ENGINE_ASSET_MISSING'});return new Uint8Array(await r.arrayBuffer())}
 self.onmessage=async({data})=>{
  if(busy)return;busy=true;
  try{
-  const response=await fetch(new URL('../pdfkit/NotoSansCJK-Regular.ttc',import.meta.url));
-  if(!response.ok)throw Object.assign(Error('PDF_FONT_UNAVAILABLE'),{artifactCode:'PDF_FONT_UNAVAILABLE'});
-  const font=await response.arrayBuffer();
-  const result=await composePdf(self.PDFDocument,{...data,font,progress:(phase,done,total)=>self.postMessage({phase,done,total})});
-  self.postMessage({bytes:result.bytes,pages:result.pages},[result.bytes.buffer]);
+  const manifest=await fetch(new URL('../typst/manifest.json',import.meta.url)).then(r=>{if(!r.ok)throw Error('PDF_ENGINE_ASSET_MISSING');return r.json()});
+  const compressed=new Uint8Array(manifest.wireSize);let at=0;
+  for(let i=0;i<manifest.parts;i++){const part=await fetchBytes('../typst/wasm-'+i+'.bin');compressed.set(part,at);at+=part.length;self.postMessage({phase:'TYPST_LOADING',done:i+1,total:manifest.parts})}
+  if(at!==manifest.wireSize||manifest.compression!=='gzip')throw Error('PDF_ENGINE_ASSET_MISSING');
+  const wasm=new Uint8Array(await new Response(new Blob([compressed]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  if(wasm.length!==manifest.size)throw Error('PDF_ENGINE_ASSET_MISSING');
+  const fonts=await Promise.all(['NotoSansCJK-Regular.ttc','NotoSansCJK-Bold.ttc','math.ttf'].map(f=>fetchBytes('../typst/'+f)));
+  const result=await composePdf({init,TypstCompilerBuilder},{...data,wasm,fonts,progress:(phase,done,total)=>self.postMessage({phase,done,total})});
+  self.postMessage({bytes:result.bytes},[result.bytes.buffer]);
  }catch(e){self.postMessage({error:e?.artifactCode||'PDF_RENDER_FAILED'})}
 };

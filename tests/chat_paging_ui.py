@@ -200,7 +200,7 @@ def main():
             frame.locator('#notice').evaluate("e=>e.textContent=''")
             pending.locator('.attachment-button').first.click()
             expect(frame.locator('#notice')).not_to_be_empty()
-            expect(frame.locator('dialog.mdv')).to_be_hidden()
+            expect(frame.locator('dialog.mdv:not(.pdfv)')).to_be_hidden()
             tab.evaluate(swap)
             pending.locator('.attachment-button').last.click()
             expect(pending).to_have_count(0)

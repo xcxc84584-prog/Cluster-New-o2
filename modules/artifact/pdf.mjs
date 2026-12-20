@@ -2,6 +2,7 @@
 // Persist base64 in the existing encrypted JSON artifact store, and publish raw Blob chunks.
 import {CHAT_POLICY,RENDER_POLICY} from '../core/ai-main-core.mjs';
 import {artifactError,artifactDigest} from './markdown.mjs';
+import {PDF_STYLES} from './pdf-compose.mjs';
 import {PDF_NODES,PDF_COMMANDS} from './registry.mjs';
 import {encode,scan} from '../stream/core.mjs';
 const enc=new TextEncoder();
@@ -14,8 +15,9 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
  if(!limit||!room)throw artifactError('ARTIFACT_PROFILE_DISABLED');
  if(action==='create'){
   if(state.docs.length>=CHAT_POLICY.artifactDocuments)throw artifactError('ARTIFACT_ROOM_LIMIT');
-  const style=p.style??'academic';if(!['academic','technical','business'].includes(style))throw artifactError('PDF_STYLE_INVALID');
-  let d=await artifactDigest(''),doc={kind:'pdf',style,id:'art_'+crypto.randomUUID().replaceAll('-',''),name:fileName(p.name),state:'DRAFT',draft:'',draftSize:0,draftSha:d.sha256,revision:0,commit:null,rendered:null,updated:now()};state.docs.push(doc);return {doc,dirty:true};
+  const style=p.style??'academic';if(!Object.hasOwn(PDF_STYLES,style))throw artifactError('PDF_STYLE_INVALID');
+  const format=p.format??'markdown';if(!['markdown','typst'].includes(format))throw artifactError('PDF_SOURCE_FORMAT_INVALID');
+  let d=await artifactDigest(''),doc={kind:'pdf',style,format,id:'art_'+crypto.randomUUID().replaceAll('-',''),name:fileName(p.name),state:'DRAFT',draft:'',draftSize:0,draftSha:d.sha256,revision:0,commit:null,rendered:null,updated:now()};state.docs.push(doc);return {doc,dirty:true};
  }
  const i=state.docs.findIndex(d=>d.kind==='pdf'&&d.id===p.id);if(i<0)throw artifactError('ARTIFACT_NOT_FOUND');const doc=state.docs[i];
  if(p['if-version']!==undefined&&Number(p['if-version'])!==(doc.commit?.version??0)||p['if-revision']!==undefined&&Number(p['if-revision'])!==doc.revision)throw artifactError('ARTIFACT_VERSION_CONFLICT');
@@ -30,12 +32,12 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
   source(doc.draft,limit);
   if(doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc};
   if(typeof renderPdf!=='function')throw artifactError('PDF_RENDER_UNAVAILABLE');
-  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,style:doc.style??'academic',signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw artifactError(e?.artifactCode||'PDF_RENDER_FAILED')}
+  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,style:doc.style??'academic',format:doc.format??'markdown',signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw artifactError(e?.artifactCode||'PDF_RENDER_FAILED')}
   guard();const bytes=rendered?.bytes,pages=rendered?.pages;
   if(!(bytes instanceof Uint8Array)||bytes.length<16||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-'||!Number.isInteger(pages)||pages<1||pages>RENDER_POLICY.pdfMaxPages)throw artifactError('PDF_INVALID_OUTPUT');
   if(bytes.length>limit)throw artifactError('ARTIFACT_TOO_LARGE');
   const blob=new Blob([bytes],{type:'application/pdf'}),sha256=await scan(blob,{verify:guard,progress});
-  const next={...doc,rendered:{data:encode(bytes),size:bytes.length,sha256,pages,sourceSha:doc.draftSha},state:'VALIDATING',updated:now()};assertBudget(state,next,room);state.docs[i]=next;return {doc:next,dirty:true};
+  const next={...doc,rendered:{data:encode(bytes),size:bytes.length,sha256,pages,engine:rendered.engine??'typst-wasm',sourceSha:doc.draftSha},state:'VALIDATING',updated:now()};assertBudget(state,next,room);state.docs[i]=next;return {doc:next,dirty:true};
  }
  if(action==='commit'){
   if(doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc};

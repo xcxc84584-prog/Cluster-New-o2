@@ -35,9 +35,9 @@ function fileFor(record){
  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
  return {...meta,data:'data:text/markdown;base64,'+btoa(raw)};
 }
-export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish,templateStore}){
+export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish,templateStore,templateMount}){
  let context=null, serial=Promise.resolve();
- const cli=createArtifactCli({actorId,roomId,store,authorize,audit,renderPdf,templateStore,
+ const cli=createArtifactCli({actorId,roomId,store,authorize,audit,renderPdf,templateStore,templateMount,
   exportAttachment:async record=>{
    if(!context?.target)throw fail('ARTIFACT_TARGET_UNAVAILABLE');
    await publish(context.target,fileFor(record),record.guard);

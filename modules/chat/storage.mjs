@@ -117,14 +117,14 @@ export async function openChatStore(actor) {
   }
   function templateStore(){
    const indexKey=JSON.stringify(['pdf-template-index.v1',actor]),bodyKey=id=>JSON.stringify(['pdf-template-body.v1',actor,id]);
-   return Object.freeze({run:(fn,guard)=>underMutation(async()=>{
+   return Object.freeze({run:(fn,guard)=>navigator.locks.request('cluster-o2-pdf-template:'+actor,async()=>{
     if(closed)throw fault('CHAT_STORE_CLOSED');guard();
     const index=await unseal(indexKey,await get('actors',indexKey))??{schema:1,templates:[]};
     return fn({index,read:async id=>unseal(bodyKey(id),await get('actors',bodyKey(id))),
      commit:async(next,changes,verify)=>{
-      const sealed=await seal(indexKey,next),body=changes.put?await seal(bodyKey(changes.put.id),changes.put.value):null;
+      const sealed=await seal(indexKey,next),bodies=await Promise.all((changes.puts??(changes.put?[changes.put]:[])).map(async b=>({id:b.id,record:await seal(bodyKey(b.id),b.value)})));
       if(closed)throw fault('CHAT_STORE_CLOSED');verify();
-      await write(['actors'],s=>{const records=s('actors');records.put(sealed,indexKey);if(changes.put)records.put(body,bodyKey(changes.put.id));for(const id of changes.remove??[])records.delete(bodyKey(id));});
+      await write(['actors'],s=>{const records=s('actors');records.put(sealed,indexKey);for(const b of bodies)records.put(b.record,bodyKey(b.id));for(const id of changes.remove??[])records.delete(bodyKey(id));});
      }});
    })});
   }

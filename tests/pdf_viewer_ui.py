@@ -57,7 +57,7 @@ def main():
         expect(page.locator('[data-p=count]')).to_have_text('1/1')
         page.locator('[data-p=close]').click()
         expect(page.locator('.pdfv')).not_to_be_visible()
-        # Exercise the production PDFKit browser worker, its packaged CJK font,
+        # Exercise the production Typst WASM browser worker, its packaged CJK font,
         # PDF.js validation, and the actual viewer with generated searchable text.
         result=page.evaluate("""async()=>{
           const {renderPdf}=await import('/assets/chat/pdf-render.mjs');
@@ -71,6 +71,13 @@ def main():
         assert result['pages']==1 and result['size']>1000
         expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('English PDF composition.')
         expect(page.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
+        # Native Typst supports equations and custom layout in the same sandbox.
+        native=page.evaluate("""async()=>{
+          const {renderPdf}=await import('/assets/chat/pdf-render.mjs');
+          const result=await renderPdf({text:'= Native Typst\\n\\n$ integral_0^1 x dif x = 1/2 $\\n\\n#rect(width: 50pt, height: 15pt, fill: blue)',name:'math.pdf',format:'typst',style:'ref-ams',maxBytes:2000000,guard:()=>{}});
+          return {pages:result.pages,engine:result.engine,size:result.bytes.length};
+        }""")
+        assert native['pages']==1 and native['engine']=='typst-wasm' and native['size']>1000
         browser.close()
 if __name__=='__main__':
     main()

@@ -24,7 +24,7 @@ export const ARTIFACT_COMMANDS=Object.freeze([
 const pdf=(action,mdAction=action,required,optional)=>{
  const original=ARTIFACT_COMMANDS.find(c=>c.action===mdAction);
  const descriptions=Object.fromEntries(locales.map(l=>[l,original.description[l].replaceAll('Markdown','PDF')]));
- return spec(['artifact','pdf',action],Object.freeze(descriptions),required??original.required,optional??(action==='create'?['style']:original.optional));
+ return spec(['artifact','pdf',action],Object.freeze(descriptions),required??original.required,optional??(action==='create'?['style','format']:original.optional));
 };
 export const PDF_NODES=Object.freeze([spec(['artifact','pdf'],i18n('PDF 文件命令','PDF document commands','Commandes PDF','PDF 文書コマンド','Comandos PDF','PDF दस्तावेज़ कमांड'))]);
 export const PDF_COMMANDS=Object.freeze([
@@ -34,12 +34,21 @@ export const PDF_COMMANDS=Object.freeze([
 const tmpl=(action,words,required=[],optional=[])=>spec(['artifact','pdf','template',action],i18n(...words),required,optional);
 export const TEMPLATE_NODES=Object.freeze([spec(['artifact','pdf','template'],i18n('自主註冊模板','Registered templates','Modèles enregistrés','登録テンプレート','Plantillas registradas','पंजीकृत टेम्पलेट'))]);
 export const TEMPLATE_COMMANDS=Object.freeze([
- tmpl('register-text',['註冊 Markdown 提示詞','Register Markdown prompt','Enregistrer une consigne Markdown','Markdown 指示を登録','Registrar instrucción Markdown','Markdown निर्देश पंजीकृत करें'],['name'],['text','content-ref']),
+ tmpl('register-text',['註冊 Markdown 提示詞','Register Markdown prompt','Enregistrer une consigne Markdown','Markdown 指示を登録','Registrar instrucción Markdown','Markdown निर्देश पंजीकृत करें'],[],['name','template-id','text','content-ref']),
+ tmpl('register-upload',['選取本地模板文件','Register local template files','Enregistrer des fichiers locaux','ローカルテンプレートを登録','Registrar archivos locales','स्थानीय टेम्पलेट फ़ाइलें पंजीकृत करें'],[],['name','template-id','role']),
+ tmpl('register-mount',['註冊掛載模板文件','Register mounted template file','Enregistrer un fichier monté','マウント済みファイルを登録','Registrar archivo montado','माउंटेड टेम्पलेट पंजीकृत करें'],['resource','role'],['path','name','template-id']),
+ tmpl('read-file',['讀取模板文件區段','Read template file range','Lire une plage du fichier','テンプレートファイルの範囲を読む','Leer rango de archivo','टेम्पलेट फ़ाइल का भाग पढ़ें'],['template-id','file-id'],['offset','length']),
  tmpl('list',['列出已註冊模板','List registered templates','Lister les modèles enregistrés','登録済みテンプレート一覧','Listar plantillas registradas','पंजीकृत टेम्पलेट सूची']),
  tmpl('inspect',['檢查模板及缺失文件','Check template and missing files','Vérifier le modèle et les fichiers manquants','テンプレートと不足ファイルの確認','Comprobar plantilla y archivos ausentes','टेम्पलेट और गुम फ़ाइलें जाँचें'],['template-id']),
  tmpl('use',['讀取模板提示詞','Read template prompt','Lire la consigne du modèle','テンプレート指示を読む','Leer instrucción de plantilla','टेम्पलेट निर्देश पढ़ें'],['template-id']),
  tmpl('unregister',['註銷指定模板','Unregister specified template','Désinscrire le modèle indiqué','指定テンプレートの登録解除','Anular registro de plantilla','निर्दिष्ट टेम्पलेट हटाएँ'],['template-id']),
  tmpl('unregister-missing',['註銷所有已缺失模板','Unregister all missing templates','Désinscrire les modèles manquants','不足テンプレートをすべて登録解除','Anular registro de plantillas ausentes','सभी गुम टेम्पलेट हटाएँ'])
+]);
+const ref=(action,words,required=[])=>spec(['artifact','pdf','reference',action],i18n(...words),required);
+export const REFERENCE_NODES=Object.freeze([spec(['artifact','pdf','reference'],i18n('GitHub 參考模板','GitHub reference templates','Modèles de référence GitHub','GitHub 参照テンプレート','Plantillas de referencia GitHub','GitHub संदर्भ टेम्पलेट'))]);
+export const REFERENCE_COMMANDS=Object.freeze([
+ ref('list',['列出參考模板','List reference templates','Lister les modèles de référence','参照テンプレート一覧','Listar plantillas de referencia','संदर्भ टेम्पलेट सूची']),
+ ref('use',['讀取參考模板','Read reference template','Lire le modèle de référence','参照テンプレートを読む','Leer plantilla de referencia','संदर्भ टेम्पलेट पढ़ें'],['reference-id'])
 ]);
 export function createCliRegistry(plugins){
  const entries=new Map(),nodes=new Map();

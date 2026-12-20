@@ -3,7 +3,8 @@ import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
 import {pdfArtifactPlugin,pdfUsage} from './pdf.mjs';
 import {templateArtifactPlugin} from './templates.mjs';
-export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin]);
+import {referenceArtifactPlugin} from './references.mjs';
+export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
 // This release has no external Artifact transport.
 const sources=new Set(['chat','web']);
@@ -30,13 +31,13 @@ function tokens(input){
    }
   }
   out.push({value,quoted:Boolean(q)});
-  if(out.length>13)throw artifactError('ARTIFACT_INVALID_COMMAND');
+  if(out.length>19)throw artifactError('ARTIFACT_INVALID_COMMAND');
  }
  return out;
 }
 export function parseArtifactCommand(input,registry=artifactCliRegistry){
  const t=tokens(input);
- const depth=t[2]?.value==='template'?4:3;
+ const depth=['template','reference'].includes(t[2]?.value)?4:3;
  if(t.length<depth||t.slice(0,depth).some(x=>x.quoted||!/^[a-z][a-z0-9-]*$/.test(x.value)))throw artifactError('ARTIFACT_INVALID_COMMAND');
  const resolved=registry.resolve(t.slice(0,depth).map(x=>x.value).join('.'));
  if(!resolved)throw artifactError('ARTIFACT_UNKNOWN_COMMAND');
@@ -65,7 +66,7 @@ function payload(ref,content){
 function result(command,artifactId=null,artifact=null,error=null){
  return {status:error?'ERROR':'SUCCESS',command:command??null,artifact_id:artifactId,version:artifact?.version??null,size:artifact?.size??null,sha256:artifact?.sha256??null,error:error?{code:error}:null,...(artifact?{artifact}:{})};
 }
-export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore}){
+export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore,templateMount}){
  if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
  let tail=Promise.resolve(),queued=0;
  const taskCalls=new Map();
@@ -102,8 +103,8 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     throw artifactError('ARTIFACT_DENIED');
    };
    guard();
-   if(route.command.parts[2]==='template'){
-    const out=await route.execute(route.command,route.params,{templateStore,request:ctx,content,guard,now});
+   if(['template','reference'].includes(route.command.parts[2])){
+    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now});
     const {error,...data}=out;answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
    const saved=await store.load();

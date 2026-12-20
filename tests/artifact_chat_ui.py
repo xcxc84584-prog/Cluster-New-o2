@@ -75,6 +75,10 @@ def main():
             template_id=registered['template']['id']
             prompt=f.locator('body').evaluate("""(el,id)=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template use --template-id '+id})""",template_id)
             assert prompt['content']=='# Study notes'
+            upload=f.locator('body').evaluate("""(el,id)=>{const w=el.ownerDocument.defaultView;return w.clusterArtifactWeb({command:'artifact pdf template register-upload --template-id '+id,uploads:[new w.File([new Uint8Array([1,2,3])],'example.bin')]})}""",template_id)
+            assert upload['status']=='SUCCESS' and len(upload['template']['files'])==2, upload
+            catalog=f.locator('body').evaluate("""el=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf reference list'})""")
+            assert catalog['status']=='SUCCESS' and len(catalog['references'])==5
             f.locator('#msg').fill('Generate a Markdown attachment.')
             f.locator('#send').click()
             card=f.locator('.msgrow:not(.self) .attachment-card')
@@ -167,6 +171,24 @@ def main():
             assert isolated['error']['code']=='ARTIFACT_NOT_FOUND', isolated
             expect(card).to_contain_text('Design Notes.md')
             twin.close()
+            generated=f.locator('body').evaluate("""async el=>{
+              const w=el.ownerDocument.defaultView;
+              const run=(command,content)=>w.clusterArtifactWeb({command,content});
+              const c=await run('artifact pdf create --name Typst.pdf --format typst --style ref-ams');
+              if(c.status!=='SUCCESS')return c;
+              const arg=' --id '+c.artifact_id;
+              const v=await run('artifact pdf compose'+arg+' --content-ref content_inline','= 學習筆記\\n\\n$ x^2 $');
+              if(v.status!=='SUCCESS')return v;
+              const r=await run('artifact pdf render'+arg);if(r.status!=='SUCCESS')return r;
+              const commit=await run('artifact pdf commit'+arg);if(commit.status!=='SUCCESS')return commit;
+              return run('artifact pdf export'+arg+' --target chat');
+            }""")
+            assert generated['status']=='SUCCESS' and generated['artifact']['engine']=='typst-wasm', generated
+            pdfcard=f.locator('.attachment-card').filter(has_text='Typst.pdf')
+            expect(pdfcard).to_be_visible()
+            pdfcard.get_by_role('button',name='View').click()
+            expect(f.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
+            f.locator('.pdfv [data-p=close]').click()
             assert not errors and not failures, (errors,failures)
             # Neither original nor edited document bodies go in unified logs.
             audit=page.evaluate("()=>Object.keys(localStorage).filter(k=>k.startsWith('cluster-o2:user-log:')).map(k=>localStorage.getItem(k)).join('')")

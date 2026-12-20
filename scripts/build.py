@@ -2,6 +2,8 @@
 from html import escape
 from pathlib import Path
 import os
+import json
+import gzip
 import re
 import shutil
 from urllib.parse import urlsplit
@@ -86,20 +88,30 @@ def build():
                 if (pdfjs/name).is_dir():
                     shutil.copytree(pdfjs/name,pdfout/name,dirs_exist_ok=True)
             shutil.copyfile(pdfjs/"LICENSE",pdfout/"LICENSE")
-            pdfkit = ROOT/"backend"/"node_modules"/"pdfkit"
-            kitout = out/"assets"/"pdfkit"
-            kitout.mkdir(exist_ok=True)
-            shutil.copyfile(pdfkit/"js"/"pdfkit.standalone.js",kitout/"pdfkit.standalone.js")
-            shutil.copyfile(pdfkit/"LICENSE",kitout/"LICENSE")
+            compiler = ROOT/"backend"/"node_modules"/"@myriaddreamin"/"typst-ts-web-compiler"/"pkg"
+            typstout = out/"assets"/"typst"
+            shutil.rmtree(typstout,ignore_errors=True)
+            shutil.rmtree(out/"assets"/"pdfkit",ignore_errors=True)
+            typstout.mkdir(exist_ok=True)
+            shutil.copyfile(compiler/"typst_ts_web_compiler.mjs",typstout/"compiler.mjs")
+            wasm = compiler/"typst_ts_web_compiler_bg.wasm"
+            # Cloudflare static assets are capped at 25 MiB each.
+            compressed = gzip.compress(wasm.read_bytes(), compresslevel=6, mtime=0)
+            chunk_size = 8*1024*1024
+            count = (len(compressed)+chunk_size-1)//chunk_size
+            for i in range(count):
+                (typstout/f"wasm-{i}.bin").write_bytes(compressed[i*chunk_size:(i+1)*chunk_size])
+            (typstout/"manifest.json").write_text(json.dumps({"size":wasm.stat().st_size,"wireSize":len(compressed),"parts":count,"compression":"gzip","version":"0.7.0"}))
+            apache=Path("/usr/share/common-licenses/Apache-2.0")
+            if apache.is_file(): shutil.copyfile(apache,typstout/"COMPILER-LICENSE")
             font = Path(os.environ.get("CLUSTER_PDF_FONT","/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"))
-            if font.is_file():
-                shutil.copyfile(font,kitout/"NotoSansCJK-Regular.ttc")
-                license = font.parent/"LICENSE"
-                if not license.is_file():
-                    license = Path("/usr/share/doc/fonts-noto-cjk/copyright")
-                if license.is_file(): shutil.copyfile(license,kitout/"FONT-LICENSE")
-            else:
-                print("PDF generation font unavailable; set CLUSTER_PDF_FONT to NotoSansCJK-Regular.ttc")
+            bold = Path(os.environ.get("CLUSTER_PDF_BOLD_FONT",str(font.parent/"NotoSansCJK-Bold.ttc")))
+            math = Path(os.environ.get("CLUSTER_PDF_MATH_FONT","/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf"))
+            for source,name in [(font,"NotoSansCJK-Regular.ttc"),(bold,"NotoSansCJK-Bold.ttc"),(math,"math.ttf")]:
+                if source.is_file(): shutil.copyfile(source,typstout/name)
+                else: print(f"PDF generation font unavailable: {source}")
+            for path,name in [(Path("/usr/share/doc/fonts-noto-cjk/copyright"),"FONT-LICENSE"),(Path("/usr/share/doc/fonts-dejavu-extra/copyright"),"MATH-LICENSE")]:
+                if path.is_file(): shutil.copyfile(path,typstout/name)
 
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")

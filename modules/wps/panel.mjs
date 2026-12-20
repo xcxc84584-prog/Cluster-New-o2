@@ -330,7 +330,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  $('settings').onsubmit=e=>{e.preventDefault();if(!remoteReady)return;runSafe(async()=>{await agent.setSettings(Object.fromEntries(remoteKeys.map(k=>[k,+$(k).value])));await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice('saved');});};
  let artifactRun=null;
  const artifactInput=()=>/^\s*artifact(?:\s|$)/.test($('input').value);
- const payloadCommand=()=>{const command=$('input').value.trim();const parts=command.split(/\s+/);const spec=leaf.get(parts.slice(0,parts[2]==='template'?4:3).join(' '));return spec?.required?.includes('content-ref')||spec?.optional?.includes('content-ref')&&/(?:^|\s)--content-ref(?:\s|$)/.test(command);};
+ const payloadCommand=()=>{const command=$('input').value.trim();const parts=command.split(/\s+/);const spec=leaf.get(parts.slice(0,['template','reference'].includes(parts[2])?4:3).join(' '));return spec?.required?.includes('content-ref')||spec?.optional?.includes('content-ref')&&/(?:^|\s)--content-ref(?:\s|$)/.test(command);};
  function syncInput(){
   const artifact=artifactInput();
   $('payloadRow').hidden=!artifact||!payloadCommand();$('mountControls').hidden=artifact;
@@ -353,7 +353,24 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
       if(!ref&&!/(?:^|\s)--content-ref(?:\s|$)/.test(command))command+=' --content-ref content_inline';
       content=ref?{ref:ref[1]||ref[2]||ref[3],text:$('payload').value}:$('payload').value;
      }
-     result=await executeArtifact({command,content,signal:artifactRun.signal});
+     let uploads;
+     if(/^\s*artifact\s+pdf\s+template\s+register-upload(?:\s|$)/.test(command)){
+      // Only the user's trusted CLI submit opens the existing native picker.
+      if(typeof window.showOpenFilePicker==='function'){
+       const selected=await window.showOpenFilePicker({multiple:true});
+       uploads=await Promise.all(selected.map(handle=>handle.getFile()));
+      }else{
+       uploads=await new Promise((resolve,reject)=>{
+        const input=document.createElement('input');input.type='file';input.multiple=true;input.hidden=true;
+        const clean=()=>input.remove();
+        input.addEventListener('change',()=>{const files=Array.from(input.files);clean();resolve(files)},{once:true});
+        input.addEventListener('cancel',()=>{clean();reject(Object.assign(Error('CANCELLED'),{code:'CANCELLED'}))},{once:true});
+        artifactRun.signal.addEventListener('abort',()=>{clean();reject(Object.assign(Error('CANCELLED'),{code:'CANCELLED'}))},{once:true});
+        document.body.append(input);input.click();
+       });
+      }
+     }
+     result=await executeArtifact({command,content,uploads,signal:artifactRun.signal});
     }
     if(result?.status==='SUCCESS'){$('payload').value='';notice('');}
     else if(result?.error?.code==='ARTIFACT_OPEN_CHAT_FIRST')notice(result.error.code);

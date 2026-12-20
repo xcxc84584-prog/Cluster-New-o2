@@ -844,7 +844,7 @@ const artifactError=code=>({status:'ERROR',command:null,artifact_id:null,version
 function artifactsForRoom(room){
  if(!ready||disposed||storageFailed||room!==chatId)throw artifactFail('ARTIFACT_ROOM_UNAVAILABLE');
  if(artifactContext?.room===room)return artifactContext.cli;
- const cli=createChatArtifacts({actorId:host.actor,roomId:room,store:store.artifactStore(room),templateStore:store.templateStore(),
+ const cli=createChatArtifacts({actorId:host.actor,roomId:room,store:store.artifactStore(room),templateStore:store.templateStore(),templateMount:(command,signal)=>host.tool(command,signal??new AbortController().signal),
   authorize:ctx=>host.authorizeArtifact(ctx),audit:event=>host.audit(event),
   publish:async(target,next,guard)=>{
    guard();
@@ -913,7 +913,7 @@ window.clusterArtifactWeb=async function(options){
  fileIO=true;
  try{
   await flushChat();
-  const result=await cli.run({command:options.command,content:options.content,signal:options.signal,
+  const result=await cli.run({command:options.command,content:options.content,uploads:options.uploads?structuredClone(options.uploads):undefined,signal:options.signal,
    source:'web',taskId,callId:taskId},target);
   if(target.updated){renderMessages();syncChatName();}
   return result;

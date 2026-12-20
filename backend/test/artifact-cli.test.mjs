@@ -15,7 +15,7 @@ const fixture=(options={})=>{
 };
 
 test('Markdown registry, localized descriptors, and strict argument grammar',()=>{
- assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf','artifact.pdf.template']);
+ assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf','artifact.pdf.template','artifact.pdf.reference']);
  assert.equal(artifactCliRegistry.commands.filter(c=>c.mode==='md').length,9);
  for(const entry of artifactCliRegistry.commands)for(const lang of ['zh','en','fr','ja','es','hi'])assert.ok(entry.description[lang]);
  assert.equal(parseArtifactCommand('artifact md create --name "雙語 README.md"').params.name,'雙語 README.md');
@@ -138,11 +138,13 @@ test('serialized parallel dispatch and bounded task calls',async()=>{
 
 test('PDF lifecycle creates real searchable binary, with version and type isolation',async t=>{
  const {readFile}=await import('node:fs/promises');
- const {default:PDFDocument}=await import('pdfkit');
+ const {default:init,TypstCompilerBuilder}=await import('@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler.mjs');
+ const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
  const {composePdf}=await import('../../modules/artifact/pdf-compose.mjs');
- let font;try{font=await readFile(process.env.CLUSTER_PDF_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')}catch{t.skip('CJK font not installed');return}
+ let fonts;try{fonts=await Promise.all([process.env.CLUSTER_PDF_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',process.env.CLUSTER_PDF_BOLD_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',process.env.CLUSTER_PDF_MATH_FONT||'/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf'].map(path=>readFile(path)))}catch{t.skip('Typst fonts not installed');return}
+ const wasm=await readFile(new URL('../node_modules/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm',import.meta.url));
  let published;
- const {cli,store}=fixture({renderPdf:opts=>composePdf(PDFDocument,{...opts,font}),exportAttachment:async item=>{published=item}});
+ const {cli,store}=fixture({renderPdf:async opts=>{const r=await composePdf({init,TypstCompilerBuilder},{...opts,wasm,fonts});const doc=await getDocument({data:r.bytes.slice()}).promise;try{const text=(await (await doc.getPage(1)).getTextContent()).items.map(x=>x.str).join('');assert.match(text,/學習筆記/);return {...r,pages:doc.numPages,engine:'typst-wasm'}}finally{await doc.destroy()}}, exportAttachment:async item=>{published=item}});
  const run=(cmd,extra={})=>cli.run({source:'web',command:'artifact pdf '+cmd,...extra});
  assert.equal((await run('create --name bad.pdf --style unsupported')).error.code,'PDF_STYLE_INVALID');
  const c=await run('create --name report.pdf --style technical');assert.equal(c.status,'SUCCESS');assert.equal(c.artifact.style,'technical');const arg=' --id '+c.artifact_id;
@@ -162,7 +164,7 @@ test('PDF lifecycle creates real searchable binary, with version and type isolat
 test('user-owned template prompt registration is separate from room artifacts; missing body is reported and removed explicitly',async()=>{
  let index={schema:1,templates:[]};const bodies=new Map();
  const templateStore={run:async(fn,guard)=>fn({index:structuredClone(index),read:async id=>bodies.get(id)??null,
- commit:async(next,changes,verify)=>{verify();index=structuredClone(next);if(changes.put)bodies.set(changes.put.id,changes.put.value);for(const id of changes.remove??[])bodies.delete(id);}})};
+ commit:async(next,changes,verify)=>{verify();index=structuredClone(next);for(const b of changes.puts??[])bodies.set(b.id,b.value);for(const id of changes.remove??[])bodies.delete(id);}})};
  const {cli,store}=fixture({templateStore});
  const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf template '+command,...extra});
  const c=await run('register-text --name Notes --text "# Notes"');assert.equal(c.status,'SUCCESS');const id=c.template.id;
@@ -177,4 +179,38 @@ test('user-owned template prompt registration is separate from room artifacts; m
  assert.equal((await run('list')).templates.length,1);
  assert.equal((await run('unregister --template-id '+extra.template.id)).status,'SUCCESS');
  assert.equal((await run('list')).templates.length,0);
+});
+
+test('registered templates combine uploaded examples and mounted prompt by reference; missing paths and permission errors are distinguished',async()=>{
+ let index={schema:1,templates:[]};const bodies=new Map(),mounts=new Map([['prompt.md',new TextEncoder().encode('# Mounted prompt')]]);
+ const templateStore={run:async(fn,guard)=>fn({index:structuredClone(index),read:async id=>bodies.get(id)??null,
+ commit:async(next,changes,verify)=>{verify();index=structuredClone(next);for(const b of changes.puts??[])bodies.set(b.id,b.value);for(const id of changes.remove??[])bodies.delete(id);}})};
+ const {digest,encode}=await import('../../modules/stream/core.mjs');let denied=false;
+ const templateMount=async command=>{
+  if(denied)return {status:'ERROR',error:'RWXD_DENIED'};
+  const path=JSON.parse(command.match(/--path ("[^"]+")/)[1]),bytes=mounts.get(path);
+  if(!bytes)return {status:'ERROR',error:'FILE_NOT_FOUND'};
+  if(command.includes('file inspect'))return {status:'SUCCESS',result:{bytes:bytes.length,version:digest(bytes)}};
+  const offset=Number(command.match(/--offset (\d+)/)[1]),length=Number(command.match(/--length (\d+)/)[1]),part=bytes.slice(offset,offset+length);
+  return {status:'SUCCESS',result:{data:encode(part),sha256:digest(part)}};
+ };
+ const {cli}=fixture({templateStore,templateMount});
+ const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf template '+command,...extra});
+ const uploaded=await run('register-upload --name Study',{uploads:[new File([Uint8Array.of(1,2,3)],'example.bin')]});
+ assert.equal(uploaded.status,'SUCCESS');const id=uploaded.template.id,fid=uploaded.template.files[0].id;
+ const mounted=await run('register-mount --template-id '+id+' --resource root --path prompt.md --role prompt');
+ assert.equal(mounted.status,'SUCCESS');assert.equal(mounted.template.files.length,2);
+ assert.equal(bodies.size,1);
+ const use=await run('use --template-id '+id,{source:'chat'});assert.equal(use.content,'# Mounted prompt');assert.equal(use.examples.length,1);
+ assert.deepEqual([...Buffer.from((await run('read-file --template-id '+id+' --file-id '+fid)).content,'base64')],[1,2,3]);
+ denied=true;assert.equal((await run('unregister-missing')).error.code,'RWXD_DENIED');assert.equal(index.templates.length,1);denied=false;
+ mounts.delete('prompt.md');const missing=await run('use --template-id '+id);assert.equal(missing.error.code,'PDF_TEMPLATE_PATH_MISSING');assert.equal(missing.missing[0].path,'mount://root/prompt.md');
+ assert.deepEqual((await run('unregister-missing')).removed,[id]);assert.equal(bodies.size,0);
+});
+test('reference catalog is independent, version pinned, readonly and has valid native styles',async()=>{
+ const {cli,store}=fixture();const call=command=>cli.run({source:'web',command:'artifact pdf reference '+command});
+ const list=await call('list');assert.equal(list.status,'SUCCESS');assert.equal(list.references.length,5);
+ const r=await call('use --reference-id charged-ieee');assert.equal(r.reference.license,'MIT-0');assert.equal(r.reference.revision.length,40);
+ assert.equal(await store.load(),null);assert.equal((await call('use --reference-id nope')).error.code,'PDF_REFERENCE_NOT_FOUND');
+ const c=await cli.run({source:'web',command:'artifact pdf create --name paper.pdf --style '+r.reference.style+' --format typst'});assert.equal(c.status,'SUCCESS');assert.equal(c.artifact.format,'typst');
 });
