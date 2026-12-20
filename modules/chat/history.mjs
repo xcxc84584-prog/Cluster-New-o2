@@ -285,12 +285,12 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
    } else {
     async function* chosen() {
      for (const id of ids) {
-      const room = await db.read(id);
+      const room = await db.read(id,{streamAttachments:true});
       if (!room) throw Error('CHAT_NOT_FOUND');
       yield room;
      }
     }
-    const archive = await buildHistoryZip(chosen());
+    const archive = await buildHistoryZip(chosen(),{attachmentChunks:(room,file)=>db.fileChunks(room.id,file)});
     if (state() !== db) throw Error('CHAT_CLOSED');
     download(archive, 'Cluster-Chat-History.zip');
    }

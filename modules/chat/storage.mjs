@@ -1,6 +1,8 @@
 import {normalizeConfig} from "../core/ai-profile.mjs";
 import { createUsageLedger } from './usage-ledger.mjs';
 import { isViewableImage } from './image-viewer.mjs';
+import {isMarkdownFile} from './artifact-host.mjs';
+import {STORAGE_POLICY,RENDER_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -11,7 +13,7 @@ const committed = t => new Promise((resolve, reject) => {
  t.oncomplete = resolve;
  t.onabort = () => reject(t.error || Error('CHAT_TRANSACTION_ABORTED'));
 });
-const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies'];
+const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks'];
 export const MESSAGE_PAGE = 20;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
@@ -45,7 +47,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 3);
+  const r = indexedDB.open('cluster-o2-chat-v1', 4);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -55,8 +57,11 @@ export async function openChatStore(actor) {
     r.result.createObjectStore('history').createIndex('recent', 'order', { unique:true });
     r.result.createObjectStore('search');
    }
-   r.result.createObjectStore('messagePages');
-   r.result.createObjectStore('fileBodies');
+   if(ev.oldVersion<3){
+    r.result.createObjectStore('messagePages');
+    r.result.createObjectStore('fileBodies');
+   }
+   if(ev.oldVersion<4)r.result.createObjectStore('fileChunks');
   };
   db = await new Promise((resolve, reject) => {
    r.onblocked = () => { abandoned = true; reject(Error('CHAT_CLOSE_OLD_TAB')); };
@@ -80,15 +85,19 @@ export async function openChatStore(actor) {
    }
    return value;
   });
-  const seal = async (id, value) => {
+  const sealBytes = async (id, value) => {
    const iv = crypto.getRandomValues(new Uint8Array(12));
-   const data = await crypto.subtle.encrypt({ name:'AES-GCM', iv, additionalData:enc.encode(id) }, key, enc.encode(JSON.stringify(value)));
+   const data = await crypto.subtle.encrypt({ name:'AES-GCM', iv, additionalData:enc.encode(id) }, key, value);
    return { iv, data };
   };
+  const seal=(id,value)=>sealBytes(id,enc.encode(JSON.stringify(value)));
+  const unsealBytes=async(id,record)=>{
+   if(!record)return null;
+   return new Uint8Array(await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv,additionalData:enc.encode(id)},key,record.data));
+  };
   const unseal = async (id, record) => {
-   if (!record) return null;
-   const bytes = await crypto.subtle.decrypt({ name:'AES-GCM', iv:record.iv, additionalData:enc.encode(id) }, key, record.data);
-   return JSON.parse(dec.decode(bytes));
+   const bytes=await unsealBytes(id,record);
+   return bytes?JSON.parse(dec.decode(bytes)):null;
   };
   const roomKey = id => [actor, id];
   const artifactKey = id => JSON.stringify(['artifact.v1', actor, id]);
@@ -117,14 +126,75 @@ export async function openChatStore(actor) {
    if (!cache.has(id)) cache.set(id,new Map());
    return cache.get(id);
   };
+  const chunkBytes=STORAGE_POLICY.markdownAttachmentChunkBytes;
+  const chunkKey=(id,ref,index)=>[actor,id,ref,index];
+  const chunkContext=(id,ref,index)=>payloadContext('file-chunk',id,[ref,index]);
+  const chunkRange=(id,ref)=>IDBKeyRange.bound([actor,id,ref],[actor,id,ref,[]],true,true);
+  const format='markdown-chunks-v1';
+  const readFileBody=async(id,ref)=>unseal(payloadContext('file',id,ref),await get('fileBodies',fileKey(id,ref)));
+  // Read and authenticate one binary block at a time. Descriptors are encrypted
+  // with their room or message; the independent manifest authenticates lengths.
+  async function *fileChunks(id,descriptor,limit=descriptor.size){
+   const ref=descriptor._file;
+   const meta=ref?await readFileBody(id,ref):null;
+   if(meta?.format!==format||!isMarkdownFile(descriptor)||meta.size!==descriptor.size||
+      meta.count!==Math.ceil(meta.size/chunkBytes)||meta.chunkBytes!==chunkBytes)throw fault('CHAT_ATTACHMENT_MISSING');
+   const end=Math.min(limit,meta.size);
+   for(let i=0,offset=0;offset<end;i++,offset+=chunkBytes){
+    const part=await unsealBytes(chunkContext(id,ref,i),await get('fileChunks',chunkKey(id,ref,i)));
+    if(!part||part.length!==Math.min(chunkBytes,meta.size-offset))throw fault('CHAT_ATTACHMENT_MISSING');
+    yield part.subarray(0,Math.min(part.length,end-offset));
+   }
+  }
+  const encodePart=bytes=>{
+   let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
+   return btoa(raw);
+  };
   const file = async (id, descriptor) => {
    if (typeof descriptor?.data === 'string') return descriptor;
+   if(descriptor?._blob instanceof Blob||descriptor?._chunked===true){
+    const parts=[];
+    if(descriptor._blob instanceof Blob){
+     for(let offset=0;offset<descriptor.size;offset+=chunkBytes)
+      parts.push(encodePart(new Uint8Array(await descriptor._blob.slice(offset,offset+chunkBytes).arrayBuffer())));
+    }else for await(const part of fileChunks(id,descriptor))parts.push(encodePart(part));
+    const {_blob,_chunked,...clean}=descriptor;
+    return {...clean,data:'data:text/markdown;base64,'+parts.join('')};
+   }
    const ref=descriptor?._file;
-   if (!ref) throw fault('CHAT_ATTACHMENT_MISSING');
-   const data = await unseal(payloadContext('file',id,ref),await get('fileBodies',fileKey(id,ref)));
-   if (typeof data !== 'string') throw fault('CHAT_ATTACHMENT_MISSING');
+   if(!ref)throw fault('CHAT_ATTACHMENT_MISSING');
+   const data=await readFileBody(id,ref);
+   if(typeof data!=='string')throw fault('CHAT_ATTACHMENT_MISSING');
    return {...descriptor,data};
   };
+  async function markdownBlob(id,descriptor){
+   if(descriptor?._blob instanceof Blob)return descriptor._blob;
+   const parts=[];
+   for await(const bytes of fileChunks(id,descriptor))parts.push(new Blob([bytes]));
+   return new Blob(parts,{type:'application/octet-stream'});
+  }
+  async function markdownPreview(id,descriptor){
+   const limit=RENDER_POLICY.markdownSourcePreviewBytes;
+   const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+   if(descriptor?._blob instanceof Blob)return decoder.decode(await descriptor._blob.slice(0,limit).arrayBuffer(),{stream:descriptor.size>limit});
+   let prefix='';
+   for await(const bytes of fileChunks(id,descriptor,limit))prefix+=decoder.decode(bytes,{stream:true});
+   return prefix;
+  }
+  async function sealFile(id,ref,descriptor,data,blob){
+   if(descriptor._chunked!==true)return {record:await seal(payloadContext('file',id,ref),data),chunks:[]};
+   const chunks=[],start=typeof data==='string'?data.indexOf(',')+1:0;
+   if(blob&&blob.size!==descriptor.size||!blob&&(!start||!data.slice(0,start-1).endsWith(';base64')||data.length-start!==4*Math.ceil(descriptor.size/3)))
+    throw fault('CHAT_ATTACHMENT_MISSING');
+   for(let i=0,offset=0;offset<descriptor.size;i++,offset+=chunkBytes){
+    const length=Math.min(chunkBytes,descriptor.size-offset);
+    const from=start+offset/3*4;
+    const bytes=blob?new Uint8Array(await blob.slice(offset,offset+length).arrayBuffer()):Uint8Array.from(atob(data.slice(from,from+4*Math.ceil(length/3))),c=>c.charCodeAt(0));
+    if(bytes.length!==length)throw fault('CHAT_ATTACHMENT_MISSING');
+    chunks.push(await sealBytes(chunkContext(id,ref,i),bytes));
+   }
+   return {record:await seal(payloadContext('file',id,ref),{format,size:descriptor.size,count:chunks.length,chunkBytes}),chunks};
+  }
   const page = async (id, before, limit = MESSAGE_PAGE, memoize = true) => {
    const max = Math.max(1,Math.min(MESSAGE_PAGE,Number(limit)||MESSAGE_PAGE));
    const target = db.transaction('messagePages').objectStore('messagePages');
@@ -167,11 +237,12 @@ export async function openChatStore(actor) {
    for await(const batch of iterate(id)){batches.push(batch);count+=batch.length;if(count>=limit)break;}
    return batches.reverse().flat().slice(-limit);
   };
-  const hydrate = async (id,messages) => {
+  const hydrate = async (id,messages,{streamAttachments=false}={}) => {
    const out=[];
    for(const m of messages){
     const bare={...m,files:[]};delete bare._seq;
     for(const f of m.files||[]){
+     if(streamAttachments&&f._chunked){bare.files.push(f);continue;}
      const full={...await file(id,f)};delete full._file;delete full._viewable;
      bare.files.push(full);
     }
@@ -182,12 +253,16 @@ export async function openChatStore(actor) {
   const stripFiles = async (id,files,items) => {
    const out=[];
    for(const f of files||[]){
-    const {data,...descriptor}=f;
+    const {data,_blob,...descriptor}=f;
     const ref=typeof f._file === 'string' && f._file ? f._file : crypto.randomUUID();
-    if(typeof data === 'string'){
+    if(typeof data === 'string'||_blob instanceof Blob){
      const known=persistedFiles.get(id)?.get(ref);
      descriptor._viewable=known??isViewableImage(f);
-     if(known===undefined&&!items.has(ref))items.set(ref,{record:await seal(payloadContext('file',id,ref),data),viewable:descriptor._viewable});
+     delete descriptor._chunked;
+     if(isMarkdownFile(descriptor)&&descriptor.size>RENDER_POLICY.markdownRenderBytes)descriptor._chunked=true;
+     if(_blob instanceof Blob&&!descriptor._chunked)throw fault('CHAT_ATTACHMENT_MISSING');
+     if(known===undefined&&!items.has(ref))
+      items.set(ref,{...await sealFile(id,ref,descriptor,data,_blob),viewable:descriptor._viewable});
     }
     else if(!f._file)throw fault('CHAT_ATTACHMENT_MISSING');
     out.push({...descriptor,_file:ref});
@@ -272,8 +347,13 @@ export async function openChatStore(actor) {
    s('search').delete(k);
    for(const [seq,item] of entry.entries)s('messagePages').put(item,messageKey(id,seq));
    for(const seq of entry.removed)s('messagePages').delete(messageKey(id,seq));
-   for(const [ref,item] of entry.files)s('fileBodies').put(item.record,fileKey(id,ref));
-   for(const ref of entry.fileDeletes)s('fileBodies').delete(fileKey(id,ref));
+   for(const [ref,item] of entry.files){
+    s('fileBodies').put(item.record,fileKey(id,ref));
+    for(const [i,block] of item.chunks.entries())s('fileChunks').put(block,chunkKey(id,ref,i));
+   }
+   for(const ref of entry.fileDeletes){
+    s('fileBodies').delete(fileKey(id,ref));s('fileChunks').delete(chunkRange(id,ref));
+   }
   };
   const rememberEntries=entry=>{
    const c=cacheRoom(entry.id);
@@ -326,19 +406,19 @@ export async function openChatStore(actor) {
    })));
   };
   const active = async () => unseal(pointerId, await get('actors', pointerId));
-  const read = async id => {
+  const read = async (id,{streamAttachments=false}={}) => {
    const summary=await readHeader(id);
    if(!summary?._paged)return summary;
    const pending=[];
-   for(const f of summary.pending||[])pending.push(await file(id,f));
-   return {...summary,pending,messages:await hydrate(id,await allMessages(id))};
+   for(const f of summary.pending||[])pending.push(streamAttachments&&f._chunked?f:await file(id,f));
+   return {...summary,pending,messages:await hydrate(id,await allMessages(id),{streamAttachments})};
   };
   const ledger = createUsageLedger({actor,db,get,write,seal,unseal,readHeader,mutate:underMutation});
   const modelPreferenceId = actor + ':model-preference', preferenceCredentialId=actor+':model-preference-credential';
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, allMessages, recentMessages, hydrate, artifactStore,
+   active, read, summaries, close, page, file, fileChunks, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
@@ -432,7 +512,7 @@ export async function openChatStore(actor) {
        for(const id of chosen){
         s('actors').delete(artifactKey(id));
         for(const name of ['rooms','history','search'])s(name).delete(roomKey(id));
-        for(const name of ['messagePages','fileBodies'])s(name).delete(sliceRange(id));
+        for(const name of ['messagePages','fileBodies','fileChunks'])s(name).delete(sliceRange(id));
        }
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);

@@ -3,6 +3,7 @@ import os
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -48,7 +49,7 @@ SEED = """async () => {
 }"""
 SPY = """(()=>{
  if(!location.pathname.startsWith('/assets/chat/'))return;
- window.pageReads={pages:0,files:0,rows:0,headers:0};
+ window.pageReads={pages:0,files:0,rows:0,headers:0,chunks:0};
  const open=IDBObjectStore.prototype.openCursor,get=IDBObjectStore.prototype.get;
  IDBObjectStore.prototype.openCursor=function(...a){
   const request=open.apply(this,a);
@@ -60,6 +61,7 @@ SPY = """(()=>{
  IDBObjectStore.prototype.get=function(...a){
   if(this.name==='fileBodies')pageReads.files++;
   if(this.name==='rooms')pageReads.headers++;
+  if(this.name==='fileChunks')pageReads.chunks++;
   return get.apply(this,a);
  };
 })();"""
@@ -95,10 +97,10 @@ def main():
             expect(body).to_have_attribute('data-ready','true',timeout=10000)
             expect(rows).to_have_count(20)
             reads=body.evaluate('()=>pageReads')
-            assert reads == {'pages':1,'files':0,'rows':21,'headers':1}, reads
+            assert reads == {'pages':1,'files':0,'rows':21,'headers':1,'chunks':0}, reads
             cipher_length=tab.evaluate("""async actor=>{
               const get=r=>new Promise((a,b)=>{r.onsuccess=()=>a(r.result);r.onerror=()=>b(r.error)});
-              const db=await get(indexedDB.open('cluster-o2-chat-v1',3));
+              const db=await get(indexedDB.open('cluster-o2-chat-v1'));
               const result=await get(db.transaction('rooms').objectStore('rooms').get([actor,'paging-fixture']));
               db.close();return result.data.byteLength;
             }""",actor)
@@ -134,6 +136,72 @@ def main():
             expect(body).to_have_attribute('data-ready','true',timeout=10000)
             expect(frame.locator('#msg')).to_have_value('changed with earlier messages unloaded')
             expect(rows).to_have_count(20)
+            # Real upload, encrypted IDB commit, reload, bounded read, and exact download.
+            large=('# Big\n'+'漢'*1100000+'\nTAIL-BLOB').encode()
+            frame.locator('#attachInput').set_input_files({
+                'name':'chunked.md','mimeType':'text/markdown','buffer':large
+            })
+            pending=frame.locator('#pending .attachment-row').filter(has_text='chunked.md')
+            expect(pending).to_be_visible()
+            chunk_count="""async () => {
+              const r=indexedDB.open('cluster-o2-chat-v1');
+              const db=await new Promise((ok,fail)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
+              try{
+                const q=db.transaction('fileChunks').objectStore('fileChunks').count();
+                return await new Promise((ok,fail)=>{q.onsuccess=()=>ok(q.result);q.onerror=()=>fail(q.error);});
+              }finally{db.close();}
+            }"""
+            expected=(len(large)+384*1024-1)//(384*1024)
+            tab.wait_for_function(f'async()=>await ({chunk_count})()==={expected}')
+            tab.reload()
+            expect(body).to_have_attribute('data-ready','true',timeout=10000)
+            expect(pending).to_be_visible()
+            assert body.evaluate('()=>pageReads.chunks')==0
+            assert body.evaluate('()=>pageReads.files')==0
+            pending.locator('.attachment-button').first.click()
+            expect(frame.locator('#mdv-source')).to_be_visible()
+            prefix=frame.locator('#mdv-source').input_value()
+            assert prefix == large[:512*1024].decode('utf-8',errors='ignore')
+            assert body.evaluate('()=>pageReads.chunks')==2
+            with tab.expect_download() as complete:
+                frame.locator('#mdv-download').click()
+            assert Path(complete.value.path()).read_bytes()==large
+            assert body.evaluate('()=>pageReads.chunks')==2+expected
+            frame.locator('#mdv-close').click()
+            frame.locator('#historyButton').click()
+            frame.locator('.history-row[data-room="paging-fixture"]').press('Shift+F10')
+            frame.locator('#historyDownload').click()
+            frame.locator('#historyCommit').click()
+            with tab.expect_download() as archive:
+                frame.locator('#historyYes').click()
+            with ZipFile(archive.value.path()) as zipped:
+                names=[n for n in zipped.namelist() if n.endswith('-chunked.md')]
+                assert len(names)==1 and zipped.read(names[0])==large
+            assert body.evaluate('()=>pageReads.chunks')==2+2*expected
+            frame.locator('#historyClose').click()
+            # A valid ciphertext from a different chunk must not authenticate here.
+            swap="""async () => {
+              const read=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
+              const db=await read(indexedDB.open('cluster-o2-chat-v1'));
+              try{
+                const keys=(await read(db.transaction('fileChunks').objectStore('fileChunks').getAllKeys())).slice(0,2);
+                const s=db.transaction('fileChunks').objectStore('fileChunks');
+                const values=await Promise.all(keys.map(key=>read(s.get(key))));
+                const tx=db.transaction('fileChunks','readwrite');
+                const done=new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=no;});
+                keys.forEach((key,i)=>tx.objectStore('fileChunks').put(values[1-i],key));
+                await done;
+              }finally{db.close();}
+            }"""
+            tab.evaluate(swap)
+            frame.locator('#notice').evaluate("e=>e.textContent=''")
+            pending.locator('.attachment-button').first.click()
+            expect(frame.locator('#notice')).not_to_be_empty()
+            expect(frame.locator('dialog.mdv')).to_be_hidden()
+            tab.evaluate(swap)
+            pending.locator('.attachment-button').last.click()
+            expect(pending).to_have_count(0)
+            tab.wait_for_function(f'async()=>await ({chunk_count})()===0')
             assert not errors,errors
             browser.close()
         finally:

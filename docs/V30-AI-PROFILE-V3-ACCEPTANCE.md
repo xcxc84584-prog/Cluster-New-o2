@@ -18,7 +18,7 @@ Each column reports the tier after static hard caps, **not demonstrated capacity
 
 INF no longer implies that the user can use every global maximum: the Worker applies its configured provider cap and current managed-Web quota per request. Without verified provider configuration, the Worker uses a 65,536-token fallback ceiling, not a promise that a model accepts that output size. The 16 MiB body and buffered-body limits remain, as do tool argument 1 MiB, result 512 KiB, provider SSE 32 MiB and per-event 4 MiB, and managed-Web 10k visitor / 100k member daily tokens. HTTP/JSON and model limits are independent; never infer context length from bytes. Model-supplied fields cannot change any effective cap.
 
-Storage keeps per-file, aggregate room and document ceilings. Artifact and renderer remain independent. For large Markdown, the viewer decodes at most 512 KiB as an explicitly partial, read-only source preview beyond the 2 MiB full-render gate. The legacy encrypted attachment still loads in full at the storage boundary; blob-backed/range-decrypted Artifact storage is not implemented. Full download remains unchanged.
+Storage keeps per-file, aggregate room and document ceilings. Artifact and renderer remain independent. For large Markdown, the viewer decodes at most 512 KiB as an explicitly partial, read-only source preview beyond the 2 MiB full-render gate. Newly uploaded, imported or exported large Markdown attachments use 384 KiB encrypted binary blocks in IndexedDB schema 4. Listing does not open body records. Preview decrypts only the blocks overlapping the first 512 KiB; Viewer download and History ZIP read blocks incrementally without rebuilding a Base64 attachment. Older single-record attachments remain compatible and may still decode in full at the storage boundary. Artifact authoring state still stores the draft as text; the older JSON portable export still assembles attachment bodies in memory.
 
 Transfer staging uses the smaller of 256 MiB and estimated free browser storage less an 8 MiB reserve when available. This estimate is not a reservation or a deployment capacity claim. Quota errors still fail closed. Internal mounted Markdown reads automatically switch to bounded UTF-8 windows when the provider-safe result size would not fit; they return a version and byte cursor. Mounted Markdown create, write and append also choose the route from trusted UTF-8 byte sizes (append includes the existing file); patch always reads and writes through bounded windows. The large-write path uses the browser’s temporary writer, validates UTF-8 before publication, and repeats permission and version checks. Explicit WPS Direct behavior is unchanged. The 8 MiB Direct threshold, one 1 MiB chunk at a time, existing MCP JSON limit and authorization gates remain. A 1 MiB raw chunk encoded as Base64 cannot fit a 1 MiB **model argument**; it belongs on a separate data path. Browser staged sessions bind the file path as well as actor, mount, revision and session. Internal chunk loops and rendering do not increment Chat's AI tool count; a separate model-issued tool call still counts normally. Large document index/search limit their output to a bounded page but currently scan the source for the version; they are not incremental persisted indexes.
 
@@ -36,7 +36,7 @@ Existing-file Markdown overwrite/append/patch in Stream mode persist encrypted b
 
 ## Still not ready for production acceptance
 
-No physical-device capacity/RSS sweep, production Worker load test, real model context/maximum-output test, or external MCP end-to-end/NAS mount test. The 256 MiB stage ceiling is not verified as working capacity. A stable task snapshot and per-request quota/clamp are intentionally separate. This work does not add model context discovery, blob-backed large Artifact storage or fully generalized cross-tab/native filesystem recovery. Re-open any unstable environment tests rather than certifying or merging the draft.
+No physical-device capacity/RSS sweep, production Worker load test, real model context/maximum-output test, or external MCP end-to-end/NAS mount test. The 256 MiB stage ceiling is not verified as working capacity. A stable task snapshot and per-request quota/clamp are intentionally separate. This work does not add model context discovery, blob-backed large Artifact draft storage or fully generalized cross-tab/native filesystem recovery. Re-open any unstable environment tests rather than certifying or merging the draft.
 
 Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com/workers/runtime-apis/streams/); [tus resumable upload protocol](https://tus.io/protocols/resumable-upload) for offset/retry separation, without claiming wire compatibility.
 
@@ -46,7 +46,7 @@ Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com
 | Standard | Status | Evidence and outstanding work |
 |---|---|---|
 | 01 S classification/chunks | PARTIAL | Offset and independent digest tests; generalized data plane not covered. |
-| 02 S storage/history | PARTIAL | Chromium durable staging and reload; no cross-device backups or blob-backed Artifact migration. |
+| 02 S storage/history | PARTIAL | Chromium durable staging and reload; no cross-device backups or existing Artifact draft migration. |
 | 03 V validation | PARTIAL | Hash, version, missing/corrupt chunks and UTF-8 tests; full fault/format matrix outstanding. |
 | 04 DS data security | PARTIAL | Scoped encrypted staging; full trust/key lifecycle matrix not certified. |
 | 05 DS permissions | PARTIAL | Existing RWXD tests and mount scope preserved; live native grants and full matrix unverified. |
@@ -62,3 +62,10 @@ Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com
 ### Web Command catalog
 
 The same registry exposes md file, md fold and md document in the command tree, search and catalog export. There are twelve internal leaf commands; the descriptions are shared with their six-language WPS definitions. A leaf edits the backing WPS rule rather than creating a second authorization state. WPS Stream is active and listed once; only WPS Collab is marked reserved. Artifact Markdown and the external WPS-only parser are unchanged.
+
+
+### Large attachment migration and acceptance
+
+Schema 4 adds an independent chunk store. Schema 1–3 upgrades retain existing records (no eager rewrite of already split schema 3 attachments). The encrypted manifest and encrypted blocks commit in the same transaction as room/message metadata. Blocks are authenticated against actor, room, attachment and index; deleting a referenced attachment or a room removes its chunk records. Older clients must reload to read a schema 4 database. No server SQL or change to model input limits.
+
+Chromium covers a real 3.3 MB UTF-8 browser upload and restart: listing reads zero blocks, source preview reads only two of nine blocks, Viewer download and History ZIP match the original bytes, and removing the pending file removes its blocks. The archive still assembles its final size-bounded ZIP Blob; it is not a constant-memory filesystem streaming export.

@@ -211,7 +211,7 @@ def main():
             # Deleted room payload/search/summary keys are absent; other rooms and old credential record stay intact.
             counts = page.evaluate("""async actor=>{
               const read=r=>new Promise((res,rej)=>{r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
-              const db=await read(indexedDB.open('cluster-o2-chat-v1',3));
+              const db=await read(indexedDB.open('cluster-o2-chat-v1'));
               const result=await Promise.all(['rooms','history','search','messagePages','fileBodies'].map(async name=>{
                 const s=db.transaction(name).objectStore(name);
                 const range=IDBKeyRange.bound([actor],[actor,[]],true,true);

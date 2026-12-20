@@ -1,13 +1,13 @@
 // Chat binds artifact tools to the actor, current room lease and an actual
 // message; provider payloads never supply any of those identities.
 import {CHAT_POLICY} from '../core/ai-profile.mjs';
-import {RENDER_POLICY} from '../core/ai-main-core.mjs';
+import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 import {createArtifactCli} from '../artifact/cli.mjs';
 const mdType='text/markdown';
 const enc=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 const fail=code=>Object.assign(new Error(code),{code});
-export const isMarkdownFile=file=>/\.(md|markdown)$/i.test(file?.name||'')&&Number.isSafeInteger(file?.size)&&file.size>=0&&file.size<=(file.artifactId?CHAT_POLICY.artifactFileBytes:CHAT_POLICY.markdownRenderBytes);
+export const isMarkdownFile=file=>/\.(md|markdown)$/i.test(file?.name||'')&&Number.isSafeInteger(file?.size)&&file.size>=0&&file.size<=(file.artifactId?CHAT_POLICY.artifactFileBytes:STORAGE_POLICY.attachmentUploadBytes);
 export function markdownText(file,{preview=false}={}){
  if(!isMarkdownFile(file)||typeof file.data!=='string')throw fail('INVALID_MARKDOWN');
  const comma=file.data.indexOf(',');
@@ -27,10 +27,11 @@ export function markdownText(file,{preview=false}={}){
 }
 function fileFor(record){
  const bytes=enc.encode(record.text);
+ const meta={name:record.name,type:mdType,size:bytes.length,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID()};
+ if(bytes.length>RENDER_POLICY.markdownRenderBytes)return {...meta,_blob:new Blob([bytes],{type:mdType})};
  let raw='';
  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
- return {name:record.name,type:mdType,size:bytes.length,data:'data:text/markdown;base64,'+btoa(raw),
-  artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID()};
+ return {...meta,data:'data:text/markdown;base64,'+btoa(raw)};
 }
 export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish}){
  let context=null, serial=Promise.resolve();
