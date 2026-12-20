@@ -11,6 +11,10 @@ Object.assign(dict,{
  deleteConfirm:['確定刪除這些本機紀錄？','Delete these local records?','Supprimer ces journaux locaux ?','ローカル記録を削除しますか？','¿Eliminar estos registros locales?','ये स्थानीय रिकॉर्ड हटाएँ?'],
  deleteError:['刪除失敗，請重試。','Deletion failed. Try again.','Échec de suppression. Réessayez.','削除できませんでした。再試行してください。','Error al eliminar. Reintenta.','हटाना विफल। फिर प्रयास करें।']
 });
+Object.assign(dict,{
+ collapseToolbar:['收合工具欄','Collapse toolbar','Replier la barre d’outils','ツールバーを折りたたむ','Contraer barra de herramientas','टूलबार समेटें'],
+ expandToolbar:['展開工具欄','Expand toolbar','Déployer la barre d’outils','ツールバーを展開','Expandir barra de herramientas','टूलबार खोलें']
+});
 let account, collector, scope='user', revision=0,lastActivity=Date.now(),logLoaded=false;
 const queryControl=()=>$('type').value==='Type'?$('typeQuery'):$('query');
 function syncQuery(){const isType=$('type').value==='Type';$('query').hidden=isType;$('typeQuery').hidden=!isType;$('typeQuery').options[0].textContent=tr('type_ALL');}
@@ -247,6 +251,37 @@ $('edge').onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.prevent
 addEventListener('resize',()=>setSide(sideWidth,false));
 $('languageOpen').onclick=()=>{settingsOpen(false);$('languageDialog').showModal()};$('languageClose').onclick=()=>$('languageDialog').close();
 function settingsOpen(open){const menu=$('settingsMenu'),toggle=$('settingsToggle');if(!open&&menu.contains(document.activeElement))toggle.focus();menu.classList.toggle('open',open);menu.inert=!open;menu.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open))} $('settingsToggle').onclick=()=>settingsOpen(!$('settingsMenu').classList.contains('open'));document.addEventListener('click',e=>{if(!e.target.closest('.settingsWrap'))settingsOpen(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('settingsMenu').classList.contains('open')){settingsOpen(false);$('settingsToggle').focus()}});
+// UI state shares the existing workspace local configuration; it is restored before first paint.
+const globalToolbar=$('globalToolbar'),toolbarToggle=$('toolbarToggle');
+let toolbarTransition=0;
+function setToolbarCollapsed(collapsed,{persist=false}={}){
+ const root=document.documentElement,generation=++toolbarTransition;
+ if(persist){
+  globalToolbar.dataset.transitioning='';
+  if(collapsed){settingsOpen(false);navOpen(false);toolbarToggle.focus({preventScroll:true});}
+ }
+ root.dataset.toolbarCollapsed=String(collapsed);
+ globalToolbar.inert=collapsed;
+ globalToolbar.setAttribute('aria-hidden',String(collapsed));
+ toolbarToggle.setAttribute('aria-expanded',String(!collapsed));
+ toolbarToggle.dataset.label=collapsed?'expandToolbar':'collapseToolbar';
+ toolbarToggle.setAttribute('aria-label',tr(toolbarToggle.dataset.label));
+ toolbarToggle.title=tr(toolbarToggle.dataset.label);
+ if(persist){
+  try{localStorage.setItem('cluster-o2-toolbar-collapsed',String(collapsed));}catch{}
+  // Read after changing the grid track; only the latest transition may unclip the settings menu.
+  requestAnimationFrame(()=>{
+   if(generation!==toolbarTransition)return;
+   getComputedStyle(globalToolbar).gridTemplateRows;
+   Promise.allSettled(globalToolbar.getAnimations().map(a=>a.finished)).then(()=>{
+    if(generation===toolbarTransition){delete globalToolbar.dataset.transitioning;syncNavAnchor();}
+   });
+  });
+ }
+ syncNavAnchor();
+}
+setToolbarCollapsed(document.documentElement.dataset.toolbarCollapsed==='true');
+toolbarToggle.onclick=()=>setToolbarCollapsed(document.documentElement.dataset.toolbarCollapsed!=='true',{persist:true});
 // Management Linker: local USER logs never enter the network request body.
 
 const api=async path=>{

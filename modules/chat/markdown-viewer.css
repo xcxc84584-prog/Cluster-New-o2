@@ -1,30 +1,33 @@
 /* Full visual viewport, including the space normally used by the workspace header. */
 @font-face{font-family:"STIX Two Math";src:url("./markdown-parser/fonts/stix-two-math.woff2") format("woff2");font-style:normal;font-weight:400;font-display:swap}
 dialog.mdv{box-sizing:border-box;position:fixed;inset:var(--mdv-visible-top,0px) auto auto var(--mdv-visible-left,0px);margin:0;width:var(--mdv-visible-width,100%);max-width:none;height:var(--mdv-visible-height,100dvh);max-height:none;padding:0;border:0;border-radius:0;overflow:hidden;container-type:inline-size;background:var(--bg);color:var(--ink);--mdv-control-size:44px;--mdv-control-radius:9px;--mdv-control-line:color-mix(in srgb,var(--line) 80%,var(--surface))}
-dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;animation:none}
+dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animation:none}
 .mdv *[hidden]{display:none!important}
 .mdv button,.mdv input[type=search]{min-height:var(--mdv-control-size);font:inherit;border:1px solid var(--mdv-control-line);border-radius:var(--mdv-control-radius);background:var(--surface);color:var(--ink)}
 .mdv button{cursor:pointer;padding:4px 10px}
 .mdv button:not(:disabled):hover{background:var(--soft)}
 .mdv button:disabled{opacity:.55;cursor:default}
 .mdv button:focus-visible,.mdv input:focus-visible,.mdv textarea:focus-visible{outline:2px solid var(--accent,var(--ink));outline-offset:-2px}
-.mdv-header,.mdv-tools,.mdv-bottom{display:flex;align-items:center;gap:8px;padding:8px 13px;background:var(--surface);min-width:0}
-.mdv-header{grid-row:1}.mdv-tools{grid-row:2}.mdv-main{grid-row:3}.mdv-bottom{grid-row:4}
-.mdv-header,.mdv-tools{border-bottom:1px solid var(--line)}
-.mdv-header{padding-top:max(8px,env(safe-area-inset-top))}
-.mdv-bottom{padding-bottom:max(8px,env(safe-area-inset-bottom))}
-.mdv-meta{display:flex;align-items:center;gap:8px;flex:1;min-width:0}
-.mdv-meta>div{min-width:0}
+.mdv-header,.mdv-tools{align-items:center;gap:var(--mdv-gap);padding:8px 13px;background:var(--surface);min-width:0;--mdv-gap:8px}
+.mdv-header{grid-row:1;display:grid;grid-template-columns:var(--mdv-side) minmax(0,1fr) var(--mdv-side);--mdv-side:calc(var(--mdv-control-size) + var(--mdv-control-size) + var(--mdv-gap));border-bottom:1px solid var(--line);padding-top:max(8px,env(safe-area-inset-top))}
+.mdv-main{grid-row:2}
+.mdv-tools{grid-row:3;display:flex;flex-wrap:nowrap;border-top:1px solid var(--line);padding-bottom:max(8px,env(safe-area-inset-bottom))}
+.mdv-header-actions{display:flex;gap:var(--mdv-gap);justify-content:flex-end}
+.mdv-meta{min-width:0;text-align:center}
 .mdv-meta h2{margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:16px}
-.mdv-meta small,.mdv-readout{font-size:12px;color:var(--muted)}
-.mdv-tag{display:grid;place-items:center;width:36px;height:36px;flex:none;border:1px solid var(--mdv-control-line);border-radius:var(--mdv-control-radius);background:var(--soft);font-weight:700}
-.mdv-header button,.mdv-tools button,.mdv-bottom button,#mdv-outline-close{
+.mdv-meta small{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mdv-header button,.mdv-tools button,#mdv-outline-close{
  display:grid;place-items:center;box-sizing:border-box;flex:0 0 var(--mdv-control-size);
  width:var(--mdv-control-size);height:var(--mdv-control-size);min-width:var(--mdv-control-size);padding:0}
-.mdv-header button svg,.mdv-tools button svg,.mdv-bottom button svg,#mdv-outline-close svg{
+.mdv-header button svg,.mdv-tools button svg,#mdv-outline-close svg{
  display:block;width:19px;height:19px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 #mdv-mode[aria-pressed=true],#mdv-toc[aria-expanded=true]{background:var(--soft);border-color:var(--ink)}
-#mdv-query{box-sizing:border-box;height:var(--mdv-control-size);padding:4px 10px;flex:1 1 80px;width:0;min-width:0}
+.mdv-search{box-sizing:border-box;display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:0;height:var(--mdv-control-size);border:1px solid var(--mdv-control-line);border-radius:var(--mdv-control-radius);overflow:hidden}
+#mdv-query{box-sizing:border-box;height:100%;min-height:0;padding:4px 8px;flex:1 1 0;width:0;min-width:0;border:0;background:transparent;border-radius:0}
+#mdv-count{font-size:11px;color:var(--muted);max-width:35%;padding-inline-end:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mdv-count:empty,#mdv-status:empty{display:none}
+#mdv-status{position:absolute;z-index:1;inset:auto 8px 6px auto;max-width:calc(100% - 16px);padding:4px 6px;border-radius:4px;color:var(--ink);background:var(--surface);font-size:12px;overflow-wrap:anywhere;pointer-events:none}
+.mdv-main:has(#mdv-status:not(:empty)) #mdv-preview,.mdv-main:has(#mdv-status:not(:empty)) #mdv-source{padding-bottom:44px}
 .mdv-main{display:flex;min-width:0;min-height:0;position:relative}
 #mdv-outline{width:clamp(240px,30%,330px);flex:none;min-height:0;display:flex;flex-direction:column;
  border-inline-end:1px solid var(--line);background:var(--bg);color:var(--ink)}
@@ -61,8 +64,6 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;an
 #mdv-preview pre,#mdv-preview .mdtable{max-width:100%;overflow:auto}
 #mdv-preview blockquote{margin-inline:0;border-inline-start:3px solid var(--line);padding-inline-start:12px}
 #mdv-source{box-sizing:border-box;width:100%;height:auto;min-height:0;max-height:none;border:0;border-radius:0;resize:none;padding:14px;background:var(--bg);font:16px/1.55 ui-monospace,monospace;tab-size:4}
-.mdv-bottom{justify-content:space-between;border-top:1px solid var(--line);min-height:45px}
-.mdv-readout{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;min-width:0;overflow-wrap:anywhere}
 .mdv-confirm{position:absolute;z-index:4;inset:auto 8px 8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--line);border-radius:var(--mdv-control-radius);background:var(--surface);box-shadow:0 4px 16px #0004}
 .mdv-confirm span{flex:1 1 170px}
 .mdv-match{background:#ffdd83;color:#241802}
@@ -75,9 +76,9 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;an
  #mdv-outline .mdv-outline-jump{font-size:15px}
 }
 @container (max-width:395px){
- .mdv-header,.mdv-tools,.mdv-bottom{padding-inline:6px;gap:4px}
+ .mdv-header,.mdv-tools{padding-inline:6px;--mdv-gap:4px}
  .mdv-confirm button{padding-inline:5px;font-size:12px}
- #mdv-query{font-size:16px}
+ #mdv-query{font-size:16px;padding-inline:5px}
 }
 
 .markdown .md-task-item{list-style:none}

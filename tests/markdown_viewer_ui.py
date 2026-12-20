@@ -36,7 +36,7 @@ let last='# Heading\\\\n\\\\nNeedle needle\\\\n\\\\n- [x] completed\\\\n- [ ] pe
 last=last.replaceAll(String.fromCharCode(92)+'n',String.fromCharCode(10));
 last+=__CALCULUS__;
 last+=String.fromCharCode(10)+__OUTLINE_FIXTURE__;
-let file={name:'Plan.md',size:123,version:1}, allowEdit=true;
+let file={name:'A very long Markdown document name that must remain unchanged and truncate.md',size:123,version:1}, allowEdit=true;
 window.saved=[],window.downloads=[],window.fail=false;
 window.viewer=createMarkdownViewer({renderMarkdown,language:'en',
  download:async f=>downloads.push([f.version,last]),
@@ -70,7 +70,7 @@ def main():
             page.locator('#launch').click()
             dialog=page.locator('dialog.mdv')
             expect(dialog).to_be_visible()
-            expect(page.locator('#mdv-title')).to_have_text('Plan.md')
+            expect(page.locator('#mdv-title')).to_have_text('A very long Markdown document name that must remain unchanged and truncate.md')
             expect(page.locator('#mdv-preview h1')).to_have_text('Heading')
             assert dialog.evaluate(FULL)
             assert page.locator('#mdv-close').evaluate(
@@ -90,6 +90,21 @@ def main():
                 return Math.abs((a.left+a.right)-(b.left+b.right))<=3;}""")
             page.set_viewport_size({'width':320,'height':570})
             assert dialog.evaluate(FULL)
+            assert dialog.evaluate('''el=>{
+              const box=s=>el.querySelector(s).getBoundingClientRect();
+              const h=box('.mdv-header'),title=box('#mdv-title'),size=box('#mdv-size'),
+                toc=box('#mdv-toc'),download=box('#mdv-download'),footer=box('.mdv-tools'),
+                save=box('#mdv-save'),mode=box('#mdv-mode'),search=box('.mdv-search'),
+                previous=box('#mdv-prev'),next=box('#mdv-next'),content=box('.mdv-main');
+              const t=el.querySelector('#mdv-title');
+              return Math.abs((title.left+title.right)-(h.left+h.right))<=1 &&
+                t.scrollWidth>t.clientWidth && getComputedStyle(t).textOverflow==='ellipsis' &&
+                toc.right<=title.left && title.right<=download.left && size.top>=title.bottom &&
+                h.bottom===content.top && footer.top===content.bottom &&
+                save.right<=mode.left && mode.right<=search.left && search.right<=previous.left &&
+                previous.right<=next.left && next.right<=footer.right &&
+                [save,mode,search,previous,next].every(x=>x.top===save.top);
+            }''')
             wide=page.locator('.md-math-block').last
             assert wide.evaluate("e=>e.scrollWidth>e.clientWidth&&e.firstElementChild.getBoundingClientRect().left>=e.getBoundingClientRect().left-1")
             assert wide.evaluate("e=>{e.scrollLeft=e.scrollWidth;return e.scrollLeft>0}")
@@ -128,13 +143,13 @@ def main():
                 page.wait_for_function("""()=>{
                   const el=document.querySelector('#mdv-outline'), box=el.getBoundingClientRect();
                   const main=document.querySelector('.mdv-main').getBoundingClientRect();
-                  const tools=document.querySelector('.mdv-tools').getBoundingClientRect();
-                  const bottom=document.querySelector('.mdv-bottom').getBoundingClientRect();
+                  const header=document.querySelector('.mdv-header').getBoundingClientRect();
+                  const bottom=document.querySelector('.mdv-tools').getBoundingClientRect();
                   const article=document.querySelector('#mdv-preview'), text=article.getBoundingClientRect();
                   const list=el.querySelector('#mdv-outline-list');
                   return Math.abs(box.left-main.left)<=1&&box.width<=Math.min(main.width*.72,290)+1&&
-                    Math.abs(box.top-tools.bottom)<=1&&Math.abs(box.bottom-bottom.top)<=1&&
-                    tools.height>0&&bottom.height>0&&Math.abs(text.width-main.width)<=1&&
+                    Math.abs(box.top-header.bottom)<=1&&Math.abs(box.bottom-bottom.top)<=1&&
+                    header.height>0&&bottom.height>0&&Math.abs(text.width-main.width)<=1&&
                     document.elementFromPoint(box.right+10,box.top+10)?.closest('#mdv-preview')===article&&
                     !article.inert&&list.scrollHeight>list.clientHeight&&list.scrollWidth<=list.clientWidth;
                 }""")
@@ -142,10 +157,23 @@ def main():
             wrapped=jumps.filter(has_text='微積分基本定理')
             assert wrapped.evaluate('el=>el.offsetHeight>44&&el.scrollWidth<=el.clientWidth')
             wrapped.click()
-            expect(outline).to_be_hidden()
-            expect(page.locator('#mdv-preview h2').filter(has_text='微積分基本定理')).to_be_focused()
+            expect(outline).to_be_visible()
+            expect(wrapped).to_have_attribute('aria-current','location')
+            # An actual content click, search and mode switches cannot close the directory.
+            page.locator('#mdv-preview').click(position={'x':310,'y':20})
+            expect(outline).to_be_visible()
+            page.locator('#mdv-query').fill('needle')
+            page.locator('#mdv-next').click()
+            expect(outline).to_be_visible()
+            list_scroll=outline.locator('#mdv-outline-list')
+            list_scroll.evaluate('e=>e.scrollTop=e.scrollHeight')
+            before=list_scroll.evaluate('e=>e.scrollTop')
+            page.locator('#mdv-mode').click()
+            expect(outline).to_be_visible()
+            page.locator('#mdv-mode').click()
+            expect(outline).to_be_visible()
+            assert list_scroll.evaluate('e=>e.scrollTop')==before
             page.set_viewport_size({'width':1280,'height':800})
-            page.locator('#mdv-toc').click()
             page.keyboard.press('Escape')
             expect(outline).to_be_hidden()
             expect(dialog).to_be_visible()
@@ -171,19 +199,22 @@ def main():
             for lang, label in enumerate(['下載','Download','Télécharger','ダウンロード','Descargar','डाउनलोड']):
                 page.evaluate('(lang)=>viewer.setLanguage(lang)',lang)
                 expect(page.locator('#mdv-download')).to_have_accessible_name(label)
-            page.set_viewport_size({'width':320,'height':500})
+            page.set_viewport_size({'width':320,'height':280})
             page.wait_for_function("""()=>{
                 const d=document.querySelector('dialog.mdv'),r=d.getBoundingClientRect();
                 return d.scrollWidth<=d.clientWidth&&Math.abs(r.width-innerWidth)<=1&&Math.abs(r.bottom-innerHeight)<=1;
             }""")
             assert dialog.evaluate("""el=>{
-                const buttons=[...el.querySelectorAll('.mdv-header button,.mdv-tools button,.mdv-bottom button')];
+                const buttons=[...el.querySelectorAll('.mdv-header button,.mdv-tools button')];
                 return buttons.filter(b=>!b.hidden).every(b=>b.offsetWidth===44&&b.offsetHeight===44&&
                   getComputedStyle(b).borderRadius==='9px'&&b.querySelector('svg'))&&
-                  el.querySelector('#mdv-query').offsetHeight===44;
+                  el.querySelector('.mdv-search').offsetHeight===44;
             }""")
+            page.set_viewport_size({'width':320,'height':500})
             page.locator('#mdv-toc').click()
             page.locator('#mdv-outline .mdv-outline-jump').get_by_text('New heading',exact=True).click()
+            expect(page.locator('#mdv-outline')).to_be_visible()
+            page.locator('#mdv-toc').click()
             expect(page.locator('#mdv-outline')).to_be_hidden()
             page.locator('#mdv-mode').click()
             source.fill('# Draft')
@@ -199,7 +230,7 @@ def main():
             page.locator('#mdv-mode').click()
             expect(source).to_have_value('# New heading\n\nRevised content')
             expect(source).not_to_be_editable()
-            expect(page.locator('#mdv-save')).to_be_hidden()
+            expect(page.locator('#mdv-save')).to_be_disabled()
             page.locator('#mdv-close').click()
             expect(dialog).to_be_hidden()
             page.evaluate('''() => {
