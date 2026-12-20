@@ -8,17 +8,17 @@ const storage=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(
 const locks={request:async(_,opts,fn)=>fn({})};
 const policy=(p='A')=>({R:p,W:p,X:p,D:p});
 const errorCode=code=>({code});
-function fixture({initialExists=true,clock=()=>performance.now()}={}){
+function fixture({initialExists=true,clock=()=>performance.now(),fileName='test.txt'}={}){
  let body='hello',revision='one',native='granted',rights=policy(),removed=false,exists=initialExists,stamp=1,abort=0;
  let beforeWrite=()=>{},requests=[],logs=[],approval='once',nativeRequest=()=>native,permissionCalls=0;
- const f={kind:'file',name:'test.txt',isSameEntry:async other=>other===f,
-  getFile:async()=>{const b=new Blob([body]);return {size:b.size,lastModified:stamp,arrayBuffer:()=>b.arrayBuffer()};},
+ const f={kind:'file',name:fileName,isSameEntry:async other=>other===f,
+  getFile:async()=>{const b=new Blob([body]);return Object.assign(b,{lastModified:stamp});},
   createWritable:async()=>{let data;return {write:async v=>{data=v;beforeWrite();},close:async()=>{body=new TextDecoder().decode(data);stamp++;},abort:async()=>abort++};}};
  const dir={kind:'directory',name:'root',queryPermission:async()=>native,requestPermission:async()=>{permissionCalls++;return nativeRequest();},
-  getFileHandle:async(name,opts)=>{if(name!=='test.txt')throw Object.assign(Error(),{name:'NotFoundError'});if(!exists&&!opts?.create)throw Object.assign(Error(),{name:'NotFoundError'});if(!exists){exists=true;body='';stamp++;}return f;},
+  getFileHandle:async(name,opts)=>{if(name!==fileName)throw Object.assign(Error(),{name:'NotFoundError'});if(!exists&&!opts?.create)throw Object.assign(Error(),{name:'NotFoundError'});if(!exists){exists=true;body='';stamp++;}return f;},
   getDirectoryHandle:async()=>{throw Object.assign(Error(),{name:'NotFoundError'});},
   removeEntry:async()=>{removed=true;exists=false;},
-  async *entries(){if(exists)yield ['test.txt',f];}};
+  async *entries(){if(exists)yield [fileName,f];}};
  const mounts={capability:async id=>{if(id!=='root')throw Error('MOUNT_LOST');return {handle:dir,revision,kind:'directory'};},list:async()=>[{id:'root',kind:'directory'}]};
  const engine=createWps({permissions:{get:async()=>rights},mounts});
  const store=storage();
@@ -166,4 +166,22 @@ test('expired remote budget after browser approval cannot create a file',async()
 test('DOMException numeric code is converted to symbolic file error',async()=>{
  const f=fixture({initialExists:false});f.beforeWrite(()=>{throw new DOMException('missing','NotFoundError');});
  assert.equal((await f.core.execute(createCmd)).error,'FILE_NOT_FOUND');assert.equal(f.exists,false);
+});
+
+test('mounted PDF CRUD uses binary stream reads, SHA versions and existing RWXD policies',async()=>{
+ const f=fixture({initialExists:false,fileName:'test.pdf'}),arg=' --resource root --path test.pdf';
+ const run=(verb,extra='')=>f.core.execute('pdf file '+verb+arg+extra);
+ const text='%PDF-1.7\nfixture\n%%EOF',data=btoa(text);
+ assert.equal((await run('create',' --data '+btoa('bad'))).error,'PDF_INVALID_OUTPUT');
+ assert.equal((await run('create',' --data '+data)).status,'SUCCESS');
+ const inspect=await run('inspect');assert.equal(inspect.status,'SUCCESS');const version=inspect.result.version;
+ const read=await run('read',' --offset 0 --length 5');assert.equal(read.status,'SUCCESS');assert.equal(atob(read.result.data),'%PDF-');assert.equal(read.result.version,version);
+ assert.equal((await run('write',' --data '+data+' --if-version '+'0'.repeat(64))).error,'STREAM_VERSION_CONFLICT');
+ const next=text.replace('fixture','updated');assert.equal((await run('write',' --data '+btoa(next)+' --if-version '+version)).status,'SUCCESS');
+ assert.equal((await run('delete',' --confirm yes --if-version '+version)).error,'STREAM_VERSION_CONFLICT');
+ const newVersion=(await run('inspect')).result.version;
+ f.rights({...policy(),D:'-'});assert.equal((await run('delete',' --confirm yes --if-version '+newVersion)).error,'RWXD_DENIED');
+ f.rights(policy());assert.equal((await run('delete',' --confirm yes --if-version '+newVersion)).status,'SUCCESS');
+ assert.throws(()=>parse('pdf file read --resource root --path test.pdf'),{code:'UNKNOWN_COMMAND'});
+ assert.throws(()=>parse('pdf file read --resource root --path test.txt',64,{internal:true}),{code:'INVALID_PATH'});
 });

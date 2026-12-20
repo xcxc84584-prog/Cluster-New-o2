@@ -1,5 +1,5 @@
 // Rendering lives in a disposable worker. Verify real PDF page structure before commit.
-export async function renderPdf({text,name,signal,progress,guard,maxBytes}){
+export async function renderPdf({text,name,style,signal,progress,guard,maxBytes}){
  const fail=code=>Object.assign(Error(code),{artifactCode:code});
  guard();
  const worker=new Worker(new URL('../artifact/pdf-worker.mjs',import.meta.url),{type:'module'});
@@ -13,7 +13,7 @@ export async function renderPdf({text,name,signal,progress,guard,maxBytes}){
    timer=setInterval(()=>{try{guard()}catch(e){done(reject,e)}},300);
    worker.onmessage=({data})=>{try{guard();if(data.phase)progress?.(data.phase,data.done,data.total);else if(data.error)done(reject,fail(data.error));else done(resolve,data)}catch(e){done(reject,e)}};
    worker.onerror=()=>done(reject,fail('PDF_RENDER_FAILED'));
-   worker.postMessage({text,name,maxBytes});if(signal?.aborted)abort();
+   worker.postMessage({text,name,style,maxBytes});if(signal?.aborted)abort();
   });
  }finally{worker.terminate()}
  guard();const lib=await import('../pdfjs/pdf.min.mjs');

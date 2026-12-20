@@ -14,7 +14,8 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
  if(!limit||!room)throw artifactError('ARTIFACT_PROFILE_DISABLED');
  if(action==='create'){
   if(state.docs.length>=CHAT_POLICY.artifactDocuments)throw artifactError('ARTIFACT_ROOM_LIMIT');
-  let d=await artifactDigest(''),doc={kind:'pdf',id:'art_'+crypto.randomUUID().replaceAll('-',''),name:fileName(p.name),state:'DRAFT',draft:'',draftSize:0,draftSha:d.sha256,revision:0,commit:null,rendered:null,updated:now()};state.docs.push(doc);return {doc,dirty:true};
+  const style=p.style??'academic';if(!['academic','technical','business'].includes(style))throw artifactError('PDF_STYLE_INVALID');
+  let d=await artifactDigest(''),doc={kind:'pdf',style,id:'art_'+crypto.randomUUID().replaceAll('-',''),name:fileName(p.name),state:'DRAFT',draft:'',draftSize:0,draftSha:d.sha256,revision:0,commit:null,rendered:null,updated:now()};state.docs.push(doc);return {doc,dirty:true};
  }
  const i=state.docs.findIndex(d=>d.kind==='pdf'&&d.id===p.id);if(i<0)throw artifactError('ARTIFACT_NOT_FOUND');const doc=state.docs[i];
  if(p['if-version']!==undefined&&Number(p['if-version'])!==(doc.commit?.version??0)||p['if-revision']!==undefined&&Number(p['if-revision'])!==doc.revision)throw artifactError('ARTIFACT_VERSION_CONFLICT');
@@ -29,7 +30,7 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
   source(doc.draft,limit);
   if(doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc};
   if(typeof renderPdf!=='function')throw artifactError('PDF_RENDER_UNAVAILABLE');
-  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw artifactError(e?.artifactCode||'PDF_RENDER_FAILED')}
+  let rendered;try{rendered=await renderPdf({text:doc.draft,name:doc.name,style:doc.style??'academic',signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw artifactError(e?.artifactCode||'PDF_RENDER_FAILED')}
   guard();const bytes=rendered?.bytes,pages=rendered?.pages;
   if(!(bytes instanceof Uint8Array)||bytes.length<16||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-'||!Number.isInteger(pages)||pages<1||pages>RENDER_POLICY.pdfMaxPages)throw artifactError('PDF_INVALID_OUTPUT');
   if(bytes.length>limit)throw artifactError('ARTIFACT_TOO_LARGE');

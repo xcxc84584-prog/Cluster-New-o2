@@ -144,7 +144,8 @@ test('PDF lifecycle creates real searchable binary, with version and type isolat
  let published;
  const {cli,store}=fixture({renderPdf:opts=>composePdf(PDFDocument,{...opts,font}),exportAttachment:async item=>{published=item}});
  const run=(cmd,extra={})=>cli.run({source:'web',command:'artifact pdf '+cmd,...extra});
- const c=await run('create --name report.pdf');assert.equal(c.status,'SUCCESS');const arg=' --id '+c.artifact_id;
+ assert.equal((await run('create --name bad.pdf --style unsupported')).error.code,'PDF_STYLE_INVALID');
+ const c=await run('create --name report.pdf --style technical');assert.equal(c.status,'SUCCESS');assert.equal(c.artifact.style,'technical');const arg=' --id '+c.artifact_id;
  assert.equal((await cli.run({source:'web',command:'artifact md read'+arg})).error.code,'ARTIFACT_NOT_FOUND');
  assert.equal((await run('compose'+arg+' --content-ref content_inline',{content:'# 學習筆記\n\nEnglish PDF composition. 中文內容。'})).status,'SUCCESS');
  assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_VALIDATE_REQUIRED');

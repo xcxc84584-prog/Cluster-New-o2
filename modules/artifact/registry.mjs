@@ -24,7 +24,7 @@ export const ARTIFACT_COMMANDS=Object.freeze([
 const pdf=(action,mdAction=action,required,optional)=>{
  const original=ARTIFACT_COMMANDS.find(c=>c.action===mdAction);
  const descriptions=Object.fromEntries(locales.map(l=>[l,original.description[l].replaceAll('Markdown','PDF')]));
- return spec(['artifact','pdf',action],Object.freeze(descriptions),required??original.required,optional??original.optional);
+ return spec(['artifact','pdf',action],Object.freeze(descriptions),required??original.required,optional??(action==='create'?['style']:original.optional));
 };
 export const PDF_NODES=Object.freeze([spec(['artifact','pdf'],i18n('PDF 文件命令','PDF document commands','Commandes PDF','PDF 文書コマンド','Comandos PDF','PDF दस्तावेज़ कमांड'))]);
 export const PDF_COMMANDS=Object.freeze([

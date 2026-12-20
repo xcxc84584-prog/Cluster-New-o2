@@ -6,7 +6,7 @@ export function describeCall(call){
  if(call.function?.name!=='wps')throw Object.assign(Error('UNKNOWN_TOOL'),{code:'UNKNOWN_TOOL'});
  const args=JSON.parse(call.function.arguments);if(typeof args.command!=='string'||Object.keys(args).length!==1)throw Error('INVALID_TOOL_ARGUMENT');
  const parsed=parse(args.command,64,{internal:true});
- return {command:args.command,op:classification[parsed.action]||'USE',target:parsed.md?'MD · '+parsed.action:parsed.command};
+ return {command:args.command,op:classification[parsed.action]||'USE',target:parsed.md?'MD · '+parsed.action:parsed.pdf?'PDF · '+parsed.action:parsed.command};
 }
 export async function invokeWPSTool(call,invoke,emit,signal){
  const start=performance.now(),id=call.id;let descriptor;
