@@ -75,7 +75,7 @@ export function createWps({permissions,mounts}){
    if(action==='document.index'||action==='document.search')return locate(await (await file()).getFile(),args,{verify,progress});
    if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
    if(request.mode==='STREAM')return transfer(action.slice(7),args,{
-    scope:[context.actorId,request.agentSession||null,id,initial.revision],file,verify,progress,markMutation:context.markMutation
+    scope:[context.actorId,request.agentSession||null,id,initial.revision,path],file,verify,progress,markMutation:context.markMutation
    });
    if(action==='file.inspect'){
     const f=await (await file()).getFile();

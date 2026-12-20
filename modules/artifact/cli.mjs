@@ -84,7 +84,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    // Profile is derived from the host's internal task level, never parsed from
    // CLI args or provider content. Manual web edits use the shared system hard caps.
    if(ctx.source==='chat'){
-    try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).limits};}catch{throw artifactError('INVALID_AI_PROFILE')}
+    try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).domains.storage};}catch{throw artifactError('INVALID_AI_PROFILE')}
     if(!ctx.profileLimits.artifactFileBytes)throw artifactError('ARTIFACT_PROFILE_DISABLED');
    }
    if(input.signal?.aborted)throw artifactError('ARTIFACT_CANCELLED');

@@ -6,6 +6,7 @@ so that the test can scroll before allowing a sequence of further SSE bursts.
 import os
 from pathlib import Path
 import subprocess
+from time import perf_counter
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
@@ -84,13 +85,18 @@ def main():
               const {digest,encode}=await import('/assets/stream/core.mjs');
               const root=await navigator.storage.getDirectory();
               const file=async()=>root.getFileHandle('stream.md',{create:true});
-              const source=new TextEncoder().encode('Markdown 測試');
+              const source=new TextEncoder().encode('Markdown 測試'.repeat(111000));
               const ctx={file,scope:['fixture','stream.md'],verify:async()=>{},progress:()=>{},markMutation:()=>{}};
               if(step==='write'){
-                const {session}=await transfer('open',{size:source.length,sha256:digest(source),'if-version':digest('')},ctx);
+                const {session,chunkBytes}=await transfer('open',{size:source.length,sha256:digest(source),'if-version':digest('')},ctx);
                 sessionStorage.setItem('streamId',session);
-                const ack=await transfer('write',{session,index:0,offset:0,sha256:digest(source),data:encode(source)},ctx);
-                return ack.ack;
+                const receipts=[];
+                for(let index=0,offset=0;offset<source.length;index++,offset+=chunkBytes){
+                  const bytes=source.subarray(offset,offset+chunkBytes);
+                  const ack=await transfer('write',{session,index,offset,sha256:digest(bytes),data:encode(bytes)},ctx);
+                  receipts.push(ack.ack);
+                }
+                return {bytes:source.length,receipts};
               }
               const session=sessionStorage.getItem('streamId');
               const args={session,'idempotency-key':'op'};
@@ -99,14 +105,23 @@ def main():
               await transfer('commit',args,ctx);
               await transfer('commit',args,ctx);
               await transfer('close',args,ctx);
-              return (await (await file()).getFile()).text();
+              const result=await (await file()).getFile();
+              return {bytes:result.size,identical:digest(new Uint8Array(await result.arrayBuffer()))===digest(source)};
             }"""
-            assert page.evaluate(stage,'write') == 'DURABLE'
+            started=perf_counter()
+            written=page.evaluate(stage,'write')
+            assert written['receipts']==['DURABLE','DURABLE']
+            assert written['bytes']==len('Markdown 測試'.encode())*111000
+            stream_id=page.evaluate("sessionStorage.getItem('streamId')")
+            assert stream_id
             recovery = context.new_page()
-            recovery.goto(origin+'/signin')
-            recovery.evaluate("id=>sessionStorage.setItem('streamId',id)", page.evaluate("sessionStorage.getItem('streamId')"))
+            # /signin may redirect after a restored login. Seed the ID before
+            # any page script, then recover from a stable same-origin document.
+            recovery.add_init_script(f"sessionStorage.setItem('streamId', {stream_id!r})")
+            recovery.goto(origin+'/__fixture/client-callback?stream-recovery=1')
             recovery.reload()
-            assert recovery.evaluate(stage,'read') == 'Markdown 測試'
+            assert recovery.evaluate(stage,'read') == {'bytes':written['bytes'],'identical':True}
+            print(f"IDB → reload → OPFS: {written['bytes']} bytes; {perf_counter()-started:.3f}s")
             recovery.close()
             f.locator('#msg').fill('# Earlier message\n\n'+'\n\n'.join(
                 f'Paragraph {i}. This is intentional scrolling space.' for i in range(55)))

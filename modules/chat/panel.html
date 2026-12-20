@@ -197,7 +197,7 @@ function preview(files,index){
  const room=chatId;
  void loadFile(file).then(full=>{
   if(disposed||room!==chatId)return;
-  markdownViewer.open({file,text:markdownText(full),editable:!hasWork()&&messages.some(m=>m.files?.includes(file))});
+  markdownViewer.open({file,text:markdownText(full,{preview:true}),editable:!hasWork()&&messages.some(m=>m.files?.includes(file))});
  }).catch(()=>setNotice('error'));
 }
 const attachmentCards=createAttachmentCards({language:()=>lang,icon,canPreview,preview,remove(file){

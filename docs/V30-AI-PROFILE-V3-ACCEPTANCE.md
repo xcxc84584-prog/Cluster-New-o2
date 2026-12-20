@@ -1,0 +1,35 @@
+# V30 takeover: AI Profile V3, Stream and Markdown acceptance
+
+Reviewed PR #47 at e49be49. It already had profile migration, Worker hard bounds and quotas, encrypted staging, chunk verification / resume, mounted Markdown operations with version checks, and Chat tool progress. Its first CI failed at browser navigation during the recovery fixture. Product and fixture changes here keep V30 draft on the same branch; no SQL or deployment.
+
+## Effective V2 → V3 limits before live clamps
+
+Each column reports the tier after static hard caps, **not demonstrated capacity or upstream model support**.
+| Level | outputTokens | rounds | history | requestBytes | tools | artifactFileBytes | artifactRoomBytes | modelMs | taskMs |
+|---|---|---|---|---|---|---|---|---|---|
+| L0 | 512 → 512 | 1 → 1 | 16 → 16 | 128 KiB → 128 KiB | 0 → 0 | 0 KiB → 0 KiB | 0 KiB → 0 KiB | 30 s → 30 s | 60 s → 60 s |
+| L1 | 1024 → 4096 | 3 → 8 | 32 → 32 | 256 KiB → 1 MiB | 4 → 16 | 64 KiB → 64 KiB | 1 MiB → 1 MiB | 60 s → 90 s | 180 s → 300 s |
+| L2 | 2048 → 8192 | 6 → 16 | 64 → 64 | 512 KiB → 2 MiB | 12 → 32 | 256 KiB → 256 KiB | 4 MiB → 4 MiB | 120 s → 180 s | 300 s → 900 s |
+| L3 | 4096 → 16384 | 12 → 32 | 128 → 128 | 2 MiB → 4 MiB | 24 → 64 | 512 KiB → 512 KiB | 8 MiB → 8 MiB | 180 s → 240 s | 900 s → 1800 s |
+| L4 | 8192 → 32768 | 24 → 64 | 256 → 256 | 2 MiB → 8 MiB | 48 → 128 | 1 MiB → 1 MiB | 16 MiB → 16 MiB | 180 s → 300 s | 900 s → 3600 s |
+| L5 | 16384 → 65536 | 48 → 128 | 500 → 500 | 4 MiB → 16 MiB | 96 → 256 | 2 MiB → 2 MiB | 32 MiB → 32 MiB | 180 s → 420 s | 900 s → 7200 s |
+| L6 | 32768 → 131072 | 96 → 256 | 500 → 1000 | 8 MiB → 16 MiB | 192 → 512 | 8 MiB → 8 MiB | 32 MiB → 64 MiB | 180 s → 540 s | 900 s → 14400 s |
+| L7 | 65536 → 262144 | 128 → 512 | 500 → 2000 | 16 MiB → 16 MiB | 256 → 1024 | 16 MiB → 16 MiB | 32 MiB → 128 MiB | 180 s → 600 s | 900 s → 28800 s |
+
+INF no longer implies that the user can use every global maximum: the Worker applies its configured provider cap and current managed-Web quota per request. Without verified provider configuration, the Worker uses a 65,536-token fallback ceiling, not a promise that a model accepts that output size. The 16 MiB body and buffered-body limits remain, as do tool argument 1 MiB, result 512 KiB, provider SSE 32 MiB and per-event 4 MiB, and managed-Web 10k visitor / 100k member daily tokens. HTTP/JSON and model limits are independent; never infer context length from bytes. Model-supplied fields cannot change any effective cap.
+
+Storage keeps per-file, aggregate room and document ceilings. Artifact and renderer remain independent. For large Markdown, the viewer decodes at most 512 KiB as an explicitly partial, read-only source preview beyond the 2 MiB full-render gate. The legacy encrypted attachment still loads in full at the storage boundary; blob-backed/range-decrypted Artifact storage is not implemented. Full download remains unchanged.
+
+Transfer staging uses the smaller of 256 MiB and estimated free browser storage less an 8 MiB reserve when available. This estimate is not a reservation or a deployment capacity claim. Quota errors still fail closed. The 8 MiB Direct threshold, one 1 MiB chunk at a time, existing MCP JSON limit and authorization gates remain. A 1 MiB raw chunk encoded as Base64 cannot fit a 1 MiB **model argument**; it belongs on a separate data path. Browser staged sessions bind the file path as well as actor, mount, revision and session. Internal chunk loops and rendering do not increment Chat's AI tool count; a separate model-issued tool call still counts normally. Large document index/search limit their output to a bounded page but currently scan the source for the version; they are not incremental persisted indexes.
+
+## Measured, not simulated as production
+
+- Local headless Chromium with real IndexedDB and OPFS: 1,665,000 UTF-8 bytes, two durable chunks, reload on a stable same-origin page, replayed commit receipt, exact content check; one observed wall-clock run 0.836 s (includes page navigation, encryption/verification and commit). No native picker or real MCP transport was used.
+- Controlled provider-stream Chromium regression: 360 deltas, 30 text paints, 10 room writes, preserved scroll (one local run). This is not a production model or throughput result.
+- Unit tests cover provider/account clamp precedence, L0, low disk estimates, and UTF-8 preview boundary; Node also exercised the routing boundary around 8 MiB using synthetic blobs.
+
+## Still not ready for production acceptance
+
+No physical-device capacity/RSS sweep, production Worker load test, real model context/maximum-output test, or external MCP end-to-end/NAS mount test. The 256 MiB stage ceiling is not verified as working capacity. A stable task snapshot and per-request quota/clamp are intentionally separate. This work does not add model context discovery, blob-backed large Artifact storage or fully generalized cross-tab/native filesystem recovery. Re-open any unstable environment tests rather than certifying or merging the draft.
+
+Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com/workers/runtime-apis/streams/); [tus resumable upload protocol](https://tus.io/protocols/resumable-upload) for offset/retry separation, without claiming wire compatibility.

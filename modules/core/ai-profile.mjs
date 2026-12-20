@@ -1,25 +1,26 @@
 // Public registry / validation Task. SubCore callers import this API; all values
 // come from MainCore. Provider/account restrictions can only lower these limits.
 import {PROFILE_VERSION,PROFILE_LEVELS,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,PROFILE_PARAMETERS,PROFILE_ERRORS} from './ai-main-core.mjs';
+import {capResource,resourceDomains} from './resource-policy-linker.mjs';
 export {PROFILE_VERSION,PROFILE_LEVELS,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,PROFILE_PARAMETERS,PROFILE_ERRORS};
 export const fault=code=>Object.assign(new Error(code),{code});
 export const byteSize=value=>new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value)).byteLength;
 export const validModelId=value=>typeof value==='string'&&value.length<=CHAT_POLICY.maxModelIdLength&&/^[A-Za-z0-9_.:-]+$/.test(value);
 export const isByok=mode=>['luna','sol','custom'].includes(mode);
-export function resolveProfile(level=DEFAULT_PROFILE,{provider={},account={}}={}){
+export function resolveProfile(level=DEFAULT_PROFILE,{provider={},account={},storageFreeBytes}={}){
  const i=PROFILE_LEVELS.indexOf(level);
  if(i<0)throw fault(PROFILE_ERRORS.invalid);
  const limits={},clamps={};
  for(const d of PROFILE_PARAMETERS){
-  const target=d.values[i],upper=[d.hardLimit];
-  if(target!==null)upper.push(target);
-  for(const restriction of [provider,account])if(Object.hasOwn(restriction,d.id)){
-   const v=restriction[d.id];if(!Number.isSafeInteger(v)||v<0)throw fault(PROFILE_ERRORS.invalid);upper.push(v);
-  }
-  const effective=Math.min(...upper);limits[d.id]=effective;
-  if(target===null||effective<target)clamps[d.id]=Object.freeze({target,effective,reason:effective<d.hardLimit?'PROVIDER_OR_ACCOUNT_LIMIT':'SYSTEM_LIMIT'});
+  const target=d.values[i], restrictions=Object.create(null);
+  if(Object.hasOwn(provider,d.id))restrictions.PROVIDER_LIMIT=provider[d.id];
+  if(Object.hasOwn(account,d.id))restrictions.ACCOUNT_LIMIT=account[d.id];
+  const cap=capResource(target,d.hardLimit,restrictions);
+  limits[d.id]=cap.effective;
+  if(target===null||cap.effective<target)clamps[d.id]=Object.freeze({
+   target,effective:cap.effective,reason:cap.effective<d.hardLimit?'PROVIDER_OR_ACCOUNT_LIMIT':'SYSTEM_LIMIT',bindings:cap.bindings});
  }
- return Object.freeze({level,version:PROFILE_VERSION,limits:Object.freeze(limits),clamps:Object.freeze(clamps)});
+ return Object.freeze({level,version:PROFILE_VERSION,limits:Object.freeze(limits),clamps:Object.freeze(clamps),domains:resourceDomains(limits,{storageFreeBytes})});
 }
 export function normalizeConfig(raw={}){
  const model=raw.model??CHAT_POLICY.defaultMode;

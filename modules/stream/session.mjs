@@ -1,4 +1,5 @@
 import {TRANSFER_POLICY as p} from '../core/ai-main-core.mjs';
+import {resourceDomains,estimateStorageFree} from '../core/resource-policy-linker.mjs';
 import {fail,chunkRange,digest,scan,encode} from './core.mjs';
 import {staging} from './storage.mjs';
 import {sha256} from './vendor/sha256.mjs';
@@ -15,6 +16,8 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
   if(opening){
    const size=Number(args.size);
    if(!valid(args.sha256)||!valid(args['if-version'])||!Number.isSafeInteger(size)||size<0||size>p.stageBytes)throw fail('INVALID_ARGUMENT');
+   const {transfer:effective}=resourceDomains({artifactFileBytes:0,artifactRoomBytes:0},{storageFreeBytes:await estimateStorageFree()});
+   if(size>effective.stageBytes)throw fail('STREAM_QUOTA_EXCEEDED');
    if(await version()!==args['if-version'])throw fail('STREAM_VERSION_CONFLICT');
    await area.start();
    m={schema:1,session:id,expiry:Date.now()+p.sessionMs,size,hash:args.sha256,base:args['if-version'],chunks:{},revision:0,bytes:0,state:'TRANSFERRING'};

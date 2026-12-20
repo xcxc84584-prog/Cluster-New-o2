@@ -174,3 +174,27 @@ test('V3 migrates saved V2 levels, bounds INF per provider and reserves only ava
  }});
  assert.match(await r.text(),/\[DONE\]/);
 });
+
+test('resource domains stay separate and device space bounds only transfer staging',()=>{
+ const l0=resolveProfile('L0'),inf=resolveProfile('INF',{provider:{outputTokens:32000},account:{outputTokens:9000},storageFreeBytes:10*1024*1024});
+ assert.equal(l0.domains.ai.tools,0);
+ assert.equal(l0.domains.storage.artifactFileBytes,0);
+ assert.equal(inf.domains.ai.outputTokens,9000);
+ assert.deepEqual(inf.clamps.outputTokens.bindings,['ACCOUNT_LIMIT']);
+ assert.equal(inf.domains.transfer.stageBytes,2*1024*1024);
+ assert.deepEqual(inf.domains.transfer.stageBindings,['DEVICE_STORAGE']);
+ assert.equal(inf.domains.storage.artifactFileBytes,16*1024*1024);
+ assert.equal(inf.domains.render.markdownRenderBytes,2*1024*1024);
+ assert.equal(resolveProfile('INF',{storageFreeBytes:0}).domains.transfer.stageBytes,0);
+ assert.equal(resolveProfile('INF').domains.transfer.stageBytes,256*1024*1024);
+});
+
+test('large Markdown preview decodes only a bounded UTF-8 prefix without damaging full content',async()=>{
+ const {markdownText}=await import('../../modules/chat/artifact-host.mjs');
+ const text='漢'.repeat(800000),bytes=Buffer.from(text);
+ const file={name:'large.md',artifactId:'fixture',size:bytes.length,data:'data:text/markdown;base64,'+bytes.toString('base64')};
+ const result=markdownText(file,{preview:true});
+ assert.equal(Buffer.byteLength(result),3*Math.floor((512*1024)/3));
+ assert.equal(result,text.slice(0,result.length));
+ assert.equal(markdownText(file),text);
+});

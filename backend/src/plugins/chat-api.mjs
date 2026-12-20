@@ -196,7 +196,8 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  // Apply deployment-verified model capabilities, never client-supplied ceilings.
  const cap=env.AI_OUTPUT_CAPS?.[model]??CHAT_POLICY.unverifiedOutputCap;
  if(!Number.isSafeInteger(cap)||cap<16)return err('INVALID_MODEL_CAP',503);
- payload.max_output_tokens=Math.min(limits.outputTokens,cap);
+ const providerLimits=resolveProfile(profile.level,{provider:{outputTokens:cap}});
+ payload.max_output_tokens=providerLimits.domains.ai.outputTokens;
  if(web){
   let used;
   try{used=Number(await db.chatUsage(actor.id))}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
@@ -204,7 +205,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
   const available=(actor.kind==='visitor'?guestLimit:memberLimit)-used-byteSize(payload)
     -messages.length*CHAT_POLICY.contextMessageOverhead-CHAT_POLICY.quotaReserveOverhead;
   if(available<16)return err('DAILY_QUOTA_EXCEEDED',429);
-  payload.max_output_tokens=Math.min(payload.max_output_tokens,available);
+  payload.max_output_tokens=resolveProfile(profile.level,{provider:{outputTokens:cap},account:{outputTokens:available}}).domains.ai.outputTokens;
  }
  const wire=JSON.stringify(payload);
  if(byteSize(wire)>limits.requestBytes)return err(PROFILE_ERRORS.request,413);
