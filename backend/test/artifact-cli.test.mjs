@@ -136,12 +136,12 @@ test('serialized parallel dispatch and bounded task calls',async()=>{
  assert.equal((await run('read --id '+a.artifact_id,{...req,callId:'overflow'})).error.code,'ARTIFACT_TOOL_LIMIT');
 });
 
-test('PDF lifecycle creates real searchable binary, with version and type isolation',async t=>{
+test('PDF lifecycle creates real searchable binary, with version and type isolation',async()=>{
  const {readFile}=await import('node:fs/promises');
  const {default:init,TypstCompilerBuilder}=await import('@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler.mjs');
  const {getDocument}=await import('pdfjs-dist/legacy/build/pdf.mjs');
  const {composePdf}=await import('../../modules/artifact/pdf-compose.mjs');
- let fonts;try{fonts=await Promise.all([process.env.CLUSTER_PDF_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',process.env.CLUSTER_PDF_BOLD_FONT||'/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc',process.env.CLUSTER_PDF_MATH_FONT||'/usr/share/fonts/truetype/dejavu/DejaVuMathTeXGyre.ttf'].map(path=>readFile(path)))}catch{t.skip('Typst fonts not installed');return}
+ const fonts=await Promise.all(['NotoSansCJK-Regular.ttc','NotoSansCJK-Bold.ttc','math.ttf'].map(name=>readFile(new URL('../dist/assets/typst/'+name,import.meta.url))));
  const wasm=await readFile(new URL('../node_modules/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm',import.meta.url));
  let published;
  const {cli,store}=fixture({renderPdf:async opts=>{const r=await composePdf({init,TypstCompilerBuilder},{...opts,wasm,fonts});const doc=await getDocument({data:r.bytes.slice()}).promise;try{const text=(await (await doc.getPage(1)).getTextContent()).items.map(x=>x.str).join('');assert.match(text,/學習筆記/);return {...r,pages:doc.numPages,engine:'typst-wasm'}}finally{await doc.destroy()}}, exportAttachment:async item=>{published=item}});

@@ -11,7 +11,7 @@ This branch starts the PDF Plugin V10 work. It is not the complete 112-task impl
 - Added regression cases for the command tree and real two-page PDF rendering, search, palette and teardown. Local browser executable unavailable; browser CI remains required.
 
 ## Build
-Run `npm ci --ignore-scripts --prefix backend` before `python scripts/build.py`. Static assets include the pinned PDF.js worker, cmap, standard fonts, WASM and license. The chat CSP permits only same-origin workers and WASM compilation (not JS eval).
+Run `python3 scripts/build.py` from the repo root, or `wrangler deploy` from `backend/`. The Linux build installs locked npm dependencies when needed, prepares the pinned CJK and math fonts with their licenses, then bundles Worker assets without sudo. The static launcher uses `--pages-only` and needs neither dependency nor font preparation. Static assets include the pinned PDF.js worker, cmap, standard fonts, WASM and license. The chat CSP permits only same-origin workers and WASM compilation (not JS eval).
 
 ## Remaining work (not implemented here)
 - PDF Artifact CRUD, binary storage lifecycle, immutable committed bytes, Chat model tooling and Stream integration.

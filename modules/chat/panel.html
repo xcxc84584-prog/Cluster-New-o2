@@ -416,9 +416,9 @@ async function flushChat(){
  await saving;
  if(!ready||storageFailed)throw Object.assign(Error('STORAGE_ERROR'),{code:'STORAGE_ERROR'});
 }
-async function reserveChat(id){
+async function reserveChat(id,waitMs=0){
  artifactContext=null;
- const nextId=id||crypto.randomUUID(),claim=await store.claim(nextId,{create:!id});
+ const nextId=id||crypto.randomUUID(),claim=await store.claim(nextId,{create:!id,waitMs});
  return claim?{id:nextId,...claim}:null;
 }
 function restoreChat(c,reservation){
@@ -927,14 +927,9 @@ window.clusterChatInit=async function(init){
   if(disposed){store.close();return}
   tabRoomKey='cluster-o2:chat-tab-room:'+init.actor;
   const preferred=tabRoom(),active=preferred??await store.active();
-  let remembered=null;
-  if(active){
-   for(let attempt=0;attempt<3&&!remembered;attempt++){
-    if(attempt)await new Promise(resolve=>setTimeout(resolve,60));
-    if(disposed){store.close();return}
-    remembered=await reserveChat(active);
-   }
-  }
+  // A reload of this tab must wait briefly for its old document's Web Lock.
+  // A different tab opening the most recent room should not wait or steal it.
+  const remembered=active?await reserveChat(active,preferred?1800:0):null;
   const room=remembered||await reserveChat(null);
   if(disposed){store.close();return}
   if(!room)throw Error('CHAT_STORAGE_UNAVAILABLE');
