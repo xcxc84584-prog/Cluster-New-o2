@@ -138,11 +138,6 @@ def main():
             expect(rows).to_have_count(20)
             # Real upload, encrypted IDB commit, reload, bounded read, and exact download.
             large=('# Big\n'+'漢'*1100000+'\nTAIL-BLOB').encode()
-            frame.locator('#attachInput').set_input_files({
-                'name':'chunked.md','mimeType':'text/markdown','buffer':large
-            })
-            pending=frame.locator('#pending .attachment-row').filter(has_text='chunked.md')
-            expect(pending).to_be_visible()
             chunk_count="""async () => {
               const r=indexedDB.open('cluster-o2-chat-v1');
               const db=await new Promise((ok,fail)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>fail(r.error);});
@@ -151,8 +146,14 @@ def main():
                 return await new Promise((ok,fail)=>{q.onsuccess=()=>ok(q.result);q.onerror=()=>fail(q.error);});
               }finally{db.close();}
             }"""
+            baseline=tab.evaluate(chunk_count)
+            frame.locator('#attachInput').set_input_files({
+                'name':'chunked.md','mimeType':'text/markdown','buffer':large
+            })
+            pending=frame.locator('#pending .attachment-row').filter(has_text='chunked.md')
+            expect(pending).to_be_visible()
             expected=(len(large)+384*1024-1)//(384*1024)
-            tab.wait_for_function(f'async()=>await ({chunk_count})()==={expected}')
+            tab.wait_for_function(f'async()=>await ({chunk_count})()==={baseline+expected}')
             tab.reload()
             expect(body).to_have_attribute('data-ready','true',timeout=10000)
             expect(pending).to_be_visible()
@@ -187,7 +188,18 @@ def main():
               const read=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error);});
               const db=await read(indexedDB.open('cluster-o2-chat-v1'));
               try{
-                const keys=(await read(db.transaction('fileChunks').objectStore('fileChunks').getAllKeys())).slice(0,2);
+                const all=await read(db.transaction('fileChunks').objectStore('fileChunks').getAllKeys());
+                // The historical PDF may also have encrypted blocks, so select
+                // the unique large pending file by its block count, not UUID order.
+                const groups=new Map();
+                for(const key of all){
+                  const ref=JSON.stringify(key.slice(0,-1));
+                  if(!groups.has(ref))groups.set(ref,[]);
+                  groups.get(ref).push(key);
+                }
+                const candidates=[...groups.values()].filter(g=>g.length>2);
+                if(candidates.length!==1)throw Error('Expected exactly one large pending attachment');
+                const keys=candidates[0].slice(0,2);
                 const s=db.transaction('fileChunks').objectStore('fileChunks');
                 const values=await Promise.all(keys.map(key=>read(s.get(key))));
                 const tx=db.transaction('fileChunks','readwrite');
@@ -204,7 +216,7 @@ def main():
             tab.evaluate(swap)
             pending.locator('.attachment-button').last.click()
             expect(pending).to_have_count(0)
-            tab.wait_for_function(f'async()=>await ({chunk_count})()===0')
+            tab.wait_for_function(f'async()=>await ({chunk_count})()==={baseline}')
             assert not errors,errors
             browser.close()
         finally:

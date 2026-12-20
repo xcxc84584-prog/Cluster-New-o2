@@ -49,6 +49,39 @@ def render(pages, origin):
     return markup.replace("/* O2_ENTRY */",(ROOT/"ui"/"entry.js").read_text(encoding="utf-8"),1)
 
 
+def safe_typst_compiler(source):
+    """Replace the pinned wasm-bindgen dynamic constructors with fixed callbacks.
+
+    Dummy access/registry callbacks must not evaluate arbitrary JavaScript. Fail
+    closed on any new callback or changed upstream binding; keep strict CSP.
+    """
+    replacements = {
+        "const ret = new Function(getStringFromWasm0(arg0, arg1));": """const body = getStringFromWasm0(arg0, arg1);
+        let ret;
+        switch (body) {
+            case "return 0": ret = () => 0; break;
+            case "return true": ret = () => true; break;
+            case "return this": ret = () => globalThis; break;
+            case "throw new Error('Dummy AccessModel, please initialize compiler with withAccessModel()')":
+                ret = () => { throw new Error("Dummy AccessModel, please initialize compiler with withAccessModel()"); }; break;
+            case "throw new Error('Dummy Registry, please initialize compiler with withPackageRegistry()')":
+                ret = () => { throw new Error("Dummy Registry, please initialize compiler with withPackageRegistry()"); }; break;
+            default: throw new Error("PDF_UNSUPPORTED_COMPILER_CALLBACK");
+        }""",
+        "const ret = new Function(getStringFromWasm0(arg0, arg1), getStringFromWasm0(arg2, arg3));": """const args = getStringFromWasm0(arg0, arg1);
+        const body = getStringFromWasm0(arg2, arg3);
+        if (args !== "path" || body !== "return path") throw new Error("PDF_UNSUPPORTED_COMPILER_CALLBACK");
+        const ret = path => path;""",
+    }
+    for old, new in replacements.items():
+        if source.count(old) != 1:
+            raise ValueError("Unsupported Typst WASM binding: review callback shim")
+        source = source.replace(old, new)
+    if re.search(r"\bnew\s+Function\s*\(", source):
+        raise ValueError("Unexpected dynamic Typst compiler constructor")
+    return source
+
+
 def build():
     origin = api_origin(os.environ.get("O2_API_ORIGIN","").strip())
     for pages,out in ((True,ROOT/"pages-dist"),(False,ROOT/"backend"/"dist")):
@@ -93,7 +126,7 @@ def build():
             shutil.rmtree(typstout,ignore_errors=True)
             shutil.rmtree(out/"assets"/"pdfkit",ignore_errors=True)
             typstout.mkdir(exist_ok=True)
-            shutil.copyfile(compiler/"typst_ts_web_compiler.mjs",typstout/"compiler.mjs")
+            (typstout/"compiler.mjs").write_text(safe_typst_compiler((compiler/"typst_ts_web_compiler.mjs").read_text(encoding="utf-8")),encoding="utf-8")
             wasm = compiler/"typst_ts_web_compiler_bg.wasm"
             # Cloudflare static assets are capped at 25 MiB each.
             compressed = gzip.compress(wasm.read_bytes(), compresslevel=6, mtime=0)
