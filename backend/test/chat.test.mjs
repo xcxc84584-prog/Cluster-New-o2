@@ -15,7 +15,7 @@ const chatRoute=(request,env,db,options)=>route(request,env,{
  chatUsage:async()=>0,...db,
  beginChatRound:async x=>({decision:await db.reserveChat(x.actor,x.request,x.reserved,x.quota),snapshot:x.snapshot,remainingMs:x.snapshot.effectiveLimits.taskMs}),
  finishChatRound:async x=>{if(x.actual!=null)await db.settleChat?.(x.actor,x.request,x.actual);return true;},
-},options);
+},{...options,fetcher:(url,init)=>url.endsWith('/responses/input_tokens')?Response.json({input_tokens:7}):options.fetcher(url,init)});
 const sse=events=>new Response(events.map(e=>'data: '+(typeof e==='string'?e:JSON.stringify(e))+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
 const data={op:'stream',model:'web',requestId:crypto.randomUUID(),messages:[{role:'user',content:'Hello'}],tools:false};
 test('requires origin and session and rejects fake model verification',async()=>{
@@ -142,13 +142,13 @@ test('Artifact CLI is advertised separately and carries structured Markdown thro
   assert.deepEqual(schema.required,['command','content']);
   assert.deepEqual(schema.properties.content.type,['string','null']);
   assert.equal(schema.additionalProperties,false);
-  if(round++===0)return sse([{type:'response.completed',response:{status:'completed',output:[fn]}}]);
+  if(round++===0)return sse([{type:'response.completed',response:{status:'completed',usage:{input_tokens:7,output_tokens:3,total_tokens:10},output:[fn]}}]);
   assert.equal(payload.input[1].type,'function_call');
   assert.equal(payload.input[1].name,'artifact_cli');
   assert.equal(JSON.parse(payload.input[1].arguments).content,markdown);
   assert.ok(!JSON.parse(payload.input[1].arguments).command.includes(markdown));
   assert.deepEqual(payload.input[2],{type:'function_call_output',call_id:fn.call_id,output:result});
-  return sse([{type:'response.output_text.delta',delta:'Appended.'},{type:'response.completed',response:{status:'completed',output:[]}}]);
+  return sse([{type:'response.output_text.delta',delta:'Appended.'},{type:'response.completed',response:{status:'completed',usage:{input_tokens:7,output_tokens:3,total_tokens:10},output:[]}}]);
  };
  const first=await chatRoute(make({...data,tools:true}),env,db,{fetcher});
  const stream=await first.text();assert.match(stream,/"name":"artifact_cli"/);assert.match(stream,/\[DONE\]/);
@@ -187,16 +187,16 @@ test('Artifact CLI is never dispatched through text output or while the model to
  for(const [name,code,tools] of [['artifact_cli','TOOLS_DISABLED',false],['unregistered','INVALID_RESPONSE_ITEMS',true]]){
   const r=await chatRoute(make({...data,tools}),env,db,{fetcher:async(_,options)=>{
    if(!tools)assert.equal(JSON.parse(options.body).tools,undefined);
-   return sse([{type:'response.completed',response:{status:'completed',output:[call(name)]}}]);
+   return sse([{type:'response.completed',response:{status:'completed',usage:{input_tokens:7,output_tokens:3,total_tokens:10},output:[call(name)]}}]);
   }});
   const body=await r.text();assert.match(body,new RegExp(code));assert.ok(!body.includes('tool_calls'));
  }
  const encoded=JSON.stringify(call('artifact_cli'));
  const r=await chatRoute(make({...data,tools:true}),env,db,{fetcher:async()=>sse([
   {type:'response.output_text.delta',delta:encoded},
-  {type:'response.completed',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:encoded}]}]}}
+  {type:'response.completed',response:{status:'completed',usage:{input_tokens:7,output_tokens:3,total_tokens:10},output:[{type:'message',role:'assistant',content:[{type:'output_text',text:encoded}]}]}}
  ])});
- const events=(await r.text()).split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6))).filter(e=>e.choices);
+ const events=(await r.text()).split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6))).filter(e=>e.choices?.length);
  assert.equal(events[0].choices[0].delta.content,encoded);
  assert.equal(events[1].choices[0].finish_reason,'stop');assert.ok(!events[1].providerItems);
 });
