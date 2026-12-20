@@ -1,4 +1,6 @@
-# Cluster New-o2 · V28 / Workspace UI
+# Cluster New-o2 · V29 / Database Admin
+
+V29 管理員唯讀系統日誌（[Database Admin 部署及驗收](docs/V29-DATABASE-ADMIN.md)），需先執行 `db/010_database_admin.sql`。
 
 V28 全域工具欄與 Markdown Viewer（[UI 變更與驗收](docs/V28-WORKSPACE-UI.md)）。
 

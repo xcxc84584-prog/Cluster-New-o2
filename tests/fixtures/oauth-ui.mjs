@@ -9,7 +9,27 @@ let origin;
 const sessions=new Map();
 const devices=new Map();
 const events=[];
+const adminFixture=process.argv[4]==='database';
+const adminSessions=new Set();
+if(adminFixture)for(let i=0;i<62;i++){
+ const id=crypto.randomUUID(),timestamp=new Date(Date.now()-i*1000-10000).toISOString();
+ events.push({event_id:id,timestamp_utc:timestamp,actor_id:i%2?'actor-a':'actor-b',plugin_id:'fixture',task_id:'fixture',category:'EC',severity:'INFO',event_type:'FIXTURE',status:'SUCCESS',chain_run_id:'fixture-chain',message:i===61?'Rare oldest fixture':'Repeated fixture',attributes:{source:'fixture'}});
+}
+const row=e=>({envelope:e,received:e.timestamp_utc,event_id:e.event_id});
+const matches=(e,f)=>String(f.type==='Plugin'?e.plugin_id:f.type==='USER ID'?e.actor_id:JSON.stringify(e)).toLowerCase().includes(f.q.toLowerCase());
+const selected=(e,fs,and)=>!fs.length||(and?fs.every(f=>matches(e,f)):fs.some(f=>matches(e,f)));
+const compare=(a,b)=>a.at.localeCompare(b.at)||a.id.localeCompare(b.id);
+const cursor=e=>({at:e.timestamp_utc,id:e.event_id});
+const requireAdmin=h=>{if(!adminSessions.has(h))throw Object.assign(Error(),{code:'28000'});};
 const store={
+  ...(adminFixture?{admin:{
+    admit:async()=>true,issue:async h=>{adminSessions.add(h);return true},valid:async h=>adminSessions.has(h),revoke:async h=>adminSessions.delete(h),
+    page:async(h,{filters,and,before,after,size,chain,reverse})=>{
+     requireAdmin(h);let list=events.filter(e=>(!chain||e.chain_run_id===chain)&&selected(e,filters,and)&&(!before||compare(cursor(e),before)<0)&&(!after||compare(cursor(e),after)>0)).sort((a,b)=>compare(cursor(b),cursor(a)));
+     if(reverse)list.reverse();const rows=list.slice(0,size+1);return {rows:rows.map(row),scanMore:list.length>rows.length,scanHead:rows.length?cursor(rows[0]):null,scanTail:rows.length?cursor(rows.at(-1)):null};
+    },
+    summary:async(h,fs,and)=>{requireAdmin(h);const list=events.filter(e=>selected(e,fs,and));return {total:list.length,http:0,errors:0,runs:1,truncated:false,bins:[{hour:12,label:'other',n:list.length}]}},
+   },recordSystemEvent:async e=>events.push(e)}:{}),
   agent:memoryAgent(sessions),
   ready:async()=>true,
   signIn:async({id,name,tokenHash,audit,previous})=>{
@@ -39,6 +59,7 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
 });
 const assets=new Set(['/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs'].map(n=>'/assets/core/'+n),...['registry.mjs','cli.mjs','markdown.mjs'].map(n=>'/assets/artifact/'+n),...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
+   ...(adminFixture?{DATABASE_PASSWORD:'fixture-database-admin-password'}:{}),
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
   O2_DATABASE_URL:'postgresql://test:fixture@ep-example.neon.tech/fixture',

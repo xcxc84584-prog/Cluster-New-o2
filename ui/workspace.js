@@ -15,7 +15,27 @@ Object.assign(dict,{
  collapseToolbar:['收合工具欄','Collapse toolbar','Replier la barre d’outils','ツールバーを折りたたむ','Contraer barra de herramientas','टूलबार समेटें'],
  expandToolbar:['展開工具欄','Expand toolbar','Déployer la barre d’outils','ツールバーを展開','Expandir barra de herramientas','टूलबार खोलें']
 });
-let account, collector, scope='user', revision=0,lastActivity=Date.now(),logLoaded=false;
+Object.assign(dict,{
+ databaseLogin:['管理員登入','Administrator sign in','Connexion administrateur','管理者ログイン','Inicio de administrador','व्यवस्थापक लॉगिन'],
+ databasePassword:['管理員密碼','Administrator password','Mot de passe administrateur','管理者パスワード','Contraseña de administrador','व्यवस्थापक पासवर्ड'],
+ databaseSignIn:['登入','Sign in','Connexion','ログイン','Iniciar sesión','लॉगिन'],
+ databaseDenied:['密碼錯誤或登入失敗。','Login failed.','Échec de connexion.','ログインできません。','Error de inicio.','लॉगिन विफल।'],
+ databaseRate:['登入次數過多，請稍後再試。','Too many attempts; try later.','Trop de tentatives ; réessayez plus tard.','試行回数が多すぎます。後で再試行してください。','Demasiados intentos; inténtalo más tarde.','बहुत अधिक प्रयास; बाद में फिर कोशिश करें।'],
+ databaseUnavailable:['管理服務未就緒，請核對部署。','Administrator service unavailable.','Service administrateur indisponible.','管理サービスを利用できません。','Servicio no disponible.','व्यवस्थापक सेवा उपलब्ध नहीं है।'],
+ databaseRange:['UTC+8 · 近期統計（有限）','UTC+8 · Recent statistics (bounded)','UTC+8 · Statistiques récentes (limitées)','UTC+8 · 最近の統計（上限あり）','UTC+8 · Estadísticas recientes (limitadas)','UTC+8 · हाल के आँकड़े (सीमित)'],
+ databaseHint:['全域系統日誌 · 按需載入 · 唯讀','Global system logs · On demand · Read only','Journaux système globaux · À la demande · Lecture seule','全システムログ · 必要時取得 · 読み取り専用','Registros globales · Bajo demanda · Solo lectura','वैश्विक सिस्टम लॉग · माँग पर · केवल पढ़ें'],
+ databaseMore:['載入更多','Load more','Charger plus','さらに表示','Cargar más','और लोड करें'],
+ databaseExportNext:['匯出下一批','Export next batch','Exporter la suite','次のバッチを出力','Exportar siguiente lote','अगला बैच निर्यात करें'],
+ databaseExportDone:['已完成所有符合條件的紀錄匯出。','All matching log batches exported.','Tous les lots correspondants sont exportés.','一致するログをすべて出力しました。','Se exportaron todos los lotes coincidentes.','सभी मेल खाने वाले लॉग बैच निर्यात हुए।'],
+ databaseExportMore:['已匯出本批，可再次點擊匯出下一批。','Batch exported; click again for the next batch.','Lot exporté ; cliquez pour le suivant.','出力しました。次のバッチも出力できます。','Lote exportado; pulsa para el siguiente.','बैच निर्यात हुआ; अगला बैच पाने के लिए क्लिक करें।'],
+ databaseScanMore:['本批沒有符合紀錄，下一頁可繼續搜尋。','No matches in this batch; use Next to continue.','Aucun résultat dans ce lot ; continuez.','この範囲に一致なし。次へ進んでください。','Sin coincidencias en este lote; continúa.','इस बैच में मेल नहीं; आगे बढ़ें।'],
+ databaseExportScan:['本批無符合紀錄，可繼續下一批。','No matches in this batch; continue export.','Aucun résultat dans ce lot ; continuez.','一致なし。次のバッチへ。','Sin coincidencias en este lote; continúa.','इस बैच में मेल नहीं; आगे बढ़ें।'],
+ databaseCapped:['達統計上限','Scan cap reached','Limite atteinte','集計上限到達','Límite alcanzado','सीमा पूरी'],
+ databaseFilterLimit:['篩選條件超過上限。','Too many filters.','Trop de filtres.','フィルターが多すぎます。','Demasiados filtros.','बहुत अधिक फ़िल्टर।']
+});
+const adminMode=location.pathname==='/database';
+const adminState={key:null,config:null,controller:null,more:false,head:null,tail:null,top:null,summary:null,loading:false,exporting:false,exportCursor:null,chainEpoch:0,status:null};
+let account, collector, scope=adminMode?'system':'user', revision=0,lastActivity=Date.now(),logLoaded=false;
 const queryControl=()=>$('type').value==='Type'?$('typeQuery'):$('query');
 function syncQuery(){const isType=$('type').value==='Type';$('query').hidden=isType;$('typeQuery').hidden=!isType;$('typeQuery').options[0].textContent=tr('type_ALL');}
 const tr=k=>dict[k]?.[+$('lang').value]||k;
@@ -40,8 +60,8 @@ function detailFields(e){let a=e.attributes||{},v={...e,source:a.source,HTTP:a.s
 function node(e){return `<div class="node" style="border-left-color:${e.severity==='ERROR'?'var(--error)':eventInk(e)}"><b>${esc(e.message)}</b> · ${esc(e.status)}<br><small>${esc(e.task_id)} · ${esc(e.duration_ms)} ms · ${esc(e.event_id)}</small>${e.error_code?`<div class="err">${esc(e.error_code)} · ${esc(e.attributes?.source)}</div>`:''}</div>`}function chain(e){let a=data.filter(x=>e.chain_run_id&&x.chain_run_id===e.chain_run_id);return a.length===6?node(a[0])+'<div class="arrow">↓</div>'+node(a[1])+'<div class="arrow">↙　↘</div><div class="branch">'+node(a[2])+node(a[3])+'</div><div class="arrow">↘　↙</div>'+node(a[4])+'<div class="arrow">↓</div>'+node(a[5]):a.map(node).join(' ')||'—'}
 function repeatKey(e){return JSON.stringify([e.category,e.event_type,e.task_id,e.message,e.error_code,e.attributes])}
 function matchesSet(e,set){return !set.length||(filterAnd?set.every(f=>match(e,f)):set.some(f=>match(e,f)));}
-function render(){if(filterKey)try{localStorage.setItem(filterKey,JSON.stringify({and:filterAnd,filters}))}catch{};$("filterAnd").checked=filterAnd;$("filterMode").textContent=filterAnd?"AND":"OR";let opened=new Set([...document.querySelectorAll('.entry[open]')].map(x=>x.dataset.event));document.documentElement.lang=['zh-TW','en','fr','ja','es','hi'][+$('lang').value];document.querySelectorAll('[data-t]').forEach(x=>x.textContent=tr(x.dataset.t));localizeControls();$('query').placeholder=$('type').value==='TIME'?'2026-12-18T13':$('type').value==='HTTP'?'GET / 503 /data':tr('search');syncQuery();let active=[...filters];if(queryControl().value.trim())active.push({type:$('type').value,q:queryControl().value.trim()});filtered=data.filter(e=>matchesSet(e,active));$('export').disabled=!logLoaded||!filtered.length;$('deleteResults').hidden=scope!=='user';$('deleteResults').disabled=!logLoaded||scope!=='user'||!filtered.some(e=>e.event_id);let m=[[tr('total'),filtered.length],['HTTP',filtered.filter(e=>e.category==='HTTP').length],[tr('errors'),filtered.filter(e=>e.severity==='ERROR').length],[tr('runs'),new Set(filtered.map(e=>e.chain_run_id).filter(Boolean)).size]];$('metrics').innerHTML=m.map(([k,v])=>`<div><small>${k}</small><strong>${v}</strong></div>`).join('');let b=Array.from({length:24},(_,h)=>data.filter(e=>matchesSet(e,active.filter(f=>f.hour===undefined))&&+local(e.timestamp_utc).slice(11,13)===h)),max=Math.max(1,...b.map(x=>x.length));$('bars').innerHTML=b.map((a,h)=>`<button class="bucket ${filters.some(f=>f.hour===h)?'active':''}" data-hour="${h}" title="${h}:00 · ${a.length}"><span class="stack">${[...marks.map((m,i)=>String(i)),"other"].map(c=>`<span style="background:${c==='other'?'var(--muted)':markInk(marks[+c].color)};height:${a.filter(e=>group(e)===c).length/max*130}px"></span>`).join('')}</span><span class="tick">${String(h).padStart(2,'0')}</span></button>`).join('');$('legend').innerHTML=marks.map((m,i)=>`<span class="legendTag"><button type="button" data-mark="${i}"><i class="dot" style="background:${markInk(m.color)}"></i><span>${esc(typeName(m.type))}: ${esc(m.q)}</span></button><button type="button" data-delete-mark="${i}" aria-label="${esc(tr('removeLabel'))}">×</button></span>`).join('')+`<span><i class="dot" style="background:var(--muted)"></i>${tr('other')}</span>`;$('chips').innerHTML=filters.map((f,i)=>`<button data-remove="${i}">${esc(typeName(f.type))}: ${esc(f.q)} ×</button>`).join('');let counts=new Map();for(const e of filtered){let k=repeatKey(e);counts.set(k,(counts.get(k)||0)+1)}let pages=Math.max(1,Math.ceil(filtered.length/25));page=Math.min(page,pages-1);$('page').textContent=`${page+1} / ${pages}`;$('prev').disabled=page===0;$('next').disabled=page>=pages-1;$('count').textContent=filtered.length;$('rows').innerHTML=filtered.slice(page*25,page*25+25).map(e=>`<details class="entry" data-event="${esc(e.event_id)}" ${opened.has(e.event_id)?'open':''}><summary><small>${local(e.timestamp_utc).slice(11)}</small><b style="color:${eventInk(e)}">${esc(e.category)}</b><span class="message ${e.severity==='ERROR'?'err':''}">${esc(e.message)} ${counts.get(repeatKey(e))>1?'×'+counts.get(repeatKey(e)):''}</span><small class="actor">${esc(e.actor_id)}</small></summary><div class="detail"><h2>${tr('detail')}</h2><div class="fields">${detailFields(e).map(([k,v])=>`<div><small title="${esc(k)}">${esc(fieldName(k))}</small><div>${esc(v)}</div></div>`).join('')}</div><details><summary>${tr('chain')}</summary>${chain(e)}</details><details><summary>${tr('raw')}</summary><pre>${esc(JSON.stringify(e,null,2))}</pre></details></div></details>`).join('')||`<p style="padding:16px">${tr('empty')}</p>`}
-$('filterAnd').onchange=()=>{filterAnd=$('filterAnd').checked;page=0;render()};$('query').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addLogCondition('search')}};$('query').oninput=()=>{page=0;clearTimeout(searchTimer);searchTimer=setTimeout(render,120)};$('typeQuery').onchange=()=>{page=0;render()};$('type').onchange=()=>{page=0;$('query').value='';$('typeQuery').value='';render()};$('chips').onclick=e=>{if(e.target.dataset.remove!==undefined){filters.splice(+e.target.dataset.remove,1);render()}};$('bars').onclick=e=>{let x=e.target.closest('[data-hour]');if(x){let same=filters.some(f=>f.hour===+x.dataset.hour);filters=filters.filter(f=>f.hour===undefined);if(!same)filters.push({type:'TIME',q:x.dataset.hour+':00',hour:+x.dataset.hour});page=0;render()}};$('reset').onclick=()=>{filters=[];$('query').value='';$('typeQuery').value='';page=0;render()};$('prev').onclick=()=>{page--;render()};$('next').onclick=()=>{page++;render()};$('lang').onchange=()=>{try{localStorage.setItem('cluster-o2-lang',$('lang').value)}catch{}render()};$('bg').oninput=$('accent').oninput=theme;$('export').onclick=()=>{render();if(!logLoaded||!filtered.length)return;const snapshot=filtered.slice();let u=URL.createObjectURL(new Blob([snapshot.map(e=>JSON.stringify(e)).join('\n')+'\n'],{type:'application/x-ndjson'}));let a=document.createElement('a');a.href=u;a.download='cluster-log-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+snapshot.length+'.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};theme();
+function render(){if(filterKey)try{localStorage.setItem(filterKey,JSON.stringify({and:filterAnd,filters}))}catch{};$("filterAnd").checked=filterAnd;$("filterMode").textContent=filterAnd?"AND":"OR";let opened=new Set([...document.querySelectorAll('.entry[open]')].map(x=>x.dataset.event));document.documentElement.lang=['zh-TW','en','fr','ja','es','hi'][+$('lang').value];document.querySelectorAll('[data-t]').forEach(x=>x.textContent=tr(x.dataset.t));localizeControls();if(adminMode){const range=document.querySelector('[data-t="range"]');range.textContent=tr('databaseRange')+(adminState.summary?.hours?' · '+adminState.summary.hours+'h':'')+(adminState.summary?.truncated?' · '+tr('databaseCapped'):'');$('export').querySelector('span').textContent=tr(adminState.exportCursor?'databaseExportNext':'exportShort');}$('query').placeholder=$('type').value==='TIME'?'2026-12-18T13':$('type').value==='HTTP'?'GET / 503 /data':tr('search');syncQuery();let active=[...filters];if(queryControl().value.trim())active.push({type:$('type').value,q:queryControl().value.trim()});if(adminMode&&account)ensureAdminQuery(active);filtered=adminMode?data:data.filter(e=>matchesSet(e,active));$('export').disabled=!logLoaded||(!adminMode&&!filtered.length)||(adminMode&&adminState.exporting);$('deleteResults').hidden=scope!=='user';$('deleteResults').disabled=!logLoaded||scope!=='user'||!filtered.some(e=>e.event_id);let m=adminMode?[[tr('total'),adminState.summary?.total??'—'],['HTTP',adminState.summary?.http??'—'],[tr('errors'),adminState.summary?.errors??'—'],[tr('runs'),adminState.summary?.runs??'—']]:[[tr('total'),filtered.length],['HTTP',filtered.filter(e=>e.category==='HTTP').length],[tr('errors'),filtered.filter(e=>e.severity==='ERROR').length],[tr('runs'),new Set(filtered.map(e=>e.chain_run_id).filter(Boolean)).size]];$('metrics').innerHTML=m.map(([k,v])=>`<div><small>${k}</small><strong>${v}</strong></div>`).join('');let b=Array.from({length:24},(_,h)=>data.filter(e=>matchesSet(e,active.filter(f=>f.hour===undefined))&&+local(e.timestamp_utc).slice(11,13)===h)),barCount=(h,key)=>adminMode?(adminState.summary?.bins||[]).filter(x=>x.hour===h&&(key===undefined||x.label===key)).reduce((n,x)=>n+Number(x.n),0):key===undefined?b[h].length:b[h].filter(e=>group(e)===key).length,max=Math.max(1,...b.map((x,h)=>barCount(h)));$('bars').innerHTML=b.map((a,h)=>`<button class="bucket ${filters.some(f=>f.hour===h)?'active':''}" data-hour="${h}" title="${h}:00 · ${barCount(h)}"><span class="stack">${[...marks.map((m,i)=>String(i)),"other"].map(c=>`<span style="background:${c==='other'?'var(--muted)':markInk(marks[+c].color)};height:${barCount(h,c)/max*130}px"></span>`).join('')}</span><span class="tick">${String(h).padStart(2,'0')}</span></button>`).join('');$('legend').innerHTML=marks.map((m,i)=>`<span class="legendTag"><button type="button" data-mark="${i}"><i class="dot" style="background:${markInk(m.color)}"></i><span>${esc(typeName(m.type))}: ${esc(m.q)}</span></button><button type="button" data-delete-mark="${i}" aria-label="${esc(tr('removeLabel'))}">×</button></span>`).join('')+`<span><i class="dot" style="background:var(--muted)"></i>${tr('other')}</span>`;$('chips').innerHTML=filters.map((f,i)=>`<button data-remove="${i}">${esc(typeName(f.type))}: ${esc(f.q)} ×</button>`).join('');let counts=new Map();for(const e of filtered){let k=repeatKey(e);counts.set(k,(counts.get(k)||0)+1)}let pages=Math.max(1,Math.ceil(filtered.length/25));if(!adminMode)page=Math.min(page,pages-1);$('page').textContent=adminMode?String(page+1):`${page+1} / ${pages}`;$('prev').disabled=page===0||(adminMode&&adminState.loading);$('next').disabled=adminMode?!adminState.more||adminState.loading:page>=pages-1;$('count').textContent=filtered.length;$('rows').innerHTML=(adminMode?filtered:filtered.slice(page*25,page*25+25)).map(e=>`<details class="entry" data-event="${esc(e.event_id)}" ${opened.has(e.event_id)?'open':''}><summary><small>${local(e.timestamp_utc).slice(11)}</small><b style="color:${eventInk(e)}">${esc(e.category)}</b><span class="message ${e.severity==='ERROR'?'err':''}">${esc(e.message)} ${counts.get(repeatKey(e))>1?'×'+counts.get(repeatKey(e)):''}</span><small class="actor">${esc(e.actor_id)}</small></summary><div class="detail"><h2>${tr('detail')}</h2><div class="fields">${detailFields(e).map(([k,v])=>`<div><small title="${esc(k)}">${esc(fieldName(k))}</small><div>${esc(v)}</div></div>`).join('')}</div><details ${adminMode?'data-chain="'+esc(e.chain_run_id??'')+'"':''}><summary>${tr('chain')}</summary>${adminMode?'<div data-chain-content>—</div>':chain(e)}</details><details><summary>${tr('raw')}</summary><pre>${esc(JSON.stringify(e,null,2))}</pre></details></div></details>`).join('')||`<p style="padding:16px">${tr(adminMode&&adminState.more?'databaseScanMore':'empty')}</p>`}
+$('filterAnd').onchange=()=>{filterAnd=$('filterAnd').checked;page=0;render()};$('query').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();addLogCondition('search')}};$('query').oninput=()=>{page=0;clearTimeout(searchTimer);searchTimer=setTimeout(render,120)};$('typeQuery').onchange=()=>{page=0;render()};$('type').onchange=()=>{page=0;$('query').value='';$('typeQuery').value='';render()};$('chips').onclick=e=>{if(e.target.dataset.remove!==undefined){filters.splice(+e.target.dataset.remove,1);render()}};$('bars').onclick=e=>{let x=e.target.closest('[data-hour]');if(x){let same=filters.some(f=>f.hour===+x.dataset.hour);filters=filters.filter(f=>f.hour===undefined);if(!same)filters.push({type:'TIME',q:x.dataset.hour+':00',hour:+x.dataset.hour});page=0;render()}};$('reset').onclick=()=>{filters=[];$('query').value='';$('typeQuery').value='';page=0;render()};$('prev').onclick=()=>{if(adminMode){void adminNavigate(true);return;}page--;render()};$('next').onclick=()=>{if(adminMode){void adminNavigate(false);return;}page++;render()};$('lang').onchange=()=>{try{localStorage.setItem('cluster-o2-lang',$('lang').value)}catch{}render()};$('bg').oninput=$('accent').oninput=theme;$('export').onclick=()=>{if(adminMode){void exportAdmin();return;}render();if(!logLoaded||!filtered.length)return;const snapshot=filtered.slice();let u=URL.createObjectURL(new Blob([snapshot.map(e=>JSON.stringify(e)).join('\n')+'\n'],{type:'application/x-ndjson'}));let a=document.createElement('a');a.href=u;a.download='cluster-log-'+new Date().toISOString().replace(/[:.]/g,'-')+'-'+snapshot.length+'.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000)};theme();
 Object.assign(dict,{settings:['設定','Settings','Paramètres','設定','Ajustes','सेटिंग्स'],language:['語言','Language','Langue','言語','Idioma','भाषा'],palette:['介面配色','Interface colors','Couleurs','配色','Colores','रंग'],custom:['自訂配色','Custom colors','Couleurs personnalisées','カスタム配色','Colores personalizados','कस्टम रंग'],back:['返回預設配色','Back to presets','Retour aux préréglages','プリセットに戻る','Volver a preajustes','प्रीसेट पर लौटें']});
 const presets=[['#141414',['黑','Black','Noir','黒','Negro','काला']],['#f5f5f5',['白','White','Blanc','白','Blanco','सफेद']],['#d6dadd',['晨霧灰','Mist gray','Gris brume','霧灰','Gris niebla','धूसर']],['#d9e7ee',['霧霾藍','Mist blue','Bleu brume','霧青','Azul niebla','नीला']],['#dfe7d4',['抹茶綠','Matcha','Matcha','抹茶','Matcha','हरा']],['#e7e0ef',['薰衣草','Lavender','Lavande','ラベンダー','Lavanda','लैवेंडर']],['#f7f4e6',['暖米色','Warm beige','Beige chaud','暖ベージュ','Beige cálido','बेज']],['#efdadd',['珊瑚粉','Coral pink','Rose corail','珊瑚ピンク','Rosa coral','गुलाबी']],['#100719',['極夜紫','Polar purple','Violet polaire','極夜紫','Violeta polar','बैंगनी']]];
 let hsv=[0,0,.96];const hex=a=>'#'+a.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');function toHSV(a){let [r,g,b]=a.map(x=>x/255),v=Math.max(r,g,b),d=v-Math.min(r,g,b),h=d===0?0:v===r?((g-b)/d+6)%6:v===g?(b-r)/d+2:(r-g)/d+4;return [h*60,v?d/v:0,v]}
@@ -62,6 +82,7 @@ if('scrollRestoration' in history)history.scrollRestoration='manual';
 function closePermissions(){$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();}
 let currentPage='logs';
 function switchPage(page){
+ if(adminMode&&page!=='logs')return;
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
  currentPage=page;document.body.dataset.workspaceView=page;
  if(workspaceViewKey)try{localStorage.setItem(workspaceViewKey,page)}catch{}
@@ -302,6 +323,7 @@ document.addEventListener('pointerdown',renewOnActivity,{passive:true});
 document.addEventListener('keydown',renewOnActivity);
 async function load(next=scope){
  if(!account)return;
+ if(adminMode){await refreshAdmin();return;}
  const scopeChanged=scope!==next;
  scope=next;logLoaded=false;
  if(scopeChanged){data.length=0;page=0;}
@@ -336,12 +358,12 @@ $('logDeleteConfirm').onclick=()=>{
  if(!collector.remove(snapshot.ids)){showStatus('deleteError');return;}
  permissionWorkspace?.refreshWps();void load('user');
 };
-$('userTab').onclick=()=>{collector?.add('LOG_SCOPE_USER','User log opened.');load('user')};
+$('userTab').onclick=()=>{if(adminMode)return;collector?.add('LOG_SCOPE_USER','User log opened.');load('user')};
 $('systemTab').onclick=()=>{collector?.add('LOG_SCOPE_SYSTEM','System log opened.');load('system')};
 $('refresh').addEventListener('animationend',()=>$('refresh').classList.remove('refreshing'));
 $('refresh').onclick=()=>{const button=$('refresh');button.classList.remove('refreshing');void button.offsetWidth;button.classList.add('refreshing');collector?.add('LOG_REFRESH','Log refreshed.');load()};
-$('logout').onclick=async()=>{ $('logout').disabled=true;try{collector?.add('SIGN_OUT','Sign out requested.');await api('auth/logout');closePermissions();location.replace('/signin')}catch{$('logout').disabled=false;showStatus('logoutError')}};
-(async()=>{const progress=progressJob(3);try{
+$('logout').onclick=async()=>{ if(adminMode){try{await adminRequest('logout',{});adminLock();}catch{showStatus('logoutError')}return;} $('logout').disabled=true;try{collector?.add('SIGN_OUT','Sign out requested.');await api('auth/logout');closePermissions();location.replace('/signin')}catch{$('logout').disabled=false;showStatus('logoutError')}};
+(async()=>{if(adminMode){await initAdmin();return;}const progress=progressJob(3);try{
  account=await api('auth/session');progress.step();
  profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;$('chatNav').hidden=false;
  collector=createUserLog(account.id);marksKey='cluster-o2:marks:'+account.id;restoreMarks();filterKey='cluster-o2:filters:'+account.id;try{const saved=JSON.parse(localStorage.getItem(filterKey)||'{}');filterAnd=saved.and===true;filters=Array.isArray(saved.filters)?saved.filters.filter(f=>f&&typeof f.type==='string'&&typeof f.q==='string'):[]}catch{};progress.step();
@@ -351,3 +373,134 @@ $('logout').onclick=async()=>{ $('logout').disabled=true;try{collector?.add('SIG
 }catch{profileKey='sessionError';showProfile();showStatus('notLoaded');}finally{progress.finish();}})();
 
 
+
+// Database admin transport/controller. The existing render() remains the single Log UI.
+async function adminRequest(op,body={},signal){
+ const response=await fetch('/api/v1/database/'+op,{method:'POST',credentials:'same-origin',cache:'no-store',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal});
+ const result=await response.json();
+ if(!response.ok){const err=Error(result.error?.code||'ADMIN_UNAVAILABLE');err.status=response.status;
+  if(response.status===401&&op!=='login'&&op!=='session'&&account)adminLock();
+  throw err;}
+ return result.output;
+}
+function unpackAdmin(packet){
+ if(packet.version!==1||!Array.isArray(packet.bodies)||!Array.isArray(packet.items))throw Error('INVALID_LOG_PAGE');
+ return packet.items.map(item=>({event:{...packet.bodies[item.body],...item.extra},cursor:item.cursor}));
+}
+function adminLock(message=''){
+ account=null;adminState.controller?.abort();adminState.exportController?.abort();adminState.key=null;adminState.config=null;
+ Object.assign(adminState,{loading:false,exporting:false,more:false,head:null,tail:null,top:null,summary:null,exportCursor:null});
+ adminState.chainEpoch++;data.length=0;filtered=[];filters=[];marks=[];page=0;logLoaded=false;profileName=null;
+ $('logout').disabled=true;$('refresh').disabled=true;$('query').value='';$('typeQuery').value='';
+ $('databasePassword').value='';$('databaseLoginStatus').textContent=message?tr(message):'';
+ settingsOpen(false);navOpen(false);render();showStatus('notLoaded');
+ if(!$('databaseLogin').open)$('databaseLogin').showModal();
+}
+function adminReady(profile){
+ account=profile;profileName=profile.name;$('logout').disabled=false;$('refresh').disabled=false;
+ $('query').maxLength=profile.limits.queryChars;scope='system';$('systemTab').setAttribute('aria-pressed','true');
+ $('userTab').hidden=true;$('userTab').disabled=true;$('deleteResults').hidden=true;
+ if($('databaseLogin').open)$('databaseLogin').close();$('databasePassword').value='';
+ render();
+}
+async function initAdmin(){
+ document.querySelector('#logNav [data-t]').dataset.t='systemScope';
+ $('databaseLogin').addEventListener('cancel',event=>event.preventDefault());
+ $('databaseLoginForm').onsubmit=async event=>{
+  event.preventDefault();const submit=$('databaseLoginSubmit'),field=$('databasePassword');
+  if(submit.disabled)return;submit.disabled=true;$('databaseLoginStatus').textContent=tr('loading');
+  const password=field.value;field.value='';
+  try{adminReady(await adminRequest('login',{password}));}
+  catch(e){$('databaseLoginStatus').textContent=tr(e.status===429?'databaseRate':e.status===401?'databaseDenied':'databaseUnavailable');field.focus();}
+  finally{submit.disabled=false;}
+ };
+ try{adminReady(await adminRequest('session'));}
+ catch(e){adminLock(e.status===401?'':'databaseUnavailable');}
+}
+function ensureAdminQuery(active){
+ const config={filters:active.map(({type,q,hour})=>({type,q:q.trim(),...(hour===undefined?{}:{hour})})),and:filterAnd,
+ marks:marks.map(({type,q})=>({type,q}))};
+ const key=JSON.stringify(config);if(adminState.key===key)return;
+ adminState.key=key;adminState.config=config;adminState.controller?.abort();adminState.exportController?.abort();
+ adminState.chainEpoch++;Object.assign(adminState,{head:null,tail:null,top:null,summary:null,more:false,exportCursor:null,exporting:false});
+ data.length=0;page=0;logLoaded=false;
+ if(config.filters.length>account.limits.filters||config.marks.length>account.limits.filters){
+  adminState.loading=false;showStatus('databaseFilterLimit');return;
+ }
+ void fetchAdminPage({initial:true});
+}
+function publishAdminPage(rows,more,number,head,tail){
+ // At most one visible page plus the latest page is retained. Duplicate IDs are never redistributed.
+ data.splice(0,data.length,...rows.map(x=>x.event));
+ adminState.head=head;adminState.tail=tail;adminState.more=more;page=number;
+ if(number===0)adminState.top={rows,more,head,tail};
+ logLoaded=true;
+}
+async function fetchAdminPage({previous=false,initial=false,refresh=false}={}){
+ if(!account||!adminState.config)return;
+ if(!initial&&adminState.loading)return;
+ const original=adminState.controller;original?.abort();
+ const controller=new AbortController();adminState.controller=controller;adminState.loading=true;
+ const config=adminState.config,top=adminState.top,limit=account.limits.page;
+ const request={filters:config.filters,and:config.and};
+ if(refresh&&top?.head)request.after=top.head;
+ else if(!initial&&!refresh&&previous){request.after=adminState.head;request.previous=true;}
+ else if(!initial&&!refresh)request.before=adminState.tail;
+ const target=initial||refresh?0:previous?Math.max(0,page-1):page+1;
+ $('refresh').disabled=true;showStatus('loading');$('next').disabled=true;$('prev').disabled=true;
+ try{
+  // Summary is a separate bounded query, never run during ordinary page navigation.
+  const summaryPromise=(initial||refresh)?adminRequest('summary',config,controller.signal).then(value=>({value}),err=>({err})):null;
+  const packet=await adminRequest('logs',request,controller.signal);
+  if(controller.signal.aborted||adminState.controller!==controller)return;
+  let rows=unpackAdmin(packet),more=packet.more,head=packet.head,tail=packet.next;
+  if(refresh&&top?.head&&!packet.more){
+   const merged=new Map([...rows,...top.rows].map(x=>[x.event.event_id,x]));
+   const all=[...merged.values()];more=top.more||all.length>limit;rows=all.slice(0,limit);
+   head=packet.head??top.head;tail=all.length>limit?rows.at(-1).cursor:top.tail??packet.next;
+  }else if(refresh&&packet.more&&top?.head){more=true;}
+  if(refresh)adminState.exportCursor=null;
+  if(previous)more=true;
+  publishAdminPage(rows,more,target,head,tail);render();
+  if(summaryPromise){const summary=await summaryPromise;if(controller.signal.aborted||adminState.controller!==controller)return;
+   adminState.summary=summary.value??null;if(summary.err&&summary.err.name!=='AbortError')showStatus('loadError');}
+  if(!summaryPromise||adminState.summary)showStatus(!rows.length&&more?'databaseScanMore':'databaseHint');
+ }catch(e){if(!controller.signal.aborted&&adminState.controller===controller)showStatus('loadError');}
+ finally{if(adminState.controller===controller&&!controller.signal.aborted){adminState.loading=false;$('refresh').disabled=false;render();}}
+}
+function adminNavigate(previous){
+ if(adminState.loading||!logLoaded||!account)return;
+ if(previous?page===0||!adminState.head:!adminState.more||!adminState.tail)return;
+ return fetchAdminPage({previous});
+}
+function refreshAdmin(){return fetchAdminPage({refresh:true});}
+async function exportAdmin(){
+ if(!account||!logLoaded||adminState.exporting||!adminState.config)return;
+ adminState.exporting=true;const controller=new AbortController();adminState.exportController=controller;render();
+ try{
+  const config=adminState.config,packet=await adminRequest('export',{filters:config.filters,and:config.and,before:adminState.exportCursor},controller.signal);
+  if(controller.signal.aborted)return;
+  const rows=unpackAdmin(packet);if(rows.length){
+   const url=URL.createObjectURL(new Blob([rows.map(x=>JSON.stringify(x.event)).join('\n')+'\n'],{type:'application/x-ndjson'}));
+   const a=document.createElement('a');a.href=url;a.download='cluster-system-log-'+new Date().toISOString().replace(/[:.]/g,'-')+'.jsonl';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  adminState.exportCursor=packet.more?packet.next:null;showStatus(packet.more?(rows.length?'databaseExportMore':'databaseExportScan'):'databaseExportDone');
+ }catch(e){if(!controller.signal.aborted)showStatus('loadError');}
+ finally{if(adminState.exportController===controller){adminState.exporting=false;render();}}
+}
+// Only an expanded chain requests its related occurrences, one bounded page at a time.
+$('rows').addEventListener('toggle',event=>{
+ const detail=event.target;
+ if(!adminMode||!detail.open||!detail.matches('[data-chain]')||!detail.dataset.chain||detail.dataset.loaded)return;
+ detail.dataset.loaded='1';const target=detail.querySelector('[data-chain-content]'),epoch=adminState.chainEpoch;
+ const fetchChain=async before=>{
+  target.textContent=tr('loading');
+  try{
+   const packet=await adminRequest('chain',{chain:detail.dataset.chain,before},adminState.controller?.signal);
+   if(epoch!==adminState.chainEpoch||!detail.isConnected)return;
+   target.innerHTML=unpackAdmin(packet).map(x=>node(x.event)).join(' ')||'—';
+   if(packet.more){const button=document.createElement('button');button.textContent=tr('databaseMore');button.onclick=()=>fetchChain(packet.next);target.append(button);}
+  }catch{if(detail.isConnected&&epoch===adminState.chainEpoch){target.textContent=tr('loadError');delete detail.dataset.loaded;}}
+ };
+ void fetchChain(null);
+},true);

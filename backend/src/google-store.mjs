@@ -1,3 +1,4 @@
+import {databaseAdminStore} from './plugins/database-admin-store.mjs';
 import {agentStore} from './agent-store.mjs';
 import {neon} from '@neondatabase/serverless';
 import {POLICY,CHAT_POLICY} from './core/main-core.mjs';
@@ -20,9 +21,14 @@ export const storeFor = env => makeStore(neon(env.O2_DATABASE_URL));
 export function makeStore(sql) {
   const query = (text, values = []) => sql.query(text,values,{fetchOptions:{signal:AbortSignal.timeout(6000)}});
   const compactAvailable=async()=> (await query("SELECT to_regprocedure('cluster_o2_log.append_auth_events(jsonb,uuid)') IS NOT NULL AS enabled"))[0]?.enabled;
-  const recordSystemEvents=events=>query("INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) SELECT (raw->>'event_id')::uuid,(raw->>'timestamp_utc')::timestamptz,raw FROM jsonb_array_elements($1::jsonb) AS payload(raw)",[JSON.stringify(events)]);
+  let systemDictionaryReady=false;
+  const recordSystemEvents=async events=>{
+    if(!systemDictionaryReady)systemDictionaryReady=(await query("SELECT to_regprocedure('cluster_o2_log.append_system_events(jsonb)') IS NOT NULL AS enabled"))[0]?.enabled===true;
+    if(systemDictionaryReady)return query("SELECT cluster_o2_log.append_system_events($1::jsonb)",[JSON.stringify(events)]);
+    return query("INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) SELECT (raw->>'event_id')::uuid,(raw->>'timestamp_utc')::timestamptz,raw FROM jsonb_array_elements($1::jsonb) AS payload(raw)",[JSON.stringify(events)]);};
   const recordSystemEvent=event=>recordSystemEvents([event]);
   return {
+    admin:databaseAdminStore(query),
     agent:agentStore(query,recordSystemEvents),
     recordSystemEvent,
     async reserveChat(actor,id,reserved,limit){return (await query("SELECT cluster_o2_chat.reserve($1,$2,$3,$4) AS decision",[actor,id,reserved,limit]))[0]?.decision},
