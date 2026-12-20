@@ -57,6 +57,20 @@ def main():
         control = lambda name: page.locator('[data-id="'+name+'"]')
         expect(page.locator('[data-command^="artifact md "]')).to_have_count(9)
         expect(row('wps direct file read')).to_be_visible()
+        expect(page.locator('[data-command^="md "] .wps-mode')).to_have_count(12)
+        expect(row('wps stream')).to_be_visible()
+        expect(page.get_by_text('Stream (s)',exact=True)).to_have_count(1)
+        control('search').fill('md document search')
+        expect(row('md document search')).to_be_visible()
+        expect(row('md file append')).to_have_count(0)
+        control('refresh').click()
+        row('md file append').locator('.wps-mode').click()
+        expect(control('editpath')).to_contain_text('wps direct file append')
+        control('choices').locator('button').filter(has_text='DENY').click()
+        control('save').first.click()
+        expect(row('md file append').locator('.wps-mode')).to_have_text('DENY')
+        expect(row('wps direct file append').locator('.wps-mode')).to_have_text('DENY')
+
         for i, locale in enumerate(('zh','en','fr','ja','es','hi')):
             page.evaluate('i=>fixture.localize(i)',i)
             desc=page.evaluate('l=>fixture.description(l)',locale)
@@ -77,6 +91,9 @@ def main():
         exported = Path(request.value.path()).read_text()
         assert all('artifact md '+x in exported for x in ('create','write','append','read','inspect','validate','commit','export','delete'))
         assert 'wps direct file read' in exported
+        assert '## wps stream resume' in exported
+        assert '## md document patch' in exported
+        assert '## md file append' in exported and 'Internal only · '+chr(96)+'wps direct file append' in exported
         row('artifact md write').locator('.wps-mode').click()
         control('choices').locator('button').filter(has_text='QUERY').click()
         control('save').first.click()

@@ -144,3 +144,34 @@ test('chunk failure or version conflict before publication never replaces the or
  assert.equal(await file.text(),'external writer');
  assert.deepEqual([aborted,published,mutation],[2,0,0]);
 });
+
+test('automatic journal never resumes over a changed version; reconciles a lost close acknowledgment only once',async()=>{
+ const {resumeMarkdownWrite}=await import('../../modules/md/write-journal.mjs');
+ const areaById=new Map(),written=[];
+ const store=async id=>{
+  let e=areaById.get(id);
+  if(!e){e={m:null,blocks:new Map()};areaById.set(id,e);}
+  return {exists:async()=>!!e.m,read:async()=>structuredClone(e.m),start:async()=>{},
+   save:async(m,i,b)=>{e.m=structuredClone(m);if(b){e.blocks.set(i,b);written.push(i)}},
+   chunk:async i=>e.blocks.get(i),close(){},clear:async()=>{e.m=null;e.blocks.clear()}};
+ };
+ let live=new Blob(['original']),stop=false,interrupt=true,closes=0;
+ const bytes=Buffer.alloc(MiB+1,97);
+ const spec={scope:['a','mount','notes.md'],base:digest('original'),descriptor:['write',digest(bytes)],store,
+  locks:{request:async(_id,_options,fn)=>fn({})},current:async()=>live,
+  prepare:async()=>({blob:new Blob([bytes]),resultBytes:bytes.length}),
+  verify:async()=>{if(stop)throw Error('fixture interrupted')},
+  progress:phase=>{if(interrupt&&phase==='TRANSFERRING')stop=true},markMutation(){},
+  writer:async()=>{const chunks=[];return {write:async b=>chunks.push(b),abort:async()=>{},close:async()=>{closes++;live=new Blob(chunks);throw Error('lost close acknowledgment');}}}
+ };
+ await assert.rejects(resumeMarkdownWrite(spec),/fixture interrupted/);
+ assert.deepEqual(written,[0]);
+ live=new Blob(['changed elsewhere']);stop=false;interrupt=false;
+ await assert.rejects(resumeMarkdownWrite(spec),{code:'STREAM_VERSION_CONFLICT'});
+ assert.equal(closes,0);assert.deepEqual(written,[0]);
+ live=new Blob(['original']);
+ await assert.rejects(resumeMarkdownWrite(spec),{code:'UNKNOWN_OUTCOME'});
+ assert.deepEqual(written,[0,1]);
+ assert.equal((await resumeMarkdownWrite(spec)).replayed,true);
+ assert.equal(closes,1);assert.equal(live.size,bytes.length);
+});

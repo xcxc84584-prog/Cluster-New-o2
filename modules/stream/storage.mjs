@@ -44,6 +44,7 @@ export async function staging(id,scope){
    });
    key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   },
+  async exists(){return !!await get(prefix+'meta');},
   async read(){
    key=await get(prefix+'key');
    return JSON.parse(new TextDecoder().decode(await load('meta')));
@@ -57,6 +58,7 @@ export async function staging(id,scope){
     if(block)s.put(block,prefix+index);
    });
   },
+  async trimChunks(count){await tx('readwrite',s=>{for(let i=0;i<count;i++)s.delete(prefix+i);});},
   async clear(){await remove(id);await tx('readwrite',s=>s.delete('ttl/'+id))}
  };
 }

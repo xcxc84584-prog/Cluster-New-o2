@@ -65,15 +65,26 @@ export const commandFor=id=>COMMANDS.find(c=>c.id===canonical(id));
 export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
 // The catalog is compiled from each registered plugin; WPS's parser remains WPS-only.
 export const ARTIFACT_ROOTS=Object.freeze(artifactCliRegistry.nodes.map(spec=>Object.freeze({...spec,id:spec.path})));
-export const UI_COMMANDS=Object.freeze([...COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
-export const registeredCommandFor=id=>UI_COMMANDS.find(c=>c.id===canonical(id));
-export const nodes=Object.freeze([...new Set([...UI_COMMANDS.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
+const MD_ACTIONS=Object.freeze(['document.index','document.search','document.patch','file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete']);
+const MD_VERSION_REQUIRED=Object.freeze(['file.write','file.delete','file.append']);
+const policyCommands=Object.freeze([...COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
+// Aliases are for discovery and execution through the internal parser only.
+// They share their backing WPS policy and never create separate permission keys.
+export const MOUNTED_MD_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIRECT'&&MD_ACTIONS.includes(c.action)).map(c=>{
+ const required=Object.freeze([...new Set([...c.required,...(c.action.startsWith('file.')?['path']:[]),...(MD_VERSION_REQUIRED.includes(c.action)?['if-version']:[])])]);
+ return Object.freeze({...c,id:'md '+c.action.replace('.',' '),policyId:c.id,internalOnly:true,
+  required,optional:Object.freeze(c.optional.filter(key=>!required.includes(key)&&key!=='encoding'))});
+}));
+export const UI_COMMANDS=Object.freeze([...policyCommands,...MOUNTED_MD_COMMANDS]);
+export const registeredCommandFor=id=>policyCommands.find(c=>c.id===canonical(id));
+export const nodes=Object.freeze([...new Set([...policyCommands.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
 const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
 const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
-const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),'','`'+usage(c)+'`','']);
+export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
+const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
@@ -117,9 +128,9 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(mode!=='stream'&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
  if(c.action.startsWith('document.')&&!/\.(md|markdown)$/i.test(args.path||''))throw fail('INVALID_PATH');
  if(md){
-  if(!['document.index','document.search','document.patch','file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete'].includes(c.action))throw fail('UNKNOWN_COMMAND');
+  if(!MD_ACTIONS.includes(c.action))throw fail('UNKNOWN_COMMAND');
   if(c.action.startsWith('file.')&&(!/\.(md|markdown)$/i.test(args.path||'')||args.encoding==='base64'))throw fail('INVALID_PATH');
-  if(['file.write','file.delete','file.append'].includes(c.action)&&!args['if-version'])throw fail('VERSION_REQUIRED');
+  if(MD_VERSION_REQUIRED.includes(c.action)&&!args['if-version'])throw fail('VERSION_REQUIRED');
  }
  return Object.freeze({...(md?{md:true}:{}),api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
 }

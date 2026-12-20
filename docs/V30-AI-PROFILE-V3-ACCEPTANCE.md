@@ -32,7 +32,7 @@ Transfer staging uses the smaller of 256 MiB and estimated free browser storage 
 
 Headless Chromium using real OPFS operations behind a controlled mount/permission adapter appended four bytes to an existing 8 MiB + 1 byte document: 8,388,613 final bytes, nine chunks, **505.8 ms in one local successful run**. Aborting after the first chunk left the prior content unchanged; a separate unit fixture covers a source version changing before commit and fake write I/O failure. This confirms one browser and size, not a native picker mount, exhaustive fault matrix, 256 MiB capacity, or a provider/API throughput claim.
 
-The automatic write path is one native temporary-writer operation; it does **not** persist checkpoint state across a reload. The explicit WPS Stream staging path remains the resume mechanism. Inline CLI content is still materialized within existing JSON/model/Direct limits; no new reference-based path for arbitrarily large writes was added. Existing file version checks cannot guarantee atomic compare-and-swap against external edits in the final validation-to-close interval on all file systems.
+Existing-file Markdown overwrite/append/patch in Stream mode persist encrypted blocks and isolated progress for six minutes. After a reload, retry the identical command from the same account and unchanged mount with its original version; already durable blocks are not staged again. Publication still uses a native temporary writer. If an unknown outcome has persisted the intended hash, the retry acknowledges success only when the current file matches that hash; otherwise it does not write again. Small Direct writes and creating a new file do not use this journal. The browser does not automatically replay a pending model action. Inline CLI content is still materialized within existing JSON/model/Direct limits; no new reference-based path for arbitrarily large writes was added. Existing file version checks cannot guarantee atomic compare-and-swap against external edits in the final validation-to-close interval on all file systems.
 
 ## Still not ready for production acceptance
 
@@ -57,3 +57,8 @@ Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com
 | 10 P plugins/events | PARTIAL | Existing Chat progress and chain hooks; all UI phases and lifecycle not certified. |
 | 11 P parameters/versions | PARTIAL | Central typed clamps, saved V2 migration and four domains; device/transport calibration and provider-context negotiation not complete. |
 | 12 Logging | PARTIAL | Effective output budget and counts at the existing usage event; full log retention and replay matrix not certified. |
+
+
+### Web Command catalog
+
+The same registry exposes md file, md fold and md document in the command tree, search and catalog export. There are twelve internal leaf commands; the descriptions are shared with their six-language WPS definitions. A leaf edits the backing WPS rule rather than creating a second authorization state. WPS Stream is active and listed once; only WPS Collab is marked reserved. Artifact Markdown and the external WPS-only parser are unchanged.

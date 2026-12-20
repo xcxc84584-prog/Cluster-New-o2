@@ -157,6 +157,44 @@ def main():
             assert auto['mode']=='STREAM' and auto['bytes']==8*1024*1024+5
             assert auto['mutations']==1 and auto['chunkCount']==9 and auto['identical']
             print(f"Mounted Markdown auto append via OPFS: {auto['bytes']} bytes, {auto['chunkCount']} chunks; {auto['ms']:.1f}ms")
+            journal = """async step=>{
+              const {createWps}=await import('/assets/wps/index.mjs');
+              const {parse}=await import('/assets/command-core/registry.mjs');
+              const {digest,scan}=await import('/assets/stream/core.mjs');
+              const root=await navigator.storage.getDirectory(),path='journal-resume.md';
+              const original='m'.repeat(8*1024*1024+1);
+              const handle=await root.getFileHandle(path,{create:step==='stage'});
+              if(step==='stage'){const w=await handle.createWritable();await w.write(original);await w.close();}
+              const dir={kind:'directory',queryPermission:async()=> 'granted',getFileHandle:(...a)=>root.getFileHandle(...a)};
+              const wps=createWps({permissions:{get:async()=>({R:'A',W:'A'})},
+                mounts:{capability:async()=>({handle:dir,kind:'directory',revision:1})}});
+              const spec=parse('md file append --resource root --path '+path+' --data tail --if-version '+digest(original),8,{internal:true});
+              const chunks=[],put=IDBObjectStore.prototype.put;
+              IDBObjectStore.prototype.put=function(value,key){
+                if(typeof key==='string'&&/^md-[a-f0-9]+[/][0-9]+$/.test(key))chunks.push(Number(key.split('/').at(-1)));
+                return put.call(this,value,key);
+              };
+              let interrupt=false,mutations=0,code=null,first=null,replay=null;
+              const ctx={actorId:'browser-journal-fixture',settings:{limitMiB:8},
+                guard:()=>{if(interrupt)throw new DOMException('simulated tab loss','AbortError')},
+                markMutation:()=>mutations++,progress:phase=>{if(step==='stage'&&phase==='TRANSFERRING')interrupt=true}};
+              try{
+                try{first=await wps.execute(spec,ctx)}catch(e){code=e.code;}
+                if(step==='resume')replay=await wps.execute(spec,ctx);
+                const textHash=await scan(await handle.getFile(),{verify:async()=>{}});
+                return {chunks,mutations,code,first,replay,
+                        identical:textHash===digest(step==='stage'?original:original+'tail')};
+              }finally{IDBObjectStore.prototype.put=put;}
+            }"""
+            interrupted=recovery.evaluate(journal,'stage')
+            assert interrupted['code']=='CANCELLED' and interrupted['chunks']==[0], interrupted
+            assert interrupted['mutations']==0 and interrupted['identical']
+            recovery.reload()
+            resumed=recovery.evaluate(journal,'resume')
+            assert resumed['code'] is None and resumed['chunks']==list(range(1,9))
+            assert resumed['first']['written'] and resumed['replay']['replayed']
+            assert resumed['mutations']==1 and resumed['identical']
+            print('Automatic Markdown reload: reused first durable chunk, persisted 8 missing, published once')
             recovery.close()
             f.locator('#msg').fill('# Earlier message\n\n'+'\n\n'.join(
                 f'Paragraph {i}. This is intentional scrolling space.' for i in range(55)))

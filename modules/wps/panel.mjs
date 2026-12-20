@@ -1,4 +1,4 @@
-import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
+import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
  artifactContent:['Markdown 內容（另行傳送，不放進命令）','Markdown content (sent separately from the command)','Contenu Markdown (envoyé hors commande)','Markdown の内容（コマンドとは別送）','Contenido Markdown (enviado aparte del comando)','Markdown सामग्री (कमांड से अलग भेजी जाती है)'],
@@ -132,7 +132,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  function select(id,values){const s=$(id),old=s.value;s.replaceChildren(...values.map(([v,txt])=>{const o=el('option',txt);o.value=v;return o;}));s.value=values.some(([v])=>v===old)?old:values[0][0];}
  function renderTree(){
   const state=core.state(),q=$('search').value.trim().toLocaleLowerCase(),filter=$('state').value;
-  const matched=UI_COMMANDS.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).map(id=>branches.has(id)?desc(branches.get(id)):'')].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.id,state)===filter));
+  const matched=UI_COMMANDS.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).map(id=>branches.has(id)?desc(branches.get(id)):'')].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
   const list=$('tree'),hierarchy=new Map();list.replaceChildren();
   for(const command of matched){
    let parent='';
@@ -145,22 +145,32 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    const isLeaf=leaf.has(id),set=isLeaf?details:open;
    const expanded=set.has(id)||(!isLeaf&&Boolean(q||filter));
    const descriptor=leaf.get(id)||branches.get(id);
-   const segment=id.split(' ').at(-1),label=id==='wps direct'?'Direct (d)':segment;
+   const segment=id.split(' ').at(-1),label=id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':segment;
    const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);r.dataset.command=id;
    const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
    b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
-   const mode=core.effective(id,state),p=btn(mode,()=>edit(id));p.className='wps-mode';p.dataset.mode=mode;p.title=t(mode);
-   const count=state.grants.filter(g=>g.command===id).length;if(count){p.title+=' · '+t('scoped')+': '+count;p.append(el('small',' · '+count));}
-   r.append(b,p);list.append(r);
-   if(expanded&&isLeaf)list.append(el('code',usage(descriptor),'wps-usage'));
+   const policyId=descriptor?.policyId??id;
+   r.append(b);
+   if(id==='md'||id.startsWith('md ')&&!isLeaf){
+    if(id==='md')r.append(el('small',internalCommandLabel(locale())));
+   }else{
+    const mode=core.effective(policyId,state),p=btn(mode,()=>edit(id,policyId));p.className='wps-mode';p.dataset.mode=mode;p.title=t(mode);
+    const count=state.grants.filter(g=>g.command===policyId).length;if(count){p.title+=' · '+t('scoped')+': '+count;p.append(el('small',' · '+count));}
+    r.append(p);
+   }
+   list.append(r);
+   if(expanded&&isLeaf){
+    list.append(el('code',usage(descriptor),'wps-usage'));
+    if(descriptor.internalOnly)list.append(el('small',internalCommandLabel(locale())+' · '+policyId,'wps-usage'));
+   }
    if(expanded&&!isLeaf){
     for(const child of hierarchy.get(id)||[])row(child,level+1);
-    if(id==='wps'&&!q&&!filter)for(const [name,alias] of [['Stream','s'],['Collab','c']]){const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',1);r.append(el('span',name+' ('+alias+')'),el('small',t('reserved')));list.append(r);}
+    if(id==='wps'&&!q&&!filter)for(const [name,alias] of [['Collab','c']]){const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',1);r.append(el('span',name+' ('+alias+')'),el('small',t('reserved')));list.append(r);}
    }
   }
   for(const id of hierarchy.get('')||[])row(id,0);
  }
- function edit(id){target=id;draft=core.effective(id);$('editpath').textContent=id;$('cascade').hidden=leaf.has(id);$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
+ function edit(id,policyId=id){target=policyId;draft=core.effective(policyId);$('editpath').textContent=id===policyId?id:id+' → '+policyId;$('cascade').hidden=leaf.has(id);$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
  function renderChoices(){
   $('choices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
  }

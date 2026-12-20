@@ -50,7 +50,7 @@ export async function writeMarkdownBlob(target,writer,context){
  validate();
  return {bytes:target.size,version};
 }
-export async function patchSource(blob,args,writer,context){
+export async function patchBlob(blob,args){
  const start=Number(args.offset),length=Number(args.length);
  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(length)||start<0||length<0||start+length>blob.size)throw fail('INVALID_RANGE');
  for(const offset of [start,start+length]){
@@ -58,7 +58,10 @@ export async function patchSource(blob,args,writer,context){
   if((byte&192)===128)throw fail('INVALID_RANGE');
  }
  const insert=enc.encode(args.data);
- const target=new Blob([blob.slice(0,start),insert,blob.slice(start+length)]);
+ return new Blob([blob.slice(0,start),insert,blob.slice(start+length)]);
+}
+export async function patchSource(blob,args,writer,context){
+ const target=await patchBlob(blob,args);
  await writeMarkdownBlob(target,writer,context);
  return target.size;
 }

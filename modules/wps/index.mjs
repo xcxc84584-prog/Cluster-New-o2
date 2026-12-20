@@ -1,7 +1,8 @@
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
-import {locate,patchSource,writeMarkdownBlob} from '../md/document.mjs';
-import {scan,route} from '../stream/core.mjs';
+import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
+import {resumeMarkdownWrite} from '../md/write-journal.mjs';
+import {scan,route,digest} from '../stream/core.mjs';
 import {transfer,readRange} from '../stream/session.mjs';
 import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const source='modules/wps/index.mjs';
@@ -151,7 +152,7 @@ export function createWps({permissions,mounts}){
    if(action==='file.delete'){
     if(!path.length||args.confirm!=='yes')throw fail('NOT_SUPPORTED');
     const parent=await directory(path.slice(0,-1)),h=await parent.getFileHandle(path.at(-1));
-    const original=await h.getFile(),before=stamp(original);if(args['if-version'])await checkVersion(original);await verify();
+    const original=await h.getFile(),before=stamp(original);await verify();
     const latest=await parent.getFileHandle(path.at(-1));
     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
@@ -209,12 +210,23 @@ export function createWps({permissions,mounts}){
      try{h=await parent.getFileHandle(path.at(-1));}
      catch(e){if(e.name==='NotFoundError')throw fail('FILE_NOT_FOUND');throw e;}
     }else h=await file();
-    const original=await h.getFile(),before=stamp(original);if(args['if-version'])await checkVersion(original);await verify();
+    const original=await h.getFile(),before=stamp(original);await verify();
     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
     const append=action==='file.append',patch=action==='document.patch';
     const total=(append?original.size:0)+data.length;
     const mode=patch?'STREAM':request.md?route({size:total,limit:max}):null;
     if(mode==='STREAM'&&!patch&&total>policy.stageBytes)throw fail('STREAM_SIZE_LIMIT');
+    if(request.md&&mode==='STREAM'&&typeof context.actorId==='string'&&context.actorId){
+     const options={keepExistingData:false,mode:'exclusive'};
+     return await resumeMarkdownWrite({
+      scope:[context.actorId,request.agentSession??null,id,initial.revision,path],
+      base:args['if-version'],descriptor:[action,args.offset??null,args.length??null,digest(data)],
+      async current(){await verify();const latest=await file();if(!await h.isSameEntry(latest))throw fail('CONFLICT');return latest.getFile();},
+      async prepare(live){const blob=patch?await patchBlob(live,args):new Blob(append?[live,data]:[data]);return {blob,resultBytes:patch?blob.size:data.length};},
+      writer:()=>h.createWritable(options),verify,progress,markMutation:context.markMutation
+     });
+    }
+    if(args['if-version'])await checkVersion(original);await verify();
     const stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});let committed=false;
     try{
      let written=data.length;
