@@ -63,6 +63,29 @@ def main():
             with page.expect_download() as d:
                 page.locator('#export').click()
             assert 'Rare oldest fixture' in d.value.path().read_text()
+            page.locator('#type').select_option('Plugin')
+            page.locator('#query').fill('fixture')
+            expect(page.locator('#metrics')).to_contain_text('62')
+            expect(page.locator('#refresh')).to_be_enabled()
+            first=page.locator('#rows .entry').first.get_attribute('data-event')
+            assert ctx.request.post(origin+'/__fixture/database-late-event').ok
+            with page.expect_response(lambda r:r.url.endswith('/api/v1/database/logs') and
+                                      'reconcile' in r.request.post_data_json) as delta:
+                page.locator('#refresh').click()
+            output=delta.value.json()['output']
+            assert len(output['items'])==1 and len(output['order'])==25
+            expect(page.locator('#rows')).to_contain_text('Late committed fixture')
+            expect(page.locator('#metrics')).to_contain_text('63')
+            assert page.locator('#rows .entry').first.get_attribute('data-event')==first
+            assert len(set(output['order']))==25
+            seen=set(output['order'])
+            for number in (2,3):
+                page.locator('#next').click()
+                expect(page.locator('#page')).to_have_text(str(number))
+                ids=set(page.locator('#rows .entry').evaluate_all('rows=>rows.map(row=>row.dataset.event)'))
+                assert not seen.intersection(ids)
+                seen.update(ids)
+            assert len(seen)==63
             for width in (320,375,1280):
                 page.set_viewport_size({'width':width,'height':740})
                 for lang in range(6):

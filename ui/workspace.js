@@ -458,7 +458,7 @@ async function fetchAdminPage({previous=false,initial=false,refresh=false}={}){
  const controller=new AbortController();adminState.controller=controller;adminState.loading=true;
  const config=adminState.config,top=adminState.top,limit=account.limits.page;
  const request={filters:config.filters,and:config.and};
- if(refresh&&top?.head)request.after=top.head;
+ if(refresh)request.reconcile=(top?.rows??[]).map(x=>x.event.event_id);
  else if(!initial&&!refresh&&previous){request.after=adminState.head;request.previous=true;}
  else if(!initial&&!refresh)request.before=adminState.tail;
  const target=initial||refresh?0:previous?Math.max(0,page-1):page+1;
@@ -469,11 +469,14 @@ async function fetchAdminPage({previous=false,initial=false,refresh=false}={}){
   const packet=await adminRequest('logs',request,controller.signal);
   if(controller.signal.aborted||adminState.controller!==controller)return;
   let rows=unpackAdmin(packet),more=packet.more,head=packet.head,tail=packet.next;
-  if(refresh&&top?.head&&!packet.more){
-   const merged=new Map([...rows,...top.rows].map(x=>[x.event.event_id,x]));
-   const all=[...merged.values()];more=top.more||all.length>limit;rows=all.slice(0,limit);
-   head=packet.head??top.head;tail=all.length>limit?rows.at(-1).cursor:top.tail??packet.next;
-  }else if(refresh&&packet.more&&top?.head){more=true;}
+  if(refresh){
+   // Reconcile against a fresh bounded first page instead of assuming an
+   // event cannot commit below the previous time cursor.
+   const byId=new Map([...(top?.rows??[]),...rows].map(x=>[x.event.event_id,x]));
+   if(!Array.isArray(packet.order)||packet.order.length>limit||
+      new Set(packet.order).size!==packet.order.length||packet.order.some(id=>!byId.has(id)))throw Error('INVALID_LOG_DELTA');
+   rows=packet.order.map(id=>byId.get(id));
+  }
   if(refresh)adminState.exportCursor=null;
   if(previous)more=true;
   publishAdminPage(rows,more,target,head,tail);render();

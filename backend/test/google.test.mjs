@@ -432,6 +432,29 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const found=await readPage({...sparseFilter,before:sparse.next});assert.equal(unpack(found)[0].event_id,rare.event_id);
     const latest=makeEvent(0,'late arrival');await store.recordSystemEvent(latest);
     const refreshed=await readPage({after:firstPage.head});assert(unpack(refreshed).some(e=>e.event_id===latest.event_id));
+    // A second DB transaction receives an event, then commits only after
+    // another session has advanced the receipt cursor past it.
+    const slow=new Client({connectionString:process.env.O2_TEST_PG_URL});
+    const delayed=makeEvent(1,'committed behind the cursor');
+    await slow.connect();
+    try{
+      await slow.query('SET ROLE cluster_o2_google_worker');
+      await slow.query('BEGIN');
+      const slowStore=makeStore({query:(sql,args)=>slow.query(sql,args).then(r=>r.rows)});
+      await slowStore.recordSystemEvent(delayed);
+      const newest=makeEvent(0,'committed first');await store.recordSystemEvent(newest);
+      const baseline=await readPage({});
+      assert.equal(unpack(baseline)[0].event_id,newest.event_id);
+      assert(!unpack(baseline).some(e=>e.event_id===delayed.event_id));
+      await slow.query('COMMIT');
+      const oldDelta=await readPage({after:baseline.head});
+      assert(!unpack(oldDelta).some(e=>e.event_id===delayed.event_id));
+      const repaired=await readPage({reconcile:unpack(baseline).map(e=>e.event_id)});
+      assert.deepEqual(unpack(repaired).map(e=>e.event_id),[delayed.event_id]);
+      assert.deepEqual(repaired.order.slice(0,2),[newest.event_id,delayed.event_id]);
+      const continuation=await readPage({before:repaired.next});
+      assert(!unpack(continuation).some(e=>repaired.order.includes(e.event_id)));
+    }finally{await slow.end();}
     const detail=await adminCall('chain',{chain},adminCookie);assert.equal(detail.status,200);assert.equal((await detail.json()).output.items.length,25);
     const summary=await adminCall('summary',{filters:[{type:'Plugin',q:'fixture'}],and:true,marks:[{type:'ALL',q:'duplicate'}]},adminCookie);
     assert.equal(summary.status,200,await summary.clone().text());assert((await summary.json()).output.total>=1102);
@@ -445,7 +468,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     }
     await client.query('RESET ROLE');
     const compressedAdmin=(await client.query("SELECT count(*)::int AS n,count(distinct body_id)::int AS bodies FROM cluster_o2_log.occurrences WHERE extra->>'chain_run_id'=$1",[chain])).rows[0];
-    assert.equal(compressedAdmin.n,1102);assert.equal(compressedAdmin.bodies,3);
+    assert.equal(compressedAdmin.n,1104);assert.equal(compressedAdmin.bodies,5);
     await client.query('SET ROLE cluster_o2_google_worker');
     assert.equal((await adminCall('logout',{},adminCookie)).status,200);assert.equal((await adminCall('logs',{},adminCookie)).status,401);
 

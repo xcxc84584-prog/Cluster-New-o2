@@ -55,11 +55,14 @@ export function packRows(rows){
  }
  return {version:1,bodies,items};
 }
-function pageOutput(result,size,reverse=false){
+function pageOutput(result,size,reverse=false,known=null){
  const rows=result.rows,selected=rows.slice(0,size),extra=rows.length>size;
  const start=result.scanHead,finish=extra?fromRow(selected.at(-1)):result.scanTail;
  if(reverse)selected.reverse();
- return {...packRows(selected),more:extra||result.scanMore,
+ // Existing log envelopes are append-only. Send the new order plus only
+ // the bodies the client doesn't already hold; cursors reflect the fresh window.
+ const changed=known?selected.filter(row=>!known.has(row.event_id)):selected;
+ return {...packRows(changed),...(known?{order:selected.map(row=>row.event_id)}:{}),more:extra||result.scanMore,
   next:reverse?start:finish,head:reverse?finish:start};
 }
 async function audit(db,event,status){
@@ -127,9 +130,16 @@ export async function databaseAdminRoute(request,env,db){
   const size=op==='export'?P.exportSize:P.pageSize;
   const reverse=op==='logs'&&body.previous===true;
   if(reverse&&(!after||before))return error(400,'INVALID_REQUEST');
+  let known=null;
+  if(body.reconcile!==undefined){
+   if(op!=='logs'||before||after||reverse||!Array.isArray(body.reconcile)||body.reconcile.length>P.pageSize||
+       body.reconcile.some(id=>typeof id!=='string'||!uuid.test(id)))return error(400,'INVALID_REQUEST');
+   known=new Set(body.reconcile.map(id=>id.toLowerCase()));
+   if(known.size!==body.reconcile.length)return error(400,'INVALID_REQUEST');
+  }
   const rows=await db.admin.page(hash,{filters:op==='chain'?[]:fs,and,before,after,size,chain,reverse});
   if(op==='export')await audit(db,'DATABASE_LOG_EXPORT','SUCCESS');
-  return ok(pageOutput(rows,size,reverse));
+  return ok(pageOutput(rows,size,reverse,known));
  }catch(e){
   if(e?.code==='28000')return authError();
   if(e?.code==='ADMIN_BUSY')return error(429,'ADMIN_BUSY',{'Retry-After':'1'});

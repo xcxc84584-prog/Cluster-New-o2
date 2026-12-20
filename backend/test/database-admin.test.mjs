@@ -29,6 +29,13 @@ test('admin route serves the shared shell, isolated password session, authorizat
  assert.equal(calls[0].size,25);assert.deepEqual(calls[0].filters,[{type:'ALL',q:'literal %_'}]);
  assert.equal((await call('logs',{filters:[{type:'SQL',q:'anything'}]},cookie)).status,400);
  assert.equal((await call('logs',{before:{at:'invalid',id:'bad'}},cookie)).status,400);
+ const rowId='a1234567-1234-1234-1234-123456789abc';
+ assert.equal((await call('logs',{reconcile:[rowId,rowId]},cookie)).status,400);
+ assert.equal((await call('logs',{reconcile:[rowId],after:{at:'2026-12-20T10:03:00Z',id:rowId}},cookie)).status,400);
+ assert.equal((await call('export',{reconcile:[]},cookie)).status,400);
+ const emptyDelta=await call('logs',{reconcile:[rowId]},cookie);
+ assert.deepEqual((await emptyDelta.json()).output.order,[]);
+
  assert.equal((await call('session',{},cookie,{env:{DATABASE_PASSWORD:'different-fixture-password'}})).status,401);
  assert.equal((await call('session',{},cookie,{env:{DATABASE_PASSWORD:''}})).status,503);
  assert.equal((await worker.fetch(new Request(origin+'/api/v1/auth/session',{method:'POST',headers:{Origin:origin,Cookie:cookie}}),env)).status,401);
