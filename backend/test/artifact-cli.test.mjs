@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {CHAT_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {artifactCliRegistry,createArtifactCli,parseArtifactCommand} from '../../modules/artifact/cli.mjs';
 import {MAX_MARKDOWN_BYTES} from '../../modules/artifact/markdown.mjs';
 const mem=()=>{
@@ -131,6 +132,6 @@ test('serialized parallel dispatch and bounded task calls',async()=>{
  const req={source:'chat',taskId:'buildDoc',callId:'one'};
  const [a,b]=await Promise.all([run('create --name single.md',req),run('create --name single.md',req)]);
  assert.equal(a.artifact_id,b.artifact_id);assert.equal((await store.load()).docs.length,1);
- for(let i=0;i<31;i++)assert.equal((await run('inspect --id '+a.artifact_id,{...req,callId:'read-'+i})).status,'SUCCESS');
+ for(let i=0;i<CHAT_POLICY.maxArtifactCalls-1;i++)assert.equal((await run('inspect --id '+a.artifact_id,{...req,callId:'read-'+i})).status,'SUCCESS');
  assert.equal((await run('read --id '+a.artifact_id,{...req,callId:'overflow'})).error.code,'ARTIFACT_TOOL_LIMIT');
 });

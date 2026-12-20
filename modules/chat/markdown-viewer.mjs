@@ -1,4 +1,5 @@
 // Markdown attachment UI. All writes and downloads are delegated to the chat host.
+import {CHAT_POLICY} from "../core/ai-profile.mjs";
 const labels = {
  zh:['Markdown 文件','目錄','瀏覽','原始碼','搜尋文件','上一筆','下一筆','下載','儲存','關閉','沒有標題','尚未儲存','儲存中…','已儲存','無法儲存，修改仍保留。','無法下載。','捨棄修改？','捨棄','繼續編輯','唯讀','無相符結果','無法顯示預覽，可切到原始碼。'],
  en:['Markdown document','Outline','Preview','Source','Search document','Previous match','Next match','Download','Save','Close','No headings','Unsaved changes','Saving…','Saved','Could not save. Your edits are still here.','Could not download.','Discard unsaved changes?','Discard','Keep editing','Read only','No matches','Preview unavailable. Switch to Source.'],
@@ -8,6 +9,7 @@ const labels = {
  hi:['Markdown दस्तावेज़','विषय-सूची','पूर्वावलोकन','स्रोत','दस्तावेज़ खोजें','पिछला परिणाम','अगला परिणाम','डाउनलोड','सहेजें','बंद करें','कोई शीर्षक नहीं','बदलाव सहेजे नहीं गए','सहेजा जा रहा है…','सहेजा गया','सहेज नहीं सके। बदलाव अभी मौजूद हैं।','डाउनलोड नहीं हो सका।','बिना सहेजे बदलाव हटाएँ?','हटाएँ','संपादन जारी रखें','केवल पढ़ें','कोई परिणाम नहीं','पूर्वावलोकन उपलब्ध नहीं है। स्रोत खोलें।'],
 };
 const languages = ['zh','en','fr','ja','es','hi'];
+const largeNotice={zh:'大文件：僅顯示部分原始碼，請下載完整原檔。',en:'Large file: partial source preview; download the full original.',fr:'Fichier volumineux : aperçu source partiel ; téléchargez l’original complet.',ja:'大容量ファイル：ソースの一部を表示。完全な原本をダウンロードしてください。',es:'Archivo grande: vista parcial del código; descargue el original completo.',hi:'बड़ी फ़ाइल: आंशिक स्रोत पूर्वावलोकन; पूरी मूल फ़ाइल डाउनलोड करें।'};
 const outlineLabels={
  zh:['關閉目錄','展開：','收合：'],en:['Close outline','Expand: ','Collapse: '],fr:['Fermer le sommaire','Développer : ','Replier : '],
  ja:['目次を閉じる','展開：','折りたたむ：'],es:['Cerrar índice','Expandir: ','Contraer: '],hi:['विषय-सूची बंद करें','खोलें: ','समेटें: '],
@@ -57,7 +59,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  const by=id=>dialog.querySelector('#mdv-'+id);
  const source=by('source'), preview=by('preview'), outline=by('outline'), outlineList=by('outline-list'), query=by('query');
  const compact=()=>dialog.clientWidth<=760;
- let lang='en',file,editable=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
+ let lang='en',file,editable=false,large=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
  let marks=[],matches=[],active=-1,truncated=false,timer,searchDirty=false,status=null,previewFailed=false;
  let viewportHost=window,outlineRoots=[],selectedChapter=null;
  const collapsed=new Set(),chapterButtons=new Map();
@@ -103,7 +105,8 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   by('save').disabled=!dirty()||busy;
   source.readOnly=!editable||busy;
   by('download').disabled=typeof download!=='function';
-  by('status').textContent=status!==null?t(status):busy?t(12):dirty()?t(11):previewFailed?t(21):!editable?t(19):'';
+  by('toc').disabled=by('mode').disabled=large;
+  by('status').textContent=status!==null?t(status):large?largeNotice[lang]:busy?t(12):dirty()?t(11):previewFailed?t(21):!editable?t(19):'';
  }
  function clearMatches(){
   for(const m of marks)m.replaceWith(document.createTextNode(m.textContent));
@@ -263,7 +266,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  dialog.addEventListener('close',()=>{
   if(dialog.open)return;
   watchPosition(false);clearTimeout(timer);clearMatches();source.value='';preview.replaceChildren();outlineList.replaceChildren();focusOutline(false);
-  file=null;saved='';rendered=null;headings=[];outlineRoots=[];collapsed.clear();chapterButtons.clear();selectedChapter=null;by('confirm').hidden=true;
+  file=null;large=false;saved='';rendered=null;headings=[];outlineRoots=[];collapsed.clear();chapterButtons.clear();selectedChapter=null;by('confirm').hidden=true;
  });
  by('keep').onclick=()=>{by('confirm').hidden=true;by('close').focus();};
  by('discard').onclick=()=>{if(!busy)dialog.close();};
@@ -294,9 +297,9 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  return {
   open({file:attachment,text,editable:allowEdit=false}){
    if(disposed||dialog.open||!attachment)return false;
-   file=attachment;editable=Boolean(allowEdit&&typeof save==='function');busy=false;status=null;
-   query.value='';source.value=String(text??'');saved=source.value;rendered=null;previewFailed=false;
-   focusOutline(false);switchMode('preview');dialog.showModal();viewportHost=window.frameElement?window.parent:window;
+   file=attachment;large=Number.isSafeInteger(file.size)&&file.size>CHAT_POLICY.markdownRenderBytes;editable=Boolean(!large&&allowEdit&&typeof save==='function');busy=false;status=null;
+   query.value='';const raw=String(text??'');source.value=large?raw.slice(0,CHAT_POLICY.markdownRenderBytes/4):raw;saved=source.value;rendered=null;previewFailed=false;
+   focusOutline(false);switchMode(large?'source':'preview');dialog.showModal();viewportHost=window.frameElement?window.parent:window;
    position();watchPosition(true);preview.scrollTop=0;source.scrollTop=0;
    return true;
   },

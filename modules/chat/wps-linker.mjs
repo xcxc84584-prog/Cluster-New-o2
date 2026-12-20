@@ -1,3 +1,4 @@
+import {CHAT_POLICY,byteSize} from '../core/ai-profile.mjs';
 // Uses the public registered command parser, never shell execution.
 import {parse} from '../command-core/registry.mjs';
 const classification={'file.read':'READ','file.create':'WRITE','file.write':'UPDATE','file.delete':'DELETE','fold.create':'WRITE','fold.list':'SEARCH','mount.list':'SEARCH'};
@@ -16,6 +17,6 @@ export async function invokeWPSTool(call,invoke,emit,signal){
  emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{state:status==='SUCCESS'?'done':status==='CANCELLED'?'stopped':'error',status,error,durationMs:Math.round(performance.now()-start),operationId:result?.id||null,resultSummary:result?.result?{bytes:typeof result.result.bytes==='number'?result.result.bytes:null,entries:Array.isArray(result.result.entries)?result.result.entries.length:null}:null}});
  // No accidental unbounded data transfer, and no claim of a successful read if omitted.
  const encoded=JSON.stringify(result);
- if(encoded.length>512*1024)return {status:'ERROR',error:'MODEL_RESULT_LIMIT',execution_status:status};
+ if(byteSize(encoded)>CHAT_POLICY.maxToolResultBytes)return {status:'ERROR',error:'MODEL_RESULT_LIMIT',execution_status:status};
  return result;
 }

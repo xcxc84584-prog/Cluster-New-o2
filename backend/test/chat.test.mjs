@@ -1,12 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {chatRoute} from '../src/plugins/chat-api.mjs';
+import {chatRoute as route} from '../src/plugins/chat-api.mjs';
+import {PROFILE_VERSION} from '../../modules/core/ai-profile.mjs';
 import {createChatLinker} from '../../modules/chat/linker.mjs';
 import {describeCall} from '../../modules/chat/wps-linker.mjs';
 const actor={id:crypto.randomUUID(),kind:'visitor'};
 const env={O2_CHAT_WEB_MODEL:'fixture-model',O2_CHAT_WEB_KEY:'fixture-key'};
 const url='https://cluster.test/api/v1/chat';
-const make=(body,origin='https://cluster.test',cookie='__Host-cluster-o2='+ 'A'.repeat(43))=>new Request(url,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({actorId:actor.id,...body})});
+const roomId=crypto.randomUUID(),taskId=crypto.randomUUID();
+const make=(body,origin='https://cluster.test',cookie='__Host-cluster-o2='+ 'A'.repeat(43))=>new Request(url,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify({actorId:actor.id,...(body.op==='stream'?{taskId,roomId,profileLevel:'L3',profileVersion:PROFILE_VERSION,round:(body.contexts?.length||0)+1}:{}),...body})});
+// These original tests check provider protocol, not persistence. Adapt their
+// existing quota spies to the new round admission/settlement interface.
+const chatRoute=(request,env,db,options)=>route(request,env,{
+ ...db,
+ beginChatRound:async x=>({decision:await db.reserveChat(x.actor,x.request,x.reserved,x.quota),snapshot:x.snapshot,remainingMs:x.snapshot.effectiveLimits.taskMs}),
+ finishChatRound:async x=>{if(x.actual!=null)await db.settleChat?.(x.actor,x.request,x.actual);return true;},
+},options);
 const sse=events=>new Response(events.map(e=>'data: '+(typeof e==='string'?e:JSON.stringify(e))+'\n\n').join(''),{headers:{'Content-Type':'text/event-stream'}});
 const data={op:'stream',model:'web',requestId:crypto.randomUUID(),messages:[{role:'user',content:'Hello'}],tools:false};
 test('requires origin and session and rejects fake model verification',async()=>{
@@ -187,7 +196,7 @@ test('Artifact CLI is never dispatched through text output or while the model to
   {type:'response.output_text.delta',delta:encoded},
   {type:'response.completed',response:{status:'completed',output:[{type:'message',role:'assistant',content:[{type:'output_text',text:encoded}]}]}}
  ])});
- const events=(await r.text()).split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6)));
+ const events=(await r.text()).split('\n').filter(line=>line.startsWith('data: {')).map(line=>JSON.parse(line.slice(6))).filter(e=>e.choices);
  assert.equal(events[0].choices[0].delta.content,encoded);
  assert.equal(events[1].choices[0].finish_reason,'stop');assert.ok(!events[1].providerItems);
 });

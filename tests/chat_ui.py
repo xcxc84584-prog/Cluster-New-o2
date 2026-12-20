@@ -21,7 +21,9 @@ def main():
                 if body['op']=='quota':
                     route.fulfill(json={'output':{'used':0,'limit':100000,'modelId':'gpt-6-luna','configured':True}});return
                 if body['op']=='verify':
-                    route.fulfill(json={'output':{'modelId':'fixture-model','quota':{'used':0,'limit':100000}}});return
+                    route.fulfill(json={'output':{'modelId':body.get('modelId') or 'fixture-model','quota':{'used':0,'limit':100000}}});return
+                if body['op']=='cancel':
+                    route.fulfill(json={'output':{'cancelled':True}});return
                 stream_requests.append(body)
                 assert body['tools'] is True
                 if len(stream_requests)==1:
@@ -38,12 +40,19 @@ def main():
             page.wait_for_url(origin+'/cloud/workspace')
             page.locator('#navToggle').click();expect(page.locator('#sidebar nav a').first).to_have_attribute('id','chatNav');page.locator('#chatNav').click()
             f=page.frame_locator('#chatFrame');expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            def choose_model(mode):
+                f.locator('#modelPickerToggle').click()
+                expect(f.locator('#modelPicker')).to_be_visible()
+                expect(f.locator('#modelOptions [role=option]')).to_have_count(5)
+                f.locator(f'#modelOptions [data-mode="{mode}"]').click()
+                expect(f.locator('#modelPicker')).to_be_hidden()
+                expect(f.locator('#model')).to_have_value(mode)
             # Default is the web-provided Luna; explicit no-model mode still works.
             f.locator('#plus').click();f.locator('#tools button').nth(3).click()
             f.locator('#tools button').nth(1).click()
             expect(f.locator('#model')).to_have_value('web')
             expect(f.locator('#binding')).to_contain_text('gpt-6-luna')
-            f.locator('#model').select_option('none');f.locator('#bind').click()
+            choose_model('none');f.locator('#bind').click()
             expect(f.locator('#status')).not_to_have_text('')
             f.locator('#config [data-close=config]').first.click()
             f.locator('#plus').click()
@@ -70,9 +79,21 @@ def main():
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f.locator('#plus').click();f.locator('#tools button').filter(has_text='Agent').click()
             f.locator('#tools button').filter(has_text='Model setup').click()
-            expect(f.locator('#config input[type=checkbox]:not(#modelReplies)')).to_have_count(0)
+            expect(f.locator('#config input[type=checkbox]')).to_have_count(0)
             expect(f.locator('#config')).not_to_contain_text('WPS')
-            f.locator('#model').select_option('web');f.locator('#bind').click()
+            choose_model('sol')
+            expect(f.locator('#modelIdRow')).to_be_hidden()
+            expect(f.locator('#key')).to_be_visible()
+            choose_model('custom')
+            expect(f.locator('#modelId')).to_be_visible()
+            f.locator('#modelId').fill('fixture-custom')
+            f.locator('#key').fill('fixture-custom-key')
+            expect(f.locator('#bind')).to_be_enabled()
+            for level in range(9):
+                f.locator('#profileLevel').fill(str(level))
+                expect(f.locator('#profileDisplay')).to_have_text('∞' if level==8 else f'L{level}')
+            f.locator('#profileLevel').fill('3')
+            choose_model('web');f.locator('#bind').click()
             expect(f.locator('#status')).to_contain_text('Verified')
             f.locator('#config [data-close=config]').first.click()
             f.locator('#msg').fill('WPS status');f.locator('#send').click()
@@ -120,9 +141,10 @@ def main():
             f.locator('#newChat').click()
             expect(f.locator('#chatName')).not_to_have_value('Manual title')
             model_setup()
-            f.locator('#model').select_option('luna')
+            choose_model('luna')
             f.locator('#key').fill('fixture-byok-key')
-            f.locator('#modelReplies').uncheck()
+            f.locator('#profileLevel').fill('2')
+            expect(f.locator('#profileDisplay')).to_have_text('L2')
             f.locator('#bind').click()
             expect(f.locator('#status')).to_contain_text('Verified')
             expect(f.locator('#key')).to_have_value('')
@@ -130,10 +152,12 @@ def main():
             f.locator('#newChat').click()
             model_setup()
             expect(f.locator('#model')).to_have_value('luna')
-            expect(f.locator('#modelReplies')).not_to_be_checked()
+            expect(f.locator('#profileLevel')).to_have_value('2')
             expect(f.locator('#key')).to_have_value('')
             expect(f.locator('#binding')).to_contain_text('••••')
             expect(f.locator('#bind')).to_be_enabled()
+            choose_model('none')
+            expect(f.locator('#profileRow')).to_be_hidden()
             f.locator('#bind').click()
             expect(f.locator('#status')).to_contain_text('Verified')
             f.locator('#config [data-close=config]').first.click()
@@ -144,9 +168,11 @@ def main():
             page.reload()
             expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             model_setup()
-            expect(f.locator('#model')).to_have_value('luna')
-            expect(f.locator('#modelReplies')).not_to_be_checked()
-            expect(f.locator('#binding')).to_contain_text('••••')
+            expect(f.locator('#model')).to_have_value('none')
+            expect(f.locator('#profileRow')).to_be_hidden()
+            choose_model('luna')
+            expect(f.locator('#bind')).to_be_enabled()
+            expect(f.locator('#profileLevel')).to_have_value('2')
             f.locator('#config [data-close=config]').first.click()
             f.locator('#historyButton').click()
             f.locator('#historyQuery').fill('Manual title');f.locator('#historyAdd').click()
@@ -154,7 +180,7 @@ def main():
             expect(f.locator('#chatName')).to_have_value('Manual title')
             model_setup()
             expect(f.locator('#model')).to_have_value('web')
-            expect(f.locator('#modelReplies')).to_be_checked()
+            expect(f.locator('#profileLevel')).to_have_value('3')
             assert len(stream_requests)==3
             assert not errors,errors
             browser.close()

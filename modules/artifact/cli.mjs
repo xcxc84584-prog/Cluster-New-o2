@@ -1,3 +1,4 @@
+import {CHAT_POLICY,resolveProfile} from '../core/ai-profile.mjs';
 import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
 export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin]);
@@ -80,6 +81,12 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??null};
    began=true;if(!await log('START',null,ctx.artifactId))throw artifactError('AUDIT_UNAVAILABLE');
    const content=payload(route.params['content-ref'],input.content);
+   // Profile is derived from the host's internal task level, never parsed from
+   // CLI args or provider content. Manual web edits use the shared system hard caps.
+   if(ctx.source==='chat'){
+    try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).limits};}catch{throw artifactError('INVALID_AI_PROFILE')}
+    if(!ctx.profileLimits.artifactFileBytes)throw artifactError('ARTIFACT_PROFILE_DISABLED');
+   }
    if(input.signal?.aborted)throw artifactError('ARTIFACT_CANCELLED');
    let permission;
    try{permission=await authorize(Object.freeze(ctx));}catch(error){throw artifactError(policies.has(error?.code)?error.code:'ARTIFACT_DENIED');}
@@ -106,15 +113,17 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    }
    if(task&&ctx.source!=='web'){
     const count=taskCalls.get(task)??0;
-    if(count>=32)throw artifactError('ARTIFACT_TOOL_LIMIT');
+    if(count>=CHAT_POLICY.maxArtifactCalls)throw artifactError('ARTIFACT_TOOL_LIMIT');
     taskCalls.set(task,count+1);
-    if(taskCalls.size>128)taskCalls.delete(taskCalls.keys().next().value);
+    if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
    const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
-   if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>512)state.receipts.splice(0,state.receipts.length-512);}
+   answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+d.draftSize+(d.commit?.size??0),0);
+   answer.operation_id=operationId;
+   if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.splice(0,state.receipts.length-CHAT_POLICY.artifactReceipts);}
    guard();
    if(out.dirty||key&&!out.error)await store.save(state,guard);
    return answer;
@@ -126,7 +135,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
   }
  }
  return Object.freeze({run(input){
-  if(queued>=48)return Promise.resolve(result(null,null,null,'ARTIFACT_BUSY'));
+  if(queued>=CHAT_POLICY.artifactQueue)return Promise.resolve(result(null,null,null,'ARTIFACT_BUSY'));
   queued++;
   const pending=tail.then(()=>runOne(input)).finally(()=>{queued--;});
   tail=pending.catch(()=>{});

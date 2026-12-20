@@ -33,7 +33,7 @@ def main():
             f.locator('#plus').click()
             f.locator('#tools button').nth(3).click()
             f.locator('#tools button').nth(1).click()
-            f.locator('#model').select_option('none')
+            f.locator('#modelPickerToggle').click();f.locator('#modelOptions [data-mode=none]').click()
             f.locator('#bind').click()
             expect(f.locator('#status')).not_to_have_text('')
             f.locator('#config [data-close=config]').first.click()

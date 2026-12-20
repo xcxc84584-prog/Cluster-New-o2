@@ -73,13 +73,14 @@ dialog{max-height:min(85dvh,calc(100dvh - 16px));overscroll-behavior:contain}
   <input hidden id="attachInput" type="file" multiple><input hidden id="zipInput" type="file" accept=".zip">
 </footer>
 <dialog id="config"><header><span class="heading-icon" data-icon="agent"></span><span data-t="config"></span><button class="iconbtn close" data-close="config"></button></header>
-  <label class="field"><span data-t="model"></span><select id="model"><option value="none">不使用模型</option><option value="web">網頁提供模型</option><option value="luna">GPT-6 Luna</option><option value="sol">GPT-6.2 Sol</option></select></label>
-  <label class="field"><span data-t="modelReplies"></span><input type="checkbox" id="modelReplies" aria-describedby="modelMemoryHint" style="width:auto;justify-self:start"></label>
-  <label class="field"><span data-t="modelId"></span><input id="modelId" readonly autocomplete="off" spellcheck="false"></label><label class="field" id="keyRow"><span>API KEY</span><input id="key" type="password" aria-describedby="modelMemoryHint" autocomplete="off" spellcheck="false"></label>
+  <div class="field"><span id="modelLabel" data-t="model"></span><input id="model" type="hidden"><button type="button" id="modelPickerToggle" aria-labelledby="modelLabel modelPickerValue" aria-haspopup="dialog" aria-controls="modelPicker" aria-expanded="false"><span id="modelPickerValue"></span><span aria-hidden="true">›</span></button></div>
+  <label class="field" id="profileRow"><span data-t="profileLevel"></span><span class="profile-control"><input id="profileLevel" type="range" min="0" step="1"><output id="profileDisplay" for="profileLevel">L3</output></span></label>
+  <label class="field" id="modelIdRow"><span data-t="modelId"></span><input id="modelId" autocomplete="off" spellcheck="false"></label><label class="field" id="keyRow"><span>API KEY</span><input id="key" type="password" aria-describedby="modelMemoryHint" autocomplete="off" spellcheck="false"></label>
   <div id="quota" class="stats"><div style="grid-column:1/-1"><small id="quotaLabel"></small><strong id="quotaValue"></strong><progress id="quotaProgress" value="0" max="10000"></progress><small id="quotaRemaining"></small></div></div><div class="muted" id="binding"></div><div class="notice" id="status" role="status"></div>
   <p class="muted" id="modelMemoryHint" data-t="modelMemoryHint"></p>
   <div class="bottom"><button data-close="config" data-t="cancel"></button><button id="bind" data-t="bind" disabled></button></div>
 </dialog>
+<dialog id="modelPicker" aria-labelledby="modelPickerTitle"><header><span id="modelPickerTitle" data-t="chooseModel"></span><button type="button" class="iconbtn close" data-close="modelPicker"></button></header><div id="modelOptions" role="listbox" aria-labelledby="modelPickerTitle"></div></dialog>
 <dialog id="usage"><header><span class="heading-icon" data-icon="usage"></span><span data-t="usageTitle"></span><button class="iconbtn close" data-close="usage"></button></header>
   <p class="muted" data-t="totalDescription"></p><div id="stats" class="stats"></div>
   <div class="section-label" data-t="history"></div><div class="range-head"><span id="rangeLabel"></span><button id="rangeReset" type="button"></button></div><div class="range"><label><span id="startLabel"></span><input id="rangeStart" type="date"></label><label><span id="endLabel"></span><input id="rangeEnd" type="date"></label></div><div id="rangeStatus" class="range-status" role="status"></div><button id="usageRetry" type="button" hidden></button><div class="bill"><div><b data-t="invoice"></b><div class="muted" data-t="invoiceDescription"></div></div><button id="billDownload"></button></div>
@@ -108,7 +109,22 @@ dialog{max-height:min(85dvh,calc(100dvh - 16px));overscroll-behavior:contain}
  <header><h2 id="editTitle"></h2><button type="button" class="iconbtn close" data-close="editDialog" autofocus></button></header>
  <textarea id="editText" aria-labelledby="editTitle" spellcheck="false"></textarea>
  <div class="edit-actions"><button type="button" id="editCancel" data-close="editDialog"></button><button type="button" id="editSave"></button></div>
-</dialog><script type="module">
+</dialog><style>
+#modelPickerToggle{height:44px;padding:0 10px;background:var(--surface);display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:start}
+#modelPickerToggle span:first-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#modelPicker{width:min(380px,calc(100% - 28px));padding:14px;overflow:hidden}
+#modelPicker header{margin:0 0 10px;padding-bottom:10px}
+#modelOptions{border:1px solid var(--line);border-radius:9px;max-height:min(184px,42dvh);overflow:auto;overscroll-behavior:contain;touch-action:pan-y;scrollbar-width:thin}
+#modelOptions button{width:100%;min-height:46px;height:46px;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 10px;text-align:start;background:transparent;border:0;border-radius:0;border-bottom:1px solid var(--line);touch-action:pan-y;transform:none}
+#modelOptions button:last-child{border-bottom:0}
+#modelOptions button[aria-selected=true],#modelOptions button:hover{background:var(--soft)}
+#modelOptions button[aria-selected=true]::after{content:'✓';flex:none}
+#modelOptions button:focus-visible{outline-offset:-2px}
+.profile-control{display:flex;align-items:center;gap:12px;min-width:0}
+#profileLevel{width:100%;min-width:0;padding:0;accent-color:var(--ink);border:0;background:transparent;height:38px;cursor:pointer}
+#profileDisplay{min-width:30px;text-align:end;font-weight:600;font-variant-numeric:tabular-nums}
+</style><script type="module">
+import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VERSION,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,isByok,validModelId,remainingMs} from "../core/ai-profile.mjs";
 import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
 import {createStreamCheckpoint} from "./stream-checkpoint.mjs";
 import {createChatLinker} from "./linker.mjs";
@@ -132,7 +148,7 @@ fr:'Langue|Palette|Chat|Pièce jointe|Fichiers|Agent|Entrée : envoyer|Entrée :
 ja:'言語|配色|チャット|添付|ファイル|Agent|Enter 送信|Enter 改行|戻る|画像|文書|お気に入り|ZIP 読込|ZIP 出力|チャット文書|モデル設定|使用量|メインモデル|取消|確定|Token 使用量|チャット累計（デモ）|入力 TOKEN|出力 TOKEN|キャッシュ TOKEN|ヒット率|使用履歴|過去の明細|モデル、時刻、Token の明細|ダウンロード|入力…|テスト用の架空キー|未設定・各チャット1モデル|現在の設定|デモ・API 未検証|キーを再確認|送信|閉じる|ローカル表示・API 未接続|失敗：形式やサイズを確認|インポート完了|本デモの ZIP のみ対応|サイドバー|展開|閉じる|お気に入り',
 es:'Idioma|Paleta|Chat|Adjuntar|Archivos|Agent|Enter: enviar|Enter: nueva línea|Atrás|Imágenes|Documentos|Favoritos|Importar ZIP|Exportar ZIP|Archivo chat|Modelo|Uso|Modelo principal|Cancelar|Vincular|Uso de tokens|Total del chat (demo)|Tokens entrada|Tokens salida|Tokens caché|Tasa de caché|Historial|Factura histórica|Modelo, hora y tokens|Descargar|Escribe…|Clave ficticia|Sin vincular · Un modelo por chat|Vínculo actual|Demo · API sin verificar|Confirma la clave|Enviar|Cerrar|Vista local sin API|Error: revisa formato o tamaño|Chat importado|Solo ZIP de este prototipo|Menú|Expandir|Contraer|Favorito',
 hi:'भाषा|रंग|चैट|अटैच|फ़ाइल|Agent|Enter: भेजें|Enter: नई पंक्ति|वापस|चित्र|दस्तावेज़|पसंदीदा|ZIP आयात|ZIP निर्यात|चैट फ़ाइल|मॉडल सेटिंग|उपयोग|मुख्य मॉडल|रद्द करें|जोड़ें|Token उपयोग|चैट कुल (डेमो)|इनपुट TOKEN|आउटपुट TOKEN|कैश TOKEN|कैश दर|उपयोग इतिहास|पुराना बिल|मॉडल, समय और Token|डाउनलोड|लिखें…|काल्पनिक टेस्ट कुंजी|नहीं जुड़ा · एक मुख्य मॉडल|वर्तमान मॉडल|डेमो · API सत्यापित नहीं|कुंजी फिर जाँचें|भेजें|बंद करें|स्थानीय डेमो, API नहीं|त्रुटि: फ़ाइल जाँचें|चैट आयातित|केवल इस डेमो के ZIP|साइडबार|खोलें|समेटें|पसंदीदा'};
-let lang='zh',menu='main',open=false,enter=true,view='chat',bound={model:'web'},messages=[],pending=[],paletteIndex=0;
+let lang='zh',menu='main',open=false,enter=true,view='chat',bound=normalizeConfig(),messages=[],pending=[],paletteIndex=0;
 const dict=Object.fromEntries(Object.entries(translations).map(([k,v])=>[k,Object.fromEntries(words.map((w,i)=>[w,v.split('|')[i]]))]));const t=k=>dict[lang][k]||k;
 paths.history='M3 12a9 9 0 1 0 3-7M3 4v8h8M12 7v5l3 2';
 const sets=()=>({main:[['attach','attach','attach'],['file','file','file'],['chat','chat','chat'],['agent','agent','agent'],[enter?'enter':'newline',enter?'enter':'newline','enter']],agent:[['back','back','main'],['model','config','config'],['usage','usage','usage']],file:[['back','back','main'],['upload','import','import'],['download','export','export'],['doc','markdown','markdown']],chat:[['back','back','main'],['chat','chat','view:chat'],['image','images','view:images'],['doc','docs','view:docs'],['favorite','favorites','view:favorites']]});
@@ -140,7 +156,7 @@ function button(i,label,fn,cls=''){const b=document.createElement('button');b.cl
 function renderMenu(animation=false){$('shell').classList.toggle('open',open);$('shell').inert=!open;$('plus').setAttribute('aria-expanded',String(open));$('plus').setAttribute('aria-label',t(open?'collapse':'expand'));const entries=sets()[menu];$('tools').style.setProperty('--count',entries.length);$('tools').replaceChildren(...entries.map(([i,k,a])=>{const b=button(i,t(k),()=>action(a),'tool'+(a==='view:'+view?' active':''));if(a.startsWith('view:'))b.setAttribute('aria-pressed',String(a==='view:'+view));return b}));if(animation){$('tools').classList.remove('switching');void $('tools').offsetWidth;$('tools').classList.add('switching')}}
 function action(a){if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){view='chat';syncChatName();renderMessages()}renderMenu(true);return}if(a.startsWith('view:')){view=a.slice(5);menu='chat';open=true;syncChatName();renderMenu(true);renderMessages();if(view!=='chat')void loadLibrary();return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!running&&!sending)$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
 function setNotice(k=''){$('notice').textContent=k?t(k):''}
-function localize(){localizeMessageEditor();document.documentElement.lang=lang==='zh'?'zh-Hant':lang;document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelectorAll('.close').forEach(e=>{e.innerHTML=icon('close');e.setAttribute('aria-label',t('close'))});$('msg').placeholder=t('placeholder');$('msg').setAttribute('aria-label',t('placeholder'));$('key').placeholder='API KEY';$('send').setAttribute('aria-label',t('send'));$('billDownload').innerHTML=icon('download');$('billDownload').append(document.createTextNode(t('download')));renderMenu();renderUsage();renderMessages();renderBinding();renderRange();$('historyButton').innerHTML=icon('history');$('historyButton').title=t('chatHistory');$('historyButton').setAttribute('aria-label',t('chatHistory'));$('newChat').innerHTML=icon('newChat');$('newChat').setAttribute('aria-label',t('newChat'));$('newChat').title=t('newChat');syncChatName();$('model').options[1].textContent=t('webModel');$('model').options[0].textContent=ops().none;historyUI.localize();imageViewer.localize();markdownViewer.setLanguage(lang);attachmentCards.localize();renderPending();syncModel()}
+function localize(){localizeMessageEditor();document.documentElement.lang=lang==='zh'?'zh-Hant':lang;document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelectorAll('.close').forEach(e=>{e.innerHTML=icon('close');e.setAttribute('aria-label',t('close'))});$('msg').placeholder=t('placeholder');$('msg').setAttribute('aria-label',t('placeholder'));$('key').placeholder='API KEY';$('send').setAttribute('aria-label',t('send'));$('billDownload').innerHTML=icon('download');$('billDownload').append(document.createTextNode(t('download')));renderMenu();renderUsage();renderMessages();renderBinding();renderRange();$('historyButton').innerHTML=icon('history');$('historyButton').title=t('chatHistory');$('historyButton').setAttribute('aria-label',t('chatHistory'));$('newChat').innerHTML=icon('newChat');$('newChat').setAttribute('aria-label',t('newChat'));$('newChat').title=t('newChat');syncChatName();renderModelOptions();historyUI.localize();imageViewer.localize();markdownViewer.setLanguage(lang);attachmentCards.localize();renderPending();syncModel()}
 $('plus').innerHTML=icon('plus');$('send').innerHTML=icon('send');$('plus').onclick=()=>{open=!open;if(!open)menu='main';renderMenu()};document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$ (b.dataset.close).close());
 function resize(){const m=$('msg'),probe=m.cloneNode();probe.removeAttribute('id');probe.removeAttribute('aria-label');probe.classList.add('measure');probe.style.width=m.offsetWidth+'px';probe.value=m.value;document.body.append(probe);m.style.height=Math.max(46,Math.min(140,probe.scrollHeight+2))+'px';probe.remove();$('send').classList.toggle('ready',!!m.value.trim()||pending.length>0)}
 let composerResizeFrame=null;
@@ -398,10 +414,10 @@ function restoreChat(c,reservation){
  rememberTabRoom(c?chatId:'');
  pagingEpoch++;loadingOlder=libraryLoading=false;olderCursor=reservation.older;
  nextMessageSeq=c?._nextSeq||0;
- messages=reservation.messages||[];bound=c ? (c.bound||{model:'web'}) : (reservation.modelPreference||{model:'web'});
+ messages=reservation.messages||[];bound=normalizeConfig((c ? c.bound : reservation.modelPreference)||{});
  customName=c?.customName||'';pending=c?.pending||[];$('msg').value=c?.draft||'';
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
- if(c?.run){runs[chatId]=c.run;if(c.run.state===0){c.run.state=2;c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
+ if(c?.run){runs[chatId]=c.run;if(c.run.state===0){c.run.state=2;if(c.run.checkpoint&&c.run.checkpoint.status!=='ROUND_READY')c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
  log=runs[chatId]||null;collapsed=true;selectionMode='';selected.clear();renderSelection();
  view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
  syncChatName();menu='main';renderPending();renderMessages();renderMenu(true);renderBinding();setNotice();bottom();
@@ -458,31 +474,67 @@ const historyUI=createChatHistory({
  }
 });
 let webModelId='';
-const savedModelKey=model=>model===bound.model ? (secrets.get(chatId)||'') : '';
-function renderBinding(){$('binding').textContent=t('bound')+'：'+(bound.model==='none'?ops().none:bound.model==='web'?(webModelId||bound.modelId||t('webModel')):bound.modelId||t('webModel'))+(bound.model!=='none'&&bound.model!=='web'?(secrets.has(chatId)?' · ••••':' · '+t('rebind')):'')+(bound.model!=='none'&&bound.replies===false?' · '+t('modelRepliesOff'):'')}
-function syncModel(){const model=$('model').value,custom=['luna','sol'].includes(model);if(custom)$('modelId').value=model==='luna'?'gpt-6-luna':'gpt-6.2-sol';$('keyRow').hidden=!custom;$('modelId').closest('label').hidden=!custom;$('quota').hidden=model!=='web';$('modelReplies').disabled=model==='none'||configuring;$('bind').disabled=configuring||(custom&&(!$('key').value.trim()&&!savedModelKey(model)));$('quotaLabel').textContent=t('dailyQuota');}
-function openConfig(){if(hasWork()){setNotice('runningChat');return}$('model').value=bound.model;$('modelReplies').checked=bound.model==='none'||bound.replies!==false;$('modelId').value=bound.modelId||'';$('key').value='';$('status').textContent='';syncModel();renderBinding();$('config').showModal();if(bound.model==='web')refreshQuota()}
+const savedModelKey=model=>model===bound.model||model===bound.dormantModel?(secrets.get(chatId)||''):'';
+const modelName=model=>({none:t('noModel'),web:t('webModel'),luna:'GPT-6 Luna',sol:'GPT-6.2 Sol',custom:t('customModel')})[model]||t('noModel');
+const profileLabel=level=>level==='INF'?'∞':level;
+function renderModelOptions(){
+ $('modelOptions').replaceChildren(...MODEL_MODES.map(mode=>{
+  const button=document.createElement('button');button.type='button';button.setAttribute('role','option');button.dataset.mode=mode;
+  button.textContent=modelName(mode);button.setAttribute('aria-selected',String(mode===$('model').value));
+  button.onclick=()=>{if(modelMoved)return;chooseModel(mode);$('modelPicker').close();};return button;
+ }));
+ $('modelPickerValue').textContent=modelName($('model').value||bound.model);
+}
+$('profileLevel').max=PROFILE_LEVELS.length-1;$('profileLevel').value=PROFILE_LEVELS.indexOf(DEFAULT_PROFILE);
+let modelPointer=null,modelMoved=false;
+$('modelOptions').addEventListener('pointerdown',e=>{modelPointer={x:e.clientX,y:e.clientY};modelMoved=false;});
+$('modelOptions').addEventListener('pointermove',e=>{if(modelPointer&&Math.hypot(e.clientX-modelPointer.x,e.clientY-modelPointer.y)>10)modelMoved=true;});
+$('modelOptions').addEventListener('pointercancel',()=>{modelMoved=true;modelPointer=null;});
+$('modelOptions').addEventListener('keydown',e=>{
+ if(['ArrowDown','ArrowUp','Home','End'].includes(e.key)){e.preventDefault();const buttons=[...$('modelOptions').children],i=buttons.indexOf(document.activeElement);buttons[e.key==='Home'?0:e.key==='End'?buttons.length-1:Math.max(0,Math.min(buttons.length-1,i+(e.key==='ArrowDown'?1:-1)))].focus();}
+ if(e.key==='Enter'||e.key===' ')modelMoved=false;
+});
+$('modelPickerToggle').onclick=()=>{modelMoved=false;renderModelOptions();$('modelPicker').showModal();$('modelPickerToggle').setAttribute('aria-expanded','true');$('modelOptions').querySelector('[aria-selected=true]')?.focus();};
+$('modelPicker').addEventListener('click',e=>{if(e.target===$('modelPicker')){const r=e.target.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('modelPicker').close();}});
+$('modelPicker').addEventListener('close',()=>{$('modelPickerToggle').setAttribute('aria-expanded','false');if($('config').open)$('modelPickerToggle').focus();});
+function renderBinding(){$('binding').textContent=t('bound')+'：'+(bound.model==='web'?(webModelId||bound.modelId||modelName('web')):bound.model==='custom'?bound.modelId:modelName(bound.model))+(bound.model==='none'?'':' · '+profileLabel(bound.profileLevel))+(isByok(bound.model)?(secrets.has(chatId)?' · ••••':' · '+t('rebind')):'')}
+function syncModel(){
+ const model=$('model').value||bound.model,byok=isByok(model),level=PROFILE_LEVELS[+$('profileLevel').value]||DEFAULT_PROFILE;
+ $('modelPickerValue').textContent=modelName(model);
+ $('modelIdRow').hidden=model!=='custom';$('keyRow').hidden=!byok;$('quota').hidden=model!=='web';$('profileRow').hidden=model==='none';
+ $('profileDisplay').textContent=profileLabel(level);$('profileLevel').setAttribute('aria-valuetext',profileLabel(level));
+ $('bind').disabled=configuring||(byok&&(!$('key').value.trim()&&!savedModelKey(model)))||(model==='custom'&&!validModelId($('modelId').value.trim()));
+ $('modelPickerToggle').disabled=$('profileLevel').disabled=$('key').disabled=$('modelId').disabled=configuring;
+ $('quotaLabel').textContent=t('dailyQuota');
+}
+function chooseModel(model){
+ $('model').value=model;$('key').value='';$('modelId').value=model==='custom'?(bound.model==='custom'?bound.modelId:bound.dormantModel==='custom'?bound.dormantModelId:''):'';
+ syncModel();if(model==='web')refreshQuota();
+}
+function openConfig(){if(hasWork()){setNotice('runningChat');return}$('profileLevel').value=PROFILE_LEVELS.indexOf(bound.profileLevel);$('status').textContent='';chooseModel(bound.model);renderBinding();$('config').showModal()}
 async function refreshQuota(){try{const q=await host.quota();webModelId=q.modelId||webModelId;renderBinding();$('quotaValue').textContent=q.used+' / '+q.limit;$('quotaProgress').max=q.limit;$('quotaProgress').value=q.used;$('quotaRemaining').textContent=t('remaining')+' '+Math.max(0,q.limit-q.used)}catch{$('quotaValue').textContent='—';$('quotaRemaining').textContent='—'}}
-$('key').oninput=$('modelId').oninput=syncModel;$('model').onchange=()=>{$('key').value='';syncModel();if($('model').value==='web')refreshQuota()};
+$('key').oninput=$('modelId').oninput=$('profileLevel').oninput=syncModel;
 $('bind').onclick=async()=>{if(!ready||hasWork()||storageFailed)return;configuring=true;
- const model=$('model').value,entered=$('key').value.trim(),key=entered||savedModelKey(model),modelId=$('modelId').value.trim(),id=chatId,replies=model!=='none'&&$('modelReplies').checked;
- const custom=['luna','sol'].includes(model);
- $('bind').disabled=true;
+ const model=$('model').value,entered=$('key').value.trim(),key=entered||savedModelKey(model),modelId=model==='custom'?$('modelId').value.trim():CHAT_POLICY.models[model]||'',id=chatId,profileLevel=PROFILE_LEVELS[+$('profileLevel').value];
+ const byok=isByok(model);syncModel();
  try{
- if(custom&&!key)throw Object.assign(Error('KEY_REQUIRED'),{code:'KEY_REQUIRED'});
- const unchanged=model===bound.model&&!entered&&!!bound.modelId&&(!custom||bound.modelId===modelId);
- const result=model==='none'?{}:unchanged?{modelId:bound.modelId}:await host.verify({model,modelId,key});
+ if(byok&&!key)throw Object.assign(Error('KEY_REQUIRED'),{code:'KEY_REQUIRED'});
+ resolveProfile(profileLevel);
+ const unchanged=model===bound.model&&!entered&&!!bound.modelId&&(model!=='custom'||bound.modelId===modelId);
+ const result=model==='none'?{}:unchanged?{modelId:bound.modelId}:await host.verify({model,modelId,key,profileLevel});
  if(id!==chatId)return;
- const before=bound,credential=custom?key:null;
- bound={...bound,model,modelId:result.modelId||'',replies};
+ const before=bound,dormant=model==='none'?(isByok(bound.model)?bound.model:bound.dormantModel):null;
+ const credential=byok?key:dormant?(secrets.get(id)||null):null;
+ bound=normalizeConfig({model,modelId:model==='custom'?modelId:result.modelId||'',profileLevel,profileVersion:PROFILE_VERSION,revision:before.revision+1,updatedAt:new Date().toISOString(),dormantModel:dormant,dormantModelId:bound.modelId||bound.dormantModelId});
  saveChat({credential,rememberModel:true});
  try{await flushChat()}catch(e){bound=before;throw e}
  if(credential)secrets.set(id,credential);else secrets.delete(id);
+ host.audit({plugin_id:'chat',task_id:'model.config',category:'EC',event_type:'AI_CONFIG_CHANGED',status:'SUCCESS',message:'Model configuration committed.',attributes:{room_id:id,mode:model,profile_level:profileLevel,profile_version:PROFILE_VERSION,revision:bound.revision}});
  if(model==='web')webModelId=result.modelId||webModelId;
  if(result.quota){$('quotaValue').textContent=result.quota.used+' / '+result.quota.limit;$('quotaProgress').max=result.quota.limit;$('quotaProgress').value=result.quota.used;$('quotaRemaining').textContent=t('remaining')+' '+Math.max(0,result.quota.limit-result.quota.used)}
  $('status').textContent=t('verified');renderBinding();
  }catch(e){$('status').textContent=t('apiError')+' · '+(e.code||'UNAVAILABLE')}finally{configuring=false;$('key').value='';syncModel()}};
-$('config').addEventListener('close',()=>{$('key').value='';syncModel()});
+$('config').addEventListener('close',()=>{if($('modelPicker').open)$('modelPicker').close();$('key').value='';syncModel()});
 const pct=(cached,input)=>input?(cached/input*100).toFixed(2)+'%':'—';
 let accountUsage=[], billingState='idle', billingGeneration=0;
 const billingWords={
@@ -628,6 +680,7 @@ function drawRun(){
   const el=document.createElement('section');el.className='runlog';const h=document.createElement('button');h.className='runhead';
   h.innerHTML=icon('agent')+'<span>'+runWords()[run.state]+'</span><small>'+ (run.tokens===null?'…':Number(run.tokens).toLocaleString())+' TOKEN</small><span></span>';
   const expanded=run===log?!collapsed:!!run.expanded;h.lastElementChild.textContent=expanded?'⌃':'⌄';h.onclick=()=>{if(run===log)collapsed=!collapsed;else run.expanded=!expanded;drawRun()};el.append(h);
+  if(canResume(run)){const resumeButton=document.createElement('button');resumeButton.type='button';resumeButton.className='md-copy';resumeButton.textContent=t('resumeTask');resumeButton.onclick=()=>void resumeRun();el.append(resumeButton);}
   if(expanded){const rows=document.createElement('div');rows.className='runrows';for(const r of run.rows){if(!runKeys.includes(r.op))continue;const row=document.createElement('div');row.className='runrow '+r.state;row.dataset.op=r.op;row.innerHTML=svgOp(r.op);const d=document.createElement('div');d.textContent=r.op+' · '+runWords()[4+runKeys.indexOf(r.op)];const small=document.createElement('small');small.textContent=r.target+(r.durationMs!=null?' · '+r.durationMs+' ms':'')+(r.error?' · '+r.error:'')+(r.resultSummary?.bytes!=null?' · '+r.resultSummary.bytes+' B':'')+(r.resultSummary?.entries!=null?' · '+r.resultSummary.entries:'');d.append(small);row.append(d,document.createTextNode(r.state==='done'?'✓':r.state==='stopped'?'■':r.state==='error'?'!':'…'));rows.append(row)}el.append(rows)}
   const answer=[...w.querySelectorAll('.msgrow')].find(n=>n.dataset.runId===run.id);if(answer)w.insertBefore(el,answer);else w.append(el)
  }
@@ -640,23 +693,46 @@ send=async function(){
  if(running){if(!controller.signal.aborted){controller.abort();saveChat()}return}
  if(!ready||storageFailed||sending||configuring||switching||fileIO)return;
  const before=messages.length;originalSend();if(messages.length===before)return;sending=true;saveChat();await saving;sending=false;
- if(storageFailed||bound.model==='none'||bound.replies===false)return;
- if(['luna','sol'].includes(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
+ if(storageFailed||bound.model==='none')return;
+ if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
  if(sourceHasAttachments(messages)){setNotice('attachmentsLocal');return}
  const id=chatId,config={...bound,key:secrets.get(id)||''},runId=crypto.randomUUID();
+ const snapshot=profileSnapshot({taskId:runId,actorId:host.actor,roomId:id,modelId:bound.modelId||webModelId||CHAT_POLICY.defaultWebModel,profileLevel:bound.profileLevel,modelMode:bound.model});
  let source;
  sending=true;
- try{source=await store.allMessages(id)}catch{setNotice('storageError');return}finally{sending=false}
+ try{source=await store.recentMessages(id,snapshot.effectiveLimits.history)}catch{setNotice('storageError');return}finally{sending=false}
  if(!ready||id!==chatId)return;
+ await executeRun({id,config,runId,snapshot,source});
+};
+const canResume=run=>run===log&&run?.state===2&&run.checkpoint?.status==='ROUND_READY'&&run.snapshot?.profileVersion===PROFILE_VERSION&&run.configRevision===bound.revision&&run.snapshot.modelMode===bound.model&&remainingMs(run.snapshot)>0;
+async function resumeRun(){
+ if(!ready||hasWork()||storageFailed||!canResume(log))return;
+ const run=log;if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
+ const config={...bound,modelId:run.snapshot.modelId,key:secrets.get(chatId)||''};
+ await executeRun({id:chatId,config,runId:run.id,snapshot:run.snapshot,source:[],resume:structuredClone(run.checkpoint)});
+}
+async function executeRun({id,config,runId,snapshot,source,resume=null}){
  controller=new AbortController();running=true;
- if(runs[id])(archivedRuns[id]||=[]).push(runs[id]);log=runs[id]={id:runId,chat:id,state:0,tokens:null,rows:[]};collapsed=false;saveChat();drawRun();$('send').textContent='■';$('send').setAttribute('aria-label',t('stop'));
- const answer={role:'assistant',format:'md',text:'',files:[],time:new Date().toISOString(),favorite:false,runId};
- const paint=streamPaint={answer,added:false,frame:null,row:null,body:null,node:null,pending:'',runChanged:false};
+ if(resume){log=runs[id];log.state=0;}
+ else{
+  if(runs[id]){
+   // Never archive tool continuation payloads. Preserve only metadata/receipts.
+   const previous=runs[id];if(previous.checkpoint){const {history,contexts,...meta}=previous.checkpoint;previous.checkpoint=meta;}
+   (archivedRuns[id]||=[]).push(previous);
+  }
+  log=runs[id]={id:runId,chat:id,state:0,tokens:null,rows:[],snapshot,configRevision:bound.revision,chainId:CHAT_POLICY.chainId,checkpoint:null};
+ }
+ collapsed=false;saveChat();drawRun();$('send').textContent='■';$('send').setAttribute('aria-label',t('stop'));
+ const existing=resume?messages.find(m=>m.runId===runId&&m.role==='assistant'):null;
+ const answer=existing||{role:'assistant',format:'md',text:'',files:[],time:new Date().toISOString(),favorite:false,runId};
+ const paint=streamPaint={answer,added:Boolean(existing),frame:null,row:null,body:null,node:null,pending:'',runChanged:false};
+ if(existing)renderMessages();
  const addAnswer=()=>{if(!paint.added){messages.push(answer);paint.added=true}};
  const artifactTarget={id:runId,choose:()=>answer,attach:addAnswer};
  try{
- await linker.run({messages:source,config,signal:controller.signal,runId,artifact:options=>artifactsForRoom(id).run(options,artifactTarget),emit:event=>{
+ await linker.run({messages:source,config,snapshot,resume,signal:controller.signal,runId,checkpoint:async state=>{log.checkpoint=state;saveChat();await flushChat()},artifact:options=>artifactsForRoom(id).run(options,artifactTarget),emit:event=>{
   if(disposed||chatId!==id)return;
+  if(event.type==='snapshot'){log.snapshot=event.snapshot;saveChat();}
   if(event.type==='tool'){
    if(event.data?.state==='running')collapsed=false;
    let r=log.rows.find(r=>r.id===event.id);
@@ -683,6 +759,7 @@ send=async function(){
   if(!disposed){setNotice(controller.signal.aborted?'stopped':'apiError');if(!controller.signal.aborted)$('notice').append(' · '+(e.code||'UNAVAILABLE'))}
  }
  finally{
+  if(log.state!==1&&!disposed)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
   running=false;collapsed=true;controller=null;
   if(log.state!==1)saveChat();
   finishStreamPaint(paint);
@@ -697,9 +774,14 @@ $('send').onclick=send;
 const labels={zh:['實際 API 模型 ID','驗證成功','需要重新綁定金鑰','模型 API 錯誤','儲存失敗，停止送出','附件僅保存本地，未傳給模型','停止','生成已停止','請先完成當前任務','每日額度','此帳號在此瀏覽器的全域用量'],en:['Actual API model ID','Verified','Rebind API key','Model API error','Storage failed; sending stopped','Attachments are local only, not sent','Stop','Generation stopped','Finish current task first','Daily quota','Account-wide usage in this browser'],fr:['ID réel du modèle API','Vérifié','Relier la clé API','Erreur API','Échec du stockage','Pièces jointes locales uniquement','Arrêter','Génération arrêtée','Terminer la tâche en cours','Quota quotidien','Usage du compte dans ce navigateur'],ja:['実際のAPIモデルID','検証済み','APIキーを再設定','モデルAPIエラー','保存失敗・送信停止','添付はローカルのみ','停止','生成を停止','現在のタスクを完了してください','日次上限','このブラウザーでのアカウント全体の使用量'],es:['ID real del modelo API','Verificado','Vincular clave API','Error de API','Error de almacenamiento','Adjuntos solo locales','Detener','Generación detenida','Termina la tarea actual','Cuota diaria','Uso de la cuenta en este navegador'],hi:['वास्तविक API मॉडल ID','सत्यापित','API कुंजी फिर जोड़ें','मॉडल API त्रुटि','भंडारण विफल','अटैचमेंट केवल स्थानीय','रोकें','निर्माण रुका','पहले मौजूदा कार्य पूरा करें','दैनिक सीमा','इस ब्राउज़र में खाते का कुल उपयोग']};
 for(const [l,v] of Object.entries(labels))Object.assign(dict[l],Object.fromEntries(['modelId','verified','rebind','apiError','storageError','attachmentsLocal','stop','stopped','runningChat','dailyQuota','totalDescription'].map((k,i)=>[k,v[i]])));
 for(const [l,text] of Object.entries({zh:'先前的聊天室目前無法開啟，這裡已開啟新聊天。',en:'The previous chat is unavailable. A new chat is ready here.',fr:'Le chat précédent est indisponible. Vous pouvez démarrer un nouveau chat ici.',ja:'前のチャットを開けません。ここでは新しいチャットを開始できます。',es:'El chat anterior no está disponible. Aquí puedes iniciar uno nuevo.',hi:'पिछली चैट उपलब्ध नहीं है। यहाँ नई चैट शुरू करें।'}))dict[l].roomInOtherTab=text;
-for(const [l,[modelReplies,modelRepliesOff]] of Object.entries({
- zh:['模型回覆','已暫停回覆'],en:['Model replies','Replies paused'],fr:['Réponses du modèle','Réponses suspendues'],ja:['モデルの返信','返信を一時停止中'],es:['Respuestas del modelo','Respuestas en pausa'],hi:['मॉडल के जवाब','जवाब रुके हैं'],
-}))Object.assign(dict[l],{modelReplies,modelRepliesOff});
+for(const [l,v] of Object.entries({
+ zh:['不配置模型','自定義選擇','選擇主模型','AI 能力等級','恢復任務'],
+ en:['No model','Custom model','Select main model','AI resource level','Resume task'],
+ fr:['Sans modèle','Modèle personnalisé','Choisir le modèle','Niveau de ressources IA','Reprendre la tâche'],
+ ja:['モデルなし','カスタムモデル','モデルを選択','AI リソースレベル','タスクを再開'],
+ es:['Sin modelo','Modelo personalizado','Elegir modelo','Nivel de recursos IA','Reanudar tarea'],
+ hi:['कोई मॉडल नहीं','कस्टम मॉडल','मुख्य मॉडल चुनें','AI संसाधन स्तर','कार्य फिर शुरू करें'],
+}))Object.assign(dict[l],Object.fromEntries(['noModel','customModel','chooseModel','profileLevel','resumeTask'].map((k,i)=>[k,v[i]])));
 for(const [l,hint] of Object.entries({
  zh:'儲存後，新聊天會沿用此設定。金鑰只加密保存在此瀏覽器。',
  en:'Saving sets the default for new chats. The key is stored encrypted in this browser.',

@@ -200,6 +200,22 @@ def main():
             expect(source).to_have_value('# New heading\n\nRevised content')
             expect(source).not_to_be_editable()
             expect(page.locator('#mdv-save')).to_be_hidden()
+            page.locator('#mdv-close').click()
+            expect(dialog).to_be_hidden()
+            page.evaluate('''() => {
+                viewer.setLanguage('en');
+                const text='x'.repeat(3*1024*1024);
+                viewer.open({file:{name:'Large.md',size:text.length,version:3},text,editable:true});
+            }''')
+            expect(dialog).to_be_visible()
+            expect(source).to_be_visible()
+            expect(source).not_to_be_editable()
+            expect(page.locator('#mdv-preview')).to_be_hidden()
+            expect(page.locator('#mdv-mode')).to_be_disabled()
+            expect(page.locator('#mdv-toc')).to_be_disabled()
+            expect(page.locator('#mdv-download')).to_be_enabled()
+            expect(page.locator('#mdv-status')).to_contain_text('partial source preview')
+            assert source.evaluate('e=>e.value.length') < 3*1024*1024
             browser.close()
     finally:
         server.shutdown()
