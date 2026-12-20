@@ -24,7 +24,7 @@ export function resolveProfile(level=DEFAULT_PROFILE,{provider={},account={}}={}
 export function normalizeConfig(raw={}){
  const model=raw.model??CHAT_POLICY.defaultMode;
  if(!MODEL_MODES.includes(model))throw fault(PROFILE_ERRORS.invalidModel);
- if(raw.profileVersion!=null&&raw.profileVersion!==PROFILE_VERSION)throw fault(PROFILE_ERRORS.version);
+ if(raw.profileVersion!=null&&!['2',PROFILE_VERSION].includes(raw.profileVersion))throw fault(PROFILE_ERRORS.version);
  const profile=resolveProfile(raw.profileLevel??DEFAULT_PROFILE);
  // Preserve legacy explicit opt-out and its encrypted credential. Only the
  // dormant model metadata is kept in the ordinary encrypted room configuration.

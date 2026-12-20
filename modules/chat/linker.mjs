@@ -59,16 +59,18 @@ export function createChatLinker({request,tool,audit=()=>true}){
      let result;
      if(call.function?.name==='artifact_cli'){
       const started=performance.now(),id=call.id;
-      const emitArtifact=data=>emit({type:'tool',id,op:'USE',target:'artifact_cli',data});
-      emitArtifact({state:'running'});
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
+       const action=typeof args?.command==='string'?args.command.match(/^artifact md (create|read|inspect|write|append|validate|commit|export|delete)\b/)?.[1]:null;
+       const op=({read:'READ',inspect:'SEARCH',write:'UPDATE',append:'UPDATE',create:'WRITE',delete:'DELETE'})[action]||'USE';
+       const emitArtifact=data=>emit({type:'tool',id,op,target:action?'MD · '+action:'artifact_cli',data});
+      emitArtifact({state:'running'});
       if(!artifact || ++meter.artifactCalls>CHAT_POLICY.maxArtifactCalls)result={status:'ERROR',error:{code:artifact?'ARTIFACT_CALL_LIMIT':'ARTIFACT_UNAVAILABLE'}};
       else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
        Object.keys(args).some(k=>k!=='command'&&k!=='content')||!(args.content==null||typeof args.content==='string'))
        result={status:'ERROR',error:{code:'INVALID_ARGUMENT'}};
-      else result=await artifact({command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
-      emitArtifact({state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
-     }else result=await invokeWPSTool(call,async(command,signal)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
+      else result=await artifact({progress:(phase,done,total)=>emitArtifact({state:'running',intermediate:true,phase,done,total}),command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
+      emitArtifact({intermediate:false,state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
+     }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
      // A large local Artifact can be valid but its complete text may not fit
      // into the next bounded provider request. Do not claim a truncated read.
      let encoded=JSON.stringify(result);

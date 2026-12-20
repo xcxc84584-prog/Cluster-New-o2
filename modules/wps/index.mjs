@@ -1,9 +1,12 @@
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
+import {scan,route,digest} from '../stream/core.mjs';
+import {transfer,readRange} from '../stream/session.mjs';
+import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const source='modules/wps/index.mjs';
 const known=new Map([['NotFoundError','FILE_NOT_FOUND'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
 const bytes=new TextEncoder();
-const requiredMode=op=>['W','D','WX'].includes(op)?'readwrite':'read';
+const requiredMode=op=>['W','D','WX','RW'].includes(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
 // Trusted data-operation verifier. Linker only checks the API contract.
 export function createWps({permissions,mounts}){
@@ -16,7 +19,7 @@ export function createWps({permissions,mounts}){
   }
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
-   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:false,collab:false,lps:false};
+   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,lps:false};
    if(action==='command.list')return {commands:COMMANDS.map(c=>({command:c.id,usage:usage(c)}))};
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];
@@ -26,7 +29,7 @@ export function createWps({permissions,mounts}){
    if(path.length&&initial.kind!=='directory')throw fail('INVALID_PATH');
    if(action==='permission.get'){const policy=await permissions.get(id);if(context.verifyRemote)await context.verifyRemote();guard();return {resource:id,policy};}
    const op=commandFor(request.command).operation;
-   const needed=op==='X'?['R','X']:op==='WX'?['W','X']:[op];
+   const needed=op==='X'?['R','X']:op==='RW'?['R','W']:op==='WX'?['W','X']:[op];
    const parentId=action==='file.create'?path.slice(0,-1).reduce(childId,args.resource):null;
    const parentPolicy=parentId?await permissions.get(parentId):null;
    if(parentPolicy&&needed.some(right=>parentPolicy[right]==='-'))throw fail('RWXD_DENIED');
@@ -62,8 +65,31 @@ export function createWps({permissions,mounts}){
    await verify({recover:true});
    async function directory(parts){let h=root;for(const name of parts){guard();h=await h.getDirectoryHandle(name);}return h;}
    async function file(){if(!path.length){if(initial.kind!=='file')throw fail('INVALID_PATH');return root;}return (await directory(path.slice(0,-1))).getFileHandle(path.at(-1));}
+   const progress=context.progress||(()=>{});
+   const checkVersion=async f=>{
+    const hash=await scan(f,{verify,progress});
+    if(args['if-version']&&args['if-version']!==hash)throw fail('STREAM_VERSION_CONFLICT');
+    return hash;
+   };
+   if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
+   if(request.mode==='STREAM')return transfer(action.slice(7),args,{
+    scope:[context.actorId,request.agentSession||null,id,initial.revision],file,verify,progress,markMutation:context.markMutation
+   });
+   if(action==='file.inspect'){
+    const f=await (await file()).getFile();
+    return {bytes:f.size,version:await checkVersion(f),mode:route({size:f.size,limit:max})};
+   }
+   if(action==='file.read'&&(args.offset!==undefined||args.length!==undefined)){
+    const f=await (await file()).getFile(),offset=Number(args.offset??0),length=Number(args.length??policy.previewBytes);
+    if(!Number.isSafeInteger(offset)||offset<0||offset>f.size||!Number.isSafeInteger(length)||length<=0||length>policy.previewBytes)throw fail('INVALID_RANGE');
+    if(args['if-version'])await checkVersion(f);
+    const b=new Uint8Array(await f.slice(offset,offset+length).arrayBuffer());
+    let text;
+    try{text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b)}catch{throw fail('UNSUPPORTED_ENCODING')}
+    await verify();return {text,bytes:b.length,offset,total:f.size,truncated:offset+b.length<f.size};
+   }
    if(action==='file.read'||action==='file.execute'){
-    const h=await file(),f=await h.getFile();size(f.size);guard();
+    const h=await file(),f=await h.getFile();if(args['if-version'])await checkVersion(f);size(f.size);guard();
     const data=await f.arrayBuffer();size(data.byteLength);await verify();
     if(action==='file.execute'){
      if(args.executor!=='sha256')throw fail('NOT_SUPPORTED');
@@ -85,6 +111,7 @@ export function createWps({permissions,mounts}){
     const entries=[];let total=2;
     for await(const [name,h] of dir.entries()){
      guard();
+     if((await permissions.get(childId(id,name))).R!=='A')continue;
      const item={name,kind:h.kind,resource_id:childId(id,name)};
      total+=bytes.encode(JSON.stringify(item)).length+1;size(total);entries.push(item);
     }
@@ -97,10 +124,18 @@ export function createWps({permissions,mounts}){
     catch(e){if(e.name!=='NotFoundError')throw e;}
     await verify();context.markMutation();await dir.getDirectoryHandle(path.at(-1),{create:true});return {created:true};
    }
+   if(action==='fold.delete'){
+    const parent=await directory(path.slice(0,-1)),name=path.at(-1);
+    const dir=await parent.getDirectoryHandle(name);
+    for await(const item of dir.entries())throw fail('DIRECTORY_NOT_EMPTY');
+    await verify();
+    if(!await dir.isSameEntry(await parent.getDirectoryHandle(name)))throw fail('CONFLICT');
+    await verify();context.markMutation();await parent.removeEntry(name,{recursive:false});return {deleted:true};
+   }
    if(action==='file.delete'){
     if(!path.length||args.confirm!=='yes')throw fail('NOT_SUPPORTED');
     const parent=await directory(path.slice(0,-1)),h=await parent.getFileHandle(path.at(-1));
-    const before=stamp(await h.getFile());await verify();
+    const original=await h.getFile(),before=stamp(original);if(args['if-version'])await checkVersion(original);await verify();
     const latest=await parent.getFileHandle(path.at(-1));
     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
@@ -142,7 +177,7 @@ export function createWps({permissions,mounts}){
      throw error;
     }
    }
-   if(action==='file.write'){
+   if(action==='file.write'||action==='file.append'){
     let data;
     if(args.encoding==='base64'){try{data=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));}catch{throw fail('INVALID_ARGUMENT');}}
     else data=bytes.encode(args.data);
@@ -153,12 +188,18 @@ export function createWps({permissions,mounts}){
      try{h=await parent.getFileHandle(path.at(-1));}
      catch(e){if(e.name==='NotFoundError')throw fail('FILE_NOT_FOUND');throw e;}
     }else h=await file();
-    const before=stamp(await h.getFile());await verify();
+    const original=await h.getFile(),before=stamp(original);if(args['if-version'])await checkVersion(original);await verify();
     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
-    const stream=await h.createWritable({keepExistingData:false});let committed=false;
+    const append=action==='file.append';
+    const stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});let committed=false;
     try{
+     if(append){
+      const hash=await scan(original,{verify,progress,phase:'REASSEMBLING',consume:block=>stream.write(block)});
+      if(hash!==args['if-version'])throw fail('STREAM_VERSION_CONFLICT');
+     }
      await stream.write(data);await verify();
      const latest=await file();
+     if(args['if-version'])await checkVersion(await latest.getFile());
      if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
      await verify();context.markMutation();await stream.close();committed=true;
      return {bytes:data.length,written:true};

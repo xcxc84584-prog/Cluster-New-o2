@@ -216,11 +216,11 @@ function openChat(retry=false){
      try{return await permissionWorkspace.authorizeArtifact(detail,verify);}
      finally{if(initialPage==='chat'&&currentPage==='wps')switchPage('chat');}
     },
-    tool:async(command,signal)=>{
+    tool:async(command,signal,onProgress)=>{
      const actor=account.id;
      const verify=async()=>{signal.throwIfAborted();const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});signal.throwIfAborted();};
      await verify();if(!permissionWorkspace)await openModule(null,{preventDefault(){}});if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
-     return permissionWorkspace.executeChatWps(command,verify);
+     return permissionWorkspace.executeChatWps(command,verify,onProgress);
     }});
    if(epoch!==chatStartupEpoch)return;
    const chatData=frame.contentDocument?.body?.dataset;

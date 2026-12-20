@@ -12,7 +12,7 @@ const make=(body,origin='https://cluster.test',cookie='__Host-cluster-o2='+ 'A'.
 // These original tests check provider protocol, not persistence. Adapt their
 // existing quota spies to the new round admission/settlement interface.
 const chatRoute=(request,env,db,options)=>route(request,env,{
- ...db,
+ chatUsage:async()=>0,...db,
  beginChatRound:async x=>({decision:await db.reserveChat(x.actor,x.request,x.reserved,x.quota),snapshot:x.snapshot,remainingMs:x.snapshot.effectiveLimits.taskMs}),
  finishChatRound:async x=>{if(x.actual!=null)await db.settleChat?.(x.actor,x.request,x.actual);return true;},
 },options);

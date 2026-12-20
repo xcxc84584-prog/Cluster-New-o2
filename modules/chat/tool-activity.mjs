@@ -1,0 +1,20 @@
+const phases={
+ SLICING:['切片','Slicing','Découpage','分割','División','खंड बनाना'],
+ REASSEMBLING:['重組','Reassembling','Réassemblage','再構成','Reconstrucción','पुनर्संयोजन'],
+ TRANSFERRING:['已保存','Persisted','Enregistré','保存済み','Guardado','सहेजा गया'],
+ VERIFYING:['驗證','Verifying','Vérification','検証','Verificación','सत्यापन'],
+ WAIT_CHUNK:['等待切片','Waiting for chunks','En attente de blocs','待機中','Esperando bloques','खंड की प्रतीक्षा'],
+ PAUSED:['已暫停','Paused','En pause','一時停止','Pausado','रुका'],
+ COMMITTED:['已提交','Committed','Validé','確定','Confirmado','प्रतिबद्ध']
+};
+export function paintActivity(node,row,lang){
+ if(!node||!row.phase||!Object.hasOwn(phases,row.phase))return;
+ const label=phases[row.phase][['zh','en','fr','ja','es','hi'].indexOf(lang)]||phases[row.phase][1];
+ let detail=node.querySelector('.phase');
+ if(!detail){detail=document.createElement('small');detail.className='phase';node.querySelector('div').append(detail)}
+ detail.textContent='STREAM · '+label;
+ if(row.total>0&&Number.isSafeInteger(row.done)&&row.done>=0&&row.done<=row.total){
+  const bar=document.createElement('progress');bar.max=row.total;bar.value=row.done;bar.setAttribute('aria-label',label);
+  detail.append(' · '+Math.floor(100*row.done/row.total)+'% · '+row.done.toLocaleString()+' / '+row.total.toLocaleString()+' B',bar);
+ }
+}

@@ -117,7 +117,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
