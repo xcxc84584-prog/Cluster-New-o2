@@ -41,18 +41,18 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
   const draft=source(repair?content:doc.draft,limit);
   if(!repair&&doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc,quality:doc.commit.quality};
   if(typeof renderPdf!=='function')throw artifactError('PDF_RENDER_UNAVAILABLE');
-  let rendered;try{rendered=await renderPdf({text:draft,name:doc.name,style:doc.style??'academic',format:doc.format??'markdown',signal:request.signal,progress,guard,maxBytes:limit})}catch(e){guard();throw Object.assign(artifactError(e?.artifactCode||'PDF_RENDER_FAILED'),{diagnostic:e?.diagnostic})}
+  let rendered;try{rendered=await renderPdf({text:draft,name:doc.name,style:doc.style??'academic',format:doc.format??'markdown',signal:request.signal,progress,guard,maxBytes:limit,level:repair?(baseline.level==='REFERENCE'?undefined:baseline.level):request.profileLevel})}catch(e){guard();throw Object.assign(artifactError(e?.artifactCode||'PDF_RENDER_FAILED'),{diagnostic:e?.diagnostic})}
   guard();const bytes=rendered?.bytes,pages=rendered?.pages;
   if(!(bytes instanceof Uint8Array)||bytes.length<16||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-'||!Number.isInteger(pages)||pages<1||pages>RENDER_POLICY.pdfMaxPages)throw artifactError('PDF_INVALID_OUTPUT');
   if(bytes.length>limit)throw artifactError('ARTIFACT_TOO_LARGE');
   if(repair&&baseline.textFingerprint&&rendered.quality?.textFingerprint!==baseline.textFingerprint)return {doc,error:'PDF_REPAIR_CONTENT_CHANGED',quality:rendered.quality??baseline};
   if(repair&&(!rendered.quality||rendered.quality.score>=baseline.score))return {doc,error:'PDF_REPAIR_NO_IMPROVEMENT',quality:rendered.quality??baseline};
-  const blob=new Blob([bytes],{type:'application/pdf'}),sha256=await scan(blob,{verify:guard,progress});
+  const blob=new Blob([bytes],{type:'application/pdf'});
   const meta=repair?await artifactDigest(draft):{size:doc.draftSize,sha256:doc.draftSha};
-  const output={size:bytes.length,sha256,pages,engine:rendered.engine??'typst-wasm',sourceSha:meta.sha256,quality:rendered.quality??null};
+  const output={size:bytes.length,pages,engine:rendered.engine??'typst-wasm',sourceSha:meta.sha256,quality:rendered.quality??null};
   const next={...doc,draft,draftSize:meta.size,draftSha:meta.sha256,revision:doc.revision+(repair?1:0),rendered:output,state:'VALIDATING',updated:now()};assertBudget(state,next,room);
-  if(binaryStore)output.stream=await binaryStore.stage(blob,sha256,guard,progress);
-  else output.data=encode(bytes); // legacy/in-memory adapter compatibility
+  if(binaryStore?.stageVerified)Object.assign(output,await binaryStore.stageVerified(blob,guard,progress));
+  else{output.sha256=await scan(blob,{verify:guard,progress});if(binaryStore)output.stream=await binaryStore.stage(blob,output.sha256,guard,progress);else output.data=encode(bytes);} // legacy/in-memory adapter compatibility
   state.docs[i]=next;return {doc:next,dirty:true,quality:output.quality};
  }
  if(action==='commit'){

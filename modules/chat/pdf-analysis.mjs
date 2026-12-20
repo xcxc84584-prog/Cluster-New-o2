@@ -1,22 +1,26 @@
 import {sha256} from '../stream/vendor/sha256.mjs';
-import {QUALITY_POLICY,samplePages,textLayout,rasterLayout,qualityReport} from '../artifact/pdf-quality.mjs';
+import {QUALITY_POLICY,qualityPlan,textLayout,rasterLayout,qualityReport} from '../artifact/pdf-quality.mjs';
+import {RENDER_POLICY} from '../core/ai-main-core.mjs';
 const fail=code=>Object.assign(Error(code),{artifactCode:code});
 const canvasFor=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
-export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allText=false}={}){
+export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allText=false,level,retainBytes=false}={}){
  guard();const lib=await import('../pdfjs/pdf.min.mjs'),dir=new URL('../pdfjs/',import.meta.url).href;
  lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
- const loading=lib.getDocument({data:bytes,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/'});
+ const source=retainBytes?{range:new class extends lib.PDFDataRangeTransport{
+  requestDataRange(begin,end){try{guard();this.onDataRange(begin,bytes.slice(begin,end));}catch{stop();}}
+ }(bytes.byteLength,new Uint8Array(0),false),rangeChunkSize:QUALITY_POLICY.rangeBytes,disableStream:true,disableAutoFetch:true}:{data:bytes};
+ const loading=lib.getDocument({...source,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/'});
  const stop=()=>void loading.destroy().catch(()=>{});
  signal?.addEventListener('abort',stop,{once:true});
- let timer=setTimeout(stop,90000);
+ let timer=setTimeout(stop,QUALITY_POLICY.timeoutMs);
  try{
-  const doc=await loading.promise;guard();if(doc.numPages<1||doc.numPages>2000)throw fail('PDF_PAGE_LIMIT');
-  const samples=samplePages(doc.numPages),set=new Set(samples),selected=allText?Array.from({length:doc.numPages},(_,i)=>i+1):samples,rows=[],fingerprint=sha256.create();
+  const doc=await loading.promise;guard();if(doc.numPages<1||doc.numPages>RENDER_POLICY.pdfMaxPages)throw fail('PDF_PAGE_LIMIT');
+  const plan=qualityPlan(level,doc.numPages),samples=plan.raster,set=new Set(samples),selected=plan.structural?[]:allText?Array.from({length:doc.numPages},(_,i)=>i+1):samples,rows=[],fingerprint=sha256.create(),encoder=new TextEncoder();
   for(const i of selected){
    guard();const page=await doc.getPage(i);
    try{
     const vp=page.getViewport({scale:1}),content=await page.getTextContent();
-    if(allText)for(const item of content.items){if(item.str)fingerprint.update(new TextEncoder().encode(item.str.normalize('NFC').replace(/\s/gu,'')))}
+    if(allText)for(const item of content.items){if(item.str)fingerprint.update(encoder.encode(item.str.normalize('NFC').replace(/\s/gu,'')))}
     const layout=textLayout(content.items,vp,lib.Util.transform),row={page:i,width:Math.round(vp.width),height:Math.round(vp.height),...layout};
     if(set.has(i)){
      const v=page.getViewport({scale:QUALITY_POLICY.rasterSide/Math.max(vp.width,vp.height)}),c=canvasFor(Math.ceil(v.width),Math.ceil(v.height)),ctx=c.getContext('2d',{willReadFrequently:true});
@@ -25,7 +29,7 @@ export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allT
     rows.push(row);progress('VISUAL_CHECK',rows.length,selected.length);
    }finally{page.cleanup()}
   }
-  return {pages:doc.numPages,quality:{...qualityReport(rows,doc.numPages,samples),...(allText?{textFingerprint:fingerprint.hex()}: {})}};
+  return {pages:doc.numPages,quality:{...qualityReport(rows,doc.numPages,samples,plan.level),...(allText&&!plan.structural?{textFingerprint:fingerprint.hex()}: {})}};
  }finally{clearTimeout(timer);signal?.removeEventListener('abort',stop);await loading.destroy().catch(()=>{})}
 }
 export async function analyzeExample({bytes,name,guard,signal,progress}){

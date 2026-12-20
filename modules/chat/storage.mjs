@@ -3,7 +3,8 @@ import { createUsageLedger } from './usage-ledger.mjs';
 import { isViewableImage } from './image-viewer.mjs';
 import {isMarkdownFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
-import {scan} from '../stream/core.mjs';
+import {scan,digest} from '../stream/core.mjs';
+import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
 import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
@@ -50,7 +51,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 5);
+  const r = indexedDB.open('cluster-o2-chat-v1', 6);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -65,6 +66,7 @@ export async function openChatStore(actor) {
     r.result.createObjectStore('fileBodies');
    }
    if(ev.oldVersion<4)r.result.createObjectStore('fileChunks');
+   if(ev.oldVersion<6)r.result.createObjectStore('documentIndex');
    if(ev.oldVersion<5){r.result.createObjectStore('artifactChunks');r.result.createObjectStore('artifactStreams');}
   };
   db = await new Promise((resolve, reject) => {
@@ -105,6 +107,33 @@ export async function openChatStore(actor) {
   };
   const roomKey = id => [actor, id];
   const artifactKey = id => JSON.stringify(['artifact.v1', actor, id]);
+  function documentIndexStore(){
+   const meta=JSON.stringify(['document-index-catalog',actor]);
+   const pageKey=(document,page)=>JSON.stringify(['document-index-page',actor,document,page]);
+   const limit=RENDER_POLICY.pdfIndex;
+   return Object.freeze({
+    async read(document,page){
+     if(closed)return null;
+     const id=pageKey(document,page),record=await get('documentIndex',id);
+     return unseal(id,record);
+    },
+    async write(document,page,content,bytes){
+     if(closed||bytes>limit.pageBytes||!Number.isSafeInteger(page)||page<1||page>RENDER_POLICY.pdfMaxPages)return;
+     const id=pageKey(document,page),record=await seal(id,content),size=record.data.byteLength+record.iv.byteLength;
+     return underMutation(async()=>{
+      if(closed)return;
+      const old=await unseal(meta,await get('documentIndex',meta))||[];
+      const entries=old.filter(([key])=>key!==id),obsolete=[];
+      let total=entries.reduce((n,[,count])=>n+count,size),i=0;
+      while(i<entries.length&&(total>limit.diskBytes||entries.length-i>=limit.maxEntries)){
+       const [key,count]=entries[i++];obsolete.push(key);total-=count;
+      }
+      const catalog=await seal(meta,[...entries.slice(i),[id,size]]);
+      await write(['documentIndex'],s=>{const store=s('documentIndex');for(const key of obsolete)store.delete(key);store.put(record,id);store.put(catalog,meta)});
+     });
+    }
+   });
+  }
   function artifactStore(id) {
    const lease=claims.get(id), assertOwner=()=>{
     if(!lease||closed||claims.get(id)!==lease)throw fault('CHAT_ROOM_NOT_OWNED');
@@ -119,7 +148,7 @@ export async function openChatStore(actor) {
    const purge=(s,keys)=>{for(const k of keys){s('artifactStreams').delete(k);s('artifactChunks').delete(refRange(k[2]))}};
    async function manifest(record){
     const ref=record.stream,meta=await unseal(aad(ref,-1),await get('artifactStreams',manifestKey(ref)));
-    if(!meta||meta.size!==record.size||meta.sha256!==record.sha256||meta.count!==Math.ceil(meta.size/chunkBytes))throw fault('ARTIFACT_STREAM_MISSING');
+    if(!meta||![undefined,1,2].includes(meta.schema)||meta.size!==record.size||meta.sha256!==record.sha256||meta.count!==Math.ceil(meta.size/chunkBytes)||(meta.schema===2&&(!Array.isArray(meta.chunkHashes)||meta.chunkHashes.length!==meta.count)))throw fault('ARTIFACT_STREAM_MISSING');
     return meta;
    }
    const binary=Object.freeze({
@@ -129,36 +158,42 @@ export async function openChatStore(actor) {
      for(let i=Math.floor(offset/chunkBytes);i<=Math.floor((offset+length-1)/chunkBytes);i++){
       assertOwner();verify();const start=i*chunkBytes,bytes=await unsealBytes(aad(record.stream,i),await get('artifactChunks',blockKey(record.stream,i)));
       if(!bytes||bytes.length!==Math.min(chunkBytes,meta.size-start))throw fault('ARTIFACT_STREAM_MISSING');
+      if(meta.chunkHashes&&digest(bytes)!==meta.chunkHashes[i])throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
       const lo=Math.max(offset,start),hi=Math.min(offset+length,start+bytes.length);result.set(bytes.subarray(lo-start,hi-start),lo-offset);
      }
      assertOwner();verify();return result;
     },
     async stage(blob,sha256,verify=()=>{},progress=()=>{}){
+     return (await binary.stageVerified(blob,verify,progress,sha256)).stream;
+    },
+    async stageVerified(blob,verify=()=>{},progress=()=>{},expected){
      assertOwner();verify();const ref=crypto.randomUUID(),key=manifestKey(ref);
      // Journal before writing blocks. An interrupted stage is never visible in
      // the room manifest and is garbage-collected on its next owned load.
      await write(['artifactStreams'],s=>s('artifactStreams').put({pending:true},key));
      try{
+      const chunkHashes=[];
       const actual=await scan(blob,{verify:()=>{assertOwner();verify()},progress,phase:'TRANSFERRING',consume:async(bytes,offset)=>{
-       const i=offset/chunkBytes,record=await sealBytes(aad(ref,i),bytes);assertOwner();verify();
+       const i=offset/chunkBytes;chunkHashes[i]=digest(bytes);const record=await sealBytes(aad(ref,i),bytes);assertOwner();verify();
        await write(['artifactChunks'],s=>s('artifactChunks').put(record,blockKey(ref,i)));
       }});
-      if(actual!==sha256)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
-      const record=await seal(aad(ref,-1),{size:blob.size,sha256,count:Math.ceil(blob.size/chunkBytes)});
-      assertOwner();verify();await write(['artifactStreams'],s=>s('artifactStreams').put(record,key));return ref;
+      if(expected!==undefined&&actual!==expected)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
+      const record=await seal(aad(ref,-1),{schema:2,chunkHashes,size:blob.size,sha256:actual,count:Math.ceil(blob.size/chunkBytes)});
+      assertOwner();verify();await write(['artifactStreams'],s=>s('artifactStreams').put(record,key));return {stream:ref,sha256:actual};
      }catch(e){if(!closed&&claims.get(id)===lease)await write(['artifactStreams','artifactChunks'],s=>purge(s,[key])).catch(()=>{});throw e}
     },
     async open(record,verify=()=>{},progress=()=>{}){
      assertOwner();verify();const ref=record.stream;
      const meta=await manifest(record);
-     const parts=[];
+     const parts=[],hash=streamHasher.create();
      for(let i=0,offset=0;i<meta.count;i++,offset+=chunkBytes){
       assertOwner();verify();const bytes=await unsealBytes(aad(ref,i),await get('artifactChunks',blockKey(ref,i)));
       if(!bytes||bytes.length!==Math.min(chunkBytes,meta.size-offset))throw fault('ARTIFACT_STREAM_MISSING');
-      parts.push(new Blob([bytes]));progress('REASSEMBLING',offset+bytes.length,meta.size);
+      if(meta.chunkHashes&&digest(bytes)!==meta.chunkHashes[i])throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
+      hash.update(bytes);parts.push(new Blob([bytes]));progress('REASSEMBLING',offset+bytes.length,meta.size);
      }
      const blob=new Blob(parts,{type:'application/pdf'});
-     if(await scan(blob,{verify:()=>{assertOwner();verify()},progress})!==record.sha256)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
+     assertOwner();verify();if(hash.hex()!==record.sha256)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
      return blob;
     }
    });
@@ -378,7 +413,7 @@ export async function openChatStore(actor) {
    const title = room.customName || room._title?.title || room._firstFile || room.draft || room.pending?.[0]?.name || '';
    return {id:room.id,title:title.slice(0,300),time:room.time};
   };
-  async function prepareSplit(room, previous, deleted = [], migrating = false) {
+  async function prepareSplit(room, previous, deleted = [], migrating = false, keepRemovedFiles = false) {
    if (typeof room.id !== 'string' || !room.id) throw fault('INVALID_CHAT_ID');
    const id=room.id, prior=previous?._paged?previous:null;
    const files=new Map(), entries=[], rendered=[];
@@ -396,7 +431,8 @@ export async function openChatStore(actor) {
     rendered.push(value);
    }
    const pending=await stripFiles(id,room.pending,files);
-   const keepFile = new Set([...pending,...rendered.flatMap(m=>m.files)].map(f=>f._file));
+   const favoriteFiles=await stripFiles(id,room.favoriteFiles,files);
+   const keepFile = new Set([...favoriteFiles,...pending,...rendered.flatMap(m=>m.files)].map(f=>f._file));
    const fileDeletes=[];
    for(const f of prior?.pending||[])if(!keepFile.has(f._file))fileDeletes.push(f._file);
    for(const [seq,_,encoded] of entries){
@@ -408,7 +444,7 @@ export async function openChatStore(actor) {
      if(old.artifactId&&!keepFile.has(old._file)&&next.files.some(f=>f.artifactId===old.artifactId))fileDeletes.push(old._file);
     }
    }
-   for(const seq of removed){
+   if(!keepRemovedFiles)for(const seq of removed){
     const old=await openMessage(id,seq,await readRecord(id,seq));
     for(const f of old?.files||[])if(!keepFile.has(f._file))fileDeletes.push(f._file);
    }
@@ -432,7 +468,7 @@ export async function openChatStore(actor) {
    const added=rendered.filter(m=>m._seq>=(prior?._nextSeq||0)).length;
    const count=oldCount+added-removed.size;
    if(count<0)throw fault('CHAT_MESSAGE_SEQUENCE');
-   const body={...metadata,pending,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
+   const body={...metadata,pending,favoriteFiles,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
     _firstFile:prior?._firstFile||rendered[0]?.files?.[0]?.name||''};
    const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
    return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
@@ -517,7 +553,7 @@ export async function openChatStore(actor) {
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore,
+   active, read, summaries, close, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
@@ -550,11 +586,11 @@ export async function openChatStore(actor) {
      release();throw e;
     }
    },
-   async save(room, { credential, rememberModel = false, deleteMessages = [] } = {}) {
+   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false } = {}) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
     const header=await readHeader(room.id);
-    const entry=await prepareSplit(room,header,deleteMessages);
+    const entry=await prepareSplit(room,header,deleteMessages,false,keepRemovedFiles);
     return underMutation(async () => {
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      const usageEntry = await ledger.capture(room.id, room.usage);

@@ -1,23 +1,43 @@
 import {analyzePdf} from './pdf-analysis.mjs';
-// Rendering lives in a disposable worker. Verify real PDF page structure before commit.
-export async function renderPdf({text,name,style,format,signal,progress,guard,maxBytes}){
- const fail=code=>Object.assign(Error(code),{artifactCode:code});
+import {PDF_COMPILER_POLICY as policy} from '../core/ai-main-core.mjs';
+const fail=code=>Object.assign(Error(code),{artifactCode:code});
+let idle,idleTimer,active=0;
+function takeIdle(){clearTimeout(idleTimer);const slot=idle;idle=null;return slot}
+function recycle(slot){takeIdle()?.worker.terminate();idle=slot;idleTimer=setTimeout(()=>takeIdle()?.worker.terminate(),policy.idleMs)}
+globalThis.addEventListener?.('pagehide',()=>takeIdle()?.worker.terminate());
+export async function renderPdf({text,name,style,format,signal,progress,guard,maxBytes,level}){
  guard();
- const worker=new Worker(new URL('../artifact/pdf-worker.mjs',import.meta.url),{type:'module'});
+ if(signal?.aborted)throw fail('ARTIFACT_CANCELLED');
+ if(typeof text!=='string'||text.length>policy.sourceChars)throw fail('ARTIFACT_TOO_LARGE');
+ // Only engine and fonts are cached; compose constructs a clean compiler each task.
+ const desktop=(globalThis.navigator?.deviceMemory??0)>=policy.desktopMemoryGiB&&globalThis.matchMedia?.('(pointer:fine)')?.matches;
+ if(active>=(desktop?policy.desktopConcurrency:1))throw fail('PDF_COMPILER_BUSY');
+ const slot=(desktop&&takeIdle())||{worker:new Worker(new URL('../artifact/pdf-worker.mjs',import.meta.url),{type:'module'}),jobs:0};
+ const {worker}=slot;
+ active++;
+ let reusable=false;
  let result;
  try{
   result=await new Promise((resolve,reject)=>{
    let timer,deadline,settled=false;
-   const done=(fn,value)=>{if(settled)return;settled=true;clearInterval(timer);clearTimeout(deadline);signal?.removeEventListener('abort',abort);fn(value)};
+   const done=(fn,value)=>{if(settled)return;settled=true;clearInterval(timer);clearTimeout(deadline);signal?.removeEventListener('abort',abort);globalThis.removeEventListener?.('pagehide',abort);fn(value)};
    const abort=()=>done(reject,fail('ARTIFACT_CANCELLED'));
    signal?.addEventListener('abort',abort,{once:true});
-   deadline=setTimeout(()=>done(reject,fail('PDF_RENDER_TIMEOUT')),120000);
-   timer=setInterval(()=>{try{guard()}catch(e){done(reject,e)}},300);
+   globalThis.addEventListener?.('pagehide',abort,{once:true});
+   deadline=setTimeout(()=>done(reject,fail('PDF_RENDER_TIMEOUT')),policy.deadlineMs);
+   timer=setInterval(()=>{try{guard()}catch(e){done(reject,e)}},policy.guardIntervalMs);
    worker.onmessage=({data})=>{try{guard();if(data.phase)progress?.(data.phase,data.done,data.total);else if(data.error)done(reject,Object.assign(fail(data.error),{diagnostic:data.error==='PDF_TYPST_COMPILE_FAILED'&&typeof data.diagnostic==='string'?data.diagnostic.slice(0,512):undefined}));else done(resolve,data)}catch(e){done(reject,e)}};
    worker.onerror=()=>done(reject,fail('PDF_WORKER_LOAD_FAILED'));
-   worker.postMessage({text,name,style,format,maxBytes});if(signal?.aborted)abort();
+   worker.onmessageerror=()=>done(reject,fail('PDF_WORKER_LOAD_FAILED'));
+   try{worker.postMessage({text,name,style,format,maxBytes})}catch(e){done(reject,e)}
+   if(signal?.aborted)abort();
   });
- }finally{worker.terminate()}
- guard();let analysis;try{analysis=await analyzePdf(result.bytes.slice(),{guard,signal,progress,allText:true})}catch(e){guard();throw e?.artifactCode?e:fail('PDF_VISUAL_CHECK_FAILED')}
+  reusable=true;
+ }catch(e){reusable=e?.artifactCode==='PDF_TYPST_COMPILE_FAILED';throw e}
+ finally{
+  active--;worker.onmessage=worker.onerror=worker.onmessageerror=null;
+  if(desktop&&reusable&&++slot.jobs<policy.maxJobs&&!signal?.aborted)recycle(slot);else worker.terminate();
+ }
+ guard();let analysis;try{analysis=await analyzePdf(result.bytes,{guard,signal,progress,allText:true,level,retainBytes:true})}catch(e){guard();throw e?.artifactCode?e:fail('PDF_VISUAL_CHECK_FAILED')}
  return {...result,...analysis,engine:'typst-wasm'};
 }

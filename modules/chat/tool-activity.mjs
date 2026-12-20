@@ -1,4 +1,5 @@
 const phases={
+ PDF_REPAIR:['修復嘗試','Repair attempt','Tentative de réparation','修復試行','Intento de reparación','मरम्मत का प्रयास'],
  TYPST_LOADING:['載入排版引擎','Loading typesetter','Chargement du moteur','組版エンジン読込','Cargando motor','टाइपसेटर लोड हो रहा है'],
  TYPST_INIT:['初始化','Initializing','Initialisation','初期化','Inicializando','आरंभ'],
  TYPST_COMPILE:['編譯 PDF','Compiling PDF','Compilation PDF','PDF コンパイル','Compilando PDF','PDF संकलन'],
@@ -18,8 +19,9 @@ export function paintActivity(node,row,lang){
  const label=phases[row.phase][['zh','en','fr','ja','es','hi'].indexOf(lang)]||phases[row.phase][1];
  let detail=node.querySelector('.phase');
  if(!detail){detail=document.createElement('small');detail.className='phase';node.querySelector('div').append(detail)}
- const pdf=row.phase.startsWith('TYPST_')||['INSPECTING','VISUAL_CHECK'].includes(row.phase);
+ const pdf=(row.phase.startsWith('PDF_')||row.phase.startsWith('TYPST_'))||['INSPECTING','VISUAL_CHECK'].includes(row.phase);
  detail.textContent=(pdf?'PDF · ':'STREAM · ')+label;
+ if(row.phase==='PDF_REPAIR'&&row.total>0){detail.append(' · '+row.done+' / '+row.total);return}
  if(row.total>0&&Number.isSafeInteger(row.done)&&row.done>=0&&row.done<=row.total){
   const bar=document.createElement('progress');bar.max=row.total;bar.value=row.done;bar.setAttribute('aria-label',label);
   detail.append(' · '+Math.floor(100*row.done/row.total)+'% · '+row.done.toLocaleString()+' / '+row.total.toLocaleString()+(pdf?'':' B'),bar);

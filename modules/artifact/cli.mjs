@@ -1,3 +1,4 @@
+import {PDF_QUALITY_POLICY} from '../core/ai-main-core.mjs';
 import {CHAT_POLICY,resolveProfile} from '../core/ai-profile.mjs';
 import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
@@ -69,12 +70,14 @@ function result(command,artifactId=null,artifact=null,error=null){
 export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore,templateMount,analyzeExample}){
  if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
  let tail=Promise.resolve(),queued=0;
- const taskCalls=new Map();
+ const taskCalls=new Map(),repairCalls=new Map();
  async function runOne(input){
   const started=now(),operationId='artifact-operation-'+crypto.randomUUID();
+  const stages=new Set();
+  const progress=(phase,done,total)=>{if(typeof phase==='string'&&/^[A-Z_]{1,38}$/.test(phase)&&stages.size<24)stages.add(phase);input.progress?.(phase,done,total)};
   let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer;
   const log=async(stage,code,artifactId)=>{try{
-   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),location:'modules/artifact/cli.mjs:runOne'}}))!==false;
   }catch{return false;/* No document content or transport exception enters logs. */}};
   let began=false;
   try{
@@ -88,7 +91,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    // Profile is derived from the host's internal task level, never parsed from
    // CLI args or provider content. Manual web edits use the shared system hard caps.
    if(ctx.source==='chat'){
-    try{ctx={...ctx,profileLimits:resolveProfile(input.profileLevel).domains.storage};}catch{throw artifactError('INVALID_AI_PROFILE')}
+    try{const profile=resolveProfile(input.profileLevel);ctx={...ctx,profileLimits:profile.domains.storage,profileLevel:profile.level};}catch{throw artifactError('INVALID_AI_PROFILE')}
     if(!ctx.profileLimits.artifactFileBytes)throw artifactError('ARTIFACT_PROFILE_DISABLED');
    }
    if(input.signal?.aborted)throw artifactError('ARTIFACT_CANCELLED');
@@ -104,7 +107,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    };
    guard();
    if(['template','reference'].includes(route.command.parts[2])){
-    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress:input.progress});
+    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress});
     const {error,...data}=out;answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
    const saved=await store.load(guard);
@@ -125,7 +128,14 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress:input.progress,renderPdf,binaryStore:store.binary});
+   if(task&&ctx.source==='chat'&&route.command.path==='artifact pdf repair'){
+    const count=repairCalls.get(task)??0;
+    if(count>=PDF_QUALITY_POLICY.repairAttempts)throw artifactError('PDF_REPAIR_LIMIT');
+    repairCalls.set(task,count+1);
+    if(repairCalls.size>CHAT_POLICY.artifactTaskCache)repairCalls.delete(repairCalls.keys().next().value);
+    progress('PDF_REPAIR',count+1,PDF_QUALITY_POLICY.repairAttempts);
+   }
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,binaryStore:store.binary});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;

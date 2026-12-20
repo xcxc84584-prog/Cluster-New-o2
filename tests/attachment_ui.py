@@ -77,8 +77,9 @@ def main():
             expect(f.locator('#pending .attachment-group')).to_contain_text('4 files')
             f.locator('#pending .attachment-group').tap()
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(4)
-            expect(f.locator('.attachment-list button[aria-label="View"]')).to_have_count(3)
-            assert f.locator('.attachment-list button').evaluate_all('els=>els.every(e=>e.offsetHeight===44&&e.offsetWidth===44)')
+            expect(f.locator('.attachment-list button[aria-label="View"]')).to_have_count(0)
+            expect(f.locator('.attachment-list button.attachment-hit')).to_have_count(4)
+            assert f.locator('.attachment-list button.attachment-button').evaluate_all('els=>els.every(e=>e.offsetHeight===44&&e.offsetWidth===44)')
             f.locator('.attachment-list .attachment-row').last.get_by_role('button',name='Remove draft attachment').tap()
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(3)
             f.locator('.attachment-dialog header button').tap()
@@ -93,8 +94,8 @@ def main():
             assert f.locator('.attachment-dialog').evaluate('e=>e.scrollWidth<=e.clientWidth')
             expect(f.locator('.attachment-list .attachment-row button')).to_have_count(3)
             expect(f.locator('.attachment-list').get_by_role('button',name='Download')).to_have_count(0)
-            expect(f.locator('.attachment-list .attachment-row').last.get_by_role('button',name='View')).to_have_count(1)
-            f.locator('.attachment-list .attachment-row').first.get_by_role('button',name='View').tap()
+            expect(f.locator('.attachment-list .attachment-row').last.locator('button.attachment-hit')).to_have_count(1)
+            f.locator('.attachment-list .attachment-row').first.locator('button.attachment-hit').tap()
             viewer = f.get_by_role('dialog',name='Image viewer')
             expect(viewer).to_contain_text('Camera.JPG')
             expect(viewer.locator('.civ-stage button')).to_have_count(0)
@@ -116,7 +117,7 @@ def main():
             last=f.locator('.msgrow.self').last
             expect(last.locator('.message')).to_have_count(0)
             expect(last.locator('.message-attachments .attachment-row')).to_have_count(1)
-            expect(last.locator('.attachment-row button[aria-label="View"]')).to_have_count(1)
+            expect(last.locator('.attachment-row button.attachment-hit')).to_have_count(1)
             assert last.locator('.attachment-row').evaluate("e=>getComputedStyle(e).backgroundColor==='rgba(0, 0, 0, 0)'")
             for image in files[:2]:
                 f.locator('#attachInput').set_input_files([image])
@@ -180,6 +181,52 @@ def main():
             expect(f.locator('.message-attachments .attachment-group')).to_have_count(2)
             expect(f.locator('.message-attachments .attachment-group').first).to_contain_text('3 files')
             expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
+            # Hold a single entry, then try activating its modal before release.
+            group=f.locator('.message-attachments .attachment-group').first
+            group.tap()
+            entry=f.locator('.attachment-list .attachment-hit').first
+            box=entry.bounding_box()
+            page.mouse.move(box['x']+20,box['y']+20)
+            page.mouse.down()
+            actions=f.locator('#messageOps')
+            expect(actions).to_contain_text('File actions')
+            assert actions.locator('.opgrid').evaluate('''el=>{
+                const rows=new Map();
+                for(const b of el.children){const y=b.offsetTop;rows.set(y,(rows.get(y)||0)+1)}
+                return rows.size>0&&new Set(rows.values()).size===1;
+            }''')
+            actions.get_by_role('button',name='Delete',exact=True).dispatch_event('click',{'detail':1})
+            expect(f.locator('#attachmentConfirm')).to_be_hidden()
+            page.mouse.up()
+            expect(viewer).to_be_hidden()
+            with page.expect_download() as scoped:
+                actions.get_by_role('button',name='Download',exact=True).click()
+            assert scoped.value.suggested_filename=='Camera.JPG'
+            assert Path(scoped.value.path()).read_bytes()==files[0]['buffer']
+            entry.click(button='right')
+            actions.get_by_role('button',name='Favorite',exact=True).click()
+            expect(actions).to_be_hidden()
+            entry.click(button='right')
+            expect(actions.get_by_role('button',name='Favorite')).to_have_attribute('aria-pressed','true')
+            actions.get_by_role('button',name='Rename').click()
+            rename=f.locator('#attachmentRename')
+            rename.get_by_role('textbox').fill('Portrait')
+            rename.get_by_role('button',name='Save').click()
+            expect(rename).to_be_hidden()
+            expect(entry).to_contain_text('Portrait.JPG')
+            entry.click(button='right')
+            actions.get_by_role('button',name='Delete',exact=True).click()
+            confirm=f.locator('#attachmentConfirm')
+            expect(confirm).to_contain_text('Portrait.JPG')
+            confirm.get_by_role('button',name='Delete',exact=True).click()
+            expect(confirm).to_be_hidden()
+            expect(f.locator('.attachment-list .attachment-row')).to_have_count(2)
+            expect(group).to_contain_text('2 files')
+            expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
+            f.locator('.attachment-dialog header button').click()
+            f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
+            f.locator('#tools').get_by_role('button',name='Favorites',exact=True).evaluate('button=>button.click()')
+            expect(f.locator('#workspace .attachment-hit')).to_contain_text('Camera.JPG')
             assert not errors, errors
             browser.close()
         finally:

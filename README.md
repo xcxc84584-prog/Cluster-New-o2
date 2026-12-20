@@ -1,4 +1,6 @@
-# Cluster New-o2 · V29 / Database Admin
+# Cluster New-o2
+
+V38 附件操作與 PDF 優化（[實作與驗收紀錄](docs/V38-ATTACHMENT-PDF.md)）。無 SQL Migration；僅本機 Chat IndexedDB 更新。
 
 V29 管理員唯讀系統日誌（[Database Admin 部署及驗收](docs/V29-DATABASE-ADMIN.md)），需先執行 `db/010_database_admin.sql`。
 
