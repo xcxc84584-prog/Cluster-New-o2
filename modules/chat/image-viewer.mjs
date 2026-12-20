@@ -1,3 +1,4 @@
+import {viewerZoom} from "./viewer-zoom.mjs";
 // Local attachment preview only. Inspect a bounded header before passing any
 // bytes to the browser decoder; non-image attachments remain download-only.
 const MAX_FILE = 20 * 1024 * 1024;
@@ -87,6 +88,7 @@ export function createImageViewer({language,download,load=async file=>file}) {
  dialog.className='civ';
  dialog.innerHTML=`<div class="civ-panel"><div class="civ-header"><button type="button" data-civ="close" autofocus></button><div class="civ-title"><strong></strong><small></small></div><button type="button" data-civ="download"></button></div><div class="civ-stage"><div class="civ-image"></div><p class="civ-state" role="status"></p></div><div class="civ-footer"><p class="civ-hint"></p><div class="civ-controls"><button type="button" data-civ="minus"></button><output>100%</output><button type="button" data-civ="plus"></button><button type="button" data-civ="fit"></button></div></div></div>`;
  document.body.append(dialog);
+ const nativeGuard=viewerZoom(dialog);
  const $=s=>dialog.querySelector(s), stage=$('.civ-stage'), holder=$('.civ-image'), status=$('.civ-state');
  const buttons=Object.fromEntries([...dialog.querySelectorAll('[data-civ]')].map(b=>[b.dataset.civ,b]));
  for (const [name,b] of Object.entries(buttons)) b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+glyph[name]+'"/></svg>';
@@ -222,6 +224,6 @@ export function createImageViewer({language,download,load=async file=>file}) {
   },
   close(){if(dialog.open)dialog.close();},
   localize,
-  dispose(){if(dialog.open)dialog.close();cancelGesture();clearImage();entries=[];resize.disconnect();dialog.remove();},
+  dispose(){nativeGuard.dispose();if(dialog.open)dialog.close();cancelGesture();clearImage();entries=[];resize.disconnect();dialog.remove();},
  };
 }

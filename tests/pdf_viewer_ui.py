@@ -29,6 +29,70 @@ def fixture_pdf():
     data += b''.join(f'{n:010d} 00000 n \n'.encode() for n in offsets)
     return data+f'trailer\n<< /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
 
+def check_page_zoom(browser, origin):
+    context=browser.new_context(viewport={'width':375,'height':760},has_touch=True,is_mobile=True)
+    page=context.new_page()
+    styles='<meta name="viewport" content="width=device-width,initial-scale=1">'+''.join(
+        f'<link rel="stylesheet" href="/assets/chat/{name}-viewer.css">' for name in ('markdown','pdf','image'))
+    page.route('**/zoom-frame.html',lambda route:route.fulfill(body=styles,content_type='text/html'))
+    page.route('**/zoom-fixture.html',lambda route:route.fulfill(content_type='text/html',body=(
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<style>body{margin:0}iframe{position:fixed;inset:0;width:100%;height:100%;border:0;touch-action:pan-x pan-y}</style>'
+        '<iframe id="viewer-frame" src="/zoom-frame.html"></iframe>')))
+    page.goto(origin+'/zoom-fixture.html')
+    frame=page.frame(url=origin+'/zoom-frame.html')
+    assert frame
+    frame.evaluate("""async bytes=>{
+      const [{createMarkdownViewer},{createPdfViewer},{createImageViewer}]=await Promise.all(
+        ['markdown','pdf','image'].map(k=>import('/assets/chat/'+k+'-viewer.mjs')));
+      const pdf=new Blob([Uint8Array.from(bytes)],{type:'application/pdf'});
+      const c=document.createElement('canvas');c.width=c.height=300;c.getContext('2d').fillRect(0,0,300,300);
+      const data=c.toDataURL(),image={name:'zoom.png',size:atob(data.split(',')[1]).length,type:'image/png',data};
+      const md=createMarkdownViewer({renderMarkdown:(preview,text)=>{const p=document.createElement('p');p.textContent=text;preview.replaceChildren(p)}});
+      const pv=createPdfViewer({getBlob:async()=>pdf,download:async()=>{}});
+      const iv=createImageViewer({language:()=>'en',download(){}});
+      window.openViewer=type=>type==='pdf' ? pv.open({name:'zoom.pdf',size:pdf.size}) :
+        type==='image' ? iv.open([image]) : md.open({file:{name:'zoom.md',size:1200},text:'Readable paragraph. '.repeat(60)});
+    }""",list(fixture_pdf()))
+    cdp=context.new_cdp_session(page)
+    def touch(kind, coords):
+        cdp.send('Input.dispatchTouchEvent',{'type':kind,'touchPoints':[
+            {'x':x,'y':y,'id':i} for i,(x,y) in enumerate(coords)]})
+    for typ, selector, content in [('image','.civ','.civ-image img[data-ready]'),
+                                  ('markdown','.mdv:not(.pdfv)','#mdv-preview p'),
+                                  ('pdf','.pdfv','.pdfv-sheet canvas')]:
+        cdp.send('Emulation.setPageScaleFactor',{'pageScaleFactor':1.25})
+        page.wait_for_function('Math.abs(visualViewport.scale-1.25)<0.01')
+        before=page.evaluate('visualViewport.scale')
+        frame.evaluate('type=>openViewer(type)',typ)
+        modal=frame.locator(selector)
+        expect(modal.locator(content).first).to_be_visible()
+        if typ=='image':
+            expect(modal.locator('output')).to_have_text('100%')
+        else:
+            assert modal.get_attribute('data-viewer-scale') is None
+        touch('touchStart',[(95,180),(155,180)])
+        touch('touchMove',[(55,190),(198,190)])
+        touch('touchEnd',[])
+        if typ=='image':
+            expect(modal.locator('output')).not_to_have_text('100%')
+        else:
+            frame.wait_for_function("s=>Number(document.querySelector(s).dataset.viewerScale)>1.5",arg=selector)
+        assert abs(page.evaluate('visualViewport.scale')-before)<.01,typ
+        page.keyboard.press('Escape')
+        expect(modal).to_be_hidden()
+        assert abs(page.evaluate('visualViewport.scale')-before)<.01,typ
+        frame.evaluate('type=>openViewer(type)',typ)
+        expect(modal.locator(content).first).to_be_visible()
+        if typ=='image':
+            expect(modal.locator('output')).to_have_text('100%')
+        else:
+            assert modal.get_attribute('data-viewer-scale') is None
+        page.keyboard.press('Escape')
+        expect(modal).to_be_hidden()
+    context.close()
+
+
 def main():
     handler = functools.partial(http.server.SimpleHTTPRequestHandler,directory=str(ROOT))
     with http.server.ThreadingHTTPServer(('127.0.0.1',0),handler) as server,sync_playwright() as p:
@@ -109,6 +173,7 @@ def main():
           return {match:part.every((v,i)=>v===bytes[1024*1024-8+i]),hash:hash===sha256,count,remaining};
         }""")
         assert streamed=={'match':True,'hash':True,'count':1,'remaining':0},streamed
+        check_page_zoom(browser,f'http://127.0.0.1:{server.server_port}')
         browser.close()
 if __name__=='__main__':
     main()

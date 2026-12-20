@@ -152,6 +152,7 @@ function syncChatModal(){
   const viewport=doc.getElementById('workspace');
   chatDocumentScroll=viewport?{viewport,top:viewport.scrollTop}:null;
  }
+ document.body.toggleAttribute('data-chat-viewer',Boolean(doc?.querySelector('dialog[data-local-viewer]:modal')));
  document.body.toggleAttribute('data-chat-modal',open);
  document.body.toggleAttribute('data-chat-document',full);
  if(!full&&wasFull){

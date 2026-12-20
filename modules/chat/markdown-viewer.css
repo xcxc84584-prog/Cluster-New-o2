@@ -51,7 +51,7 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 .mdv-outline-leaf::before{content:"";background:var(--muted);opacity:.65;width:4px;height:4px;border-radius:50%}
 .mdv-outline-empty{margin:10px;color:var(--muted)}
 #mdv-preview,#mdv-source{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
-#mdv-preview{padding:clamp(12px,3%,28px) max(12px,calc((100% - 820px)/2));font-size:clamp(15px,1.1vw + 9px,18px);line-height:1.8;overflow-wrap:anywhere}
+#mdv-preview{padding:clamp(12px,3%,28px) max(12px,calc((100% - 820px)/2));font-size:calc(clamp(15px,1.1vw + 9px,18px) * var(--viewer-zoom,1));line-height:1.8;overflow-wrap:anywhere}
 #mdv-preview math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math;color:inherit}
 #mdv-preview .md-math-block{max-inline-size:100%;overflow-x:auto;overscroll-behavior-inline:contain;margin:1em 0;padding-block:.15em}
 #mdv-preview .md-math-line{display:flex;align-items:baseline;gap:.18em;inline-size:max-content;max-inline-size:none;margin-inline:auto}
@@ -63,7 +63,7 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 #mdv-preview a{color:inherit;text-decoration:underline}
 #mdv-preview pre,#mdv-preview .mdtable{max-width:100%;overflow:auto}
 #mdv-preview blockquote{margin-inline:0;border-inline-start:3px solid var(--line);padding-inline-start:12px}
-#mdv-source{box-sizing:border-box;width:100%;height:auto;min-height:0;max-height:none;border:0;border-radius:0;resize:none;padding:14px;background:var(--bg);font:16px/1.55 ui-monospace,monospace;tab-size:4}
+#mdv-source{box-sizing:border-box;width:100%;height:auto;min-height:0;max-height:none;border:0;border-radius:0;resize:none;padding:14px;background:var(--bg);font:16px/1.55 ui-monospace,monospace;font-size:calc(16px * var(--viewer-zoom,1));tab-size:4}
 .mdv-confirm{position:absolute;z-index:4;inset:auto 8px 8px;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:8px;border:1px solid var(--line);border-radius:var(--mdv-control-radius);background:var(--surface);box-shadow:0 4px 16px #0004}
 .mdv-confirm span{flex:1 1 170px}
 .mdv-match{background:#ffdd83;color:#241802}
@@ -83,3 +83,8 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 
 .markdown .md-task-item{list-style:none}
 .markdown .md-task-toggle{width:1em;height:1em;min-width:0;margin:0;padding:0;vertical-align:baseline;accent-color:var(--accent,var(--ink))}
+
+#mdv-query{font-size:16px}
+
+/* One-finger scroll remains native; zoom is local to the viewer. */
+:where(.mdv[data-local-viewer],.mdv[data-local-viewer] *){touch-action:pan-x pan-y}
