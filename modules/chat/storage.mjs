@@ -20,14 +20,15 @@ export const MESSAGE_PAGE = 20;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
 // Hold locks only for the current room; unrelated rooms and tabs can coexist.
-const tryLock = (name, mode = 'exclusive') => new Promise((resolve, reject) => {
+const tryLock = (name, mode = 'exclusive', waitMs = 0) => new Promise((resolve, reject) => {
  let release;
  const held = new Promise(done => { release = done; });
- navigator.locks.request(name, { ifAvailable:true, mode }, async lock => {
+ const signal=waitMs>0?AbortSignal.timeout(waitMs):null;
+ navigator.locks.request(name, signal?{mode,signal}:{ifAvailable:true,mode}, async lock => {
   if (!lock) { resolve(null); return; }
   resolve(release);
   await held;
- }).catch(reject);
+ }).catch(error=>signal?.aborted&&error===signal.reason?resolve(null):reject(error));
 });
 const fault = code => Object.assign(new Error(code), { code });
 
@@ -528,10 +529,10 @@ export async function openChatStore(actor) {
     for await(const batch of iterate(id))for(const m of batch)fields.push(m.text,...m.files.map(f=>f.name));
     return fields.filter(Boolean).map(v=>text(v).toLowerCase());
    },
-   async claim(id, { create = false } = {}) {
+   async claim(id, { create = false, waitMs = 0 } = {}) {
     if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
     if (claims.has(id)) throw fault('CHAT_ALREADY_CLAIMED');
-    const release = await tryLock(roomLock(id));
+    const release = await tryLock(roomLock(id),'exclusive',waitMs);
     if (!release) return null;
     try {
      const header = await readHeader(id);

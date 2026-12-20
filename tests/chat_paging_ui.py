@@ -154,8 +154,19 @@ def main():
             expect(pending).to_be_visible()
             expected=(len(large)+384*1024-1)//(384*1024)
             tab.wait_for_function(f'async()=>await ({chunk_count})()==={baseline+expected}')
+            # A real queued Web Lock delays the returning tab past the former
+            # 120 ms cutoff, but must not replace its saved room with a blank one.
+            lease_page=context.new_page()
+            lease_page.goto(origin+'/__fixture/client-callback?room-lease=1')
+            lease_page.evaluate("""actor=>{
+                void navigator.locks.request('cluster-o2-chat-room:'+JSON.stringify([actor,'paging-fixture']),async()=>{
+                    await new Promise(resolve=>setTimeout(resolve,700));
+                });
+            }""",actor)
             tab.reload()
             expect(body).to_have_attribute('data-ready','true',timeout=10000)
+            lease_page.close()
+            expect(rows).to_have_count(20)
             expect(pending).to_be_visible()
             assert body.evaluate('()=>pageReads.chunks')==0
             assert body.evaluate('()=>pageReads.files')==0
