@@ -106,6 +106,8 @@ def main():
             expect(f.locator('#chatName')).to_have_value('Manual title')
             # View switching preserves title and draft; history tags are AND intersections.
             f.locator('#msg').fill('retained draft')
+            if f.locator('#plus').get_attribute('aria-expanded')=='false':
+                f.locator('#plus').click()
             f.locator('#tools button').filter(has_text='Back').click()
             f.locator('#tools button').filter(has_text='Chat').click()
             f.locator('#tools button').filter(has_text='Gallery').click()

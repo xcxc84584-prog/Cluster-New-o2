@@ -51,7 +51,7 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
   const meta=repair?await artifactDigest(draft):{size:doc.draftSize,sha256:doc.draftSha};
   const output={size:bytes.length,pages,engine:rendered.engine??'typst-wasm',sourceSha:meta.sha256,quality:rendered.quality??null};
   const next={...doc,draft,draftSize:meta.size,draftSha:meta.sha256,revision:doc.revision+(repair?1:0),rendered:output,state:'VALIDATING',updated:now()};assertBudget(state,next,room);
-  if(binaryStore?.stageVerified)Object.assign(output,await binaryStore.stageVerified(blob,guard,progress));
+  if(binaryStore?.stageVerified)Object.assign(output,await binaryStore.stageVerified(blob,guard,progress,undefined,doc.id+':'+meta.sha256));
   else{output.sha256=await scan(blob,{verify:guard,progress});if(binaryStore)output.stream=await binaryStore.stage(blob,output.sha256,guard,progress);else output.data=encode(bytes);} // legacy/in-memory adapter compatibility
   state.docs[i]=next;return {doc:next,dirty:true,quality:output.quality};
  }

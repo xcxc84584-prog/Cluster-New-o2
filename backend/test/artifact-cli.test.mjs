@@ -241,3 +241,25 @@ test('PDF repair rejects content loss and non-improvements; streamed binary meta
  assert.equal((await run('export'+arg+' --target chat')).status,'SUCCESS');
  assert.ok(exported.blob instanceof Blob);assert.equal(await exported.blob.text(),new TextDecoder().decode(bytes));
 });
+
+test('a lost PDF commit acknowledgement replays the durable receipt without a second version', async()=>{
+ const memory=mem();let loseAck=false;
+ const store={load:memory.load,async save(state){
+  await memory.save(state);
+  if(loseAck){loseAck=false;throw Error('fixture: connection closed after durable commit')}
+ }};
+ const options={store,renderPdf:async()=>({bytes:new TextEncoder().encode('%PDF-1.7 test fixture bytes'),pages:1})};
+ const cli=fixture(options).cli;
+ const web=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await web('create --name Restart.pdf');
+ assert.equal((await web('write --id '+id+' --content-ref content_inline','# fixture')).status,'SUCCESS');
+ assert.equal((await web('validate --id '+id)).status,'SUCCESS');
+ const request={source:'web',command:'artifact pdf commit --id '+id,
+  taskId:'task-recovery',callId:'original-commit'};
+ loseAck=true;
+ assert.equal((await cli.run(request)).error.code,'ARTIFACT_STORAGE_FAILED');
+ const replay=await fixture(options).cli.run(request);
+ assert.equal(replay.status,'SUCCESS');assert.equal(replay.version,1);
+ assert.equal((await memory.load()).docs[0].commit.version,1);
+ assert.equal((await memory.load()).receipts.length,1);
+});

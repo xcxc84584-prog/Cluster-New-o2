@@ -143,8 +143,22 @@ export async function openChatStore(actor) {
    const aad=(ref,i)=>JSON.stringify(['artifact-stream-v1',actor,id,ref,i]);
    const refRange=ref=>IDBKeyRange.bound([actor,id,ref],[actor,id,ref,[]],true,true);
    const streamRange=()=>IDBKeyRange.bound([actor,id],[actor,id,[]],true,true);
+   const resumeRef='pdf-resume-v1',resumeKey=manifestKey(resumeRef);
    const refs=state=>new Set((state?.docs??[]).flatMap(d=>[d.rendered?.stream,d.commit?.stream]).filter(Boolean));
-   const stale=async state=>{const retained=refs(state);const keys=await request(db.transaction('artifactStreams').objectStore('artifactStreams').getAllKeys(streamRange()));return keys.filter(k=>!retained.has(k[2]))};
+   const loadResume=async()=>{
+    const rec=await get('artifactStreams',resumeKey);if(!rec)return null;
+    const value=await unseal(aad(resumeRef,-1),rec);
+    return value?.schema===1&&/^[0-9a-f-]{36}$/.test(value.ref)&&typeof value.attempt==='string'&&
+     Number.isSafeInteger(value.size)&&Number.isFinite(value.expires)?value:null;
+   };
+   const stale=async state=>{
+    const retained=refs(state),pending=await loadResume();
+    if(pending&&pending.expires>Date.now()&&!retained.has(pending.ref)){
+     retained.add(resumeRef);retained.add(pending.ref);
+    }
+    const keys=await request(db.transaction('artifactStreams').objectStore('artifactStreams').getAllKeys(streamRange()));
+    return keys.filter(k=>!retained.has(k[2]));
+   };
    const purge=(s,keys)=>{for(const k of keys){s('artifactStreams').delete(k);s('artifactChunks').delete(refRange(k[2]))}};
    async function manifest(record){
     const ref=record.stream,meta=await unseal(aad(ref,-1),await get('artifactStreams',manifestKey(ref)));
@@ -166,21 +180,48 @@ export async function openChatStore(actor) {
     async stage(blob,sha256,verify=()=>{},progress=()=>{}){
      return (await binary.stageVerified(blob,verify,progress,sha256)).stream;
     },
-    async stageVerified(blob,verify=()=>{},progress=()=>{},expected){
-     assertOwner();verify();const ref=crypto.randomUUID(),key=manifestKey(ref);
-     // Journal before writing blocks. An interrupted stage is never visible in
-     // the room manifest and is garbage-collected on its next owned load.
-     await write(['artifactStreams'],s=>s('artifactStreams').put({pending:true},key));
+    async stageVerified(blob,verify=()=>{},progress=()=>{},expected,attempt=null){
+     assertOwner();verify();
+     if(attempt!==null&&(!/^art_[0-9a-f]{32}:[0-9a-f]{64}$/.test(attempt)||blob.size>STORAGE_POLICY.artifactFileBytes))throw fault('ARTIFACT_INVALID_ARGUMENTS');
+     const prior=attempt&&await loadResume();
+     const retained=prior&&refs(await unseal(artifactKey(id),await get('actors',artifactKey(id))));
+     const resume=prior&&prior.expires>Date.now()&&prior.attempt===attempt&&prior.size===blob.size&&!retained.has(prior.ref);
+     const ref=resume?prior.ref:crypto.randomUUID(),key=manifestKey(ref);
+     // A single bounded checkpoint per owned room. On recompile, compare each
+     // authenticated stored block with incoming bytes rather than assuming the
+     // compiler output is deterministic or trusting a stale journal count.
+     const slot=attempt&&await seal(aad(resumeRef,-1),{schema:1,ref,attempt,size:blob.size,expires:Date.now()+TRANSFER_POLICY.pdfStageResumeMs});
+     assertOwner();verify();
+     await write(['artifactStreams','artifactChunks'],s=>{
+      if(attempt){
+       if(prior&&!resume&&!retained.has(prior.ref))purge(s,[manifestKey(prior.ref)]);
+       s('artifactStreams').put(slot,resumeKey);
+      }
+      s('artifactStreams').put({pending:true},key);
+     });
      try{
       const chunkHashes=[];
       const actual=await scan(blob,{verify:()=>{assertOwner();verify()},progress,phase:'TRANSFERRING',consume:async(bytes,offset)=>{
-       const i=offset/chunkBytes;chunkHashes[i]=digest(bytes);const record=await sealBytes(aad(ref,i),bytes);assertOwner();verify();
-       await write(['artifactChunks'],s=>s('artifactChunks').put(record,blockKey(ref,i)));
+       const i=offset/chunkBytes,block=blockKey(ref,i),associated=aad(ref,i);chunkHashes[i]=digest(bytes);
+       if(resume){
+        const stored=await get('artifactChunks',block);
+        const plain=await unsealBytes(associated,stored).catch(()=>null);
+        assertOwner();verify();
+        if(plain?.length===bytes.length&&digest(plain)===chunkHashes[i])return;
+       }
+       const record=await sealBytes(associated,bytes);assertOwner();verify();
+       await write(['artifactChunks'],s=>s('artifactChunks').put(record,block));
       }});
       if(expected!==undefined&&actual!==expected)throw fault('ARTIFACT_STREAM_HASH_MISMATCH');
       const record=await seal(aad(ref,-1),{schema:2,chunkHashes,size:blob.size,sha256:actual,count:Math.ceil(blob.size/chunkBytes)});
       assertOwner();verify();await write(['artifactStreams'],s=>s('artifactStreams').put(record,key));return {stream:ref,sha256:actual};
-     }catch(e){if(!closed&&claims.get(id)===lease)await write(['artifactStreams','artifactChunks'],s=>purge(s,[key])).catch(()=>{});throw e}
+     }catch(e){
+      const code=e?.artifactCode??e?.code;
+      if(!closed&&claims.get(id)===lease&&(!attempt||['ARTIFACT_CANCELLED','ARTIFACT_DENIED','ARTIFACT_STREAM_HASH_MISMATCH'].includes(code))){
+       await write(['artifactStreams','artifactChunks'],s=>purge(s,attempt?[key,resumeKey]:[key])).catch(()=>{});
+      }
+      throw e;
+     }
     },
     async open(record,verify=()=>{},progress=()=>{}){
      assertOwner();verify();const ref=record.stream;
@@ -205,7 +246,7 @@ export async function openChatStore(actor) {
     binary,
     async load(verify=()=>{}){
      assertOwner();verify();const k=artifactKey(id),value=await unseal(k,await get('actors',k));assertOwner();
-     await underMutation(async()=>{const keys=await stale(value);assertOwner();if(keys.length)await write(['artifactStreams','artifactChunks'],s=>purge(s,keys))});
+     await underMutation(async()=>{const keys=await stale(value);assertOwner();verify();if(keys.length)await write(['artifactStreams','artifactChunks'],s=>purge(s,keys))});
      // Migrate earlier V33 inline PDF outputs on the next owned read.
      let migrated=false;
      for(const d of value?.docs??[])if(d.kind==='pdf')for(const output of [d.rendered,d.commit]){
