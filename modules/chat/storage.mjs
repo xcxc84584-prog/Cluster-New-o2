@@ -115,6 +115,19 @@ export async function openChatStore(actor) {
     },
    });
   }
+  function templateStore(){
+   const indexKey=JSON.stringify(['pdf-template-index.v1',actor]),bodyKey=id=>JSON.stringify(['pdf-template-body.v1',actor,id]);
+   return Object.freeze({run:(fn,guard)=>underMutation(async()=>{
+    if(closed)throw fault('CHAT_STORE_CLOSED');guard();
+    const index=await unseal(indexKey,await get('actors',indexKey))??{schema:1,templates:[]};
+    return fn({index,read:async id=>unseal(bodyKey(id),await get('actors',bodyKey(id))),
+     commit:async(next,changes,verify)=>{
+      const sealed=await seal(indexKey,next),body=changes.put?await seal(bodyKey(changes.put.id),changes.put.value):null;
+      if(closed)throw fault('CHAT_STORE_CLOSED');verify();
+      await write(['actors'],s=>{const records=s('actors');records.put(sealed,indexKey);if(changes.put)records.put(body,bodyKey(changes.put.id));for(const id of changes.remove??[])records.delete(bodyKey(id));});
+     }});
+   })});
+  }
   const context = (kind, id) => JSON.stringify([kind, actor, id]);
   const sliceRange = (id, before) => IDBKeyRange.bound([actor,id], before === undefined ? [actor,id,[]] : [actor,id,before], true,true);
   const messageKey = (id, seq) => [actor,id,seq], fileKey = (id, ref) => [actor,id,ref];
@@ -419,7 +432,7 @@ export async function openChatStore(actor) {
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, fileChunks, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore,
+   active, read, summaries, close, page, file, fileChunks, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {

@@ -70,6 +70,11 @@ def main():
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
+            registered=f.locator('body').evaluate("""el=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template register-text --name Notes --text "# Study notes"'})""")
+            assert registered['status']=='SUCCESS', registered
+            template_id=registered['template']['id']
+            prompt=f.locator('body').evaluate("""(el,id)=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template use --template-id '+id})""",template_id)
+            assert prompt['content']=='# Study notes'
             f.locator('#msg').fill('Generate a Markdown attachment.')
             f.locator('#send').click()
             card=f.locator('.msgrow:not(.self) .attachment-card')

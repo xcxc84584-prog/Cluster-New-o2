@@ -31,6 +31,16 @@ export const PDF_COMMANDS=Object.freeze([
  ...ARTIFACT_COMMANDS.map(c=>pdf(c.action)),
  pdf('compose','write'),pdf('render','validate')
 ]);
+const tmpl=(action,words,required=[],optional=[])=>spec(['artifact','pdf','template',action],i18n(...words),required,optional);
+export const TEMPLATE_NODES=Object.freeze([spec(['artifact','pdf','template'],i18n('自主註冊模板','Registered templates','Modèles enregistrés','登録テンプレート','Plantillas registradas','पंजीकृत टेम्पलेट'))]);
+export const TEMPLATE_COMMANDS=Object.freeze([
+ tmpl('register-text',['註冊 Markdown 提示詞','Register Markdown prompt','Enregistrer une consigne Markdown','Markdown 指示を登録','Registrar instrucción Markdown','Markdown निर्देश पंजीकृत करें'],['name'],['text','content-ref']),
+ tmpl('list',['列出已註冊模板','List registered templates','Lister les modèles enregistrés','登録済みテンプレート一覧','Listar plantillas registradas','पंजीकृत टेम्पलेट सूची']),
+ tmpl('inspect',['檢查模板及缺失文件','Check template and missing files','Vérifier le modèle et les fichiers manquants','テンプレートと不足ファイルの確認','Comprobar plantilla y archivos ausentes','टेम्पलेट और गुम फ़ाइलें जाँचें'],['template-id']),
+ tmpl('use',['讀取模板提示詞','Read template prompt','Lire la consigne du modèle','テンプレート指示を読む','Leer instrucción de plantilla','टेम्पलेट निर्देश पढ़ें'],['template-id']),
+ tmpl('unregister',['註銷指定模板','Unregister specified template','Désinscrire le modèle indiqué','指定テンプレートの登録解除','Anular registro de plantilla','निर्दिष्ट टेम्पलेट हटाएँ'],['template-id']),
+ tmpl('unregister-missing',['註銷所有已缺失模板','Unregister all missing templates','Désinscrire les modèles manquants','不足テンプレートをすべて登録解除','Anular registro de plantillas ausentes','सभी गुम टेम्पलेट हटाएँ'])
+]);
 export function createCliRegistry(plugins){
  const entries=new Map(),nodes=new Map();
  for(const plugin of plugins){

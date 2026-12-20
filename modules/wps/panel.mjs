@@ -330,7 +330,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  $('settings').onsubmit=e=>{e.preventDefault();if(!remoteReady)return;runSafe(async()=>{await agent.setSettings(Object.fromEntries(remoteKeys.map(k=>[k,+$(k).value])));await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice('saved');});};
  let artifactRun=null;
  const artifactInput=()=>/^\s*artifact(?:\s|$)/.test($('input').value);
- const payloadCommand=()=>leaf.get($('input').value.trim().split(/\s+/,3).join(' '))?.required?.includes('content-ref');
+ const payloadCommand=()=>{const command=$('input').value.trim();const parts=command.split(/\s+/);const spec=leaf.get(parts.slice(0,parts[2]==='template'?4:3).join(' '));return spec?.required?.includes('content-ref')||spec?.optional?.includes('content-ref')&&/(?:^|\s)--content-ref(?:\s|$)/.test(command);};
  function syncInput(){
   const artifact=artifactInput();
   $('payloadRow').hidden=!artifact||!payloadCommand();$('mountControls').hidden=artifact;

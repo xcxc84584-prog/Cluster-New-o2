@@ -15,7 +15,7 @@ const fixture=(options={})=>{
 };
 
 test('Markdown registry, localized descriptors, and strict argument grammar',()=>{
- assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf']);
+ assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf','artifact.pdf.template']);
  assert.equal(artifactCliRegistry.commands.filter(c=>c.mode==='md').length,9);
  for(const entry of artifactCliRegistry.commands)for(const lang of ['zh','en','fr','ja','es','hi'])assert.ok(entry.description[lang]);
  assert.equal(parseArtifactCommand('artifact md create --name "雙語 README.md"').params.name,'雙語 README.md');
@@ -157,4 +157,24 @@ test('PDF lifecycle creates real searchable binary, with version and type isolat
  assert.equal((await run('append'+arg+' --content-ref content_inline',{content:'\n\nMore.'})).status,'SUCCESS');
  assert.equal((await run('export'+arg+' --target chat')).error.code,'ARTIFACT_COMMIT_REQUIRED');
  assert.equal((await store.load()).docs[0].commit.version,1);
+});
+
+test('user-owned template prompt registration is separate from room artifacts; missing body is reported and removed explicitly',async()=>{
+ let index={schema:1,templates:[]};const bodies=new Map();
+ const templateStore={run:async(fn,guard)=>fn({index:structuredClone(index),read:async id=>bodies.get(id)??null,
+ commit:async(next,changes,verify)=>{verify();index=structuredClone(next);if(changes.put)bodies.set(changes.put.id,changes.put.value);for(const id of changes.remove??[])bodies.delete(id);}})};
+ const {cli,store}=fixture({templateStore});
+ const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf template '+command,...extra});
+ const c=await run('register-text --name Notes --text "# Notes"');assert.equal(c.status,'SUCCESS');const id=c.template.id;
+ const extra=await run('register-text --name Business --content-ref content_inline',{content:'## Line 1\n\nLine 2'});assert.equal(extra.status,'SUCCESS');
+ assert.equal((await run('register-text --name Invalid --text " "') ).error.code,'PDF_TEMPLATE_INVALID_PROMPT');
+ assert.equal((await run('register-text --name Off --text off',{source:'chat'})).error.code,'PDF_TEMPLATE_USER_ONLY');
+ assert.equal((await run('use --template-id '+id,{source:'chat'})).content,'# Notes');
+ assert.equal(await store.load(),null);assert.equal((await run('list')).templates.length,2);
+ bodies.delete(id);
+ const missing=await run('use --template-id '+id);assert.equal(missing.error.code,'PDF_TEMPLATE_PATH_MISSING');assert.equal(missing.missing[0].path,'indexeddb://pdf-templates/'+id+'/prompt.md');assert.equal(missing.missing[0].file,'prompt.md');
+ assert.deepEqual((await run('unregister-missing')).removed,[id]);
+ assert.equal((await run('list')).templates.length,1);
+ assert.equal((await run('unregister --template-id '+extra.template.id)).status,'SUCCESS');
+ assert.equal((await run('list')).templates.length,0);
 });

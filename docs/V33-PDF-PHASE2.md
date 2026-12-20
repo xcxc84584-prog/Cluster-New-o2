@@ -35,3 +35,17 @@ User-registered CLI templates (upload, mounted reference, text and missing-path
 diagnostics), GitHub reference templates, full document IR and graphics,
 streamed Artifact draft and commit persistence, and deployment browser CI.
 The three style presets are not the registered or GitHub reference templates.
+
+## Registered templates — text first
+- `artifact pdf template register-text --name "Study" --text "# Style instructions"`
+- Longer prompts use `--content-ref content_inline` with the existing separate CLI payload.
+- `artifact pdf template list`, `inspect --template-id ID`, `use --template-id ID`.
+- `artifact pdf template unregister --template-id ID` and `unregister-missing`.
+Registration/unregistration is restricted to the user (Web CLI); Chat can list,
+inspect and read the template text under existing Artifact authorization.
+The account-local index and the individually encrypted IndexedDB prompt records
+are separate. Use/inspect returns the exact missing prompt path, and bulk
+unregistration removes only confirmed absent records. Storage errors do not
+count as absent. No new template management UI is introduced.
+The upload/native picker and mount-reference registration modes, arbitrary
+example files, and GitHub reference template catalog still require implementation.
