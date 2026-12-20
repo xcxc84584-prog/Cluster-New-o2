@@ -34,6 +34,22 @@ export async function locate(blob,args,{verify,progress}){
   return {version,bytes:blob.size,mode:route({size:blob.size}),matches,next};
  }catch(e){if(e instanceof TypeError)throw fail('UNSUPPORTED_ENCODING');throw e}
 }
+// The caller owns publication. Invalid/truncated UTF-8 or interrupted writes
+// must reject before the caller closes the native temporary writer.
+export async function writeMarkdownBlob(target,writer,context){
+ if(target.size>policy.stageBytes)throw fail('STREAM_SIZE_LIMIT');
+ const decode=decoder();
+ function validate(block,{stream=false}={}){
+  let text;
+  try{text=decode.decode(block,{stream})}catch{throw fail('UNSUPPORTED_ENCODING')}
+  if(text.includes('\0'))throw fail('ARTIFACT_INVALID_MARKDOWN');
+ }
+ const version=await scan(target,{...context,phase:'REASSEMBLING',consume:async block=>{
+  validate(block,{stream:true});await writer.write(block);
+ }});
+ validate();
+ return {bytes:target.size,version};
+}
 export async function patchSource(blob,args,writer,context){
  const start=Number(args.offset),length=Number(args.length);
  if(!Number.isSafeInteger(start)||!Number.isSafeInteger(length)||start<0||length<0||start+length>blob.size)throw fail('INVALID_RANGE');
@@ -43,12 +59,6 @@ export async function patchSource(blob,args,writer,context){
  }
  const insert=enc.encode(args.data);
  const target=new Blob([blob.slice(0,start),insert,blob.slice(start+length)]);
- const decode=decoder();
- await scan(target,{...context,phase:'REASSEMBLING',consume:async block=>{
-  try{if(decode.decode(block,{stream:true}).includes('\0'))throw fail('ARTIFACT_INVALID_MARKDOWN')}
-  catch{throw fail('UNSUPPORTED_ENCODING')}
-  await writer.write(block);
- }});
- try{decode.decode()}catch{throw fail('UNSUPPORTED_ENCODING')}
+ await writeMarkdownBlob(target,writer,context);
  return target.size;
 }

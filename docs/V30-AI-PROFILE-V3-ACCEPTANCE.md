@@ -20,13 +20,19 @@ INF no longer implies that the user can use every global maximum: the Worker app
 
 Storage keeps per-file, aggregate room and document ceilings. Artifact and renderer remain independent. For large Markdown, the viewer decodes at most 512 KiB as an explicitly partial, read-only source preview beyond the 2 MiB full-render gate. The legacy encrypted attachment still loads in full at the storage boundary; blob-backed/range-decrypted Artifact storage is not implemented. Full download remains unchanged.
 
-Transfer staging uses the smaller of 256 MiB and estimated free browser storage less an 8 MiB reserve when available. This estimate is not a reservation or a deployment capacity claim. Quota errors still fail closed. Internal mounted Markdown reads automatically switch to bounded UTF-8 windows when the provider-safe result size would not fit; they return a version and byte cursor. Explicit WPS Direct behavior is unchanged. The 8 MiB Direct threshold, one 1 MiB chunk at a time, existing MCP JSON limit and authorization gates remain. A 1 MiB raw chunk encoded as Base64 cannot fit a 1 MiB **model argument**; it belongs on a separate data path. Browser staged sessions bind the file path as well as actor, mount, revision and session. Internal chunk loops and rendering do not increment Chat's AI tool count; a separate model-issued tool call still counts normally. Large document index/search limit their output to a bounded page but currently scan the source for the version; they are not incremental persisted indexes.
+Transfer staging uses the smaller of 256 MiB and estimated free browser storage less an 8 MiB reserve when available. This estimate is not a reservation or a deployment capacity claim. Quota errors still fail closed. Internal mounted Markdown reads automatically switch to bounded UTF-8 windows when the provider-safe result size would not fit; they return a version and byte cursor. Mounted Markdown create, write and append also choose the route from trusted UTF-8 byte sizes (append includes the existing file); patch always reads and writes through bounded windows. The large-write path uses the browser’s temporary writer, validates UTF-8 before publication, and repeats permission and version checks. Explicit WPS Direct behavior is unchanged. The 8 MiB Direct threshold, one 1 MiB chunk at a time, existing MCP JSON limit and authorization gates remain. A 1 MiB raw chunk encoded as Base64 cannot fit a 1 MiB **model argument**; it belongs on a separate data path. Browser staged sessions bind the file path as well as actor, mount, revision and session. Internal chunk loops and rendering do not increment Chat's AI tool count; a separate model-issued tool call still counts normally. Large document index/search limit their output to a bounded page but currently scan the source for the version; they are not incremental persisted indexes.
 
 ## Measured, not simulated as production
 
 - Local headless Chromium with real IndexedDB and OPFS: 1,665,000 UTF-8 bytes, two durable chunks, reload on a stable same-origin page, replayed commit receipt, exact content check; one observed wall-clock run 0.836 s (includes page navigation, encryption/verification and commit). No native picker or real MCP transport was used.
 - Controlled provider-stream Chromium regression: 360 deltas, 30 text paints, 10 room writes, preserved scroll (one local run). This is not a production model or throughput result.
 - Unit tests cover provider/account clamp precedence, L0, low disk estimates, and UTF-8 preview boundary; Node also exercised the routing boundary around 8 MiB using synthetic blobs.
+
+### Follow-up: automatic mounted Markdown writes
+
+Headless Chromium using real OPFS operations behind a controlled mount/permission adapter appended four bytes to an existing 8 MiB + 1 byte document: 8,388,613 final bytes, nine chunks, **505.8 ms in one local successful run**. Aborting after the first chunk left the prior content unchanged; a separate unit fixture covers a source version changing before commit and fake write I/O failure. This confirms one browser and size, not a native picker mount, exhaustive fault matrix, 256 MiB capacity, or a provider/API throughput claim.
+
+The automatic write path is one native temporary-writer operation; it does **not** persist checkpoint state across a reload. The explicit WPS Stream staging path remains the resume mechanism. Inline CLI content is still materialized within existing JSON/model/Direct limits; no new reference-based path for arbitrarily large writes was added. Existing file version checks cannot guarantee atomic compare-and-swap against external edits in the final validation-to-close interval on all file systems.
 
 ## Still not ready for production acceptance
 
@@ -44,7 +50,7 @@ Design references: [Cloudflare Worker Streams](https://developers.cloudflare.com
 | 03 V validation | PARTIAL | Hash, version, missing/corrupt chunks and UTF-8 tests; full fault/format matrix outstanding. |
 | 04 DS data security | PARTIAL | Scoped encrypted staging; full trust/key lifecycle matrix not certified. |
 | 05 DS permissions | PARTIAL | Existing RWXD tests and mount scope preserved; live native grants and full matrix unverified. |
-| 06 T transfer | PARTIAL | Bounded single-channel chunks and mounted Markdown read routing; full write routing and live MCP outstanding. |
+| 06 T transfer | PARTIAL | Bounded single-channel chunks and mounted Markdown read/write routing; durable auto-write resume, reference transport and live MCP outstanding. |
 | 07 T recovery/session | PARTIAL | Real Chromium reload and replay test; native restarts, cross-device transport and other crash points unverified. |
 | 08 P Task unit | PARTIAL | Resource linker Code/Key File and tests; admin registry ingestion not added. |
 | 09 P component boundaries | PARTIAL | Existing WPS and Artifact gates remain; no complete adapter parity evaluation. |

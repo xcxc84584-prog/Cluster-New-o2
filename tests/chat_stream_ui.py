@@ -122,6 +122,41 @@ def main():
             recovery.reload()
             assert recovery.evaluate(stage,'read') == {'bytes':written['bytes'],'identical':True}
             print(f"IDB → reload → OPFS: {written['bytes']} bytes; {perf_counter()-started:.3f}s")
+            # Real OPFS temporary writer underneath the WPS mount adapter;
+            # the permission adapter is controlled, not a native picker test.
+            auto = recovery.evaluate("""async()=>{
+              const {createWps}=await import('/assets/wps/index.mjs');
+              const {parse}=await import('/assets/command-core/registry.mjs');
+              const {digest,scan}=await import('/assets/stream/core.mjs');
+              const origin=await navigator.storage.getDirectory();
+              const path='large-autowrite.md';
+              const original='a'.repeat(8*1024*1024+1);
+              const file=await origin.getFileHandle(path,{create:true});
+              const writer=await file.createWritable();await writer.write(original);await writer.close();
+              const dir={kind:'directory',queryPermission:async()=> 'granted',
+                getFileHandle:(...args)=>origin.getFileHandle(...args)};
+              const wps=createWps({permissions:{get:async()=>({R:'A',W:'A'})},
+                mounts:{capability:async()=>({handle:dir,kind:'directory',revision:1})}});
+              const op=parse('md file append --resource root --path '+path+' --data tail --if-version '+digest(original),8,{internal:true});
+              let cancel=false,mutations=0,chunkCount=0;
+              const ctx={settings:{limitMiB:8},guard:()=>{if(cancel)throw new DOMException('fixture','AbortError')},
+                markMutation:()=>mutations++};
+              let code=null;
+              try{await wps.execute(op,{...ctx,progress:phase=>{if(phase==='REASSEMBLING')cancel=true}})}
+              catch(e){code=e.code}
+              cancel=false;
+              const intact=await scan(await file.getFile(),{verify:async()=>{}})===digest(original);
+              const t=performance.now();
+              const result=await wps.execute(op,{...ctx,progress:phase=>{if(phase==='REASSEMBLING')chunkCount++}});
+              const ms=performance.now()-t;
+              const identical=await scan(await file.getFile(),{verify:async()=>{}})===digest(original+'tail');
+              await origin.removeEntry(path);
+              return {code,intact,mode:result.mode,bytes:result.totalBytes,mutations,chunkCount,identical,ms};
+            }""")
+            assert auto['code']=='CANCELLED' and auto['intact']
+            assert auto['mode']=='STREAM' and auto['bytes']==8*1024*1024+5
+            assert auto['mutations']==1 and auto['chunkCount']==9 and auto['identical']
+            print(f"Mounted Markdown auto append via OPFS: {auto['bytes']} bytes, {auto['chunkCount']} chunks; {auto['ms']:.1f}ms")
             recovery.close()
             f.locator('#msg').fill('# Earlier message\n\n'+'\n\n'.join(
                 f'Paragraph {i}. This is intentional scrolling space.' for i in range(55)))

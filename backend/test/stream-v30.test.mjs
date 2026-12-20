@@ -88,3 +88,59 @@ test('mounted Markdown auto routes to bounded UTF-8 continuation without changin
  assert.equal(first.text+next.text,content);assert.equal(next.next,null);
  assert.equal((await run('wps direct file read'+tail,false)).text,content);
 });
+
+test('mounted Markdown automatically chunks large appends, writes and creates; explicit WPS remains unchanged',async()=>{
+ const original='# Header\n'+'a'.repeat(8*MiB),files=new Map(),positions=[],phases=[];
+ const handles=new Map();
+ const root={
+  kind:'directory',queryPermission:async()=> 'granted',
+  async getFileHandle(name,{create=false}={}){
+   if(!files.has(name)){
+    if(!create)throw new DOMException('missing','NotFoundError');
+    files.set(name,new Blob());
+   }
+   if(!handles.has(name))handles.set(name,{
+    getFile:async()=>files.get(name),isSameEntry:async other=>other===handles.get(name),
+    createWritable:async()=>{const parts=[];return {write:async b=>{positions.push(b.length);parts.push(b)},abort:async()=>{},close:async()=>files.set(name,new Blob(parts))};}
+   });
+   return handles.get(name);
+  }
+ };
+ const wps=createWps({permissions:{get:async()=>({R:'A',W:'A',X:'A'})},mounts:{capability:async()=>({handle:root,kind:'directory',revision:1})}});
+ const run=(command,internal=true)=>wps.execute(parse(command,16,{internal}),{settings:{limitMiB:16},guard(){},markMutation(){},progress:(...event)=>phases.push(event)});
+ files.set('notes.md',new Blob([original]));
+ const base=digest(original),at=' --resource root --path notes.md';
+ const result=await run('md file append'+at+' --data tail --if-version '+base);
+ assert.equal(result.mode,'STREAM');assert.equal(await files.get('notes.md').text(),original+'tail');
+ assert(positions.length>1&&Math.max(...positions)<=MiB);
+ assert.deepEqual(phases.at(-1),['COMMITTING',original.length+4,original.length+4]);
+ positions.length=0;
+ assert.equal((await run('md file write'+at+' --if-version '+digest(original+'tail')+' --data "'+original.replace('\n',' ')+'"')).mode,'STREAM');
+ assert(positions.length>1&&Math.max(...positions)<=MiB);
+ positions.length=0;
+ assert.equal((await run('md file create --resource root --path new.md --data "'+original.replace('\n',' ')+'"')).mode,'STREAM');
+ assert(positions.length>1&&Math.max(...positions)<=MiB);
+ positions.length=0;
+ assert.equal((await run('md file write'+at+' --data small --if-version '+digest(original.replace('\n',' ')))).mode,'DIRECT');
+ assert.deepEqual(positions,[5]);
+ assert.equal((await run('wps direct file write'+at+' --data direct',false)).mode,undefined);
+});
+
+test('chunk failure or version conflict before publication never replaces the original',async()=>{
+ const text='a'.repeat(8*MiB+1);
+ let file=new Blob([text]),aborted=0,published=0,round=0,mutation=0,failAtChunk=true;
+ const h={getFile:async()=>file,isSameEntry:async other=>other===h,createWritable:async()=>({
+  write:async()=>{if(++round===2){if(failAtChunk)throw Error('fixture storage failure');file=new Blob(['external writer']);}},
+  abort:async()=>{aborted++},close:async()=>{published++}
+ })};
+ const root={kind:'directory',queryPermission:async()=> 'granted',getFileHandle:async()=>h};
+ const wps=createWps({permissions:{get:async()=>({R:'A',W:'A'})},mounts:{capability:async()=>({handle:root,kind:'directory',revision:1})}});
+ const args=parse('md file append --resource root --path notes.md --data tail --if-version '+digest(text),8,{internal:true});
+ const run=()=>wps.execute(args,{settings:{limitMiB:8},guard(){},markMutation(){mutation++}});
+ await assert.rejects(run(),{code:'IO_ERROR'});
+ assert.equal(file.size,text.length);
+ failAtChunk=false;round=0;
+ await assert.rejects(run(),{code:'STREAM_VERSION_CONFLICT'});
+ assert.equal(await file.text(),'external writer');
+ assert.deepEqual([aborted,published,mutation],[2,0,0]);
+});

@@ -1,6 +1,6 @@
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
-import {locate,patchSource} from '../md/document.mjs';
+import {locate,patchSource,writeMarkdownBlob} from '../md/document.mjs';
 import {scan,route} from '../stream/core.mjs';
 import {transfer,readRange} from '../stream/session.mjs';
 import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
@@ -157,10 +157,12 @@ export function createWps({permissions,mounts}){
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
    }
    if(action==='file.create'){
+    if(request.md&&args.data?.includes('\0'))throw fail('ARTIFACT_INVALID_MARKDOWN');
     if(!path.length||initial.kind!=='directory')throw fail('INVALID_PATH');
     let data;
     try{data=args.encoding==='base64'?Uint8Array.from(atob(args.data??''),c=>c.charCodeAt(0)):bytes.encode(args.data??'');}catch{throw fail('INVALID_ARGUMENT');}
     size(data.length);
+    const mode=request.md?route({size:data.length,limit:max}):null;
     const parent=await directory(path.slice(0,-1)),name=path.at(-1);
     async function assertAbsent(){
      try{await parent.getFileHandle(name);throw fail('FILE_ALREADY_EXISTS');}
@@ -174,12 +176,14 @@ export function createWps({permissions,mounts}){
      if(original.size!==0)throw fail('CONFLICT');
      if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
      stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});
-     await stream.write(data);await verify();
-     const latest=await parent.getFileHandle(name);
+     if(mode==='STREAM')await writeMarkdownBlob(new Blob([data]),stream,{verify,progress});
+     else await stream.write(data);
+     await verify();const latest=await parent.getFileHandle(name);
      if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
-     await verify();await stream.close();committed=true;
+     await verify();if(mode==='STREAM')progress('COMMITTING',data.length,data.length);
+     await stream.close();committed=true;
      // No separate ACL write: the registry resolves effective ancestor rights by path.
-     return {created:true,bytes:data.length,resource:id};
+     return {created:true,bytes:data.length,resource:id,...(mode?{mode}:{})};
     }catch(error){
      if(stream&&!committed)try{await stream.abort();}catch{/* only remove a verified untouched entry */}
      if(h&&before&&!committed&&error.code!=='CONFLICT'){
@@ -194,6 +198,7 @@ export function createWps({permissions,mounts}){
     }
    }
    if(action==='file.write'||action==='file.append'||action==='document.patch'){
+    if(request.md&&args.data?.includes('\0'))throw fail('ARTIFACT_INVALID_MARKDOWN');
     let data;
     if(args.encoding==='base64'){try{data=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));}catch{throw fail('INVALID_ARGUMENT');}}
     else data=bytes.encode(args.data);
@@ -206,22 +211,31 @@ export function createWps({permissions,mounts}){
     }else h=await file();
     const original=await h.getFile(),before=stamp(original);if(args['if-version'])await checkVersion(original);await verify();
     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
-    const append=action==='file.append';
+    const append=action==='file.append',patch=action==='document.patch';
+    const total=(append?original.size:0)+data.length;
+    const mode=patch?'STREAM':request.md?route({size:total,limit:max}):null;
+    if(mode==='STREAM'&&!patch&&total>policy.stageBytes)throw fail('STREAM_SIZE_LIMIT');
     const stream=await h.createWritable({keepExistingData:false,mode:'exclusive'});let committed=false;
     try{
-     if(append){
-      const hash=await scan(original,{verify,progress,phase:'REASSEMBLING',consume:block=>stream.write(block)});
-      if(hash!==args['if-version'])throw fail('STREAM_VERSION_CONFLICT');
-     }
      let written=data.length;
-     if(action==='document.patch')written=await patchSource(original,args,stream,{verify,progress});
-     else await stream.write(data);
+     if(patch)written=await patchSource(original,args,stream,{verify,progress});
+     else if(mode==='STREAM'){
+      await writeMarkdownBlob(new Blob(append?[original,data]:[data]),stream,{verify,progress});
+     }else{
+      if(append){
+       const hash=await scan(original,{verify,progress,phase:'REASSEMBLING',consume:block=>stream.write(block)});
+       if(hash!==args['if-version'])throw fail('STREAM_VERSION_CONFLICT');
+      }
+      await stream.write(data);
+     }
      await verify();
      const latest=await file();
      if(args['if-version'])await checkVersion(await latest.getFile());
      if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
-     await verify();context.markMutation();await stream.close();committed=true;
-     return {bytes:written,written:true};
+     await verify();context.markMutation();
+     if(mode==='STREAM')progress('COMMITTING',patch?written:total,patch?written:total);
+     await stream.close();committed=true;
+     return {bytes:written,written:true,...(mode?{mode,totalBytes:patch?written:total}:{})};
     }finally{if(!committed)try{await stream.abort();}catch{/* outcome is not claimed rolled back */}}
    }
    throw fail('UNKNOWN_COMMAND');

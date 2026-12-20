@@ -5,6 +5,7 @@ const phases={
  VERIFYING:['驗證','Verifying','Vérification','検証','Verificación','सत्यापन'],
  WAIT_CHUNK:['等待切片','Waiting for chunks','En attente de blocs','待機中','Esperando bloques','खंड की प्रतीक्षा'],
  PAUSED:['已暫停','Paused','En pause','一時停止','Pausado','रुका'],
+ COMMITTING:['提交中','Committing','Validation en cours','確定中','Confirmando','प्रतिबद्ध किया जा रहा है'],
  COMMITTED:['已提交','Committed','Validé','確定','Confirmado','प्रतिबद्ध']
 };
 export function paintActivity(node,row,lang){
