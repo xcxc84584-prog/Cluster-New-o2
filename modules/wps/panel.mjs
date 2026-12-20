@@ -112,7 +112,17 @@ function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg'
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
 export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0}){
  let lang=language,tab='tree',draft,target,pending=null,disposed=false;
- const open=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1))),details=new Set();
+ // Expansion is presentation state, independent of command policy. Scope it to
+ // the existing actor-specific browser key. An explicit refresh persists closure.
+ const memoryKey=core.policyStorageKey+':tree-expanded-v1';
+ const branchIds=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1)));
+ const leafIds=new Set(UI_COMMANDS.map(c=>c.id));
+ let remembered;
+ try{remembered=JSON.parse(localStorage.getItem(memoryKey)||'null')}catch{}
+ const restore=(items,valid)=>new Set(Array.isArray(items)?items.filter(id=>valid.has(id)):[]);
+ const open=restore(remembered?.open,branchIds),details=restore(remembered?.details,leafIds);
+ function rememberTree(){try{localStorage.setItem(memoryKey,JSON.stringify({open:[...open],details:[...details]}))}catch{/* Keep in-session state when storage is unavailable. */}}
+ rememberTree();
  const leaf=new Map(UI_COMMANDS.map(c=>[c.id,c])),branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
  const locale=()=>['zh','en','fr','ja','es','hi'][lang]||'en';
  const t=k=>words[k]?.[lang]||k;
@@ -152,7 +162,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    const descriptor=leaf.get(id)||branches.get(id);
    const segment=id.split(' ').at(-1),label=id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':segment;
    const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);r.dataset.command=id;
-   const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
+   const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);rememberTree();renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
    b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
    const policyId=descriptor?.policyId??id;
    r.append(b);
@@ -256,7 +266,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  auth.onclose=()=>{if(!auth.open)finish('reject');};
  $('close').onclick=()=>$('editor').close();$('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
  $('search').oninput=$('state').onchange=()=>runSafe(renderTree);
- $('refresh').onclick=()=>{open.clear();for(const c of UI_COMMANDS)for(const id of lineage(c.id).slice(0,-1))open.add(id);details.clear();$('search').value='';$('state').value='';runSafe(renderTree);};
+ $('refresh').onclick=()=>{open.clear();details.clear();rememberTree();$('search').value='';$('state').value='';runSafe(renderTree);};
  $('unify').onclick=()=>runSafe(()=>edit('wps'));
  $('download').onclick=()=>{const url=URL.createObjectURL(new Blob([exportCommandCatalog(locale())],{type:'text/markdown;charset=utf-8'}));const a=el('a');a.href=url;a.download='cluster-cli.md';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
  function showAgent(){

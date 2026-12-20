@@ -1,0 +1,92 @@
+// PDF.js is pinned and served locally. Palette affects display only, not the Blob.
+import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
+export const isPdfFile=f=>/\.pdf$/i.test(f?.name||'')&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=STORAGE_POLICY.attachmentUploadBytes;
+export function paletteMatrix(bg,fg){
+ const weights=[.2126,.7152,.0722];
+ return [...bg.flatMap((b,i)=>{const d=(b-fg[i])/255;return [...weights.map((w,j)=>d*w+.35*((i===j?1:0)-w)),0,fg[i]/255]}),0,0,0,1,0];
+}
+const messages={
+ zh:['設定','下載','關閉','啟用調色盤','頁碼','搜尋 PDF','上一筆','下一筆','載入中','無法開啟 PDF','找不到結果','正在搜尋'],
+ en:['Settings','Download','Close','Enable palette','Page number','Search PDF','Previous match','Next match','Loading','Could not open PDF','No matches','Searching'],
+ fr:['Paramètres','Télécharger','Fermer','Activer la palette','Numéro de page','Rechercher','Précédent','Suivant','Chargement','Impossible d’ouvrir le PDF','Aucun résultat','Recherche'],
+ ja:['設定','ダウンロード','閉じる','配色を有効化','ページ番号','PDF を検索','前の結果','次の結果','読み込み中','PDF を開けません','一致なし','検索中'],
+ es:['Ajustes','Descargar','Cerrar','Activar paleta','Página','Buscar PDF','Anterior','Siguiente','Cargando','No se pudo abrir el PDF','Sin resultados','Buscando'],
+ hi:['सेटिंग','डाउनलोड','बंद करें','रंग योजना चालू करें','पृष्ठ संख्या','PDF खोजें','पिछला परिणाम','अगला परिणाम','लोड हो रहा है','PDF नहीं खुल सका','कोई परिणाम नहीं','खोज रहे हैं']
+};
+const glyphs=['M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M18 6l-2 2M8 16l-2 2 M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8','M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4','M6 6l12 12M18 6 6 18','m6 15 6-6 6 6','m6 9 6 6 6-6'];
+const ns='http://www.w3.org/2000/svg';
+const element=(tag,cls)=>Object.assign(document.createElement(tag),{className:cls||''});
+const rgb=(value,fallback)=>{const c=document.createElement('canvas').getContext('2d');if(!c)return fallback;c.fillStyle='#000';c.fillStyle=value;const m=c.fillStyle.match(/^#([0-9a-f]{6})$/i);return m?[0,2,4].map(i=>parseInt(m[1].slice(i,i+2),16)):fallback};
+export function createPdfViewer({getBlob,download,language='en',engine=()=>import('../pdfjs/pdf.min.mjs')}){
+ const dialog=element('dialog','mdv pdfv');
+ dialog.innerHTML='<div class="mdv-header"><button data-p="settings" type="button"></button><div class="mdv-meta"><h2 data-p="name"></h2><small data-p="size"></small></div><div class="mdv-header-actions"><button data-p="download" type="button"></button><button data-p="close" type="button"></button></div></div><div class="pdfv-settings" data-p="panel" hidden><label><input data-p="palette" type="checkbox"><span data-p="paletteName"></span></label></div><main data-p="reader" class="pdfv-reader"><div data-p="pages" class="pdfv-pages"></div></main><div class="mdv-tools"><div class="pdfv-page"><input data-p="page" inputmode="numeric" autocomplete="off" value="1"><span data-p="total">/ —</span></div><div class="mdv-search"><input type="search" data-p="query" maxlength="128"><span data-p="count" role="status"></span></div><button type="button" data-p="prev"></button><button type="button" data-p="next"></button></div><span class="pdfv-status" data-p="status" role="status"></span>';
+ dialog.setAttribute('aria-label','PDF');
+ document.body.append(dialog);
+ const e=k=>dialog.querySelector('[data-p="'+k+'"]'),reader=e('reader'),pages=e('pages');
+ const svg=document.createElementNS(ns,'svg'),defs=document.createElementNS(ns,'defs'),filter=document.createElementNS(ns,'filter'),matrix=document.createElementNS(ns,'feColorMatrix');
+ filter.id='cluster-pdf-palette';filter.setAttribute('color-interpolation-filters','sRGB');matrix.setAttribute('type','matrix');filter.append(matrix);defs.append(filter);svg.append(defs);svg.style.cssText='position:absolute;width:0;height:0;pointer-events:none';dialog.append(svg);
+ for(const [k,i] of [['settings',0],['download',1],['close',2],['prev',3],['next',4]]){
+  const image=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');image.setAttribute('viewBox','0 0 24 24');image.setAttribute('aria-hidden','true');p.setAttribute('d',glyphs[i]);image.append(p);e(k).append(image);
+ }
+ let lang=language,doc,task,lib,file,generation=0,observer,resizeObserver,searchSeq=0,searchTimer,scrollFrame,rows=[],active=1,visible=new Set(),rendering=false,matches=[],matchIndex=-1,layoutWidth=0;
+ let palette=false;try{palette=localStorage.getItem('cluster-pdf-palette')==='true'}catch{}
+ e('palette').checked=palette;
+ const t=i=>(messages[lang]||messages.en)[i];
+ function localize(l=lang){lang=l;for(const [k,i] of [['settings',0],['download',1],['close',2],['page',4],['query',5],['prev',6],['next',7]]){e(k).title=t(i);e(k).setAttribute('aria-label',t(i))}e('query').placeholder=t(5);e('paletteName').textContent=t(3)}
+ function updatePalette(){const style=getComputedStyle(dialog);matrix.setAttribute('values',paletteMatrix(rgb(style.getPropertyValue('--bg').trim(),[255,255,255]),rgb(style.getPropertyValue('--ink').trim(),[0,0,0])).join(' '));dialog.classList.toggle('pdfv-colored',palette)}
+ const themeObserver=new MutationObserver(updatePalette);themeObserver.observe(document.documentElement,{attributes:true,attributeFilter:['style','class']});
+ e('palette').onchange=()=>{palette=e('palette').checked;try{localStorage.setItem('cluster-pdf-palette',String(palette))}catch{}updatePalette()};
+ e('settings').onclick=()=>{e('panel').hidden=!e('panel').hidden;e('settings').setAttribute('aria-expanded',String(!e('panel').hidden))};
+ function setPage(n){active=n;if(document.activeElement!==e('page'))e('page').value=String(n)}
+ function jump(n){if(!Number.isInteger(n)||n<1||n>rows.length)return;setPage(n);if(document.activeElement!==e('page'))e('page').value=String(n);rows[n-1].el.scrollIntoView({block:'start',behavior:'instant'});}
+ e('page').oninput=()=>jump(Number(e('page').value));e('page').onblur=()=>{e('page').value=String(active)};
+ function release(row){row.job?.cancel();row.textLayer?.cancel();row.job=null;row.textLayer=null;if(row.canvas){row.canvas.width=row.canvas.height=0;row.canvas=null}row.el.replaceChildren();row.done=false;}
+ function clear(){generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
+ function close(){clear();if(dialog.open)dialog.close();}
+ e('close').onclick=close;dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
+ e('download').onclick=()=>{if(file)Promise.resolve(download(file)).catch(()=>e('status').textContent=t(9))};
+ function scroll(){cancelAnimationFrame(scrollFrame);scrollFrame=requestAnimationFrame(()=>{const mid=reader.getBoundingClientRect().top+reader.clientHeight*.4;let lo=0,hi=rows.length-1;while(lo<hi){const m=(lo+hi)>>1;if(rows[m].el.getBoundingClientRect().bottom<mid)lo=m+1;else hi=m}if(rows.length)setPage(lo+1)})}
+ reader.addEventListener('scroll',scroll,{passive:true});
+ async function pump(){
+  if(rendering||!doc)return;rendering=true;const token=generation;
+  try{
+   while(token===generation&&doc){
+    const row=[...visible].filter(r=>!r.done&&!r.failed).sort((a,b)=>Math.abs(a.n-active)-Math.abs(b.n-active))[0];if(!row)break;
+    let page;try{
+     page=await doc.getPage(row.n);if(token!==generation||!visible.has(row))continue;
+     const natural=page.getViewport({scale:1}),width=row.el.clientWidth,viewport=page.getViewport({scale:width/natural.width});
+     const anchor=rows[active-1]?.el,oldTop=anchor?.getBoundingClientRect().top;
+     row.el.style.aspectRatio=natural.width+'/'+natural.height;
+     if(anchor&&oldTop!==undefined)reader.scrollTop+=anchor.getBoundingClientRect().top-oldTop;
+     const dpr=Math.min(devicePixelRatio||1,2,Math.sqrt(RENDER_POLICY.pdfCanvasPixels/(viewport.width*viewport.height)));
+     const canvas=element('canvas');canvas.width=Math.max(1,Math.floor(viewport.width*dpr));canvas.height=Math.max(1,Math.floor(viewport.height*dpr));row.canvas=canvas;row.el.replaceChildren(canvas);
+     row.job=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),canvas,viewport,background:'#fff',transform:[dpr,0,0,dpr,0,0]});await row.job.promise;
+     if(token!==generation||!visible.has(row))continue;
+     const layer=element('div','pdfv-text textLayer');layer.style.setProperty('--total-scale-factor',String(viewport.scale));layer.style.setProperty('--scale-factor',String(viewport.scale));row.el.append(layer);
+     row.textLayer=new lib.TextLayer({textContentSource:page.streamTextContent(),container:layer,viewport});await row.textLayer.render();
+     if(token===generation&&visible.has(row))row.done=true;
+    }catch(err){if(token===generation&&visible.has(row)&&err?.name!=='RenderingCancelledException'){row.failed=true;e('status').textContent=t(9);release(row)}}
+    finally{row.job=null;page?.cleanup();if(!visible.has(row)||token!==generation)release(row)}
+   }
+  }finally{rendering=false;if(doc&&[...visible].some(r=>!r.done&&!r.failed))void pump()}
+ }
+ async function open(descriptor){
+  clear();file=descriptor;const token=generation;e('name').textContent=file.name;e('size').textContent=(file.size/1024).toFixed(1)+' KiB';e('page').value='1';e('total').textContent='/ —';e('query').value='';e('count').textContent='';e('status').textContent=t(8);e('panel').hidden=true;active=1;dialog.showModal();updatePalette();
+  try{
+   const [loaded,blob]=await Promise.all([engine(),getBlob(descriptor)]);if(token!==generation)return;lib=loaded;
+   const dir=new URL('../pdfjs/',import.meta.url).href;lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
+   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){blob.slice(begin,end).arrayBuffer().then(b=>{if(token===generation)this.onDataRange(begin,new Uint8Array(b))}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(blob.size,new Uint8Array(0),false);
+   task=lib.getDocument({range:transport,disableStream:true,disableAutoFetch:true,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/',wasmUrl:dir+'wasm/',iccUrl:dir+'iccs/'});
+   const pdf=await task.promise;if(token!==generation)return;doc=pdf;const first=await doc.getPage(1);if(token!==generation)return;const v=first.getViewport({scale:1});first.cleanup();
+   const fragment=document.createDocumentFragment();
+   for(let n=1;n<=doc.numPages;n++){const el=element('article','pdfv-sheet');el.style.aspectRatio=v.width+'/'+v.height;el.dataset.page=n;el.setAttribute('aria-label',t(4)+' '+n);const row={n,el,done:false};rows.push(row);fragment.append(el)}
+   pages.append(fragment);e('total').textContent='/ '+doc.numPages;e('status').textContent='';
+   const lookup=new Map(rows.map(r=>[r.el,r]));observer=new IntersectionObserver(entries=>{for(const entry of entries){const row=lookup.get(entry.target);if(entry.isIntersecting)visible.add(row);else{visible.delete(row);release(row)}}void pump()},{root:reader,rootMargin:'600px 0px'});for(const row of rows)observer.observe(row.el);
+   layoutWidth=pages.clientWidth;resizeObserver=new ResizeObserver(()=>{if(pages.clientWidth===layoutWidth)return;layoutWidth=pages.clientWidth;for(const row of visible){release(row);row.failed=false}void pump()});resizeObserver.observe(pages);reader.scrollTop=0;
+  }catch{if(token===generation)e('status').textContent=t(9)}
+ }
+ function next(delta){if(!matches.length){jump(active+delta);return}matchIndex=(matchIndex+delta+matches.length)%matches.length;jump(matches[matchIndex]);e('count').textContent=(matchIndex+1)+'/'+matches.length}
+ e('prev').onclick=()=>next(-1);e('next').onclick=()=>next(1);
+ e('query').oninput=()=>{clearTimeout(searchTimer);const seq=++searchSeq,q=e('query').value.trim().toLocaleLowerCase();matches=[];matchIndex=-1;e('count').textContent='';if(!q||!doc)return;searchTimer=setTimeout(async()=>{e('count').textContent=t(11);const pdf=doc;try{for(let n=1;n<=pdf.numPages;n++){if(seq!==searchSeq||doc!==pdf)return;const p=await pdf.getPage(n),text=await p.getTextContent();if(seq!==searchSeq)return;if(text.items.map(i=>i.str||'').join(' ').toLocaleLowerCase().includes(q))matches.push(n);if(!visible.has(rows[n-1]))p.cleanup()}if(seq!==searchSeq)return;if(matches.length){matchIndex=0;jump(matches[0]);e('count').textContent='1/'+matches.length}else e('count').textContent=t(10)}catch{if(seq===searchSeq)e('count').textContent=t(9)}},250)};
+ localize();return {open,close,setLanguage:localize,dispose(){close();themeObserver.disconnect();dialog.remove()}};
+}

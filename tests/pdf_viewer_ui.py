@@ -1,0 +1,62 @@
+"""Actual PDF.js render in the built Worker assets, without remote dependencies."""
+import functools
+import http.server
+import os
+from pathlib import Path
+import threading
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1] / 'backend/dist'
+
+def fixture_pdf():
+    objects = [
+        b'<< /Type /Catalog /Pages 2 0 R >>',
+        b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Resources << /Font << /F1 5 0 R >> >> /Contents 6 0 R >>',
+        b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
+        b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    ]
+    for text in ('First page', 'Second page searchable'):
+        stream = f'BT /F1 15 Tf 24 350 Td ({text}) Tj ET'.encode()
+        objects.append(b'<< /Length '+str(len(stream)).encode()+b' >>\nstream\n'+stream+b'\nendstream')
+    data = b'%PDF-1.4\n'
+    offsets = []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(data))
+        data += f'{i} 0 obj\n'.encode()+obj+b'\nendobj\n'
+    xref = len(data)
+    data += f'xref\n0 {len(objects)+1}\n0000000000 65535 f \n'.encode()
+    data += b''.join(f'{n:010d} 00000 n \n'.encode() for n in offsets)
+    return data+f'trailer\n<< /Size {len(objects)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n'.encode()
+
+def main():
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler,directory=str(ROOT))
+    with http.server.ThreadingHTTPServer(('127.0.0.1',0),handler) as server,sync_playwright() as p:
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+        page=browser.new_page(viewport={'width':360,'height':740})
+        shell='<meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{--bg:#242130;--ink:#fafafa;--surface:#303040;--line:#777;--muted:#ddd}</style><link rel="stylesheet" href="/assets/chat/markdown-viewer.css"><link rel="stylesheet" href="/assets/chat/pdf-viewer.css">'
+        page.route('**/fixture.html',lambda route:route.fulfill(body=shell,content_type='text/html'))
+        page.goto(f'http://127.0.0.1:{server.server_port}/fixture.html')
+        page.evaluate('''async bytes=>{
+          const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
+          const blob=new Blob([Uint8Array.from(bytes)],{type:'application/pdf'});
+          window.viewer=createPdfViewer({getBlob:async()=>blob,download:async()=>{}});
+          await viewer.open({name:'fixture.pdf',size:blob.size});
+        }''',list(fixture_pdf()))
+        expect(page.locator('.pdfv-sheet')).to_have_count(2)
+        expect(page.locator('.pdfv-sheet canvas').first).to_be_visible()
+        expect(page.locator('.pdfv-text').first).to_contain_text('First page')
+        page.locator('[data-p=page]').fill('2')
+        expect(page.locator('[data-page="2"] canvas')).to_be_in_viewport()
+        page.locator('[data-p=settings]').click()
+        page.locator('[data-p=palette]').check()
+        expect(page.locator('.pdfv')).to_have_class('mdv pdfv pdfv-colored')
+        expect(page.locator('[data-page="2"] canvas')).to_be_in_viewport()
+        page.locator('[data-p=query]').fill('searchable')
+        expect(page.locator('[data-p=count]')).to_have_text('1/1')
+        page.locator('[data-p=close]').click()
+        expect(page.locator('.pdfv')).not_to_be_visible()
+        browser.close()
+if __name__=='__main__':
+    main()

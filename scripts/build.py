@@ -77,6 +77,15 @@ def build():
             shutil.copytree(ROOT/"modules"/"core",out/"assets"/"core",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"artifact",out/"assets"/"artifact",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"chat",out/"assets"/"chat",dirs_exist_ok=True)
+            pdfjs = ROOT/"backend"/"node_modules"/"pdfjs-dist"
+            pdfout = out/"assets"/"pdfjs"
+            pdfout.mkdir(exist_ok=True)
+            for name in ("pdf.min.mjs", "pdf.worker.min.mjs"):
+                shutil.copyfile(pdfjs/"build"/name, pdfout/name)
+            for name in ("cmaps", "standard_fonts", "wasm", "iccs"):
+                if (pdfjs/name).is_dir():
+                    shutil.copytree(pdfjs/name,pdfout/name,dirs_exist_ok=True)
+            shutil.copyfile(pdfjs/"LICENSE",pdfout/"LICENSE")
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
 

@@ -6,7 +6,7 @@ export const PROFILE_LEVELS=Object.freeze(['L0','L1','L2','L3','L4','L5','L6','L
 export const DEFAULT_PROFILE='L3';
 export const MODEL_MODES=Object.freeze(['none','web','luna','sol','custom']);
 export const STORAGE_POLICY=Object.freeze({attachmentUploadBytes:20*MiB,attachmentPendingBytes:32*MiB,markdownAttachmentChunkBytes:384*KiB,artifactFileBytes:16*MiB,artifactRoomBytes:128*MiB,artifactDocuments:96});
-export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSourcePreviewBytes:512*KiB});
+export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSourcePreviewBytes:512*KiB,pdfCanvasPixels:4*MiB});
 export const TRANSFER_POLICY=Object.freeze({threshold:8*MiB,chunkBytes:MiB,inflight:1,retries:3,previewBytes:64*KiB,stageBytes:256*MiB,stagingReserveBytes:8*MiB,sessionMs:360000});
 export const CHAT_POLICY=Object.freeze({
  models:Object.freeze({luna:'gpt-6-luna',sol:'gpt-6.2-sol'}),
