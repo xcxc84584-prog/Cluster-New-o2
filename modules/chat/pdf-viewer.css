@@ -1,6 +1,8 @@
-.pdfv .pdfv-reader{grid-row:2;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:12px;scrollbar-gutter:stable}
-.pdfv-pages{width:calc(100% * var(--viewer-zoom,1));max-width:calc(960px * var(--viewer-zoom,1));margin:auto;display:grid;gap:12px}
+.pdfv .pdfv-reader{grid-row:2;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:12px;scrollbar-gutter:stable}
+.pdfv-pages{width:calc(100% * var(--viewer-zoom,1));max-width:calc(960px * var(--viewer-zoom,1));margin:auto;display:grid;gap:calc(12px * var(--viewer-zoom,1))}
 .pdfv-sheet{width:100%;position:relative;background:#fff;box-shadow:0 1px 5px #0003;overflow:hidden}
+/* Scale the existing raster and selectable text together, without repainting PDF.js on each move. */
+.pdfv-surface{position:absolute;inset:0 auto auto 0;width:calc(100% / var(--viewer-zoom,1));height:calc(100% / var(--viewer-zoom,1));transform-origin:0 0;transform:scale(var(--viewer-zoom,1))}
 .pdfv-sheet canvas{display:block;width:100%;height:100%}
 .pdfv-colored .pdfv-sheet canvas{filter:url(#cluster-pdf-palette)}
 .pdfv-colored .pdfv-sheet{background:var(--bg)}

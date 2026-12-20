@@ -72,8 +72,50 @@ def check_page_zoom(browser, origin):
         else:
             assert modal.get_attribute('data-viewer-scale') is None
         touch('touchStart',[(95,180),(155,180)])
-        touch('touchMove',[(55,190),(198,190)])
+        if typ=='pdf':
+            frame.wait_for_selector('.pdfv-sheet .textLayer span',state='attached')
+            frame.evaluate('''()=>{
+              const modal=document.querySelector('.pdfv');
+              window.pdfPinchSnapshot=()=>{
+                const canvas=modal.querySelector('[data-page="1"] canvas');
+                const box=s=>{const {x,y,width,height}=modal.querySelector(s).getBoundingClientRect();return [x,y,width,height]};
+                return {canvas, scale:Number(modal.dataset.viewerScale||1), w:canvas?.getBoundingClientRect().width,
+                    top:box('.mdv-header'),bottom:box('.mdv-tools')};
+              };
+              window.pdfBefore=pdfPinchSnapshot();
+            }''')
+            previous=1
+            for x1,x2 in [(87,163),(78,172),(69,181),(62,190),(55,198)]:
+                touch('touchMove',[(x1,190),(x2,190)])
+                previous=frame.evaluate('''async last=>{
+                  await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+                  const current=pdfPinchSnapshot(), before=pdfBefore;
+                  if(!current.canvas||current.canvas!==before.canvas||!current.canvas.width)throw Error('PDF canvas was cleared during pinch');
+                  if(current.scale<=last||current.w<=before.w)throw Error('PDF content did not zoom continuously');
+                  if(JSON.stringify(current.top)!==JSON.stringify(before.top)||
+                     JSON.stringify(current.bottom)!==JSON.stringify(before.bottom))throw Error('PDF toolbar shifted while zooming');
+                  return current.scale;
+                }''',previous)
+            # A pause with both fingers still down must not replace the painted page.
+            frame.evaluate('''async()=>{
+              await new Promise(resolve=>setTimeout(resolve,320));
+              if(pdfPinchSnapshot().canvas!==pdfBefore.canvas)throw Error('Raster replaced before pinch ended');
+            }''')
+        else:
+            touch('touchMove',[(55,190),(198,190)])
         touch('touchEnd',[])
+        if typ=='pdf':
+            frame.wait_for_function('pdfPinchSnapshot().canvas!==pdfBefore.canvas')
+            frame.evaluate('''()=>{
+              const canvas=pdfPinchSnapshot().canvas;
+              if(!canvas.width||!canvas.height||canvas.width*canvas.height>4194304)throw Error('Invalid refined raster size');
+              const text=document.querySelector('[data-page="1"] .textLayer');
+              if(Math.abs(text.getBoundingClientRect().width-canvas.getBoundingClientRect().width)>1)throw Error('Text selection layer drifted');
+            }''')
+            touch('touchStart',[(60,185),(210,185)])
+            touch('touchMove',[(86,185),(184,185)])
+            touch('touchEnd',[])
+            frame.wait_for_function('limit=>pdfPinchSnapshot().scale<limit',arg=previous)
         if typ=='image':
             expect(modal.locator('output')).not_to_have_text('100%')
         else:

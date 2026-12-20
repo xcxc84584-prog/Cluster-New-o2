@@ -6,7 +6,7 @@ const touchPair=touches=>{
  return {x:(a.clientX+b.clientX)/2,y:(a.clientY+b.clientY)/2,
   span:Math.max(1,Math.hypot(a.clientX-b.clientX,a.clientY-b.clientY))};
 };
-export function viewerZoom(dialog,{region,draw}={}){
+export function viewerZoom(dialog,{region,draw,anchor,onPinch}={}){
  dialog.dataset.localViewer='';
  const abort=new AbortController(),signal=abort.signal;
  let scale=1,pair=null,previousPair=null,initial=1;
@@ -20,7 +20,15 @@ export function viewerZoom(dialog,{region,draw}={}){
   const oldY=previous&&rect?previous.y-rect.top:y;
   const old=scale;
   const left=scroll?.scrollLeft||0,top=scroll?.scrollTop||0;
+  const root=anchor?.(),origin=root?.getBoundingClientRect();
   scale=next;draw(scale);dialog.dataset.viewerScale=String(scale);
+  if(root&&origin&&scroll&&rect){
+   // Use the actual content origin, accounting for padding and centered layouts.
+   const after=root.getBoundingClientRect();
+   scroll.scrollLeft+=(oldX+rect.left-origin.left)*scale/old+after.left-(x+rect.left);
+   scroll.scrollTop+=(oldY+rect.top-origin.top)*scale/old+after.top-(y+rect.top);
+   return;
+  }
   if(scroll){
    // Keep the document area under the gesture, including movement of the midpoint.
    // Text can reflow while zooming, so the anchor is approximate in Markdown.
@@ -28,19 +36,22 @@ export function viewerZoom(dialog,{region,draw}={}){
    scroll.scrollTop=(top+oldY)*scale/old-y;
   }
  }
+ function finishPinch(){
+  if(pair){pair=previousPair=null;onPinch?.(false);}
+ }
  function reset(){pair=previousPair=null;initial=1;scale=1;draw?.(1);delete dialog.dataset.viewerScale;}
  const touch={passive:false,signal};
  dialog.addEventListener('touchstart',e=>{
   if(e.touches.length<2)return;
   if(e.cancelable)e.preventDefault();
-  if(draw){pair=previousPair=touchPair(e.touches);initial=scale;}
+  if(draw&&!pair){pair=previousPair=touchPair(e.touches);initial=scale;onPinch?.(true);}
  },touch);
  dialog.addEventListener('touchmove',e=>{
   if(e.touches.length<2)return;
   if(e.cancelable)e.preventDefault();
   if(pair){const next=touchPair(e.touches);set(initial*next.span/pair.span,next,previousPair);previousPair=next;}
  },touch);
- for(const event of ['touchend','touchcancel'])dialog.addEventListener(event,()=>{pair=previousPair=null},{signal});
+ for(const event of ['touchend','touchcancel'])dialog.addEventListener(event,finishPinch,{signal});
  // WebKit exposes proprietary gesture events in addition to touch events.
  for(const event of ['gesturestart','gesturechange','gestureend'])dialog.addEventListener(event,e=>e.preventDefault(),{signal});
  dialog.addEventListener('wheel',e=>{

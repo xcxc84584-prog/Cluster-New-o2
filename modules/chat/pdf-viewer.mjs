@@ -24,7 +24,19 @@ export function createPdfViewer({getBlob,getRange,download,language='en',engine=
  dialog.setAttribute('aria-label','PDF');
  document.body.append(dialog);
  const e=k=>dialog.querySelector('[data-p="'+k+'"]'),reader=e('reader'),pages=e('pages');
- const zoom=viewerZoom(dialog,{region:()=>reader,draw:scale=>pages.style.setProperty('--viewer-zoom',scale)});
+ let viewScale=1,renderScale=1,zoomTimer,pinching=false;
+ function settleZoom(){
+  clearTimeout(zoomTimer);
+  if(!pinching&&renderScale!==viewScale)zoomTimer=setTimeout(()=>{
+   renderScale=viewScale;refreshVisible();
+  },220);
+ }
+ const zoom=viewerZoom(dialog,{region:()=>reader,anchor:()=>pages,onPinch:active=>{
+  pinching=active;settleZoom();
+ },draw:scale=>{
+  // Keep the currently painted page through the gesture; refine once it settles.
+  viewScale=scale;pages.style.setProperty('--viewer-zoom',scale);settleZoom();
+ }});
  const svg=document.createElementNS(ns,'svg'),defs=document.createElementNS(ns,'defs'),filter=document.createElementNS(ns,'filter'),matrix=document.createElementNS(ns,'feColorMatrix');
  filter.id='cluster-pdf-palette';filter.setAttribute('color-interpolation-filters','sRGB');matrix.setAttribute('type','matrix');filter.append(matrix);defs.append(filter);svg.append(defs);svg.style.cssText='position:absolute;width:0;height:0;pointer-events:none';dialog.append(svg);
  for(const [k,i] of [['settings',0],['download',1],['close',2],['prev',3],['next',4]]){
@@ -42,33 +54,48 @@ export function createPdfViewer({getBlob,getRange,download,language='en',engine=
  function setPage(n){active=n;if(document.activeElement!==e('page'))e('page').value=String(n)}
  function jump(n){if(!Number.isInteger(n)||n<1||n>rows.length)return;setPage(n);if(document.activeElement!==e('page'))e('page').value=String(n);rows[n-1].el.scrollIntoView({block:'start',behavior:'instant'});}
  e('page').oninput=()=>jump(Number(e('page').value));e('page').onblur=()=>{e('page').value=String(active)};
- function release(row){row.job?.cancel();row.textLayer?.cancel();row.job=null;row.textLayer=null;if(row.canvas){row.canvas.width=row.canvas.height=0;row.canvas=null}row.el.replaceChildren();row.done=false;}
- function clear(){zoom.reset();generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
+ function release(row){row.job?.cancel();row.textLayer?.cancel();row.job=null;row.textLayer=null;if(row.canvas){row.canvas.width=row.canvas.height=0;row.canvas=null}row.el.replaceChildren();row.surface=null;row.done=false;}
+ function clear(){pinching=false;zoom.reset();clearTimeout(zoomTimer);renderScale=1;generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
  function close(){clear();if(dialog.open)dialog.close();}
  e('close').onclick=close;dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
  e('download').onclick=()=>{if(file)Promise.resolve(download(file)).catch(()=>e('status').textContent=t(9))};
  function scroll(){cancelAnimationFrame(scrollFrame);scrollFrame=requestAnimationFrame(()=>{const mid=reader.getBoundingClientRect().top+reader.clientHeight*.4;let lo=0,hi=rows.length-1;while(lo<hi){const m=(lo+hi)>>1;if(rows[m].el.getBoundingClientRect().bottom<mid)lo=m+1;else hi=m}if(rows.length)setPage(lo+1)})}
  reader.addEventListener('scroll',scroll,{passive:true});
+ function refreshVisible(){for(const row of visible){row.done=false;row.failed=false}void pump()}
  async function pump(){
   if(rendering||!doc)return;rendering=true;const token=generation;
   try{
    while(token===generation&&doc){
     const row=[...visible].filter(r=>!r.done&&!r.failed).sort((a,b)=>Math.abs(a.n-active)-Math.abs(b.n-active))[0];if(!row)break;
-    let page;try{
+    let page,canvas,layerJob;try{
      page=await doc.getPage(row.n);if(token!==generation||!visible.has(row))continue;
-     const natural=page.getViewport({scale:1}),width=row.el.clientWidth,viewport=page.getViewport({scale:width/natural.width});
+     const natural=page.getViewport({scale:1});
+     const width=row.el.getBoundingClientRect().width/viewScale,quality=renderScale;
+     const viewport=page.getViewport({scale:width/natural.width});
      const anchor=rows[active-1]?.el,oldTop=anchor?.getBoundingClientRect().top;
      row.el.style.aspectRatio=natural.width+'/'+natural.height;
      if(anchor&&oldTop!==undefined)reader.scrollTop+=anchor.getBoundingClientRect().top-oldTop;
-     const dpr=Math.min(devicePixelRatio||1,2,Math.sqrt(RENDER_POLICY.pdfCanvasPixels/(viewport.width*viewport.height)));
-     const canvas=element('canvas');canvas.width=Math.max(1,Math.floor(viewport.width*dpr));canvas.height=Math.max(1,Math.floor(viewport.height*dpr));row.canvas=canvas;row.el.replaceChildren(canvas);
-     row.job=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),canvas,viewport,background:'#fff',transform:[dpr,0,0,dpr,0,0]});await row.job.promise;
-     if(token!==generation||!visible.has(row))continue;
-     const layer=element('div','pdfv-text textLayer');layer.style.setProperty('--total-scale-factor',String(viewport.scale));layer.style.setProperty('--scale-factor',String(viewport.scale));row.el.append(layer);
-     row.textLayer=new lib.TextLayer({textContentSource:page.streamTextContent(),container:layer,viewport});await row.textLayer.render();
-     if(token===generation&&visible.has(row))row.done=true;
-    }catch(err){if(token===generation&&visible.has(row)&&err?.name!=='RenderingCancelledException'){row.failed=true;e('status').textContent=t(9);release(row)}}
-    finally{row.job=null;page?.cleanup();if(!visible.has(row)||token!==generation)release(row)}
+     const dpr=Math.min(Math.min(devicePixelRatio||1,2)*quality,Math.sqrt(RENDER_POLICY.pdfCanvasPixels/(viewport.width*viewport.height)));
+     const w=Math.max(1,Math.floor(viewport.width*dpr)),h=Math.max(1,Math.floor(viewport.height*dpr));
+     const surfaceAtStart=row.surface,sameLayout=surfaceAtStart&&Math.abs(row.width-width)<.75;
+     if(!sameLayout||row.canvas.width!==w||row.canvas.height!==h){
+      canvas=element('canvas');canvas.width=w;canvas.height=h;
+      row.job=page.render({canvasContext:canvas.getContext('2d',{alpha:false}),canvas,viewport,background:'#fff',transform:[dpr,0,0,dpr,0,0]});await row.job.promise;
+      if(token!==generation||!visible.has(row))continue;
+      if(sameLayout&&row.surface===surfaceAtStart){row.canvas.replaceWith(canvas)}
+      else{
+       const surface=element('div','pdfv-surface'),layer=element('div','pdfv-text textLayer');
+       layer.style.setProperty('--total-scale-factor',String(viewport.scale));layer.style.setProperty('--scale-factor',String(viewport.scale));surface.append(canvas,layer);
+       layerJob=row.textLayer=new lib.TextLayer({textContentSource:page.streamTextContent(),container:layer,viewport});await layerJob.render();
+       if(token!==generation||!visible.has(row))continue;
+       row.el.replaceChildren(surface);row.surface=surface;row.width=width;
+      }
+      if(row.canvas)row.canvas.width=row.canvas.height=0;
+      row.canvas=canvas;canvas=null;
+     }
+     row.done=quality===renderScale&&Math.abs(width-row.el.getBoundingClientRect().width/viewScale)<.75;
+    }catch(err){if(token===generation&&visible.has(row)&&err?.name!=='RenderingCancelledException'){row.failed=true;if(!row.canvas)e('status').textContent=t(9)}}
+    finally{if(canvas)canvas.width=canvas.height=0;if(row.textLayer===layerJob)row.textLayer=null;row.job=null;page?.cleanup();if(!visible.has(row)||token!==generation)release(row)}
    }
   }finally{rendering=false;if(doc&&[...visible].some(r=>!r.done&&!r.failed))void pump()}
  }
@@ -86,7 +113,7 @@ export function createPdfViewer({getBlob,getRange,download,language='en',engine=
    for(let n=1;n<=doc.numPages;n++){const el=element('article','pdfv-sheet');el.style.aspectRatio=v.width+'/'+v.height;el.dataset.page=n;el.setAttribute('aria-label',t(4)+' '+n);const row={n,el,done:false};rows.push(row);fragment.append(el)}
    pages.append(fragment);e('total').textContent='/ '+doc.numPages;e('status').textContent='';
    const lookup=new Map(rows.map(r=>[r.el,r]));observer=new IntersectionObserver(entries=>{for(const entry of entries){const row=lookup.get(entry.target);if(entry.isIntersecting)visible.add(row);else{visible.delete(row);release(row)}}void pump()},{root:reader,rootMargin:'600px 0px'});for(const row of rows)observer.observe(row.el);
-   layoutWidth=pages.clientWidth;resizeObserver=new ResizeObserver(()=>{if(pages.clientWidth===layoutWidth)return;layoutWidth=pages.clientWidth;for(const row of visible){release(row);row.failed=false}void pump()});resizeObserver.observe(pages);reader.scrollTop=0;
+   layoutWidth=reader.clientWidth;resizeObserver=new ResizeObserver(()=>{if(reader.clientWidth===layoutWidth)return;layoutWidth=reader.clientWidth;refreshVisible()});resizeObserver.observe(reader);reader.scrollTo(0,0);
   }catch{if(token===generation)e('status').textContent=t(9)}
  }
  function next(delta){if(!matches.length){jump(active+delta);return}matchIndex=(matchIndex+delta+matches.length)%matches.length;jump(matches[matchIndex]);e('count').textContent=(matchIndex+1)+'/'+matches.length}
