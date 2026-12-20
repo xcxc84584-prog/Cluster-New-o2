@@ -422,7 +422,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
       event_id:crypto.randomUUID(),timestamp_utc:'2026-12-20T00:00:00.123Z',actor_id:actors[i%2],event_type:'FIXTURE',category:'EC',severity:'INFO',status:'SUCCESS',message,attributes:{source:'fixture'},chain_run_id:chain});
     const rare=makeEvent(0,'admin sparse needle');
     await store.recordSystemEvent(rare);
-    for(let i=0;i<1100;i+=100)await client.query('SELECT cluster_o2_log.append_system_events($1::jsonb)',[JSON.stringify(Array.from({length:100},(_,j)=>makeEvent(i+j,'admin duplicate body')))]);
+    await store.recordSystemEvents(Array.from({length:1100},(_,i)=>makeEvent(i,'admin duplicate body')));
     const firstPage=await readPage({});assert.equal(firstPage.items.length,25);assert(firstPage.more);assert(firstPage.bodies.length<firstPage.items.length);
     const nextPage=await readPage({before:firstPage.next});assert.equal(nextPage.items.length,25);
     assert(!unpack(firstPage).some(e=>unpack(nextPage).some(n=>n.event_id===e.event_id)));

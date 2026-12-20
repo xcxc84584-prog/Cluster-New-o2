@@ -24,13 +24,16 @@ export function makeStore(sql) {
   let systemDictionaryReady=false;
   const recordSystemEvents=async events=>{
     if(!systemDictionaryReady)systemDictionaryReady=(await query("SELECT to_regprocedure('cluster_o2_log.append_system_events(jsonb)') IS NOT NULL AS enabled"))[0]?.enabled===true;
-    if(systemDictionaryReady)return query("SELECT cluster_o2_log.append_system_events($1::jsonb)",[JSON.stringify(events)]);
+    if(systemDictionaryReady){
+      // Chunk within one SQL statement/transaction rather than dropping a large audit batch.
+      return query("SELECT cluster_o2_log.append_system_events(jsonb_agg(value ORDER BY ordinality)) FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS e(value,ordinality) GROUP BY (ordinality-1)/$2::int ORDER BY (ordinality-1)/$2::int",[JSON.stringify(events),POLICY.logWriteBatch]);
+    }
     return query("INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) SELECT (raw->>'event_id')::uuid,(raw->>'timestamp_utc')::timestamptz,raw FROM jsonb_array_elements($1::jsonb) AS payload(raw)",[JSON.stringify(events)]);};
   const recordSystemEvent=event=>recordSystemEvents([event]);
   return {
     admin:databaseAdminStore(query),
     agent:agentStore(query,recordSystemEvents),
-    recordSystemEvent,
+    recordSystemEvent,recordSystemEvents,
     async reserveChat(actor,id,reserved,limit){return (await query("SELECT cluster_o2_chat.reserve($1,$2,$3,$4) AS decision",[actor,id,reserved,limit]))[0]?.decision},
     async settleChat(actor,id,actual){await query("SELECT cluster_o2_chat.settle($1,$2,$3)",[actor,id,actual])},
     async beginChatRound({actor,task,room,request,round,snapshot,prior,usedTools,bytes,reserved,quota}){
