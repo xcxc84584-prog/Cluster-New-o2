@@ -170,7 +170,7 @@ def main():
             expect(pending).to_be_visible()
             assert body.evaluate('()=>pageReads.chunks')==0
             assert body.evaluate('()=>pageReads.files')==0
-            pending.locator('.attachment-button').first.click()
+            pending.locator('.attachment-hit').click()
             expect(frame.locator('#mdv-source')).to_be_visible()
             prefix=frame.locator('#mdv-source').input_value()
             assert prefix == large[:512*1024].decode('utf-8',errors='ignore')
@@ -221,7 +221,7 @@ def main():
             }"""
             tab.evaluate(swap)
             frame.locator('#notice').evaluate("e=>e.textContent=''")
-            pending.locator('.attachment-button').first.click()
+            pending.locator('.attachment-hit').click()
             expect(frame.locator('#notice')).not_to_be_empty()
             expect(frame.locator('dialog.mdv:not(.pdfv)')).to_be_hidden()
             tab.evaluate(swap)
