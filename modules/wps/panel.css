@@ -88,3 +88,11 @@
 .wps-cli-payload{display:grid;gap:6px;min-width:0}
 .wps-cli-payload label{font-size:12px;color:var(--muted)}
 .wps-cli-payload textarea{min-height:90px}
+
+/* The approval portal has no layout box and never moves its background view. */
+.wps-panel.wps-approval-host{display:contents}
+html:has(.wps-approval-host dialog:modal){overflow:hidden}
+html:has(.wps-approval-host dialog[data-reserve-gutter]:modal){scrollbar-gutter:stable}
+.wps-approval-host dialog{max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overscroll-behavior:contain}
+.wps-approval-host dialog::backdrop{background:transparent;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);touch-action:none}
+.wps-approval-host dd{overscroll-behavior:contain}

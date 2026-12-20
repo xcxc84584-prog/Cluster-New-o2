@@ -71,6 +71,7 @@ def main():
                 page.locator("#navToggle").click()
                 page.locator("#wpsNav").click()
                 panel=page.locator("#wpsHost .wps-panel")
+                approval=page.locator(".wps-approval-host [data-id=auth]")
                 expect(panel).to_be_visible()
                 expect(panel.locator(".wps-mode").first).to_have_text("AUTO")
                 panel.locator(".wps-cli summary").click()
@@ -83,10 +84,68 @@ def main():
                 panel.locator("[data-id=cascade]").click()
                 expect(panel.locator(".wps-mode").first).to_have_text("QUERY")
                 panel.locator("[data-id=run]").click()
-                expect(panel.locator("[data-id=auth]")).to_be_visible()
-                expect(panel.locator("[data-id=always]")).to_be_visible()
-                panel.locator("[data-id=reject]").click()
+                expect(approval).to_be_visible()
+                expect(approval.locator("[data-id=always]")).to_be_visible()
+                approval.locator("[data-id=reject]").click()
                 expect(panel.locator("[data-id=output]")).to_contain_text("COMMAND_DENIED")
+                # Both Chat tool sources use the same workspace approval.
+                panel.locator('[data-command="artifact"] .wps-mode').click()
+                panel.locator("[data-id=choices] button").filter(has_text="QUERY").click()
+                panel.locator("[data-id=cascade]").click()
+                expect(panel.locator('[data-command="artifact"] .wps-mode')).to_have_text("QUERY")
+
+                chat_results=[]
+                def chat_provider(route):
+                    body=route.request.post_data_json
+                    if body["op"]!="stream":
+                        route.fulfill(json={"output":{"limit":100000,"used":0}})
+                        return
+                    tool=next((m for m in reversed(body["messages"]) if m["role"]=="tool"),None)
+                    if tool:
+                        result=json.loads(tool["content"])
+                        chat_results.append(result.get("status"))
+                        delta={"content":f"Approval completed {len(chat_results)}"}
+                        finish="stop"
+                    else:
+                        artifact="Markdown" in body["messages"][-1]["content"]
+                        function={"name":"artifact_cli" if artifact else "wps",
+                                  "arguments":json.dumps({"command":"artifact md create --name Notes.md",
+                                                          "content":None} if artifact else {"command":"wps direct system status"})}
+                        delta={"tool_calls":[{"index":0,"id":"approval-fixture","function":function}]}
+                        finish="tool_calls"
+                    route.fulfill(content_type="text/event-stream",body="data: "+
+                        json.dumps({"choices":[{"delta":delta,"finish_reason":finish}]})+"\n\ndata: [DONE]\n\n")
+
+                page.route("**/api/v1/chat",chat_provider)
+                page.locator("#navToggle").click()
+                page.locator("#chatNav").click()
+                page.set_viewport_size({"width":375,"height":760})
+                chat=page.frame_locator("#chatFrame")
+                expect(chat.locator("body")).to_have_attribute("data-ready","true")
+                user_url=page.url
+                for index,(prompt,cmd,answer) in enumerate([
+                    ("Run WPS status","wps direct system status","once"),
+                    ("Create a Markdown document","artifact md create","reject"),
+                ],1):
+                    chat.locator("#msg").fill(prompt)
+                    chat.locator("#send").click()
+                    expect(approval).to_be_visible()
+                    expect(approval.locator("[data-id=authcmd]")).to_contain_text(cmd)
+                    expect(page.locator("body")).to_have_attribute("data-workspace-view","chat")
+                    expect(page.locator("#chatFrame")).to_be_visible()
+                    expect(page.locator("#wpsWorkspace")).to_be_hidden()
+                    assert page.url==user_url
+                    if answer=="reject":
+                        page.keyboard.press("Escape")
+                    else:
+                        approval.locator("[data-id=once]").click()
+                    expect(approval).to_be_hidden()
+                    expect(chat.locator(".msgrow:not(.self) .markdown").last).to_have_text(f"Approval completed {index}")
+                    expect(page.locator("body")).to_have_attribute("data-workspace-view","chat")
+                assert chat_results==["SUCCESS","ERROR"],chat_results
+                page.unroute("**/api/v1/chat",chat_provider)
+                page.locator("#navToggle").click()
+                page.locator("#wpsNav").click()
                 panel.locator(".wps-tabs [data-tab=logs]").click()
                 expect(panel.locator("[data-id=logs]")).to_contain_text("wps direct system status")
                 expect(panel.locator('[data-id=filter] option[value=DENIED]')).to_have_text("已拒絕")
@@ -231,18 +290,33 @@ def main():
                 page.locator("#logNav").click()
                 page.reload()
                 expect(page.locator("#logPage")).to_be_visible()
+                # Keep the nonzero viewport scroll during a background MCP request.
+                log_top=page.locator("#logPage").evaluate("""log=>{
+                    log.style.minHeight='180vh';window.scrollTo(0,211);return scrollY;
+                }""")
+                assert log_top>0
                 task=call({"command":"wps d system status"})
                 assert task["status"]=="QUEUED"
-                expect(panel.locator("[data-id=auth]")).to_be_visible()
-                expect(panel.locator("[data-id=authinfo]")).to_contain_text("MCP")
+                expect(approval).to_be_visible()
+                expect(approval.locator("[data-id=authinfo]")).to_contain_text("MCP")
+                expect(page.locator("#logPage")).to_be_visible()
+                expect(page.locator("#wpsWorkspace")).to_be_hidden()
+                assert page.evaluate("scrollY")==log_top
+                page.mouse.move(4,4)
+                page.mouse.wheel(0,500)
+                page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+                assert page.evaluate("scrollY")==log_top
                 assert call({"cancel_task_id":task["task_id"]})["error"]=="TASK_ALREADY_CLAIMED"
-                panel.locator("[data-id=once]").click()
+                approval.locator("[data-id=once]").click()
                 for _ in range(40):
                     result=call({"task_id":task["task_id"]})
                     if result["status"]=="SUCCESS": break
                     page.wait_for_timeout(250)
                 assert result["result"]["engine"]=="WPS"
                 assert result["timing"]["claimed_at"] and result["timing"]["execution_ms"]>=0
+                expect(page.locator("#logPage")).to_be_visible()
+                assert page.evaluate("scrollY")==log_top
+                page.locator("#logPage").evaluate("log=>{log.style.minHeight=''}")
                 # A second OAuth client in the same browser must not replace the first.
                 reg2=context.request.post(origin+"/oauth/register",data={"client_name":"Second client","redirect_uris":[redirect_uri]})
                 client2=reg2.json()["client_id"]
@@ -259,14 +333,20 @@ def main():
                 token1=token
                 token=token2
                 assert call({"task_id":task["task_id"]})["error"]=="TASK_NOT_FOUND"
+                page.locator("#navToggle").click()
+                page.locator("#permissionNav").click()
                 second=call({"command":"wps d system status"})
-                expect(panel.locator("[data-id=auth]")).to_be_visible()
-                panel.locator("[data-id=once]").click()
+                expect(approval).to_be_visible()
+                approval.locator("[data-id=once]").click()
                 for _ in range(40):
                     result=call({"task_id":second["task_id"]})
                     if result["status"]=="SUCCESS": break
                     page.wait_for_timeout(250)
                 assert result["status"]=="SUCCESS"
+                expect(page.locator("body")).to_have_attribute("data-workspace-view","permissions")
+                expect(page.locator("#permissionWorkspace")).to_be_visible()
+                page.locator("#navToggle").click()
+                page.locator("#wpsNav").click()
                 token=token1
                 assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
                 panel.locator(".wps-tabs [data-tab=settings]").click()

@@ -110,7 +110,7 @@ async function openModule(page,e){
    if(typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
     return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
    return execute(options);
-  },onApproval:()=>{if(currentPage!=='wps')switchPage('wps');},onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
+  },onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
  if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();}
  }catch{collector?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
 }
@@ -204,7 +204,7 @@ function openChat(retry=false){
      return ok;
     },
     authorizeArtifact:async detail=>{
-     const actor=account?.id,initialPage=currentPage;
+     const actor=account?.id;
      if(!actor||detail.actorId!==JSON.stringify([account.kind||'google',actor]))throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      const verify=async()=>{
       detail.signal?.throwIfAborted();
@@ -213,8 +213,7 @@ function openChat(retry=false){
      };
      if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
      if(!permissionWorkspace)throw Object.assign(Error('ARTIFACT_UNAVAILABLE'),{code:'ARTIFACT_UNAVAILABLE'});
-     try{return await permissionWorkspace.authorizeArtifact(detail,verify);}
-     finally{if(initialPage==='chat'&&currentPage==='wps')switchPage('chat');}
+     return permissionWorkspace.authorizeArtifact(detail,verify);
     },
     tool:async(command,signal,onProgress)=>{
      const actor=account.id;
@@ -248,7 +247,7 @@ function syncNavAnchor(){
 }
 new ResizeObserver(syncNavAnchor).observe(workspaceHeader);
 function navOpen(open){if(open)syncNavAnchor();$('sidebar').classList.toggle('open',open);$('sidebar').inert=!open||document.body.hasAttribute('data-chat-modal');$('navShade').classList.toggle('open',open);$('navToggle').setAttribute('aria-expanded',String(open));$('navToggle').setAttribute('aria-label',tr(open?'collapseNav':'expandNav'));}
-$('navToggle').onclick=()=>navOpen(!$('sidebar').classList.contains('open'));$('navShade').onclick=()=>navOpen(false);$('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};document.addEventListener('keydown',e=>{if(e.key==='Escape')navOpen(false)});navOpen(false);
+$('navToggle').onclick=()=>navOpen(!$('sidebar').classList.contains('open'));$('navShade').onclick=()=>navOpen(false);$('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('.wps-approval-host dialog:modal'))navOpen(false)});navOpen(false);
 function addLogCondition(kind){
  const query=queryControl(),q=query.value.trim(),type=$('type').value;
  if(!q){$('logAddDialog').close();query.focus();return}
