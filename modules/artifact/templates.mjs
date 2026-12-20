@@ -49,7 +49,7 @@ async function readMount(tool,file,info,offset,length,guard,verifyAfter=true){
  if(verifyAfter){const latest=await inspectMount(tool,file,guard);if(!latest||latest.version!==info.version||latest.bytes!==info.bytes)throw fail('PDF_TEMPLATE_FILE_CHANGED')}return bytes;
 }
 function missingFile(file){return {path:file.path,file:file.name,role:file.role}}
-export async function runTemplates(command,params,{templateStore,request,content,uploads,templateMount,guard,now,analyzeExample,progress}){
+export async function runTemplates(command,params,{templateStore,request,content,uploads,templateMount,guard,now,analyzeExample,progress,observePdf}){
  if(typeof templateStore?.run!=='function')throw fail('PDF_TEMPLATE_STORAGE_UNAVAILABLE');
  const action=command.action,mutating=['register-text','register-upload','register-mount','unregister','unregister-missing'].includes(action);
  if(mutating&&request.source!=='web')throw fail('PDF_TEMPLATE_USER_ONLY');
@@ -138,7 +138,8 @@ export async function runTemplates(command,params,{templateStore,request,content
     const sha256=state.info?.version??file.sha256;
     const cacheKey=request.actorId?JSON.stringify([request.actorId,sha256,policy.analyzerVersion,policy.analysisConfig,file.name.toLowerCase().split('.').at(-1)]):null;
     const cached=cacheKey?featureHit(cacheKey):null;
-    if(cached){guard();analyses.push({fileId:file.id,name:file.name,sha256,features:cached});continue}
+    if(cached){guard();observePdf?.('PDF_TEMPLATE_CACHE_HIT');analyses.push({fileId:file.id,name:file.name,sha256,features:cached});continue}
+    if(cacheKey)observePdf?.('PDF_TEMPLATE_CACHE_MISS');
     let parts=state.bytes;
     if(file.source==='mount'){
      const size=state.info.bytes;parts=new Uint8Array(size);

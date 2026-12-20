@@ -135,6 +135,7 @@ import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
 import {createStreamCheckpoint} from "./stream-checkpoint.mjs";
 import {createChatLinker} from "./linker.mjs";
 import {createChatHistory} from "./history.mjs";
+import {INTERACTION_POLICY} from '../core/ai-main-core.mjs';
 import {createModalInteraction,observeActionGrid} from "./modal-interaction.mjs";
 import {createAttachmentCards} from "./attachment-cards.mjs";
 import {isViewableImage,createImageViewer} from "./image-viewer.mjs";
@@ -244,7 +245,8 @@ function canPreviewImage(file){
 }
 function canPreview(file){return isPdfFile(file)||isMarkdownFile(file)||canPreviewImage(file)}
 const markdownViewer=createMarkdownViewer({renderMarkdown:renderMD,download:downloadExactFile,save:saveMarkdownAttachment,language:lang});
-const pdfViewer=createPdfViewer({indexStore:()=>store.documentIndexStore(),language:lang,download:downloadExactFile,getRange:f=>{const room=chatId;return f._chunked||f._blob instanceof Blob?(begin,end)=>store.fileRange(room,f,begin,end):null},getBlob:async f=>{
+const pdfViewer=createPdfViewer({indexStore:()=>store.documentIndexStore(),indexReport:recordPdfIndex,
+language:lang,download:downloadExactFile,getRange:f=>{const room=chatId;return f._chunked||f._blob instanceof Blob?(begin,end)=>store.fileRange(room,f,begin,end):null},getBlob:async f=>{
  if(f._chunked||f._blob instanceof Blob)return store.markdownBlob(chatId,f);
  const loaded=await loadFile(f),raw=atob(loaded.data.slice(loaded.data.indexOf(',')+1));
  if(raw.length!==f.size)throw Error('PDF_SIZE_MISMATCH');
@@ -263,6 +265,14 @@ function preview(files,index){
   if(disposed||room!==chatId)return;
   markdownViewer.open({file,text,editable:!hasWork()&&messages.some(m=>m.files?.includes(file))});
  }).catch(()=>{if(!disposed&&room===chatId)setNotice('error');});
+}
+let lastPdfIndexAudit=-Infinity;
+function recordPdfIndex({memory,disk,parsed}){
+ const now=performance.now();if(now-lastPdfIndexAudit<INTERACTION_POLICY.auditIntervalMs)return;
+ lastPdfIndexAudit=now;
+ try{host?.audit?.({plugin_id:'chat',task_id:'chat.pdf.index',category:'EC',status:'SUCCESS',
+  event_type:parsed?'PDF_INDEX_BUILD':'PDF_INDEX_HIT',message:'PDF index search',
+  attributes:{memory_pages:memory,disk_pages:disk,parsed_pages:parsed,location:'modules/chat/document-index.mjs'}})}catch{}
 }
 function auditAttachment(op){
  try{host?.audit?.({plugin_id:'chat',task_id:'chat.attachment.'+op.toLowerCase(),category:'EC',

@@ -16,17 +16,19 @@ export function createDocumentIndex({size,read,store,adapter,limits=RENDER_POLIC
   }
   check();return fingerprint=hash.hex();
  }
- async function search(query,{signal,onProgress}={}){
+ async function search(query,{signal,onProgress,onReport}={}){
   const check=()=>signal?.throwIfAborted(),q=normalize(query.trim()),matches=[];
   if(!q)return matches;
+  const stats={memory:0,disk:0,parsed:0};
   const hash=store?await resolveFingerprint(check):null;
   const key=hash&&JSON.stringify([adapter.id,limits.schema,hash]);
   for(let page=1;page<=adapter.count;page++){
    check();
-   let entry=local.get(page);
-   if(!entry&&key){try{const text=await store.read(key,page);if(typeof text==='string')entry={text,bytes:enc.encode(text).byteLength};}catch{}}
+   let entry=local.get(page);if(entry)stats.memory++;
+   if(!entry&&key){try{const text=await store.read(key,page);if(typeof text==='string'){entry={text,bytes:enc.encode(text).byteLength};stats.disk++;}}catch{}}
    check();
    if(!entry){
+    stats.parsed++;
     const text=normalize(await adapter.text(page,signal));check();
     entry={text,bytes:enc.encode(text).byteLength};
     if(key&&entry.bytes<=limits.pageBytes){try{await store.write(key,page,entry.text,entry.bytes)}catch{}}
@@ -39,7 +41,7 @@ export function createDocumentIndex({size,read,store,adapter,limits=RENDER_POLIC
    }
    onProgress?.(page,adapter.count);if(page%16===0)await new Promise(resolve=>setTimeout(resolve,0));
   }
-  check();return matches;
+  check();try{onReport?.(Object.freeze(stats))}catch{}return matches;
  }
  return {search};
 }

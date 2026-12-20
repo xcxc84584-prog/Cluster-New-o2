@@ -5,16 +5,19 @@ let idle,idleTimer,active=0;
 function takeIdle(){clearTimeout(idleTimer);const slot=idle;idle=null;return slot}
 function recycle(slot){takeIdle()?.worker.terminate();idle=slot;idleTimer=setTimeout(()=>takeIdle()?.worker.terminate(),policy.idleMs)}
 globalThis.addEventListener?.('pagehide',()=>takeIdle()?.worker.terminate());
-export async function renderPdf({text,name,style,format,signal,progress,guard,maxBytes,level}){
+export async function renderPdf({text,name,style,format,signal,progress,guard,maxBytes,level,observePdf}){
  guard();
  if(signal?.aborted)throw fail('ARTIFACT_CANCELLED');
- if(typeof text!=='string'||text.length>policy.sourceChars)throw fail('ARTIFACT_TOO_LARGE');
+ if(typeof text!=='string'||text.length>policy.sourceChars){observePdf?.('PDF_RESOURCE_BUDGET_EXCEEDED');throw fail('ARTIFACT_TOO_LARGE')}
  // Only engine and fonts are cached; compose constructs a clean compiler each task.
  const desktop=(globalThis.navigator?.deviceMemory??0)>=policy.desktopMemoryGiB&&globalThis.matchMedia?.('(pointer:fine)')?.matches;
- if(active>=(desktop?policy.desktopConcurrency:1))throw fail('PDF_COMPILER_BUSY');
- const slot=(desktop&&takeIdle())||{worker:new Worker(new URL('../artifact/pdf-worker.mjs',import.meta.url),{type:'module'}),jobs:0};
+ if(active>=(desktop?policy.desktopConcurrency:1)){observePdf?.('PDF_RESOURCE_BUDGET_EXCEEDED');throw fail('PDF_COMPILER_BUSY')}
+ const reused=desktop&&takeIdle();
+ const slot=reused||{worker:new Worker(new URL('../artifact/pdf-worker.mjs',import.meta.url),{type:'module'}),jobs:0};
  const {worker}=slot;
  active++;
+ if(reused)observePdf?.('PDF_WORKER_REUSE');
+ observePdf?.('PDF_COMPILE_START');
  let reusable=false;
  let result;
  try{
@@ -33,10 +36,11 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
    if(signal?.aborted)abort();
   });
   reusable=true;
- }catch(e){reusable=e?.artifactCode==='PDF_TYPST_COMPILE_FAILED';throw e}
+ }catch(e){reusable=e?.artifactCode==='PDF_TYPST_COMPILE_FAILED';if(e?.artifactCode==='ARTIFACT_TOO_LARGE')observePdf?.('PDF_RESOURCE_BUDGET_EXCEEDED');throw e}
  finally{
+  observePdf?.('PDF_COMPILE_END');
   active--;worker.onmessage=worker.onerror=worker.onmessageerror=null;
-  if(desktop&&reusable&&++slot.jobs<policy.maxJobs&&!signal?.aborted)recycle(slot);else worker.terminate();
+  if(desktop&&reusable&&++slot.jobs<policy.maxJobs&&!signal?.aborted)recycle(slot);else{worker.terminate();observePdf?.('PDF_WORKER_RELEASE')}
  }
  guard();let analysis;try{analysis=await analyzePdf(result.bytes,{guard,signal,progress,allText:true,level,retainBytes:true})}catch(e){guard();throw e?.artifactCode?e:fail('PDF_VISUAL_CHECK_FAILED')}
  return {...result,...analysis,engine:'typst-wasm'};

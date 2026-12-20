@@ -20,7 +20,7 @@ const glyphs=['M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M18 6l-2 2M8 16l-2 2 
 const ns='http://www.w3.org/2000/svg';
 const element=(tag,cls)=>Object.assign(document.createElement(tag),{className:cls||''});
 const rgb=(value,fallback)=>{const c=document.createElement('canvas').getContext('2d');if(!c)return fallback;c.fillStyle='#000';c.fillStyle=value;const m=c.fillStyle.match(/^#([0-9a-f]{6})$/i);return m?[0,2,4].map(i=>parseInt(m[1].slice(i,i+2),16)):fallback};
-export function createPdfViewer({getBlob,getRange,download,indexStore,language='en',engine=()=>import('../pdfjs/pdf.min.mjs')}){
+export function createPdfViewer({getBlob,getRange,download,indexStore,indexReport,language='en',engine=()=>import('../pdfjs/pdf.min.mjs')}){
  const dialog=element('dialog','mdv pdfv');
  dialog.innerHTML='<div class="mdv-header"><button data-p="settings" type="button"></button><div class="mdv-meta"><h2 data-p="name"></h2><small data-p="size"></small></div><div class="mdv-header-actions"><button data-p="download" type="button"></button><button data-p="close" type="button"></button></div></div><div class="pdfv-settings" data-p="panel" hidden><label><input data-p="palette" type="checkbox"><span data-p="paletteName"></span></label></div><main data-p="reader" class="pdfv-reader"><div data-p="pages" class="pdfv-pages"></div></main><div class="mdv-tools"><div class="pdfv-page"><input data-p="page" inputmode="numeric" autocomplete="off" value="1"><span data-p="total">/ —</span></div><div class="mdv-search"><input type="search" data-p="query" maxlength="128"><span data-p="count" role="status"></span></div><button type="button" data-p="prev"></button><button type="button" data-p="next"></button></div><span class="pdfv-status" data-p="status" role="status"></span>';
  dialog.setAttribute('aria-label','PDF');
@@ -149,7 +149,7 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,language='
   searchTimer=setTimeout(async()=>{
    e('count').textContent=t(11);
    try{
-    const result=await index.search(q,{signal,onProgress:(n,total)=>{if(seq===searchSeq&&!signal.aborted)e('count').textContent=n+'/'+total}});
+    const result=await index.search(q,{signal,onReport:stats=>{if(seq===searchSeq&&!signal.aborted)indexReport?.(stats)},onProgress:(n,total)=>{if(seq===searchSeq&&!signal.aborted)e('count').textContent=n+'/'+total}});
     if(seq!==searchSeq||signal.aborted)return;
     matches=result;if(matches.length){matchIndex=0;jump(matches[0]);e('count').textContent='1/'+matches.length}else e('count').textContent=t(10);
    }catch{if(seq===searchSeq&&!signal.aborted)e('count').textContent=t(9)}

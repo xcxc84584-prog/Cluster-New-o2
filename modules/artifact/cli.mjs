@@ -73,11 +73,15 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
  const taskCalls=new Map(),repairCalls=new Map();
  async function runOne(input){
   const started=now(),operationId='artifact-operation-'+crypto.randomUUID();
-  const stages=new Set();
+  const stages=new Set(),pdfEvents=Object.create(null);
+  const observePdf=event=>{
+   if(!['PDF_COMPILE_START','PDF_COMPILE_END','PDF_WORKER_REUSE','PDF_WORKER_RELEASE','PDF_TEMPLATE_CACHE_HIT','PDF_TEMPLATE_CACHE_MISS','PDF_RESOURCE_BUDGET_EXCEEDED'].includes(event))return;
+   pdfEvents[event]=Math.min(65535,(pdfEvents[event]??0)+1);
+  };
   const progress=(phase,done,total)=>{if(typeof phase==='string'&&/^[A-Z_]{1,38}$/.test(phase)&&stages.size<24)stages.add(phase);input.progress?.(phase,done,total)};
   let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer;
   const log=async(stage,code,artifactId)=>{try{
-   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),...(stage==='END'&&Object.keys(pdfEvents).length?{pdf_events:Object.entries(pdfEvents).map(([event,count])=>event+':'+count).join(',')}:{}),location:'modules/artifact/cli.mjs:runOne'}}))!==false;
   }catch{return false;/* No document content or transport exception enters logs. */}};
   let began=false;
   try{
@@ -107,7 +111,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    };
    guard();
    if(['template','reference'].includes(route.command.parts[2])){
-    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress});
+    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress,observePdf});
     const {error,...data}=out;answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
    const saved=await store.load(guard);
@@ -135,7 +139,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     if(repairCalls.size>CHAT_POLICY.artifactTaskCache)repairCalls.delete(repairCalls.keys().next().value);
     progress('PDF_REPAIR',count+1,PDF_QUALITY_POLICY.repairAttempts);
    }
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,binaryStore:store.binary});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,observePdf,binaryStore:store.binary});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;

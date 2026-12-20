@@ -1,3 +1,4 @@
+import {createMarkdownMathLayout} from './markdown-math-layout.mjs';
 // Markdown attachment UI. All writes and downloads are delegated to the chat host.
 import {viewerZoom} from "./viewer-zoom.mjs";
 import {RENDER_POLICY} from "../core/ai-main-core.mjs";
@@ -58,10 +59,11 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  document.body.append(dialog);
  const by=id=>dialog.querySelector('#mdv-'+id);
  const source=by('source'), preview=by('preview'), outline=by('outline'), outlineList=by('outline-list'), query=by('query');
+ const mathLayout=createMarkdownMathLayout(preview);
  let lang='en',file,editable=false,large=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
  let marks=[],matches=[],active=-1,truncated=false,timer,searchDirty=false,status=null,previewFailed=false;
  let viewportHost=window,outlineRoots=[],selectedChapter=null;
- const zoom=viewerZoom(dialog,{region:()=>mode==='source'?source:preview,draw:scale=>dialog.style.setProperty('--viewer-zoom',scale)});
+ const zoom=viewerZoom(dialog,{region:()=>mode==='source'?source:preview,draw:scale=>{dialog.style.setProperty('--viewer-zoom',scale);mathLayout.schedule()}});
  const viewScroll={preview:0,source:0};
  const collapsed=new Set(),chapterButtons=new Map();
  const t=i=>(labels[lang]||labels.en)[i];
@@ -165,6 +167,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   try{renderMarkdown(preview,source.value);}
   catch{preview.textContent=source.value;previewFailed=true;}
   rendered=source.value;
+  mathLayout.refresh();
   headings=[...preview.querySelectorAll('h1,h2,h3,h4,h5,h6')];
   outlineRoots=makeOutline(headings);collapsed.clear();selectedChapter=null;renderOutline();
  }
@@ -267,7 +270,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  });
  dialog.addEventListener('close',()=>{
   if(dialog.open)return;
-  watchPosition(false);clearTimeout(timer);clearMatches();source.value='';preview.replaceChildren();outlineList.replaceChildren();focusOutline(false);
+  watchPosition(false);clearTimeout(timer);clearMatches();source.value='';mathLayout.clear();preview.replaceChildren();outlineList.replaceChildren();focusOutline(false);
   file=null;large=false;saved='';rendered=null;headings=[];outlineRoots=[];collapsed.clear();chapterButtons.clear();selectedChapter=null;by('confirm').hidden=true;
  });
  by('keep').onclick=()=>{by('confirm').hidden=true;by('close').focus();};
@@ -308,7 +311,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   },
   setLanguage,
   close:requestClose,
-  dispose(){disposed=true;zoom.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
+  dispose(){disposed=true;zoom.dispose();mathLayout.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
  };
 }
 

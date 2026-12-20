@@ -263,3 +263,18 @@ test('a lost PDF commit acknowledgement replays the durable receipt without a se
  assert.equal((await memory.load()).docs[0].commit.version,1);
  assert.equal((await memory.load()).receipts.length,1);
 });
+
+test('PDF lifecycle audit aggregates allowed events without private input',async()=>{
+ const f=fixture({renderPdf:async ({observePdf})=>{
+  observePdf('PDF_COMPILE_START');observePdf('PRIVATE-TEST-CONTENT');observePdf('PDF_COMPILE_END');
+  return {bytes:new TextEncoder().encode('%PDF-1.7 structured fixture bytes'),pages:1};
+ }});
+ const run=(command,content)=>f.cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await run('create --name Fixture.pdf');
+ await run('write --id '+id+' --content-ref content_inline','# PDF');
+ assert.equal((await run('validate --id '+id)).status,'SUCCESS');
+ const end=f.events.at(-1);
+ assert.equal(end.event_type,'ARTIFACT_END');
+ assert.equal(end.attributes.pdf_events,'PDF_COMPILE_START:1,PDF_COMPILE_END:1');
+ assert.ok(!JSON.stringify(f.events).includes('PRIVATE-TEST-CONTENT'));
+});
