@@ -48,3 +48,27 @@
 這是測試樣本，不是普遍效能保證。500 頁的 V38 冷啟反而略慢；重用較快，但線性容量也較高。初始化成功後釋放 JS 持有的原始 WASM 檔 bytes；工作結束時若線性容量無法核實或超過 256 MiB，就終止 Worker 而不放回閒置池。此門檻限制保留，不是在編譯中限制總記憶體的硬上限。線性容量不是實際佔用／整個 Worker 的峰值，V37 未提供同口徑記憶體數據。
 
 重跑 V38：`PDF_BENCH_PAGES=1,100,500 python tests/pdf_worker_benchmark.py`。V37：用獨立建置目錄設定 `PDF_BENCH_ROOT`，另設 `PDF_BENCH_BASELINE=1`。預設 CI 只跑單頁、確認實際 Worker 重用／取消／資料隔離，並不使用脆弱的耗時門檻。
+
+## T01–T40 驗收索引
+
+「本機」意指瀏覽器、Node 或封裝檢查；不是實體手機或正式站驗收。CI 以 PR 當前提交為準。
+
+| ID | 證據／限制 |
+|---|---|
+| T01–T05 | `attachment_ui.py`：卡片無眼睛按鈕、開啟檢視器、單項長按、同手勢不誤觸；未放手不能按刪除。 |
+| T06–T08 | `modal_guard_ui.py`：原生多層彈窗、實際 CSS 開啟動畫、移動取消、處理中重複按鍵；實體 Safari 未測。 |
+| T09–T13 | `attachment_ui.py`：原生下載逐 bytes 核對、單項移除、更新集合、保留收藏、關檢視返回附件。 |
+| T14–T16 | `pdf_viewer_ui.py`：連續雙指、固定工具列、原生縮放不被改寫；原生 iOS 及實體裝置捲動狀態未簽核。 |
+| T17–T18 | `pdf_viewer_scale.py`、`pdf-viewer-resources.test.mjs`：100–2,000 頁按需渲染、換幕 Canvas 預算與關閉釋放；不是 RSS 壓力測量。 |
+| T19–T20 | `pdf_worker_benchmark.py`、`pdf-runtime-v38.test.mjs`：真實 Worker 取消與銷毀、下一任務隔離、留存容量門檻；耗盡實機 RAM 不在此測試。 |
+| T21–T23 | `pdf_stage_resume_ui.py` 與 Artifact lifecycle：完整驗證、區間讀取、跨重載重用分塊、取消與保留前版；提交遺失回執以故障注入覆蓋。 |
+| T24–T25 | `pdf_index_storage_ui.py`：頁面重載命中、不同帳號不共享、文件改版重建、實際 IndexedDB 只存加密內容及帳號限定的不透明鍵。 |
+| T26–T27 | `pdf-quality.test.mjs`、`artifact-cli.test.mjs`：區分結構／文字／光柵覆蓋，故障修復不覆蓋提交版；正式模型視覺未測。 |
+| T28–T29 | `pdf-runtime-v38.test.mjs`：假設輸入來源為掛載插件的測試資料，確認最終版本衝突、分塊驗證、快取命中與帳號隔離；非實體掛載壓力。 |
+| T30–T31 | `oauth_ui.py`、`history_ui.py`、命令登錄測試：六語系、色盤及多寬度；非每個實體裝置。 |
+| T32 | 有觸控仿真，未執行真機記憶體壓力；待驗收。 |
+| T33–T35 | 現有 WPS Direct、WPS Stream、Markdown Node 與 Chromium 回歸。 |
+| T36 | `attachment_ui.py`、`chat_paging_ui.py`、`pdf_index_storage_ui.py`：持久化、引用安全及索引帳號隔離。 |
+| T37–T38 | Registry／命令樹回歸及日誌契約測試；測得本地事件鏈，正式環境分散式事件未簽核。 |
+| T39 | `python scripts/build.py`、`wrangler deploy --dry-run` 成功打包 312 份靜態資產；未部署到正式環境。 |
+| T40 | 本文件十二項逐項對照完成，但有待驗證項目，不能宣告全數簽核。 |

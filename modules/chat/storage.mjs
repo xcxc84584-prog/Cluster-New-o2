@@ -107,19 +107,47 @@ export async function openChatStore(actor) {
   };
   const roomKey = id => [actor, id];
   const artifactKey = id => JSON.stringify(['artifact.v1', actor, id]);
+  let indexKeyPromise;
+  const indexKeyId=JSON.stringify(['document-index-key.v2',actor]);
+  function indexKey(){
+   if(!indexKeyPromise)indexKeyPromise=underMutation(async()=>{
+    if(closed)throw fault('CHAT_STORE_CLOSED');
+    const stored=await get('actors',indexKeyId);if(stored)return stored;
+    const secret=await crypto.subtle.generateKey({name:'HMAC',hash:'SHA-256'},false,['sign']);
+    await write(['actors'],s=>s('actors').put(secret,indexKeyId));return secret;
+   }).catch(error=>{indexKeyPromise=null;throw error});
+   return indexKeyPromise;
+  }
   function documentIndexStore(){
-   const meta=JSON.stringify(['document-index-catalog',actor]);
-   const pageKey=(document,page)=>JSON.stringify(['document-index-page',actor,document,page]);
+   const meta=JSON.stringify(['document-index-catalog.v2',actor]),memo=new Map();
    const limit=RENDER_POLICY.pdfIndex;
+   const validPage=page=>Number.isSafeInteger(page)&&page>=1&&page<=RENDER_POLICY.pdfMaxPages;
+   async function pageKey(document,page){
+    if(typeof document!=='string'||document.length>128)return null;
+    let identity;
+    try{identity=JSON.parse(document)}catch{return null}
+    if(!Array.isArray(identity)||identity.length!==3||identity[0]!=='pdf'||identity[1]!==limit.schema||
+     typeof identity[2]!=='string'||!/^[0-9a-f]{64}$/.test(identity[2])||!validPage(page))return null;
+    const canonical=JSON.stringify(identity);
+    if(!memo.has(canonical)){
+     if(memo.size>=limit.maxIdentifiers)memo.delete(memo.keys().next().value);
+     memo.set(canonical,indexKey().then(secret=>crypto.subtle.sign('HMAC',secret,enc.encode(canonical)))
+      .then(data=>Array.from(new Uint8Array(data),x=>x.toString(16).padStart(2,'0')).join(''))
+      .catch(error=>{memo.delete(canonical);throw error}));
+    }
+    return JSON.stringify(['document-index-page.v2',actor,await memo.get(canonical),page]);
+   }
    return Object.freeze({
     async read(document,page){
      if(closed)return null;
-     const id=pageKey(document,page),record=await get('documentIndex',id);
-     return unseal(id,record);
+     const id=await pageKey(document,page);if(!id||closed)return null;
+     return unseal(id,await get('documentIndex',id));
     },
     async write(document,page,content,bytes){
-     if(closed||bytes>limit.pageBytes||!Number.isSafeInteger(page)||page<1||page>RENDER_POLICY.pdfMaxPages)return;
-     const id=pageKey(document,page),record=await seal(id,content),size=record.data.byteLength+record.iv.byteLength;
+     if(closed||typeof content!=='string'||!Number.isSafeInteger(bytes)||content.length>limit.pageBytes||
+      bytes>limit.pageBytes||bytes!==enc.encode(content).byteLength)return;
+     const id=await pageKey(document,page);if(!id||closed)return;
+     const record=await seal(id,content),size=record.data.byteLength+record.iv.byteLength;
      return underMutation(async()=>{
       if(closed)return;
       const old=await unseal(meta,await get('documentIndex',meta))||[];
@@ -129,6 +157,7 @@ export async function openChatStore(actor) {
        const [key,count]=entries[i++];obsolete.push(key);total-=count;
       }
       const catalog=await seal(meta,[...entries.slice(i),[id,size]]);
+      if(closed)return;
       await write(['documentIndex'],s=>{const store=s('documentIndex');for(const key of obsolete)store.delete(key);store.put(record,id);store.put(catalog,meta)});
      });
     }

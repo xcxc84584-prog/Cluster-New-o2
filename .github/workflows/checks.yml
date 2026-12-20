@@ -76,6 +76,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/pdf_worker_benchmark.py
         if: ${{ !cancelled() }}
+      - run: python tests/pdf_index_storage_ui.py
+        if: ${{ !cancelled() }}
       - run: python tests/pdf_stage_resume_ui.py
         if: ${{ !cancelled() }}
       - run: python tests/pdf_viewer_ui.py

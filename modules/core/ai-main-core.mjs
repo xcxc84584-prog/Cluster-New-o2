@@ -8,7 +8,7 @@ export const MODEL_MODES=Object.freeze(['none','web','luna','sol','custom']);
 export const STORAGE_POLICY=Object.freeze({attachmentUploadBytes:20*MiB,attachmentPendingBytes:32*MiB,markdownAttachmentChunkBytes:384*KiB,artifactFileBytes:16*MiB,artifactRoomBytes:128*MiB,artifactDocuments:96});
 export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSourcePreviewBytes:512*KiB,markdownMathReflowNodes:160,markdownMathReflowBatch:24,pdfCanvasPixels:4*MiB,pdfMaxPages:2000,
  pdfViewer:Object.freeze({low:Object.freeze({canvasBytes:32*MiB,dpr:1.5,marginPx:0}),standard:Object.freeze({canvasBytes:64*MiB,dpr:2,marginPx:420}),high:Object.freeze({canvasBytes:128*MiB,dpr:3,marginPx:760})}),
- pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096})
+ pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096,maxIdentifiers:8})
 });
 export const TRANSFER_POLICY=Object.freeze({threshold:8*MiB,chunkBytes:MiB,inflight:1,retries:3,previewBytes:64*KiB,stageBytes:256*MiB,stagingReserveBytes:8*MiB,sessionMs:360000,pdfStageResumeMs:30*minute});
 export const CHAT_POLICY=Object.freeze({
