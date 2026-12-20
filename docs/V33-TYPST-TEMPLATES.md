@@ -85,3 +85,6 @@ no document source or raw compiler exception is written into system logs.
   artifact deletion. Typst WASM still materializes source and output in memory;
   PDF.js needs bytes for visual checks, and existing attachment export assembles
   a Blob. This is local binary streaming, not resumable remote WASM compilation.
+- Persisted PDF attachment viewer now uses PDF.js byte-range requests directly
+  against the encrypted attachment blocks. A page preview no longer decrypts
+  the whole PDF to build an intermediate Blob; full download still assembles it.

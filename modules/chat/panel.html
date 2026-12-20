@@ -196,7 +196,7 @@ function canPreviewImage(file){
 }
 function canPreview(file){return isPdfFile(file)||isMarkdownFile(file)||canPreviewImage(file)}
 const markdownViewer=createMarkdownViewer({renderMarkdown:renderMD,download:downloadExactFile,save:saveMarkdownAttachment,language:lang});
-const pdfViewer=createPdfViewer({language:lang,download:downloadExactFile,getBlob:async f=>{
+const pdfViewer=createPdfViewer({language:lang,download:downloadExactFile,getRange:f=>{const room=chatId;return f._chunked||f._blob instanceof Blob?(begin,end)=>store.fileRange(room,f,begin,end):null},getBlob:async f=>{
  if(f._chunked||f._blob instanceof Blob)return store.markdownBlob(chatId,f);
  const loaded=await loadFile(f),raw=atob(loaded.data.slice(loaded.data.indexOf(',')+1));
  if(raw.length!==f.size)throw Error('PDF_SIZE_MISMATCH');

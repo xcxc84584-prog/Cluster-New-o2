@@ -41,12 +41,13 @@ def main():
         page.evaluate('''async bytes=>{
           const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
           const blob=new Blob([Uint8Array.from(bytes)],{type:'application/pdf'});
-          window.viewer=createPdfViewer({getBlob:async()=>blob,download:async()=>{}});
+          window.rangeReads=0;window.viewer=createPdfViewer({getBlob:async()=>{throw Error('Unexpected full-file read')},getRange:()=>async(begin,end)=>{window.rangeReads++;return new Uint8Array(await blob.slice(begin,end).arrayBuffer())},download:async()=>{}});
           await viewer.open({name:'fixture.pdf',size:blob.size});
         }''',list(fixture_pdf()))
         expect(page.locator('.pdfv-sheet')).to_have_count(2)
         expect(page.locator('.pdfv-sheet canvas').first).to_be_visible()
         expect(page.locator('.pdfv-text').first).to_contain_text('First page')
+        assert page.evaluate('rangeReads')>0
         page.locator('[data-p=page]').fill('2')
         expect(page.locator('[data-page="2"] canvas')).to_be_in_viewport()
         page.locator('[data-p=settings]').click()

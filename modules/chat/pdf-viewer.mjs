@@ -17,7 +17,7 @@ const glyphs=['M12 3v3m0 12v3M3 12h3m12 0h3M6 6l2 2m8 8 2 2M18 6l-2 2M8 16l-2 2 
 const ns='http://www.w3.org/2000/svg';
 const element=(tag,cls)=>Object.assign(document.createElement(tag),{className:cls||''});
 const rgb=(value,fallback)=>{const c=document.createElement('canvas').getContext('2d');if(!c)return fallback;c.fillStyle='#000';c.fillStyle=value;const m=c.fillStyle.match(/^#([0-9a-f]{6})$/i);return m?[0,2,4].map(i=>parseInt(m[1].slice(i,i+2),16)):fallback};
-export function createPdfViewer({getBlob,download,language='en',engine=()=>import('../pdfjs/pdf.min.mjs')}){
+export function createPdfViewer({getBlob,getRange,download,language='en',engine=()=>import('../pdfjs/pdf.min.mjs')}){
  const dialog=element('dialog','mdv pdfv');
  dialog.innerHTML='<div class="mdv-header"><button data-p="settings" type="button"></button><div class="mdv-meta"><h2 data-p="name"></h2><small data-p="size"></small></div><div class="mdv-header-actions"><button data-p="download" type="button"></button><button data-p="close" type="button"></button></div></div><div class="pdfv-settings" data-p="panel" hidden><label><input data-p="palette" type="checkbox"><span data-p="paletteName"></span></label></div><main data-p="reader" class="pdfv-reader"><div data-p="pages" class="pdfv-pages"></div></main><div class="mdv-tools"><div class="pdfv-page"><input data-p="page" inputmode="numeric" autocomplete="off" value="1"><span data-p="total">/ —</span></div><div class="mdv-search"><input type="search" data-p="query" maxlength="128"><span data-p="count" role="status"></span></div><button type="button" data-p="prev"></button><button type="button" data-p="next"></button></div><span class="pdfv-status" data-p="status" role="status"></span>';
  dialog.setAttribute('aria-label','PDF');
@@ -73,9 +73,11 @@ export function createPdfViewer({getBlob,download,language='en',engine=()=>impor
  async function open(descriptor){
   clear();file=descriptor;const token=generation;e('name').textContent=file.name;e('size').textContent=(file.size/1024).toFixed(1)+' KiB';e('page').value='1';e('total').textContent='/ —';e('query').value='';e('count').textContent='';e('status').textContent=t(8);e('panel').hidden=true;active=1;dialog.showModal();updatePalette();
   try{
-   const [loaded,blob]=await Promise.all([engine(),getBlob(descriptor)]);if(token!==generation)return;lib=loaded;
+   const range=getRange?.(descriptor);
+   const [loaded,blob]=await Promise.all([engine(),range?null:getBlob(descriptor)]);if(token!==generation)return;lib=loaded;
+   const read=range??(async(begin,end)=>new Uint8Array(await blob.slice(begin,end).arrayBuffer()));
    const dir=new URL('../pdfjs/',import.meta.url).href;lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
-   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){blob.slice(begin,end).arrayBuffer().then(b=>{if(token===generation)this.onDataRange(begin,new Uint8Array(b))}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(blob.size,new Uint8Array(0),false);
+   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){Promise.resolve().then(()=>read(begin,end)).then(b=>{if(b.byteLength!==end-begin)throw Error('PDF_RANGE_SIZE');if(token===generation)this.onDataRange(begin,b)}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(descriptor.size,new Uint8Array(0),false);
    task=lib.getDocument({range:transport,disableStream:true,disableAutoFetch:true,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/',wasmUrl:dir+'wasm/',iccUrl:dir+'iccs/'});
    const pdf=await task.promise;if(token!==generation)return;doc=pdf;const first=await doc.getPage(1);if(token!==generation)return;const v=first.getViewport({scale:1});first.cleanup();
    const fragment=document.createDocumentFragment();

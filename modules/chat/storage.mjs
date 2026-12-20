@@ -230,6 +230,20 @@ export async function openChatStore(actor) {
     yield part.subarray(0,Math.min(part.length,end-offset));
    }
   }
+  async function fileRange(id,descriptor,begin,end){
+   if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||end<=begin||end>descriptor.size)throw fault('CHAT_ATTACHMENT_RANGE');
+   if(descriptor._blob instanceof Blob)return new Uint8Array(await descriptor._blob.slice(begin,end).arrayBuffer());
+   const ref=descriptor._file,meta=ref?await readFileBody(id,ref):null;
+   if(meta?.format!==format||!isPdfFile(descriptor)||meta.size!==descriptor.size||
+      meta.count!==Math.ceil(meta.size/chunkBytes)||meta.chunkBytes!==chunkBytes)throw fault('CHAT_ATTACHMENT_MISSING');
+   const output=new Uint8Array(end-begin);
+   for(let i=Math.floor(begin/chunkBytes);i<=Math.floor((end-1)/chunkBytes);i++){
+    const at=i*chunkBytes,part=await unsealBytes(chunkContext(id,ref,i),await get('fileChunks',chunkKey(id,ref,i)));
+    if(!part||part.length!==Math.min(chunkBytes,meta.size-at))throw fault('CHAT_ATTACHMENT_MISSING');
+    const lo=Math.max(begin,at),hi=Math.min(end,at+part.length);output.set(part.subarray(lo-at,hi-at),lo-begin);
+   }
+   return output;
+  }
   const encodePart=bytes=>{
    let raw='';for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
    return btoa(raw);
@@ -502,7 +516,7 @@ export async function openChatStore(actor) {
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, fileChunks, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore,
+   active, read, summaries, close, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
