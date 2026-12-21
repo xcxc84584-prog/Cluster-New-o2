@@ -157,3 +157,26 @@ test('claimed MCP collaboration is bound to original command, actor and OAuth se
  assert.equal((await call({op:'inspect',treeId:tree.id,remote:inspect})).status,200);
  live=false;assert.equal((await call({op:'inspect',treeId:tree.id,remote:inspect})).status,403);
 });
+
+test('actual provider adapter resumes a waiting parent with child results and a second metered round',async()=>{
+ const store=memory(),rounds=[],settled=[],requests=[];
+ const db={session:async()=>actor,collabReady:async()=>true,collabRuntime:()=>store,
+  chatUsage:async()=>0,beginChatRound:async x=>{rounds.push(x);return {decision:'OK',snapshot:x.snapshot,remainingMs:90000}},
+  finishChatRound:async x=>{settled.push(x);return true}};
+ const fetcher=async(url,options)=>{
+  if(url.endsWith('/input_tokens'))return Response.json({input_tokens:20});
+  const body=JSON.parse(options.body);requests.push(body);assert.equal(body.tools,undefined);
+  const input=JSON.stringify(body.input);
+  let result;
+  if(input.includes('Previous turn and child results')){assert.match(input,/child evidence/);result={result:'combined final'};}
+  else if(input.includes('root plan'))result={result:'partial',waitForChildren:true,delegations:[{prompt:'child task',budget:500}]};
+  else result={result:'child evidence'};
+  return sse([{type:'response.output_text.delta',delta:JSON.stringify(result)},{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{total_tokens:40,input_tokens:20,output_tokens:20}}}]);
+ };
+ const call=async body=>{const response=await collabRoute(req(body),env,db,{fetcher});assert.ok(response.ok);return response.json()};
+ const {tree}=await call({op:'create',prompt:'root plan',budget:4000});
+ const result=await call({op:'run',treeId:tree.id,drain:true});
+ assert.equal(result.tree.tasks[0].state,'SUCCEEDED');assert.equal(result.tree.tasks[0].result,'combined final');
+ assert.equal(result.tree.tasks[0].usedTokens,80);assert.equal(requests.length,3);
+ assert.equal(new Set(rounds.map(x=>x.task)).size,3);assert.ok(rounds.every(x=>x.round===1));assert.equal(settled.length,3);
+});
