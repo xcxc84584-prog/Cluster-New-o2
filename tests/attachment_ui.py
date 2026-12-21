@@ -199,7 +199,8 @@ def main():
             expect(f.locator('#selection .commit')).to_have_text('Download (3)')
             f.locator('#selection .commit').click()
             downloads=[]
-            record_download=downloads.append
+            def record_download(event):
+                downloads.append(event)
             page.on('download',record_download)
             f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
             expect(f.locator('#attachmentConfirm')).to_be_hidden()
