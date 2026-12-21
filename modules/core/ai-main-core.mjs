@@ -85,3 +85,6 @@ export const DIAGRAM_POLICY=Object.freeze({sourceChars:20000,svgChars:700000,max
 // Staging authority is not a capability to execute. Keep these hard ceilings
 // aligned with the Collab database schema before exposing any trusted route.
 export const COLLAB_AUTHORITY_POLICY=Object.freeze({maxTasksPerTree:256,maxSnapshotBytes:384*KiB,maxLifetimeMs:15*60*1000,maxDependencies:64});
+
+// Staging lease references are short-lived and never outlive the lease.
+export const COLLAB_CERTIFICATE_POLICY=Object.freeze({leaseTtlSeconds:60});

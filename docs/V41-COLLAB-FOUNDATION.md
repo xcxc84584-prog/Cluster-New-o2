@@ -32,7 +32,7 @@
 ## P0 接手：權威任務樹與交易式事件暫存
 
 - `db/011_collab_authority.sql` 新增隔離的 `cluster_o2_collab` schema、任務樹快照與 append-only outbox。SQL 於同一交易比對版本、保存新狀態及寫入回執；重送以帳號、任務樹及操作 ID 辨識，不重複入列，換參數重用同 ID 則拒絕。資料庫取得鎖後再次檢查期限，並限定只能附加排隊任務，不能改寫先前的列或根權限。不同帳號即使使用相同任務樹 ID 也彼此獨立。
-- `backend/src/collab-authority.mjs` 僅供可信 Worker 呼叫者注入已驗證帳號。現階段只可建立無執行權限的根及排入任務；不領取、不建立子代理程序、不執行工具、不存取掛載文件，亦不供 MCP／HTTP 呼叫。主程式未接線，`runtimeEnabled=false` 不變。Outbox 只存固定事件、識別碼、版本及用於冪等的意圖摘要，不存任務原文、提示詞、路徑或模型金鑰；**尚無發送器**。
+- `backend/src/collab-authority.mjs` 僅供可信 Worker 呼叫者注入已驗證帳號。現階段只可建立無執行權限的根及排入任務；不領取、不建立子代理程序、不執行工具、不存取掛載文件，亦不供 MCP／HTTP 呼叫。主程式未接線，`runtimeEnabled=false` 不變。Outbox 只存固定事件、識別碼、版本及用於冪等的意圖摘要，不存任務原文、提示詞、路徑或模型金鑰；當時尚無發送器；後續 013 已接入資料庫 inbox。
 - 部署：本 SQL 自成一個交易，對現有 V40 schema 為附加項，暫不授權任何既有 Worker 角色。待明確批准後，先在 staging 用資料庫擁有者執行並確認 schema／函式權限；勿直接在 Neon 正式庫試跑。回退先停用呼叫者；若已有稽核或回執，不刪表，保留備查。未接線且空表的測試環境可由管理者在備份確認後清除隔離 schema。
 - 驗收：CI 的 `O2_TEST_PG_URL` 走三條 PostgreSQL 連線測同版本競爭、帳號隔離、重送衝突及故意讓 outbox 寫入失敗時的回滾；本機若用 PGlite 只代表 SQL 實際執行及同一引擎回滾，不代替跨連線／正式 Neon 驗證。
 - P0 下一步：權威租約和資源 fence、發送器與合併 journal、最終 writer 驗證與外部檔案衝突檢測。尚不得啟用 Collab Runtime 或合併寫入。
@@ -56,3 +56,25 @@
 - 新增 `db/013_collab_outbox.sql`（依賴 011），把不可變 producer receipt 與 delivery state 分離。每帳號、每任務樹按 revision 尋找第一筆未交付事件，跨樹可並行；原子 claim、資料庫時間、30 秒 claim lease、單調 attempt、舊 claim 拒絕、上限 300 秒的指數退避，沒有永久丟棄事件。
 - `backend/src/collab-outbox.mjs` 提供可信帳號範圍的有界 drain。將事件交付給 PostgreSQL 持久 inbox（唯一事件鍵與原始 receipt 外鍵）；寫入 inbox 與完成 delivery 同一交易，重送不重複建立，未知結果不得撤銷已完成交付。不是外部事件匯流排的 exactly-once 保證。
 - 新增真實 PostgreSQL 多連線驗證：同事件競爭、租戶隔離、順序、重試、租約到期、舊 claim、重送及故障回滾；以最新 CI 為準。未新增 Worker 定時觸發、Unified Log 消費器或正式 Neon 角色，P0-09 仍待服務端接線及 staging 驗收。Runtime 保持停用，不開放文件合併。
+
+### V41-03A｜Lease Certificate 基礎
+
+- `db/014_collab_lease_certificate.sql`／`backend/src/collab-certificates.mjs`：由可信後端建立資料庫憑證引用。驗證必須符合已驗證帳號、任務樹、任務、資源、租約 ID 與世代；以資料庫時鐘拒絕過期或撤銷，最長 60 秒且不能超過租約、任務期限。相同世代重送不重開憑證，續租也不會悄悄延長已發出的憑證。
+- 同資源鎖內驗證憑證並保留寫入意圖，避免把檢查與意圖拆成兩筆獨立交易。撤銷不會清除尚待對帳的寫入意圖。憑證只是資料庫引用，並非 bearer token，不授予 RWXD 或實際檔案寫入權。
+- 本機 PostgreSQL 真實多連線覆蓋重複簽發、跨帳號／跨任務拒絕、撤銷、到期、換代與寫入意圖去重；無 HTTP／MCP 入口，不增現有資料庫角色。部署順序 011 → 012 → 013 → 014；正式 Neon 未部署，`runtimeEnabled=false`。
+- Agent／Delegation／Submission／Settlement／Merge 不先偽造通用憑證；需要各自的可信生命週期與實際接線。CP01 仍需 V41-05 精確日誌鏈、Staging 驗收與本提交 CI。V42 不在此 PR 提前啟用。
+
+### CP01 交接核對
+
+| ID | 目前證據 |
+|---|---|
+| 41-01 | PostgreSQL CAS、租戶隔離及冪等已有多連線驗證 |
+| 41-02 | 資料庫租約、世代及寫入意圖已驗證；實體 writer 仲裁在 V43 |
+| 41-03 | Lease 引用與撤銷／過期拒絕已實作，其餘憑證類型不提前啟用 |
+| 41-04 | 013 PostgreSQL inbox、重試與去重已有測試，不等於正式日誌發送 |
+| 41-05 | 原子回執已具備；仍須接 Unified Log 精確事件鏈 |
+| 41-06 | MainCore 和本機 Factor CLI 已有實作；跨裝置同步不是本輪成果 |
+| 41-07 | 011–014 已在本機 PostgreSQL 驗證；部署型 Staging 未做 |
+| 41-08 | 前一提交的 V40 功能回歸 CI 通過；最新版以對應 CI 為準 |
+
+正式檢查點仍為 **0／12**，不能以本機測試通過率代替整體完成率。前一提交 `61fc12a` 的 [CI](https://github.com/xcxc84584-prog/Cluster-New-o2/actions/runs/50716839493) 兩項皆通過，並不包含 014。

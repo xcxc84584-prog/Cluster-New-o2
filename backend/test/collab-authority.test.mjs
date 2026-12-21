@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createCollabOutbox} from '../src/collab-outbox.mjs';
+import {createCollabCertificates} from '../src/collab-certificates.mjs';
 import {createCollabLeases} from '../src/collab-leases.mjs';
 import {createCollabAuthority} from '../src/collab-authority.mjs';
 import {COLLAB_AUTHORITY_POLICY} from '../../modules/core/ai-main-core.mjs';
@@ -9,6 +10,7 @@ import {COLLAB_AUTHORITY_POLICY} from '../../modules/core/ai-main-core.mjs';
 const migration=new URL('../../db/011_collab_authority.sql',import.meta.url);
 const leasesMigration=new URL('../../db/012_collab_leases.sql',import.meta.url);
 const outboxMigration=new URL('../../db/013_collab_outbox.sql',import.meta.url);
+const certificateMigration=new URL('../../db/014_collab_lease_certificate.sql',import.meta.url);
 const id=()=>crypto.randomUUID();
 const first=()=>({treeId:'tree',rootId:'root',operationId:id(),tokenBudget:1200,lifetimeMs:60000});
 test('Collab authority is actor-bound and rejects invalid or unbounded requests before storage',async()=>{
@@ -174,6 +176,67 @@ async function exerciseOutbox(sendA,sendB,admin){
  assert.equal(n.n,2);
 }
 
+async function exerciseCertificates(sendA,sendB,admin){
+ const actor=id(),otherActor=id(),baseVersion='a'.repeat(64),treeId='tree',taskId='proof-task';
+ for(const [query,owner] of [[sendA,actor],[sendB,otherActor]]){
+  const authority=createCollabAuthority({query,verifiedActorId:owner});
+  await authority.create(first());
+  assert.equal((await authority.enqueue({treeId,expected:0,taskId,operationId:id()})).status,'COMMITTED');
+ }
+ const lease=createCollabLeases({query:sendA,verifiedActorId:actor});
+ const holder=createCollabCertificates({query:sendA,verifiedActorId:actor});
+ const second=createCollabCertificates({query:sendB,verifiedActorId:actor});
+ const other=createCollabCertificates({query:sendB,verifiedActorId:otherActor});
+ async function mount(){
+  const args={resourceId:id(),leaseId:id(),treeId,taskId,baseVersion};
+  const result=await lease.acquire(args);assert.equal(result.status,'LEASE_ACQUIRED');
+  return {...args,generation:result.generation,leaseExpires:result.expiresAt};
+ }
+ const scope=await mount();
+ const race=await Promise.all([holder.issueLease(scope),second.issueLease(scope)]);
+ assert.deepEqual(race.map(r=>r.status).sort(),['CERTIFICATE_ISSUED','CERTIFICATE_REPLAYED']);
+ assert.equal(race[0].certificateId,race[1].certificateId);
+ assert.ok(Date.parse(race[0].expiresAt)<=Date.parse(scope.leaseExpires));
+ const active={...scope,certificateId:race[0].certificateId};
+ assert.equal((await holder.verifyLease(active)).status,'CERTIFICATE_VALID');
+ assert.equal((await other.verifyLease(active)).status,'CERTIFICATE_REJECTED');
+ for(const overrides of [{resourceId:id()},{leaseId:id()},{taskId:'wrong'},{generation:'2'},{certificateId:id()}]){
+  const wrong={...active,...overrides};assert.equal((await holder.verifyLease(wrong)).status,'CERTIFICATE_REJECTED');
+ }
+ const write={...active,operationId:id(),observedVersion:baseVersion};
+ assert.equal((await other.reserveCertifiedIntent(write)).status,'CERTIFICATE_REJECTED');
+ assert.equal((await holder.reserveCertifiedIntent({...write,observedVersion:'b'.repeat(64)})).status,'RESOURCE_VERSION_CONFLICT');
+ assert.equal((await holder.reserveCertifiedIntent(write)).status,'INTENT_RESERVED');
+ assert.equal((await second.reserveCertifiedIntent(write)).status,'INTENT_REPLAYED');
+ assert.equal((await holder.revokeLease(active)).status,'CERTIFICATE_REVOKED');
+ assert.equal((await second.revokeLease(active)).status,'CERTIFICATE_REVOKED');
+ assert.equal((await second.verifyLease(active)).status,'CERTIFICATE_REJECTED');
+ assert.equal((await second.reserveCertifiedIntent(write)).status,'CERTIFICATE_REJECTED');
+ assert.equal((await lease.acquire({...scope,leaseId:id()})).status,'RECONCILIATION_REQUIRED');
+ const [count]=await admin('SELECT count(*)::int AS n FROM cluster_o2_collab.write_intent WHERE actor_id=$1 AND resource_id=$2',[actor,scope.resourceId]);
+ assert.equal(count.n,1);
+ const expiring=await mount(), proof=await holder.issueLease(expiring);
+ await admin(`UPDATE cluster_o2_collab.lease_certificate SET issued_at=clock_timestamp()-interval '10 seconds',
+  expires_at=clock_timestamp()-interval '1 second' WHERE actor_id=$1 AND certificate_id=$2`,[actor,proof.certificateId]);
+ assert.equal((await holder.verifyLease({...expiring,certificateId:proof.certificateId})).status,'CERTIFICATE_REJECTED');
+ assert.equal((await holder.issueLease(expiring)).status,'CERTIFICATE_REJECTED');
+ // A still-unexpired proof cannot outlive release and generation change.
+ const released=await mount(), old=await holder.issueLease(released);
+ assert.equal((await lease.release(released)).status,'LEASE_RELEASED');
+ const replacement={...released,leaseId:id()};
+ const next=await lease.acquire(replacement);assert.equal(next.generation,'2');
+ assert.equal((await holder.verifyLease({...released,certificateId:old.certificateId})).status,'CERTIFICATE_REJECTED');
+ const fresh=await second.issueLease({...replacement,generation:next.generation});
+ assert.equal(fresh.status,'CERTIFICATE_ISSUED');
+ assert.notEqual(fresh.certificateId,old.certificateId);
+ const [acl]=await admin(`SELECT NOT EXISTS(
+  SELECT 1 FROM pg_proc f JOIN pg_namespace n ON f.pronamespace=n.oid,
+    LATERAL aclexplode(f.proacl) acl WHERE n.nspname='cluster_o2_collab' AND
+    f.proname='use_lease_certificate' AND acl.grantee=0
+ ) AS private_callable`,[]);
+ assert.equal(acl.private_callable,true);
+}
+
 test('PostgreSQL Collab authority: competing connections, tenant scope, idempotency and atomic outbox',
  {skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
@@ -190,6 +253,8 @@ test('PostgreSQL Collab authority: competing connections, tenant scope, idempote
   await exerciseLeases(a,b,admin);
   const outbox=await readFile(outboxMigration,'utf8');await admin(outbox);await admin(outbox);
   await exerciseOutbox(a,b,admin);
+  const cert=await readFile(certificateMigration,'utf8');await admin(cert);await admin(cert);
+  await exerciseCertificates(a,b,admin);
  }finally{await Promise.all(clients.map(c=>c.end()));}
 });
 
@@ -208,5 +273,7 @@ test('local PostgreSQL engine smoke with the same SQL and fixture (not separate 
   await exerciseLeases(query,query,query);
   const outbox=await readFile(outboxMigration,'utf8');await db.exec(outbox);await db.exec(outbox);
   await exerciseOutbox(query,query,query);
+  const cert=await readFile(certificateMigration,'utf8');await db.exec(cert);await db.exec(cert);
+  await exerciseCertificates(query,query,query);
  }finally{await db.close();}
 });
