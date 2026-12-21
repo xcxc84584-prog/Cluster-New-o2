@@ -22,7 +22,9 @@ wps collab runtime stop --tree-id UUID
 
 Create, run and stop require a fresh user approval. Run advances up to four
 ready agents concurrently; it never auto-loops. Use inspect for the results, and
-run again for queued descendants. Creation supplies an explicit total-token
+run again for queued descendants. The generic console cancel aborts the current
+HTTP request, not the whole durable tree; use inspect followed by stop for an
+explicit tree-wide fence. Creation supplies an explicit total-token
 ceiling, limited to 100,000 per tree, and every provider call remains subject to
 the existing profile and per-account quota. The provider receives only an
 agent's own task prompt, no mounted data or tool definitions. The model can

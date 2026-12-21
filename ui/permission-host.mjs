@@ -22,11 +22,11 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),
-       collabApi:async(op,args)=>{
+       collabApi:async(op,args,{signal}={})=>{
         const body={op,actorId:account.id};
         if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget)}
         else if(op!=='status')body.treeId=args['tree-id'];
-        const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(op==='run'?360000:10000)});
+        const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(op==='run'?360000:10000)]):AbortSignal.timeout(op==='run'?360000:10000)});
         const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
         return data;
        }});

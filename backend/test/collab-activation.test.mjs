@@ -89,3 +89,12 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   await a.query('DELETE FROM cluster_o2_google.sessions WHERE digest=$1',[h]);assert.equal(await store.read(),null);
  }finally{await Promise.all([a.end(),b.end()])}
 });
+
+test('local runtime cancel aborts the provider request without claiming durable tree stop',async()=>{
+ const storage={getItem:()=>null,setItem:()=>{}};
+ let started,notify;started=new Promise(r=>notify=r);
+ const core=createCommandCore({actorId:'test',storage,engine:{execute:async()=>{}},audit:()=>{},approve:async()=> 'once',
+  locks:{request:async(_name,_opts,fn)=>fn({})},collabApi:async(_op,_args,{signal})=>new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});notify()})});
+ const run=core.execute('wps collab runtime run --tree-id '+crypto.randomUUID(),{owner:true});
+ await started;assert.equal(core.cancel(),true);assert.equal((await run).status,'CANCELLED');
+});

@@ -18,7 +18,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
    duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,...(remoteTiming||{}),...timing(),...extra}});
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
-  const task={cancelled:false,mutation:false};activeTasks.set(taskKey,task);
+  const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   try{
    const settings=policy.read().settings;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
@@ -60,7 +60,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     guard();
     if(runtime){
      if(typeof collabApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
-     const result=await collabApi(request.action.slice(8),request.args);
+     const result=await collabApi(request.action.slice(8),request.args,{signal:task.controller.signal});
      guard();return result;
     }
     if(factor){
@@ -106,7 +106,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    safeAudit(event('SUCCESS',null,{bytes:result?.bytes??null}));
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
-   const code=typeof error.code==='string'?error.code:'IO_ERROR';
+   const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:'IO_ERROR';
    const status=mutating?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
    try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs'}));}catch{/* no false success */}
    return {id,status,error:code,timing:timing(),...(mutating?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
@@ -150,6 +150,6 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
  }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
  async function setSettings(settings){return policyLock(()=>{const s=policy.settings(settings);safeAudit({plugin_id:'command-core',task_id:'settings.update',category:'SECURITY',event_type:'SETTINGS_UPDATED',status:'SUCCESS',message:'Command settings updated.',attributes:{source:'modules/command-core/policy.mjs',revision:s.revision}});return s;});}
- return Object.freeze({execute,authorizeArtifact,cancel(agentSession=null){const task=activeTasks.get(agentSession||'local');if(!task||task.mutation)return false;task.cancelled=true;return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;}});
+ return Object.freeze({execute,authorizeArtifact,cancel(agentSession=null){const task=activeTasks.get(agentSession||'local');if(!task||task.mutation)return false;task.cancelled=true;task.controller.abort();return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;for(const task of activeTasks.values())task.controller.abort();}});
 }
 
