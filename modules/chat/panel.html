@@ -446,8 +446,35 @@ function imageTile(file,onOpen,className=''){
  button.append(img);button.onclick=onOpen;return button;
 }
 paths.newChat='M11 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6 M9 15l1-4 8-8 3 3-8 8z M18 9v6 M15 12h6';
-let customName='';const libraryQueries={images:'',docs:'',favorites:''};function matchesLibrary(value){return String(value||'').toLowerCase().includes((libraryQueries[view]||'').toLowerCase())}function syncChatName(){const e=$('chatName');if(view!=='chat'){e.placeholder=t('searchChat');e.setAttribute('aria-label',t('searchChat'));e.value=libraryQueries[view]||'';return;}e.placeholder=t('newChat');e.setAttribute('aria-label',t('newChat'));e.value=customName||roomState?._title?.title||messages.find(m=>m.role==='user'&&m.text.trim())?.text.trim().split(/\n/)[0]||'';}
-$('chatName').addEventListener('change',()=>{if(view!=='chat')return;customName=$('chatName').value.trim();syncChatName();saveChat()});$('chatName').addEventListener('input',()=>{if(view!=='chat'){libraryQueries[view]=$('chatName').value;renderMessages()}});$('chatName').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.target.blur()}});
+let customName='',titleDraft=null;
+const libraryQueries={images:'',docs:'',favorites:''};
+function matchesLibrary(value){return String(value||'').toLowerCase().includes((libraryQueries[view]||'').toLowerCase())}
+function syncChatName(){
+ const e=$('chatName');
+ if(view!=='chat'){e.placeholder=t('searchChat');e.setAttribute('aria-label',t('searchChat'));e.value=libraryQueries[view]||'';return;}
+ e.placeholder=t('newChat');e.setAttribute('aria-label',t('newChat'));
+ const text=roomState?._title?.title||messages.find(m=>m.role==='user'&&m.text.trim())?.text.trim().split(/\n/)[0];
+ const first=messages.find(m=>m._seq===(roomState?._firstFileSeq??0));
+ const fileName=first?first.files[0]?.name||'':roomState?._firstFile||'';
+ const value=titleDraft?.roomId===chatId?titleDraft.value:customName||text||fileName;
+ if(e.value!==value)e.value=value;
+}
+const roomTitle=$('chatName');
+function commitChatTitle(){
+ if(view!=='chat'||titleDraft?.roomId!==chatId)return;
+ const next=titleDraft.value.trim().slice(0,300),previous=customName;
+ titleDraft=null;customName=next;syncChatName();
+ if(next!==previous)saveChat();
+}
+roomTitle.addEventListener('change',commitChatTitle);
+roomTitle.addEventListener('blur',commitChatTitle);
+roomTitle.addEventListener('input',()=>{
+ if(view==='chat')titleDraft={roomId:chatId,value:roomTitle.value};
+ else{libraryQueries[view]=roomTitle.value;renderMessages();}
+});
+roomTitle.addEventListener('keydown',e=>{
+ if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();commitChatTitle();roomTitle.blur();}
+});
 let roomState=null,favoriteFiles=[],switching=false,fileIO=false;
 let olderCursor=null,nextMessageSeq=0,loadingOlder=false,pagingEpoch=0,libraryLoading=false;
 let chatId=crypto.randomUUID?.()||String(Date.now());
@@ -557,7 +584,7 @@ function restoreChat(c,reservation){
  pagingEpoch++;loadingOlder=libraryLoading=false;olderCursor=reservation.older;
  nextMessageSeq=c?._nextSeq||0;
  messages=reservation.messages||[];bound=normalizeConfig((c ? c.bound : reservation.modelPreference)||{profileLevel:PROFILE_LEVELS.at(-1)});
- customName=c?.customName||'';pending=c?.pending||[];$('msg').value=c?.draft||'';
+ customName=c?.customName||'';titleDraft=null;pending=c?.pending||[];$('msg').value=c?.draft||'';
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
  if(c?.run){runs[chatId]=c.run;if(c.run.state===0){c.run.state=2;if(c.run.checkpoint&&c.run.checkpoint.status!=='ROUND_READY')c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
  log=runs[chatId]||null;collapsed=true;selectionMode='';selected.clear();renderSelection();
@@ -571,6 +598,7 @@ async function switchChat(id){
  let next;
  const old=chatId;
  try{
+  commitChatTitle();
   next=await reserveChat(id);
   if(!next)throw Object.assign(Error('CHAT_ROOM_BUSY'),{code:'CHAT_ROOM_BUSY'});
   if(!ready)return false;
@@ -834,8 +862,15 @@ function showLibraryOps(item){
   if(!libraryItems().includes(item))return;
   modal.close();beginSelect('library-'+kind,item);
  },'tool');
- $('opGrid').replaceChildren(choice('del','trash',view==='favorites'?libraryWords[lang]?.[1]||libraryWords.en[1]:o.del),
-  choice('down','download',o.down));
+ const choices=[choice('del','trash',view==='favorites'?libraryWords[lang]?.[1]||libraryWords.en[1]:o.del),
+  choice('down','download',o.down)];
+ if(!isLibraryMessage(item)){
+  const message=view==='favorites'?null:messages.find(m=>m.files.includes(item));
+  const context=message?{roomId:chatId,message,attachmentId:fileRef(item)}
+   :view==='favorites'?{roomId:chatId,favorite:true,attachmentId:fileRef(item)}:null;
+  if(context)choices.push(button('rename',(renameWords[lang]||renameWords.en)[0],()=>renameAttachment(context),'tool'));
+ }
+ $('opGrid').replaceChildren(...choices);
  openOperation(modal);
 }
 const attachmentWords={
@@ -929,8 +964,13 @@ const renameDialog=document.createElement('dialog');
 renameDialog.id='attachmentRename';renameDialog.setAttribute('aria-labelledby','attachmentRenameTitle');
 renameDialog.innerHTML='<header id="attachmentRenameTitle" tabindex="-1" autofocus></header><form><label><span></span><span class="rename-input"><input maxlength="128" required><small class="rename-extension" aria-hidden="true"></small></span></label><p role="status"></p><div class="opgrid"></div></form>';
 document.body.append(renameDialog);
+function renameFiles(ctx){
+ if(ctx.roomId!==chatId)return null;
+ if(ctx.favorite)return favoriteFiles;
+ return messages.includes(ctx.message)?ctx.message.files:null;
+}
 function renameAttachment(ctx){
- const f=validAttachment(ctx);if(!f)return;
+ const f=renameFiles(ctx)?.find(value=>value._file===ctx.attachmentId);if(!f)return;
  const [title,label,invalid]=renameWords[lang]||renameWords.en;
  const name=renameDialog.querySelector('input'),form=renameDialog.querySelector('form'),status=form.querySelector('p');
  const ext=/\.[a-z0-9]{1,16}$/i.exec(f.name)?.[0]||'';
@@ -943,21 +983,34 @@ function renameAttachment(ctx){
  form.onsubmit=e=>{
   e.preventDefault();
   void modalGuard.process(renameDialog,async()=>{
-   if(!validAttachment(ctx)||hasWork())return;
-   const stem=name.value.trim().normalize('NFC'),next=stem+ext;
+   if(hasWork())return;
+   const raw=name.value.trim().normalize('NFC');
+   const stem=ext&&raw.toLowerCase().endsWith(ext.toLowerCase())?raw.slice(0,-ext.length):raw,next=stem+ext;
    if(!stem||next.length>128||/^\.|[. ]$/.test(stem)||/[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(stem)){
     status.textContent=invalid;return;
    }
-   const previous=f.name;fileIO=true;
+   let prior=null;fileIO=true;
+   const update=files=>{if(ctx.favorite)favoriteFiles=files;else ctx.message.files=files;};
    try{
     await flushChat();
-    // Keep the binary reference; favorites own an independent descriptor.
-    ctx.message.files=ctx.message.files.map(value=>value===f?{...value,name:next}:value);
-    await saveChat();await flushChat();renameDialog.close();$('messageOps').close();
-    refreshAttachmentMessage(ctx.message,$('workspace').querySelector('.msgrow[data-seq="'+ctx.message._seq+'"]'));auditAttachment('RENAME');
+    const files=renameFiles(ctx),index=files?.findIndex(value=>value._file===ctx.attachmentId)??-1;
+    if(index<0){status.textContent=t('storageError');return;}
+    if(files[index].name!==next){
+     prior=files;
+     // Change only this reference; binary and independent favorite stay intact.
+     update(files.map((value,i)=>i===index?{...value,name:next}:value));
+     await saveChat();await flushChat();
+    }
+    renameDialog.close();$('messageOps').close();
+    if(view==='chat'&&ctx.message)refreshAttachmentMessage(ctx.message,$('workspace').querySelector('.msgrow[data-seq="'+ctx.message._seq+'"]'));
+    else{
+     const w=$('workspace'),top=w.scrollTop;renderMessages();w.scrollTop=top;
+     if(ctx.message)attachmentCards.update(ctx.message,ctx.message.files);
+    }
+    syncChatName();auditAttachment('RENAME');
    }catch{
-    ctx.message.files=ctx.message.files.map(value=>value._file===ctx.attachmentId?{...value,name:previous}:value);
-    setNotice('storageError');
+    if(prior&&renameFiles(ctx))update(prior);
+    status.textContent=t('storageError');
    }finally{fileIO=false}
   });
  };

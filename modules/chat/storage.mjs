@@ -538,8 +538,14 @@ export async function openChatStore(actor) {
    const added=rendered.filter(m=>m._seq>=(prior?._nextSeq||0)).length;
    const count=oldCount+added-removed.size;
    if(count<0)throw fault('CHAT_MESSAGE_SEQUENCE');
+   // Keep a filename fallback in sync without opening older message pages.
+   const knownFirst=prior?._firstFileSeq;
+   const firstRemoved=removed.has(knownFirst??0);
+   const first=firstRemoved?rendered[0]:rendered.find(m=>m._seq===(knownFirst??0));
+   const fallback=first?first.files[0]?.name||'':firstRemoved?'':prior?._firstFile||rendered[0]?.files?.[0]?.name||'';
+   const firstFileSeq=first?first._seq:firstRemoved?undefined:knownFirst??(prior?._firstFile?undefined:rendered[0]?._seq);
    const body={...metadata,pending,favoriteFiles,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
-    _firstFile:prior?._firstFile||rendered[0]?.files?.[0]?.name||''};
+    _firstFile:fallback,_firstFileSeq:firstFileSeq};
    const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
    return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
     order:[actor,Date.parse(body.time)||0,id]};

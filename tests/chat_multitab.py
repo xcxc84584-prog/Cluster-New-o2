@@ -138,6 +138,17 @@ def workspace_ui(project):
             first.wait_for_url(origin+'/cloud/workspace')
             fa = open_chat(first)
             draft(fa,'Multi-tab room A','Browser tab one draft')
+            title=fa.locator('#chatName')
+            title.fill('Renamed room A')
+            title.evaluate('''input=>{
+                const doc=input.ownerDocument,style=doc.documentElement.style;
+                const palette=Object.fromEntries(['bg','fg','panel','hover','selected','control-border']
+                   .map(k=>[k,style.getPropertyValue('--'+k)]));
+                doc.defaultView.clusterChatTheme(2,palette);
+                doc.defaultView.clusterChatTheme(0,palette);
+            }''')
+            expect(title).to_have_value('Renamed room A')
+            title.press('Enter')
 
             second = context.new_page()
             second.goto(origin+'/cloud/workspace')
@@ -149,12 +160,13 @@ def workspace_ui(project):
             first.reload()
             expect(fa.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
+            expect(fa.locator('#chatName')).to_have_value('Renamed room A')
             expect(fb.locator('#msg')).to_have_value('Browser tab two draft')
 
             # Both drafts were saved; closing one tab lets the other open it from History.
             first.close()
             fb.locator('#historyButton').click()
-            candidate=fb.locator('.history-row').filter(has_text='Multi-tab room A')
+            candidate=fb.locator('.history-row').filter(has_text='Renamed room A')
             expect(candidate).to_be_visible()
             for _ in range(15):
                 if not candidate.is_visible():
