@@ -154,25 +154,52 @@ def main():
             pdf_row=f.locator('.msgrow.self').nth(1).locator('.message-attachments')
             pdf_row.dispatch_event('contextmenu',{ 'bubbles':True })
             f.locator('#opGrid').get_by_role('button',name='Download',exact=True).click()
+            f.locator('#selection .commit').click()
+            expect(f.locator('#attachmentConfirm')).to_contain_text('Download the selected files?')
             with page.expect_download() as single:
-                f.locator('#selection .commit').click()
+                f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
             assert single.value.suggested_filename==files[-2]['name']
             assert Path(single.value.path()).read_bytes()==files[-2]['buffer']
 
             f.locator('.msgrow.self').last.locator('.message-attachments').dispatch_event('contextmenu',{ 'bubbles':True })
             f.locator('#opGrid').get_by_role('button',name='Download',exact=True).click()
+            f.locator('#selection .commit').click()
             with page.expect_download() as native_md:
-                f.locator('#selection .commit').click()
+                f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
             assert native_md.value.suggested_filename==md['name']
             assert Path(native_md.value.path()).read_bytes()==md['buffer']
 
             f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
             f.locator('#tools').get_by_role('button',name='Documents',exact=True).evaluate('button=>button.click()')
             expect(f.locator('#workspace .attachment-row')).to_have_count(3)
-            f.get_by_role('button',name='Select files',exact=True).click()
+            expect(f.get_by_role('button',name='Select files',exact=True)).to_have_count(0)
+            docs=f.locator('#workspace .attachment-hit')
+            cdp=ctx.new_cdp_session(page)
+            bounds=docs.first.bounding_box()
+            cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':bounds['x']+24,'y':bounds['y']+19,'id':1}]})
+            library_ops=f.locator('#messageOps')
+            expect(library_ops).to_contain_text('File actions')
+            expect(f.locator('#selection')).to_be_hidden()
+            cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+            expect(library_ops).to_have_attribute('data-modal-state','ACTIVE')
+            library_ops.get_by_role('button',name='Download',exact=True).tap()
+            expect(f.locator('#selection .commit')).to_have_text('Download (1)')
+            f.locator('.file-choice').nth(1).locator('.pick').tap()
+            expect(f.locator('#selection .commit')).to_have_text('Download (2)')
+            f.locator('#selection').get_by_role('button',name='Cancel',exact=True).tap()
+            expect(f.locator('#selection')).to_be_hidden()
+            expect(f.locator('#tools').get_by_role('button',name='Documents',exact=True)).to_be_visible()
+            docs.first.click(button='right')
+            library_ops.get_by_role('button',name='Download',exact=True).click()
             f.locator('#selection').get_by_role('button',name='Select all',exact=True).click()
+            expect(f.locator('#selection .commit')).to_have_text('Download (3)')
+            f.locator('#selection .commit').click()
+            expect(f.locator('#attachmentConfirm')).to_contain_text('Download the selected files?')
+            f.locator('#attachmentConfirm').get_by_role('button',name='Cancel',exact=True).click()
+            expect(f.locator('#selection .commit')).to_have_text('Download (3)')
+            f.locator('#selection .commit').click()
             with page.expect_download() as multi:
-                f.locator('#selection .commit').click()
+                f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
             assert multi.value.suggested_filename=='Cluster-Files.zip'
             with ZipFile(multi.value.path()) as zipped:
                 names=zipped.namelist()
@@ -226,6 +253,15 @@ def main():
             expect(actions.get_by_role('button',name='Favorite')).to_have_attribute('aria-pressed','true')
             actions.get_by_role('button',name='Rename').click()
             rename=f.locator('#attachmentRename')
+            page.set_viewport_size({'width':320,'height':355})
+            rename.get_by_role('textbox').fill('2'*96)
+            assert rename.evaluate('''el=>{
+              const d=el.getBoundingClientRect(),form=el.querySelector('form'),input=el.querySelector('input');
+              const save=el.querySelector('button[type=submit]').getBoundingClientRect();
+              return d.top>=0 && d.bottom<=innerHeight && input.getBoundingClientRect().right<=form.getBoundingClientRect().right
+                && save.bottom<=d.bottom && el.scrollWidth<=el.clientWidth;
+            }''')
+            page.set_viewport_size({'width':320,'height':690})
             rename.get_by_role('textbox').fill('Portrait')
             rename.get_by_role('button',name='Save').click()
             expect(rename).to_be_hidden()
@@ -243,6 +279,33 @@ def main():
             f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
             f.locator('#tools').get_by_role('button',name='Favorites',exact=True).evaluate('button=>button.click()')
             expect(f.locator('#workspace .attachment-hit')).to_contain_text('Camera.JPG')
+            favorite=f.locator('#workspace .attachment-hit').first
+            favorite.click(button='right')
+            actions.get_by_role('button',name='Remove from favorites',exact=True).click()
+            f.locator('#selection .commit').click()
+            expect(confirm).to_contain_text('The originals in the conversation will be kept.')
+            confirm.get_by_role('button',name='Remove from favorites',exact=True).click()
+            expect(f.locator('#workspace .attachment-hit')).to_have_count(0)
+            f.locator('#tools').get_by_role('button',name='Gallery',exact=True).tap()
+            expect(f.locator('.gallery button img[alt="Camera.JPG"]').first).to_be_visible()
+            f.locator('.gallery button').first.click(button='right')
+            actions.get_by_role('button',name='Delete',exact=True).click()
+            f.locator('#selection .commit').click()
+            expect(confirm).to_contain_text('Confirm deletion?')
+            confirm.get_by_role('button',name='Cancel',exact=True).click()
+            f.locator('#selection').get_by_role('button',name='Cancel',exact=True).click()
+            f.locator('#tools').get_by_role('button',name='Documents',exact=True).tap()
+            f.locator('#workspace .attachment-hit').first.click(button='right')
+            actions.get_by_role('button',name='Delete',exact=True).click()
+            f.locator('#selection .commit').click()
+            confirm.get_by_role('button',name='Delete',exact=True).click()
+            expect(f.locator('#selection')).to_be_hidden()
+            f.locator('#tools').get_by_role('button',name='Chat',exact=True).tap()
+            expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
+            expect(f.locator('.compose')).to_be_visible()
+            f.locator('#msg').fill('x'*400)
+            assert f.locator('.compose').evaluate('e=>e.scrollWidth===e.clientWidth && e.querySelector("textarea").getBoundingClientRect().right<=e.querySelector("#send").getBoundingClientRect().left')
+            assert f.locator('body').evaluate('e=>e.scrollWidth<=e.clientWidth')
             assert not errors, errors
             browser.close()
         finally:

@@ -51,7 +51,13 @@ export function createModalInteraction(doc=document,onReject){
  function cancel(){stop();if(press)suppressed=press;press=null}
  const listen=(name,fn)=>doc.addEventListener(name,fn,{capture:true,signal});
  listen('pointerdown',e=>{
-  if(press){if(e.pointerId===press.id&&e.isPrimary)finish(e);else{stop();press.invalid=true;return}}
+  if(press){
+   // An old touch can be cancelled or released outside a replaced subtree.
+   // A new primary press of the same device is then the next gesture, not
+   // another finger of the original one.
+   if(e.isPrimary&&e.pointerType===press.type){cancel();activateWaiting()}
+   else{stop();press.invalid=true;return}
+  }
   suppressed=null;
   const modal=top();
   if(closing.size||modal&&(!modal.contains(e.target)||states.get(modal)==='PROCESSING'))block(e);
@@ -91,9 +97,10 @@ export function createModalInteraction(doc=document,onReject){
  function bind(el,{hold,allow=()=>true,canHold=()=>true}){
   el.addEventListener('pointerdown',e=>{
    if(press||!e.isPrimary||e.button!==0||!allow(e))return;
-   const state=press={id:e.pointerId,x:e.clientX,y:e.clientY,el};
+   const state=press={id:e.pointerId,type:e.pointerType,x:e.clientX,y:e.clientY,el};
    if(canHold())state.timer=setTimeout(()=>{if(press!==state||state.invalid||!el.isConnected)return;state.fired=true;hold()},policy.holdMs);
   });
+  for(const name of ['pointerup','pointercancel'])el.addEventListener(name,finish,{signal});
   el.addEventListener('contextmenu',e=>{
    if(!allow(e)||!canHold())return;
    e.preventDefault();e.stopPropagation();
