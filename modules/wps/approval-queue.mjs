@@ -7,7 +7,7 @@ export function createApprovalQueue({limit=16,onActivate=()=>{}}={}){
  function settle(item,choice){
   if(!item)return false;
   clearTimeout(item.timer);
-  if(current===item){current=null;item.resolve(choice);activate();return true;}
+  if(current===item){current=null;item.resolve(choice);queueMicrotask(activate);return true;}
   const index=queued.indexOf(item);if(index<0)return false;
   queued.splice(index,1);item.resolve(choice);return true;
  }
