@@ -8,6 +8,20 @@ export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allT
  lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
  let loading,renderTask,interruption=null,doc,plan,selected=[],rows=[];
  const fingerprint=sha256.create(),encoder=new TextEncoder();
+ let seenText=false,pendingSpace=false;
+ const fingerprintText=items=>{
+  for(const item of items){
+   if(typeof item.str!=='string')continue;
+   const compact=item.str.normalize('NFC').replace(/\s+/gu,' '),body=compact.trim();
+   if(body){
+    const prefix=seenText&&(pendingSpace||compact.startsWith(' '))?' ':'';
+    fingerprint.update(encoder.encode(prefix+body));seenText=true;
+    pendingSpace=compact.endsWith(' ');
+   }else if(compact)pendingSpace=true;
+   if(item.hasEOL)pendingSpace=true;
+  }
+  pendingSpace=true; // Page breaks are layout whitespace, not a missing separator.
+ };
  const stop=()=>{
   renderTask?.cancel();
   if(loading)void loading.destroy().catch(()=>{});
@@ -32,7 +46,7 @@ export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allT
    check();const page=await doc.getPage(i);
    try{
     const vp=page.getViewport({scale:1}),content=await page.getTextContent();check();
-    if(allText)for(const item of content.items){if(item.str)fingerprint.update(encoder.encode(item.str.normalize('NFC').replace(/\s/gu,'')))}
+    if(allText)fingerprintText(content.items);
     const layout=textLayout(content.items,vp,lib.Util.transform,plan),row={page:i,width:Math.round(vp.width),height:Math.round(vp.height),...layout};
     rows.push(row);
     if(rasterSet.has(i)){
@@ -46,7 +60,9 @@ export async function analyzePdf(bytes,{guard=()=>{},signal,progress=()=>{},allT
    }finally{page.cleanup()}
   }
   check();
-  return {pages:doc.numPages,quality:{...report(false),...(allText&&!plan.structural?{textFingerprint:fingerprint.hex()}: {})}};
+  const quality=report(false);
+  if(allText&&seenText&&quality.coverage.text==='COMPLETE')quality.textFingerprint=fingerprint.hex();
+  return {pages:doc.numPages,quality};
  }catch(error){
   guard();
   if(signal?.aborted)throw fail('ARTIFACT_CANCELLED');

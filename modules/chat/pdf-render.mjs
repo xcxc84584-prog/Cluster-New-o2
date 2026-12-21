@@ -46,6 +46,7 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
   if(desktop&&reusable&&!fitsIdle)observePdf?.('PDF_RESOURCE_BUDGET_EXCEEDED');
   if(desktop&&reusable&&fitsIdle&&++slot.jobs<policy.maxJobs&&!signal?.aborted)recycle(slot);else{worker.terminate();observePdf?.('PDF_WORKER_RELEASE')}
  }
- guard();let analysis;try{analysis=await analyzePdf(result.bytes,{guard,signal,progress,allText:true,level,retainBytes:true})}catch(e){guard();throw e?.artifactCode?e:fail('PDF_VISUAL_CHECK_FAILED')}
+ guard();observePdf?.('PDF_QUALITY_ANALYZE');progress?.('VISUAL_CHECK');
+ let analysis;try{analysis=await analyzePdf(result.bytes,{guard,signal,progress,allText:true,level,retainBytes:true})}catch(e){guard();throw e?.artifactCode?e:fail('PDF_VISUAL_CHECK_FAILED')}
  return {...result,...analysis,engine:'typst-wasm'};
 }

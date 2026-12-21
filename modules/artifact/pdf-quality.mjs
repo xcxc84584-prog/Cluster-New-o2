@@ -2,6 +2,7 @@
 // requests leave the browser; only compact layout metrics reach the model.
 import {PDF_QUALITY_POLICY as QUALITY_POLICY,PROFILE_LEVELS} from '../core/ai-main-core.mjs';
 export {QUALITY_POLICY};
+export const PDF_QUALITY_SCHEMA=5;
 export function qualityPlan(level,total){
  const i=PROFILE_LEVELS.indexOf(level);
  const cap=i<0?QUALITY_POLICY.samplePages:QUALITY_POLICY.rasterCaps[i];
@@ -44,7 +45,7 @@ export function rasterLayout({data,width,height}){
 const weights={TEXT_OUTSIDE_PAGE:5,BLANK_PAGE:4,TINY_TEXT:2,EDGE_INK:1,TEXT_OVERLAP:2};
 const remedies={TEXT_OUTSIDE_PAGE:'Increase margins or constrain overflowing content.',BLANK_PAGE:'Check page breaks and unintended empty blocks.',TINY_TEXT:'Increase the body font or reflow dense material.',EDGE_INK:'Review content near the trim boundary.',TEXT_OVERLAP:'Separate overlapping text and check line height.'};
 export function qualityReport(pages,total,rasterPlanned,level='REFERENCE',{textPlanned=total,timedOut=false}={}){
- const issues=[],plan=qualityPlan(level,total);let score=0;
+ const issues=[],issueTotals=Object.fromEntries(Object.keys(weights).map(code=>[code,0])),plan=qualityPlan(level,total);let score=0;
  // Report actual completed raster pages, not the planned sample size.
  const rasterPages=pages.filter(page=>page.raster).map(page=>page.page);
  const textCoverage=pages.length===total&&!pages.some(p=>p.truncated)?'COMPLETE':pages.length?'PARTIAL':'NOT_RUN';
@@ -53,13 +54,34 @@ export function qualityReport(pages,total,rasterPlanned,level='REFERENCE',{textP
   plannedRasterPages:rasterPlanned.length,completedRasterPages:rasterPages.length};
  const incomplete=timedOut||pages.some(p=>p.truncated)||pages.length<scope.plannedTextPages||rasterPages.length<scope.plannedRasterPages;
  const sampled=!plan.structural&&(scope.plannedTextPages<total||scope.plannedRasterPages>0&&scope.plannedRasterPages<total);
- const status=incomplete?'INCOMPLETE':issues.length?'REVIEW_REQUIRED':plan.structural?'STRUCTURE_ONLY':sampled?'NO_ISSUES_IN_SAMPLE':plan.geometry?'NO_HEURISTIC_ISSUES':'TEXT_INVENTORY_ONLY';
  for(const p of pages){
-  const add=(code,count=1)=>{score+=weights[code];if(issues.length<QUALITY_POLICY.maxIssues)issues.push({page:p.page,code,count,severity:weights[code]>=4?'ERROR':'WARNING',suggestion:remedies[code],coordinates:p.issueBounds?.[code]??null})};
+  const add=(code,count=1)=>{score+=weights[code];issueTotals[code]+=count;if(issues.length<QUALITY_POLICY.maxIssues)issues.push({page:p.page,code,count,severity:weights[code]>=4?'ERROR':'WARNING',suggestion:remedies[code],coordinates:p.issueBounds?.[code]??null})};
   if(plan.overlap&&p.overlappingTextRuns)add('TEXT_OVERLAP',p.overlappingTextRuns);
   if(plan.geometry&&p.outsideTextRuns)add('TEXT_OUTSIDE_PAGE',p.outsideTextRuns);
   if(plan.geometry&&p.textRuns>=4&&p.smallTextRuns/p.textRuns>.35)add('TINY_TEXT',p.smallTextRuns);
   if(p.raster){if(p.raster.inkPercent<.1&&!p.textRuns)add('BLANK_PAGE');if(p.raster.edgeInkPercent>8)add('EDGE_INK')}
  }
- return {schema:4,analyzerVersion:'4',completion:timedOut?'TIMED_OUT':incomplete?'INCOMPLETE':'FINISHED',scope,level,totalPages:total,textPages:pages.length,rasterPages,coverage:{structure:'COMPLETE',text:textCoverage,raster:rasterCoverage,semantic:'NOT_RUN',geometry:plan.geometry?'BOUNDED_HEURISTIC':'NOT_RUN',overlap:plan.overlap?'BOUNDED_HEURISTIC':'NOT_RUN',truncatedTextPages:pages.filter(p=>p.truncated).length},status,score,issues,features:{pageSizes:[...new Set(pages.map(p=>p.width+'×'+p.height))].slice(0,8),bodyPt:median(pages.map(p=>p.bodyPt).filter(v=>v!==null)),largestPt:Math.max(0,...pages.map(p=>p.largestPt??0)),columns:median(pages.map(p=>p.columns)),fontCount:median(pages.map(p=>p.fonts).filter(Number.isFinite)),marginsPt: Object.fromEntries(['left','right','top','bottom'].map(k=>[k,median(pages.map(p=>p.marginsPt?.[k]).filter(v=>v!=null))])),accentColors:[...new Set(pages.flatMap(p=>p.raster?.accentColors??[]))].slice(0,8)},samples:pages.filter(p=>p.raster).slice(0,QUALITY_POLICY.samplePages).map(p=>({page:p.page,...p.raster})),sampled,limitations:[...(timedOut?['ANALYSIS_TIMEOUT']:[]),...(rasterPages.length<total?[rasterPages.length?(rasterPages.length<scope.plannedRasterPages?'RASTER_ANALYSIS_INCOMPLETE':'RASTER_SAMPLING'):'RASTER_NOT_RUN']:[]),...(!plan.structural&&pages.length<total?[pages.length<scope.plannedTextPages?'TEXT_ANALYSIS_INCOMPLETE':'TEXT_SAMPLING']:[]),...(pages.some(p=>p.truncated)?['TEXT_RUN_LIMIT']:[]),'HEURISTIC_NOT_SEMANTIC','TEXT_BOUNDS_APPROXIMATE']};
+ const status=incomplete?'INCOMPLETE':score>0?'REVIEW_REQUIRED':plan.structural?'STRUCTURE_ONLY':sampled?'NO_ISSUES_IN_SAMPLE':plan.geometry?'NO_HEURISTIC_ISSUES':'TEXT_INVENTORY_ONLY';
+ return {schema:PDF_QUALITY_SCHEMA,analyzerVersion:String(PDF_QUALITY_SCHEMA),completion:timedOut?'TIMED_OUT':incomplete?'INCOMPLETE':'FINISHED',scope,level,totalPages:total,textPages:pages.length,rasterPages,coverage:{structure:'COMPLETE',text:textCoverage,raster:rasterCoverage,semantic:'NOT_RUN',geometry:plan.geometry?'BOUNDED_HEURISTIC':'NOT_RUN',overlap:plan.overlap?'BOUNDED_HEURISTIC':'NOT_RUN',truncatedTextPages:pages.filter(p=>p.truncated).length},status,score,issues,issueTotals,features:{pageSizes:[...new Set(pages.map(p=>p.width+'×'+p.height))].slice(0,8),bodyPt:median(pages.map(p=>p.bodyPt).filter(v=>v!==null)),largestPt:Math.max(0,...pages.map(p=>p.largestPt??0)),columns:median(pages.map(p=>p.columns)),fontCount:median(pages.map(p=>p.fonts).filter(Number.isFinite)),marginsPt: Object.fromEntries(['left','right','top','bottom'].map(k=>[k,median(pages.map(p=>p.marginsPt?.[k]).filter(v=>v!=null))])),accentColors:[...new Set(pages.flatMap(p=>p.raster?.accentColors??[]))].slice(0,8)},samples:pages.filter(p=>p.raster).slice(0,QUALITY_POLICY.samplePages).map(p=>({page:p.page,...p.raster})),sampled,limitations:[...(timedOut?['ANALYSIS_TIMEOUT']:[]),...(rasterPages.length<total?[rasterPages.length?(rasterPages.length<scope.plannedRasterPages?'RASTER_ANALYSIS_INCOMPLETE':'RASTER_SAMPLING'):'RASTER_NOT_RUN']:[]),...(!plan.structural&&pages.length<total?[pages.length<scope.plannedTextPages?'TEXT_ANALYSIS_INCOMPLETE':'TEXT_SAMPLING']:[]),...(pages.some(p=>p.truncated)?['TEXT_RUN_LIMIT']:[]),'HEURISTIC_NOT_SEMANTIC','TEXT_BOUNDS_APPROXIMATE']};
+}
+
+// Compare the measured coverage of both artifacts before treating a lower
+// score as an improvement. Totals cover every page checked, not just the
+// bounded issue samples shown to the operator/model.
+export function assessPdfRepair(baseline,candidate){
+ if(!candidate||baseline.schema!==PDF_QUALITY_SCHEMA||candidate.schema!==PDF_QUALITY_SCHEMA||
+  candidate.level!==baseline.level||[baseline,candidate].some(report=>report.completion!=='FINISHED'||report.coverage?.text!=='COMPLETE'||!report.textFingerprint))
+  return 'PDF_REPAIR_EVIDENCE_INSUFFICIENT';
+ if(candidate.textFingerprint!==baseline.textFingerprint)return 'PDF_REPAIR_CONTENT_CHANGED';
+ if(candidate.coverage.raster!==baseline.coverage.raster||
+  (baseline.coverage.raster==='PARTIAL'&&(
+   baseline.totalPages!==candidate.totalPages||baseline.rasterPages.length!==candidate.rasterPages.length||
+   baseline.rasterPages.some((page,index)=>page!==candidate.rasterPages[index]))))
+  return 'PDF_REPAIR_EVIDENCE_INSUFFICIENT';
+ for(const code of Object.keys(weights)){
+  const before=baseline.issueTotals?.[code],after=candidate.issueTotals?.[code];
+  if(!Number.isSafeInteger(before)||!Number.isSafeInteger(after)||before<0||after<0)return 'PDF_REPAIR_EVIDENCE_INSUFFICIENT';
+  if((weights[code]>=4||before===0)&&after>before)return 'PDF_REPAIR_REGRESSION';
+ }
+ return candidate.score<baseline.score?null:'PDF_REPAIR_NO_IMPROVEMENT';
 }

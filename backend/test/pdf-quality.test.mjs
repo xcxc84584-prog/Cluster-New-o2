@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {samplePages,qualityPlan,textLayout,rasterLayout,qualityReport} from '../../modules/artifact/pdf-quality.mjs';
+import {samplePages,qualityPlan,textLayout,rasterLayout,qualityReport,assessPdfRepair,PDF_QUALITY_SCHEMA} from '../../modules/artifact/pdf-quality.mjs';
 test('layout report samples throughout long documents and detects actual raster whitespace',()=>{
  const pages=samplePages(2000);assert.equal(pages.length,12);assert.equal(pages[0],1);assert.equal(pages.at(-1),2000);
  const white=new Uint8ClampedArray(16*16*4).fill(255);
@@ -38,7 +38,7 @@ test('L1 text inventory, L2 geometry and L3 overlap have distinct issue coverage
 test('reports only completed raster pages and never marks timeout or sampled analysis as full',()=>{
  const page={page:1,width:300,height:400,textRuns:4,raster:{inkPercent:5,edgeInkPercent:0}};
  const timed=qualityReport([page],3,[1,2,3],'L6',{textPlanned:3,timedOut:true});
- assert.equal(timed.schema,4);
+ assert.equal(timed.schema,PDF_QUALITY_SCHEMA);
  assert.equal(timed.status,'INCOMPLETE');
  assert.equal(timed.sampled,false);
  assert.ok(timed.limitations.includes('RASTER_ANALYSIS_INCOMPLETE'));
@@ -52,4 +52,21 @@ test('reports only completed raster pages and never marks timeout or sampled ana
  assert.equal(sampled.status,'NO_ISSUES_IN_SAMPLE');
  assert.equal(sampled.completion,'FINISHED');
  assert.equal(sampled.coverage.text,'PARTIAL');
+});
+
+test('a capped display never hides remaining findings or weakens repair comparisons',()=>{
+ const rows=Array.from({length:80},(_,i)=>({page:i+1,width:100,height:100,textRuns:4,outsideTextRuns:1}));
+ const before={...qualityReport(rows,80,[],'L3'),textFingerprint:'same'};
+ assert.equal(before.status,'REVIEW_REQUIRED');
+ assert.ok(before.issues.length<rows.length);
+ assert.equal(before.issueTotals.TEXT_OUTSIDE_PAGE,80);
+ const candidate={...qualityReport(rows.map(p=>({...p,outsideTextRuns:0})),80,[],'L3'),textFingerprint:'same'};
+ assert.equal(assessPdfRepair(before,candidate),null);
+ assert.equal(assessPdfRepair(before,{...candidate,textFingerprint:undefined}),'PDF_REPAIR_EVIDENCE_INSUFFICIENT');
+ const a={page:1,width:100,height:100,textRuns:1,outsideTextRuns:1,raster:{inkPercent:1,edgeInkPercent:0}};
+ const b={...a,page:2,outsideTextRuns:0};
+ const partial={...qualityReport([a,{...b,raster:undefined}],2,[1],'L4'),textFingerprint:'same'};
+ const different={...qualityReport([{...a,outsideTextRuns:0,raster:undefined},b],2,[2],'L4'),textFingerprint:'same'};
+ assert.equal(different.score,0);
+ assert.equal(assessPdfRepair(partial,different),'PDF_REPAIR_EVIDENCE_INSUFFICIENT');
 });

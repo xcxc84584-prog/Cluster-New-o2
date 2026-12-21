@@ -74,7 +74,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
  async function runOne(input){
   const started=now(),operationId='artifact-operation-'+crypto.randomUUID();
   const stages=new Set(),pdfEvents=Object.create(null);
-  let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer,repairStarted=false,wasmBytes=null;
+  let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer,repairStarted=false,wasmBytes=null,qualityAudit=null;
   const observePdf=(event,measured)=>{
    if(!PDF_AUDIT_POLICY.events.includes(event))return;
    pdfEvents[event]=Math.min(PDF_AUDIT_POLICY.maxCounter,(pdfEvents[event]??0)+1);
@@ -83,13 +83,24 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
   const progress=(phase,done,total)=>{
    if(PDF_AUDIT_POLICY.phases.includes(phase)){
     if(!stages.has(phase)&&route?.command.parts[1]==='pdf'){
-     const event={TRANSFERRING:'PDF_STREAM_START',VISUAL_CHECK:'PDF_QUALITY_ANALYZE',PDF_COMMITTED:'PDF_STREAM_COMMIT',PDF_REPAIR:'PDF_REPAIR_START'}[phase];
+     const event={TRANSFERRING:'PDF_STREAM_START',PDF_COMMITTED:'PDF_STREAM_COMMIT',PDF_REPAIR:'PDF_REPAIR_START'}[phase];
      if(event)observePdf(event);
      if(phase==='PDF_REPAIR')repairStarted=true;
     }
     stages.add(phase);
    }
    try{input.progress?.(phase,done,total)}catch{/* Presentation is not part of commit. */}
+  };
+  const measureQuality=quality=>{
+   if(!quality||route?.command.parts[1]!=='pdf')return;
+   const {completion,status,scope,totalPages}=quality;
+   const n=value=>Number.isSafeInteger(value)&&value>=0&&value<=PDF_AUDIT_POLICY.maxCounter?value:undefined;
+   qualityAudit=Object.fromEntries(Object.entries({
+    pdf_quality_completion:PDF_AUDIT_POLICY.qualityCompletions.includes(completion)?completion:undefined,
+    pdf_quality_status:PDF_AUDIT_POLICY.qualityStatuses.includes(status)?status:undefined,
+    pdf_page_total:n(totalPages),pdf_text_pages:n(scope?.completedTextPages),
+    pdf_raster_pages:n(scope?.completedRasterPages),pdf_raster_planned:n(scope?.plannedRasterPages)
+   }).filter(([,value])=>value!==undefined));
   };
   const log=async(stage,code,artifactId)=>{try{
    const trace=ctx.taskId||operationId;
@@ -101,6 +112,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,
      ...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),
      ...(stage==='END'&&Object.keys(pdfEvents).length?{pdf_events:Object.entries(pdfEvents).map(([event,count])=>event+':'+count).join(',')}:{}),
+     ...(stage==='END'&&qualityAudit?qualityAudit:{}),
      ...(stage==='END'&&wasmBytes?{wasm_linear_bytes:wasmBytes}:{}),
      ...(stage==='END'&&Number.isSafeInteger(answer?.version)?{published_version:answer.version}:{}),
      location:'modules/artifact/cli.mjs:runOne'}}))!==false;
@@ -183,7 +195,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
-   if(out.quality)answer.quality=out.quality;
+   if(out.quality){answer.quality={...out.quality};delete answer.quality.textFingerprint;measureQuality(out.quality);}
    if(out.range)answer.range=out.range;
    answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+pdfUsage(d),0);
    answer.operation_id=operationId;

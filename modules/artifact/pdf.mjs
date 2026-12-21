@@ -2,6 +2,7 @@
 // Production hosts stage authenticated binary chunks outside the JSON manifest.
 import {CHAT_POLICY,RENDER_POLICY} from '../core/ai-main-core.mjs';
 import {artifactError,artifactDigest} from './markdown.mjs';
+import {assessPdfRepair,PDF_QUALITY_SCHEMA} from './pdf-quality.mjs';
 import {PDF_STYLES} from './pdf-compose.mjs';
 import {PDF_NODES,PDF_COMMANDS} from './registry.mjs';
 import {encode,scan,digest as byteDigest} from '../stream/core.mjs';
@@ -38,6 +39,7 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
  if(['validate','render','repair'].includes(action)){
   const repair=action==='repair',baseline=doc.rendered?.quality;
   if(repair&&(!baseline||doc.rendered.sourceSha!==doc.draftSha||!baseline.score))throw artifactError('PDF_REPAIR_NOT_REQUIRED');
+  if(repair&&baseline.schema!==PDF_QUALITY_SCHEMA)return {doc,error:'PDF_REPAIR_EVIDENCE_INSUFFICIENT',quality:baseline};
   const draft=source(repair?content:doc.draft,limit);
   if(!repair&&doc.commit?.sourceSha===doc.draftSha&&['READY','EXPORTED'].includes(doc.state))return {doc,quality:doc.commit.quality};
   if(typeof renderPdf!=='function')throw artifactError('PDF_RENDER_UNAVAILABLE');
@@ -50,8 +52,7 @@ async function execute({action},p,{state,content,request,exportAttachment,guard,
   if(!(bytes instanceof Uint8Array)||bytes.length<16||new TextDecoder().decode(bytes.subarray(0,5))!=='%PDF-'||!Number.isInteger(pages)||pages<1||pages>RENDER_POLICY.pdfMaxPages)throw artifactError('PDF_INVALID_OUTPUT');
   if(bytes.length>limit)throw artifactError('ARTIFACT_TOO_LARGE');
   if(rendered.quality?.completion==='INCOMPLETE')return {doc,error:'PDF_ANALYSIS_INCOMPLETE',quality:rendered.quality};
-  if(repair&&baseline.textFingerprint&&rendered.quality?.textFingerprint!==baseline.textFingerprint)return {doc,error:'PDF_REPAIR_CONTENT_CHANGED',quality:rendered.quality??baseline};
-  if(repair&&(!rendered.quality||rendered.quality.score>=baseline.score))return {doc,error:'PDF_REPAIR_NO_IMPROVEMENT',quality:rendered.quality??baseline};
+  if(repair){const error=assessPdfRepair(baseline,rendered.quality);if(error)return {doc,error,quality:rendered.quality??baseline};}
   const blob=new Blob([bytes],{type:'application/pdf'});
   const meta=repair?await artifactDigest(draft):{size:doc.draftSize,sha256:doc.draftSha};
   const output={size:bytes.length,pages,engine:rendered.engine??'typst-wasm',sourceSha:meta.sha256,quality:rendered.quality?{...rendered.quality,documentRevision:doc.revision+(repair?1:0),documentVersion:(doc.commit?.version??0)+1}:null};

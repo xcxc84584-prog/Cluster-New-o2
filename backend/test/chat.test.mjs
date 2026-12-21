@@ -215,9 +215,13 @@ test('admitted provider and local PDF events share a task trace without logging 
  const cli=createArtifactCli({store:{load:async()=>state,save:async x=>{state=x}},authorize:()=>true,
   audit:e=>local.push(e),actorId:actor.id,roomId,renderPdf:async({progress,observePdf})=>{
    observePdf('PDF_COMPILE_START');
-   progress('PRIVATE_PROMPT');progress('VISUAL_CHECK',1,1);
+   progress('PRIVATE_PROMPT');
    observePdf('PDF_COMPILE_END',16777216);
-   return {pages:1,bytes:new TextEncoder().encode('%PDF-1.7 fixture output bytes')};
+   observePdf('PDF_QUALITY_ANALYZE');progress('VISUAL_CHECK',1,1);
+   return {pages:1,bytes:new TextEncoder().encode('%PDF-1.7 fixture output bytes'),quality:{
+    completion:'FINISHED',status:'NO_HEURISTIC_ISSUES',totalPages:1,
+    scope:{completedTextPages:1,completedRasterPages:0,plannedRasterPages:0},textFingerprint:'PRIVATE-FINGERPRINT'
+   }};
   }});
  let call=0;
  const run=(command,content)=>cli.run({source:'chat',profileLevel:'L3',taskId:trace,callId:'call'+(++call),command:'artifact pdf '+command,content});
@@ -232,6 +236,9 @@ test('admitted provider and local PDF events share a task trace without logging 
  assert.equal(validated.span_id,validated.operation_id);
  assert.match(validated.attributes.pdf_events,/PDF_QUALITY_ANALYZE:1/);
  assert.equal(validated.attributes.wasm_linear_bytes,16777216);
+ assert.equal(validated.attributes.pdf_quality_completion,'FINISHED');
+ assert.equal(validated.attributes.pdf_page_total,1);
+ assert.equal(validated.attributes.pdf_raster_pages,0);
  assert.equal(local.find(e=>e.message==='artifact pdf commit'&&e.event_type==='ARTIFACT_END').attributes.published_version,1);
  assert.ok(!JSON.stringify([remote,local]).match(/PRIVATE[-_]|fixture-key/));
  db.reserveChat=async()=> 'QUOTA';

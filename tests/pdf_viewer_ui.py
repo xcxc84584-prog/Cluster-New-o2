@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1] / 'backend/dist'
 
-def fixture_pdf():
+def fixture_pdf(first_y=350, first_text="First page"):
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R >>',
         b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
@@ -16,8 +16,8 @@ def fixture_pdf():
         b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
         b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     ]
-    for text in ('First page', 'Second page searchable'):
-        stream = f'BT /F1 15 Tf 24 350 Td ({text}) Tj ET'.encode()
+    for text, y in [(first_text, first_y), ('Second page searchable', 350)]:
+        stream = f'BT /F1 15 Tf 24 {y} Td ({text}) Tj ET'.encode()
         objects.append(b'<< /Length '+str(len(stream)).encode()+b' >>\nstream\n'+stream+b'\nendstream')
     data = b'%PDF-1.4\n'
     offsets = []
@@ -164,6 +164,18 @@ def main():
         expect(page.locator('[data-p=count]')).to_have_text('1/1')
         page.locator('[data-p=close]').click()
         expect(page.locator('.pdfv')).not_to_be_visible()
+        repair = page.evaluate('''async ([bad,fixed,joined])=>{
+          const {analyzePdf}=await import('/assets/chat/pdf-analysis.mjs');
+          const {assessPdfRepair}=await import('/assets/artifact/pdf-quality.mjs');
+          const read=async bytes=>(await analyzePdf(Uint8Array.from(bytes),{allText:true,level:'L3'})).quality;
+          const before=await read(bad),after=await read(fixed),mergedWords=await read(joined);
+          return {before:before.status,after:after.status,issues:before.issueTotals,
+            rejection:assessPdfRepair(before,after),contentRejection:assessPdfRepair(before,mergedWords),
+            sameText:before.textFingerprint===after.textFingerprint};
+        }''',[list(fixture_pdf(first_y=415)),list(fixture_pdf()),list(fixture_pdf(first_text='Firstpage'))])
+        assert repair['before']=='REVIEW_REQUIRED' and repair['issues']['TEXT_OUTSIDE_PAGE']==1, repair
+        assert repair['after']=='NO_HEURISTIC_ISSUES' and repair['sameText'] and repair['rejection'] is None, repair
+        assert repair['contentRejection']=='PDF_REPAIR_CONTENT_CHANGED', repair
         # Exercise the production Typst WASM browser worker, its packaged CJK font,
         # PDF.js validation, and the actual viewer with generated searchable text.
         result=page.evaluate("""async()=>{

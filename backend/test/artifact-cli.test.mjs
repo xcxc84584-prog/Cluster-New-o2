@@ -3,6 +3,14 @@ import test from 'node:test';
 import {CHAT_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {artifactCliRegistry,createArtifactCli,parseArtifactCommand} from '../../modules/artifact/cli.mjs';
 import {MAX_MARKDOWN_BYTES} from '../../modules/artifact/markdown.mjs';
+import {qualityReport} from '../../modules/artifact/pdf-quality.mjs';
+const pdfFixtureQuality=(text,level='REFERENCE')=>{
+ const beyond=['original','notbetter','bad layout'].includes(text);
+ const bad=text==='regression';
+ const row={page:1,width:300,height:420,textRuns:bad?0:1,outsideTextRuns:beyond?1:0,
+  raster:level==='REFERENCE'?{inkPercent:bad?0:8,edgeInkPercent:0}:undefined};
+ return {...qualityReport([row],1,row.raster?[1]:[],level),textFingerprint:text==='loss'?'other':'same'};
+};
 const mem=()=>{
  let value=null,fail=false;
  return {load:async()=>structuredClone(value),save:async next=>{if(fail){fail=false;throw Error('fixture store failure');}value=structuredClone(next);},fail:()=>{fail=true;}};
@@ -225,14 +233,24 @@ test('PDF repair rejects content loss and non-improvements; streamed binary meta
   async stage(blob,hash,guard){guard();const id=crypto.randomUUID();records.set(id,blob);return id},
   async open(meta,guard){guard();return records.get(meta.stream)}
  }};
- const {cli}=fixture({store,exportAttachment:async r=>{exported=r},renderPdf:async({text})=>({bytes,pages:1,quality:{score:text==='original'?5:text==='notbetter'?5:0,textFingerprint:text==='loss'?'other':'same'}})});
+ const {cli,events}=fixture({store,exportAttachment:async r=>{exported=r},renderPdf:async({text})=>({bytes,pages:1,quality:pdfFixtureQuality(text)})});
  const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf '+command,...extra});
  const c=await run('create --name test.pdf'),arg=' --id '+c.artifact_id;
  await run('write'+arg+' --content-ref content_inline',{content:'original'});
  const check=await run('render'+arg);assert.equal(check.quality.score,5);
+ assert.equal(check.quality.status,'REVIEW_REQUIRED');
+ assert.ok(!Object.hasOwn(check.quality,'textFingerprint'));
+ assert.equal(events.at(-1).attributes.pdf_quality_status,'REVIEW_REQUIRED');
+ assert.equal(events.at(-1).attributes.pdf_raster_pages,1);
+ assert.equal(events.at(-1).attributes.pdf_text_pages,1);
+ assert.ok(!JSON.stringify(events).includes('textFingerprint'));
+
  const candidate=arg+' --if-revision 1 --content-ref content_inline';
  assert.equal((await run('repair'+candidate,{content:'loss'})).error.code,'PDF_REPAIR_CONTENT_CHANGED');
  assert.equal((await run('repair'+candidate,{content:'notbetter'})).error.code,'PDF_REPAIR_NO_IMPROVEMENT');
+ assert.equal((await run('repair'+candidate,{content:'regression'})).error.code,'PDF_REPAIR_REGRESSION');
+ assert.equal(events.at(-1).error_code,'PDF_REPAIR_REGRESSION');
+ assert.equal(records.size,1);
  assert.equal(store.state.docs[0].draft,'original');
  assert.equal((await run('repair'+candidate,{content:'fixed'})).quality.score,0);
  assert.equal(store.state.docs[0].revision,2);
@@ -282,10 +300,10 @@ test('PDF lifecycle audit aggregates allowed events without private input',async
 test('PDF repair reservation survives a lost acknowledgement and dispatcher restart without overwriting the committed PDF',async()=>{
  const memory=mem();let loseAck=false,renders=0;
  const store={load:memory.load,async save(state){await memory.save(state);if(loseAck){loseAck=false;throw Error('lost repair reservation acknowledgement')}}};
- const options={store,renderPdf:async({text})=>{
+ const options={store,renderPdf:async({text,level})=>{
   renders++;
   if(text==='broken')throw Object.assign(Error('compile blocked'),{artifactCode:'PDF_TYPST_COMPILE_FAILED'});
-  return {bytes:new TextEncoder().encode('%PDF-1.7 fixture '+text),pages:1,quality:{score:text==='bad layout'?5:0,textFingerprint:'same'}};
+  return {bytes:new TextEncoder().encode('%PDF-1.7 fixture '+text),pages:1,quality:pdfFixtureQuality(text,level)};
  }};
  const cli=fixture(options).cli;
  const web=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
