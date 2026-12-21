@@ -255,6 +255,9 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
   if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
+  if(detail.request.action==='merge.commit'){
+   rows.push(['approvalData','Session: '+args.session+'\nBase SHA-256: '+args['if-version']+'\nTarget SHA-256: '+args.sha256+'\nCommit key: '+args['idempotency-key']]);
+  }
   if(args.executor)rows.push(['executor',args.executor]);
   if(args.encoding)rows.push(['encoding',args.encoding]);
   if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
@@ -408,3 +411,4 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  syncInput();localize();
  return Object.freeze({authorization,refreshHistory(){if(tab==='logs')renderLogs();},setLanguage(i){lang=i;localize();},refresh(){reloadMounts();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;window.removeEventListener('storage',policyChanged);artifactRun?.abort();clearTimeout(agentTimer);cancelApprovals();overlay.remove();root.remove();}});
 }
+

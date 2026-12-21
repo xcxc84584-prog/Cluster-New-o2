@@ -1,3 +1,4 @@
+import {prepareTextMerge} from '../collab/native-merge.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
 import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
 import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
@@ -11,7 +12,7 @@ const bytes=new TextEncoder();
 const requiredMode=op=>['W','D','WX','RW'].includes(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
 // Trusted data-operation verifier. Linker only checks the API contract.
-export function createWps({permissions,mounts}){
+export function createWps({permissions,mounts,mergeStore}){
  async function execute(request,context){
   const {action,args}=request,{guard,settings}=context;
   const max=settings.limitMiB*1048576;
@@ -21,7 +22,7 @@ export function createWps({permissions,mounts}){
   }
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
-   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,lps:false};
+   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,collabMode:'OWNER_LOCAL_MERGE',lps:false};
    if(action==='command.list')return {commands:COMMANDS.map(c=>({command:c.id,usage:usage(c)}))};
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];
@@ -75,6 +76,12 @@ export function createWps({permissions,mounts}){
    };
    if(action==='document.index'||action==='document.search')return locate(await (await file()).getFile(),args,{verify,progress});
    if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
+   if(action.startsWith('merge.')){
+    const env={scope:[context.actorId,null,id,initial.revision,path,'COLLAB_OWNER_MERGE_V1'],file,verify,progress,markMutation:context.markMutation,strictMerge:true,...(mergeStore?{store:mergeStore}:{})};
+    const run=(op,options)=>transfer(op,options,env);
+    if(action==='merge.prepare')return prepareTextMerge(args,{file,verify,progress,transfer:run,limit:max});
+    return run(action.slice(6),args);
+   }
    if(request.mode==='STREAM')return transfer(action.slice(7),args,{
     scope:[context.actorId,request.agentSession||null,id,initial.revision,path],file,verify,progress,markMutation:context.markMutation
    });
@@ -266,3 +273,4 @@ export function createWps({permissions,mounts}){
  }
  return Object.freeze({execute});
 }
+

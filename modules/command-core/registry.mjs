@@ -69,10 +69,17 @@ const runtimeCommands=Object.entries({
  required:Object.freeze(required),optional:Object.freeze(optional),
  description:Object.freeze(['Read-only collaboration','唯讀協作','Collaboration en lecture seule','読み取り専用協調','Colaboración de solo lectura','केवल-पठन सहयोग'].map(x=>x+' · '+name))
 }));
+// All mounted merge operations are owner-only, including staging and recovery.
+const mergeSpecs={prepare:[['base','base-sha256','data'],[]],...Object.fromEntries(Object.entries(streamSpecs).filter(([name])=>name!=='read').map(([name,fields])=>[name,[name==='commit'?[...fields,'if-version','sha256']:fields,[]]])),reconcile:[['session'],[]]};
+const mergeCommands=Object.entries(mergeSpecs).map(([name,[required,optional]])=>Object.freeze({
+ id:'wps collab merge '+name,action:'merge.'+name,operation:'RW',engine:'WPS',mode:'COLLAB',version:VERSION,
+ requiresConsent:name==='commit',required:Object.freeze(['resource',...required]),optional:Object.freeze(['path',...optional]),
+ description:Object.freeze(['Owner-local file merge','本機擁有者文件合併','Fusion locale de fichiers','ローカルファイル結合','Fusión local de archivos','स्थानीय फ़ाइल विलय'].map(x=>x+' · '+name))
+}));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands,factorCommands,runtimeCommands));
+})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -107,14 +114,14 @@ const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factors and authenticated owner-only read-only runtime). Mounted Collab writes are not enabled. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
+const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factors and authenticated owner-only read-only runtime). Owner-local Collab merge uses the verified Stream writer; remote/model writes are disabled. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
 export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
 export const chatOnlyLabel=(locale='en')=>['Chat only · one-time approval','僅限 Chat · 每次詢問','Chat uniquement · autorisation ponctuelle','チャット専用・毎回承認','Solo Chat · autorización por cada uso','केवल चैट · हर बार अनुमति'][LOCALES.indexOf(locale)]||'Chat only · one-time approval';
 const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
- if(typeof text!=='string'||text.length>(/^wps\s+(?:s|stream)\s+write\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+merge\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
  for(let i=0;i<text.length;i++){
   const ch=text[i];
@@ -131,7 +138,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  }
  if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'&&(!['factor','runtime'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(!['factor','runtime','merge'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mode)words.splice(1,0,'direct');else words[1]=mode;
  const depth=mode==='stream'?3:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
@@ -151,7 +158,9 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(args.encoding==='base64'&&args.data!==undefined&&(args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT');
  if(args.executor!==undefined&&args.executor!=='sha256')throw fail('NOT_SUPPORTED');
  if(args.confirm!==undefined&&args.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
- if(mode!=='stream'&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(mode!=='stream'&&c.action!=='merge.write'&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(c.action==='merge.prepare'&&new TextEncoder().encode(args.base).length>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(c.action==='merge.commit'&&(!/^[a-f0-9]{64}$/.test(args.sha256)||!/^[a-f0-9]{64}$/.test(args['if-version'])))throw fail('VERSION_REQUIRED');
  if(c.action.startsWith('document.')&&!/\.(md|markdown)$/i.test(args.path||''))throw fail('INVALID_PATH');
  if(md){
   if(!MD_ACTIONS.includes(c.action))throw fail('UNKNOWN_COMMAND');
