@@ -16,7 +16,12 @@
 .attachment-arrow{display:grid;place-items:center;flex:none}.attachment-arrow svg{width:16px;height:16px}
 .attachment-button{display:grid;place-items:center;width:44px;height:44px;flex:none;padding:0;background:var(--bg);border:1px solid var(--line);border-radius:10px}
 .attachment-dialog[open]{display:flex;flex-direction:column;overflow:hidden;width:min(460px,calc(100% - 24px));max-height:88dvh}
-.attachment-dialog header .attachment-button{margin-inline-start:auto}.attachment-summary{margin:0 0 10px}
+.attachment-dialog .attachment-title{min-width:0;overflow-wrap:anywhere}
+.attachment-header-actions{display:flex;flex:none;align-items:center;gap:clamp(4px,2vw,8px);margin-inline-start:auto}
+.attachment-header-actions .attachment-button{width:clamp(44px,8vw,48px);height:clamp(44px,8vw,48px)}
+.attachment-header-actions .attachment-button[hidden]{display:none}
+.attachment-summary{margin:0 0 10px}
+.attachment-append-status{flex:none;margin:0 0 8px;color:var(--ink);font-size:12px;overflow-wrap:anywhere}
 .attachment-list{display:grid;gap:7px;overflow:auto;min-height:0;overscroll-behavior:contain;padding:2px}
 #pending>.attachment-card{width:min(100%,360px)}
 .message-content{min-width:0;max-width:min(78%,600px);display:flex;flex-direction:column;align-items:flex-start;gap:5px;touch-action:pan-y}
