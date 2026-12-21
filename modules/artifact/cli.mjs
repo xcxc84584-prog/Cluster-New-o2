@@ -1,4 +1,4 @@
-import {PDF_QUALITY_POLICY,PDF_AUDIT_POLICY} from '../core/ai-main-core.mjs';
+import {PDF_QUALITY_POLICY,PDF_AUDIT_POLICY,PDF_VISION_POLICY} from '../core/ai-main-core.mjs';
 import {CHAT_POLICY,resolveProfile} from '../core/ai-profile.mjs';
 import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
@@ -67,7 +67,7 @@ function payload(ref,content){
 function result(command,artifactId=null,artifact=null,error=null){
  return {status:error?'ERROR':'SUCCESS',command:command??null,artifact_id:artifactId,version:artifact?.version??null,size:artifact?.size??null,sha256:artifact?.sha256??null,error:error?{code:error}:null,...(artifact?{artifact}:{})};
 }
-export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,templateStore,templateMount,analyzeExample}){
+export function createArtifactCli({store,authorize,audit,exportAttachment,actorId,roomId,registry=artifactCliRegistry,now=Date.now,renderPdf,reviewPdfPage,templateStore,templateMount,analyzeExample}){
  if(typeof store?.load!=='function'||typeof store?.save!=='function'||typeof authorize!=='function'||typeof actorId!=='string'||!actorId||typeof roomId!=='string'||!roomId)throw new TypeError('ARTIFACT_CONFIGURATION');
  let tail=Promise.resolve(),queued=0;
  const taskCalls=new Map();
@@ -113,6 +113,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
      ...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),
      ...(stage==='END'&&Object.keys(pdfEvents).length?{pdf_events:Object.entries(pdfEvents).map(([event,count])=>event+':'+count).join(',')}:{}),
      ...(stage==='END'&&qualityAudit?qualityAudit:{}),
+     ...(route?.command.chatOnly&&Number.isSafeInteger(ctx.page)?{pdf_review_page:ctx.page,pdf_review_revision:ctx.revision}:{}),
      ...(stage==='END'&&wasmBytes?{wasm_linear_bytes:wasmBytes}:{}),
      ...(stage==='END'&&Number.isSafeInteger(answer?.version)?{published_version:answer.version}:{}),
      location:'modules/artifact/cli.mjs:runOne'}}))!==false;
@@ -125,6 +126,11 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal};
    route=parseArtifactCommand(input.command,registry);
    ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??route.params['template-id']??null};
+   if(route.command.chatOnly){
+    if(ctx.source!=='chat'||input.pdfVision!==true||!PDF_VISION_POLICY.levels.includes(input.profileLevel))throw artifactError('PDF_VISION_UNAVAILABLE');
+    if(!/^[1-9][0-9]{0,3}$/.test(route.params.page))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
+    ctx={...ctx,page:Number(route.params.page),revision:Number(route.params['if-revision'])};
+   }
    began=true;if(!await log('START',null,ctx.artifactId))throw artifactError('AUDIT_UNAVAILABLE');
    const content=payload(route.params['content-ref'],input.content);
    // Profile is derived from the host's internal task level, never parsed from
@@ -191,12 +197,13 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    const pdfAction=route.command.parts[1]==='pdf'?route.command.action:null;
    if(pdfAction==='commit')progress('PDF_COMMITTING');
    if(pdfAction==='export')progress('PDF_EXPORTING');
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,observePdf,binaryStore:store.binary});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary});
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;
    if(out.quality){answer.quality={...out.quality};delete answer.quality.textFingerprint;measureQuality(out.quality);}
    if(out.range)answer.range=out.range;
+   if(out.pdfReview)answer.pdfReview=out.pdfReview;
    answer.artifact_usage_bytes=state.docs.reduce((n,d)=>n+pdfUsage(d),0);
    answer.operation_id=operationId;
    if(guardedRepair){const reserved=state.receipts.find(x=>x.key===key);reserved.answer=answer;}

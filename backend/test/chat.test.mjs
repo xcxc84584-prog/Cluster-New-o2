@@ -246,3 +246,49 @@ test('admitted provider and local PDF events share a task trace without logging 
  assert.equal(denied.status,429);
  assert.equal(log.at(-1).trace_id,null);
 });
+
+test('approved PDF page goes through the quota-metered provider once and is excluded from checkpoints and audits',async()=>{
+ const seen=[],events=[],checkpoints=[],actorLogs=[],jpeg='/9j/REVIEWPAGE==',artifactId='art_'+'a'.repeat(32);
+ const cfg={...env,AI_PDF_VISION_MODELS:'other, fixture-model'},usage={total_tokens:9,input_tokens:7,output_tokens:2};
+ const modelCall=(callId,command)=>({type:'function_call',id:'fc_'+callId,call_id:callId,name:'artifact_cli',arguments:JSON.stringify({command,content:null})});
+ const store={session:async()=>actor,reserveChat:async()=> 'OK',recordSystemEvent:async e=>actorLogs.push(e)};
+ const fetcher=async(url,options)=>{
+  const p=JSON.parse(options.body);seen.push(p);
+  const imageItems=p.input.flatMap(i=>Array.isArray(i.output)?i.output:[]).filter(i=>i.type==='input_image');
+  if(seen.length===2)assert.deepEqual(imageItems,[{type:'input_image',image_url:'data:image/jpeg;base64,'+jpeg,detail:'high'}]);
+  else assert.deepEqual(imageItems,[]);
+  const output=seen.length===1?[modelCall('review','artifact pdf review-page --id '+artifactId+' --if-revision 1 --page 2')]:
+   seen.length===2?[modelCall('check','artifact pdf check --id '+artifactId)]:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Reviewed sampled page only'}]}];
+  return sse([{type:'response.completed',response:{status:'completed',model:'fixture-model',output,usage}}]);
+ };
+ const linker=createChatLinker({
+  request:async body=>chatRoute(make({...body,profileLevel:'L7'}),cfg,store,{fetcher}),
+  tool:()=>assert.fail('not WPS'),
+  audit:e=>events.push(e)
+ });
+ await linker.run({messages:[{role:'user',text:'Review the current PDF layout'}],
+  config:{model:'web',profileLevel:'L7'},signal:new AbortController().signal,runId:taskId,
+  checkpoint:async state=>checkpoints.push(state),emit:()=>{},publish:async()=>{},getOutput:()=>'',
+  artifact:async request=>request.command.includes('review-page')?
+   (assert.equal(request.pdfVision,true),{status:'SUCCESS',pdfReview:{artifactId,revision:1,page:2,jpeg}}):{status:'SUCCESS'}});
+ assert.equal(seen.length,3);
+ assert.ok(!JSON.stringify([events,checkpoints,actorLogs]).includes(jpeg));
+ assert.equal(actorLogs.filter(e=>e.event_type==='PDF_REVIEW_PROVIDER_INPUT'&&e.trace_id===taskId).length,1);
+});
+
+test('worker rejects disabled vision, wrong revision, and non-review tool image transport',async()=>{
+ const id='art_'+'c'.repeat(32),jpeg='/9j/REVIEWPAGE==';
+ const run=async({command,settings,revision=1})=>{
+  const argumentsValue=JSON.stringify({command,content:null});
+  return chatRoute(make({...data,profileLevel:'L7',messages:[...data.messages,
+   {role:'assistant',content:null,tool_calls:[{type:'function',id:'c1',function:{name:'artifact_cli',arguments:argumentsValue}}]},
+   {role:'tool',tool_call_id:'c1',content:'No text contained an image'}],
+   contexts:[[{type:'function_call',id:'f1',call_id:'c1',name:'artifact_cli',arguments:argumentsValue}]],
+   pdfReviewImage:{artifactId:id,revision,page:1,jpeg,callId:'c1'}}),settings,
+   {session:async()=>actor,reserveChat:()=>assert.fail('do not reserve')},{fetcher:()=>assert.fail('no provider request')});
+ };
+ const command='artifact pdf review-page --id '+id+' --if-revision 1 --page 1',enabled={...env,AI_PDF_VISION_MODELS:'fixture-model'};
+ assert.equal((await run({command,settings:env})).status,400);
+ assert.equal((await run({command,settings:enabled,revision:2})).status,400);
+ assert.equal((await run({command:'artifact pdf check --id '+id,settings:enabled})).status,400);
+});

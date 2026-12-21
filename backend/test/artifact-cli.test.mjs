@@ -374,3 +374,30 @@ test('analysis timeout reports partial evidence but cannot replace a committed P
  assert.equal(current.version,1);
  assert.equal((await store.load()).docs[0].commit.sha256,prior.sha256);
 });
+
+test('only the current task’s staged revision can supply an approved PDF sample',async()=>{
+ const store=mem(),bytes=new TextEncoder().encode('%PDF-1.7 test visual bytes');
+ let reads=0;
+ store.binary={stage:async()=>crypto.randomUUID(),read:async(_record,s,n,guard)=>{guard();reads++;return bytes.subarray(s,s+n)}};
+ const {cli,events}=fixture({store,reviewPdfPage:async({read,page})=>{
+  assert.equal(page,1);
+  assert.deepEqual(await read(0,4),bytes.subarray(0,4));
+  return '/9j/AA==';
+ },renderPdf:async()=>({bytes,pages:1,quality:pdfFixtureQuality('fixed','L7')})});
+ const run=(cmd,extra={})=>cli.run({source:'chat',taskId:'visual-task',profileLevel:'L7',
+  command:'artifact pdf '+cmd,...extra});
+ const {artifact_id:id}=await run('create --name Example.pdf');
+ const key=' --id '+id;
+ await run('write'+key+' --content-ref content_inline',{content:'hello'});
+ await run('validate'+key);
+ const view='review-page'+key+' --if-revision 1 --page 1';
+ assert.equal((await run(view)).error.code,'PDF_VISION_UNAVAILABLE');
+ assert.equal((await run(view,{pdfVision:true,taskId:'other-task'})).error.code,'PDF_VISION_REVISION_UNAVAILABLE');
+ assert.equal((await run(view.replace('--if-revision 1','--if-revision 0'),{pdfVision:true})).error.code,'ARTIFACT_VERSION_CONFLICT');
+ assert.equal(reads,0);
+ const result=await run(view,{pdfVision:true});
+ assert.deepEqual(result.pdfReview,{artifactId:id,page:1,revision:1,jpeg:'/9j/AA=='});
+ assert.equal(reads,1);
+ assert.equal(events.at(-1).attributes.pdf_events,'PDF_REVIEW_PAGE_READY:1');
+ assert.ok(!JSON.stringify(events).includes('/9j/AA=='));
+});

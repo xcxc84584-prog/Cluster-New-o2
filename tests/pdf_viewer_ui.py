@@ -176,6 +176,14 @@ def main():
         assert repair['before']=='REVIEW_REQUIRED' and repair['issues']['TEXT_OUTSIDE_PAGE']==1, repair
         assert repair['after']=='NO_HEURISTIC_ISSUES' and repair['sameText'] and repair['rejection'] is None, repair
         assert repair['contentRejection']=='PDF_REPAIR_CONTENT_CHANGED', repair
+        # PDF.js creates an actual JPEG from the bounded byte-range adapter.
+        visual = page.evaluate('''async src=>{
+          const {reviewPdfPage}=await import('/assets/chat/pdf-review-page.mjs');
+          const bytes=Uint8Array.from(src);let reads=0;
+          const image=await reviewPdfPage({size:bytes.length,page:2,guard:()=>{},read:async(a,b)=>{reads++;return bytes.subarray(a,b)}});
+          return {prefix:image.slice(0,4),chars:image.length,reads};
+        }''',list(fixture_pdf()))
+        assert visual['prefix']=='/9j/' and 1000<visual['chars']<=260000 and visual['reads']>0, visual
         # Exercise the production Typst WASM browser worker, its packaged CJK font,
         # PDF.js validation, and the actual viewer with generated searchable text.
         result=page.evaluate("""async()=>{

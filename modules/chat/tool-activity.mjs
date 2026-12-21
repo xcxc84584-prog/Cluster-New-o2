@@ -1,4 +1,6 @@
 const phases={
+ PDF_REVIEW_RENDERING:['準備頁面影像','Preparing a page image','Préparation de l’image de la page','ページ画像を準備中','Preparando la imagen de la página','पृष्ठ की छवि तैयार हो रही है'],
+ PDF_REVIEW_PAGE_READY:['頁面影像已備妥','Page image ready','Image de la page prête','ページ画像の準備完了','Imagen de la página lista','पृष्ठ की छवि तैयार है'],
  PDF_SOURCE_SAVED:['原稿已儲存','Source saved','Source enregistrée','原稿を保存','Fuente guardada','स्रोत सहेजा गया'],
  PDF_TEMPLATE_LOADED:['已載入模板','Template loaded','Modèle chargé','テンプレート読込済み','Plantilla cargada','टेम्पलेट मिला'],
  PDF_COMMITTING:['提交中','Committing','Validation en cours','確定中','Confirmando','प्रतिबद्ध किया जा रहा है'],
@@ -32,7 +34,7 @@ export function paintActivity(node,row,lang){
  if(row.total>0&&Number.isSafeInteger(row.done)&&row.done>=0&&row.done<=row.total){
   const bar=document.createElement('progress');bar.max=row.total;bar.value=row.done;bar.setAttribute('aria-label',label);
   detail.append(' · '+Math.floor(100*row.done/row.total)+'% · '+row.done.toLocaleString()+' / '+row.total.toLocaleString()+(pdf?'':' B'),bar);
- }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING'].includes(row.phase)){
+ }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING','PDF_REVIEW_RENDERING'].includes(row.phase)){
   const bar=document.createElement('progress');bar.setAttribute('aria-label',label);detail.append(bar);
  }
 }

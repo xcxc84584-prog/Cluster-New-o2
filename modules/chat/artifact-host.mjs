@@ -4,6 +4,7 @@ import {CHAT_POLICY} from '../core/ai-profile.mjs';
 import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 import {createArtifactCli} from '../artifact/cli.mjs';
 import {analyzeExample} from './pdf-analysis.mjs';
+import {reviewPdfPage} from './pdf-review-page.mjs';
 import {renderPdf} from './pdf-render.mjs';
 const mdType='text/markdown';
 const enc=new TextEncoder();
@@ -39,7 +40,7 @@ function fileFor(record){
 }
 export function createChatArtifacts({actorId,roomId,store,authorize,audit,publish,templateStore,templateMount}){
  let context=null, serial=Promise.resolve();
- const cli=createArtifactCli({actorId,roomId,store,authorize,audit,renderPdf,templateStore,templateMount,analyzeExample,
+ const cli=createArtifactCli({actorId,roomId,store,authorize,audit,renderPdf,reviewPdfPage,templateStore,templateMount,analyzeExample,
   exportAttachment:async record=>{
    if(!context?.target)throw fail('ARTIFACT_TARGET_UNAVAILABLE');
    await publish(context.target,fileFor(record),record.guard);

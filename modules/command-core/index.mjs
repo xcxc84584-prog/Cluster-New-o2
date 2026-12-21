@@ -93,8 +93,9 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
   const spec=UI_COMMANDS.find(c=>c.commandId===commandId&&c.id.startsWith('artifact '));
   if(!spec)throw fail('UNKNOWN_COMMAND');
   if(typeof verify!=='function'||!roomId||agentSession!=null||!['web','chat'].includes(source))throw fail('SESSION_CLOSED');
+  if(spec.chatOnly&&source!=='chat')throw fail('COMMAND_DENIED');
   const request=Object.freeze({command:spec.id,action:spec.action,source,
-   args:Object.freeze({id:artifactId??null,room:roomId})});
+   args:Object.freeze({id:artifactId??null,room:roomId,...(spec.requiresConsent?{page:context.page,revision:context.revision}:{})})});
   const id=operationId||taskId||crypto.randomUUID();
   const deadline=clock()+policy.read().settings.timeoutSec*1000;
   const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(signal?.aborted)throw fail('CANCELLED');if(clock()>=deadline)throw fail('TIMEOUT');};
@@ -103,13 +104,14 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
   if(policy.effective(spec.id,snapshot)==='DENY')throw fail('COMMAND_DENIED');
   if(!policy.allowed(request,snapshot)){
    const revision=snapshot.revision;
-   const decision=await approve({kind:'artifact-command',request,id,actorId,deadlineMs:Math.max(0,deadline-clock())});
+   const decision=await approve({kind:'artifact-command',onceOnly:!!spec.requiresConsent,request,id,actorId,deadlineMs:Math.max(0,deadline-clock())});
    check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
    if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
-   if(decision==='always')snapshot=await policyLock(()=>policy.grant(request,revision));
+   if(decision==='always'&&!spec.requiresConsent)snapshot=await policyLock(()=>policy.grant(request,revision));
    else if(decision==='once')once=true;
    else throw fail('COMMAND_DENIED');
-   safeAudit({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:taskId||spec.id,
+   const trace=spec.requiresConsent&&taskId?taskId:null;
+   safeAudit({operation_id:id,chain_run_id:trace||id,...(trace?{trace_id:trace,span_id:id,parent_span_id:trace}:{}),plugin_id:'command-core',task_id:taskId||spec.id,
     event_type:'COMMAND_APPROVED',category:'SECURITY',status:'SUCCESS',message:'Artifact command approval accepted.',
     attributes:{source:'modules/command-core/index.mjs',command:spec.id,source_channel:source,artifact_id:artifactId??null,decision}});
   }
