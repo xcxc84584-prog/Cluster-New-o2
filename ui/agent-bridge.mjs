@@ -87,7 +87,7 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
     }
    }else{active=true;failures=0;idle++;}
   }catch(e){if(active||failures===0)audit('WPS_AGENT_DISCONNECTED',e.code||'NETWORK_ERROR');active=false;failures++;}
-  finally{claiming=false;if(!disposed)schedule(activeTasks.size<concurrencyLimit);}
+  finally{claiming=false;if(!disposed)schedule(!!task&&activeTasks.size<concurrencyLimit);}
  }
  async function list(){return request('device.list',{channels:channels()});}
  async function status(){return (await list())[0]||null;}
