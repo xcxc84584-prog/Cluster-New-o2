@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {fixtureAuditSchema} from './audit-fixture.mjs';
+import {createCollabAudit} from '../src/collab-audit.mjs';
 import {createCollabOutbox} from '../src/collab-outbox.mjs';
 import {createCollabCertificates} from '../src/collab-certificates.mjs';
 import {createCollabLeases} from '../src/collab-leases.mjs';
@@ -11,6 +13,7 @@ const migration=new URL('../../db/011_collab_authority.sql',import.meta.url);
 const leasesMigration=new URL('../../db/012_collab_leases.sql',import.meta.url);
 const outboxMigration=new URL('../../db/013_collab_outbox.sql',import.meta.url);
 const certificateMigration=new URL('../../db/014_collab_lease_certificate.sql',import.meta.url);
+const projectionMigration=new URL('../../db/015_collab_audit_projection.sql',import.meta.url);
 const id=()=>crypto.randomUUID();
 const first=()=>({treeId:'tree',rootId:'root',operationId:id(),tokenBudget:1200,lifetimeMs:60000});
 test('Collab authority is actor-bound and rejects invalid or unbounded requests before storage',async()=>{
@@ -237,6 +240,67 @@ async function exerciseCertificates(sendA,sendB,admin){
  assert.equal(acl.private_callable,true);
 }
 
+test('Collab audit validates the actor, batch bound and durable acknowledgement',async()=>{
+ assert.throws(()=>createCollabAudit({query:()=>[],verifiedActorId:'unverified'}),{code:'COLLAB_AUTHORITY_REQUIRED'});
+ const audit=createCollabAudit({query:()=>assert.fail('bad input reached storage'),verifiedActorId:id()});
+ for(const limit of [0,129,NaN,'1'])await assert.rejects(audit.project({limit}),{code:'COLLAB_INVALID_AUDIT_REQUEST'});
+ const unknown=createCollabAudit({query:()=>[],verifiedActorId:id()});
+ await assert.rejects(unknown.project(),{code:'COLLAB_AUDIT_UNKNOWN'});
+});
+
+async function exerciseAudit(sendA,sendB,admin){
+ const actor=id(),other=id(),root=first(),operationId=id();
+ const authority=createCollabAuthority({query:sendA,verifiedActorId:actor});
+ const outbox=createCollabOutbox({query:sendA,verifiedActorId:actor});
+ const audit=createCollabAudit({query:sendA,verifiedActorId:actor});
+ const peer=createCollabAudit({query:sendB,verifiedActorId:actor});
+ const outsider=createCollabAudit({query:sendB,verifiedActorId:other});
+ const list=()=>admin(`SELECT envelope FROM cluster_o2_log.events WHERE envelope->>'actor_id'=$1
+  AND envelope->>'plugin_id'='collab' ORDER BY (envelope#>>'{attributes,revision}')::int`,[actor]);
+ await authority.create(root);
+ const append={treeId:root.treeId,expected:0,taskId:'audit-task',operationId};
+ assert.equal((await authority.enqueue(append)).status,'COMMITTED');
+ assert.equal((await authority.enqueue(append)).status,'REPLAYED');
+ assert.equal((await audit.project()).projected,0); // Inbox is the only source.
+ assert.equal((await outbox.drain()).delivered,2);
+ assert.equal((await outsider.project()).projected,0);
+
+ // A failed dedup marker rolls back the entire statement, including the log.
+ await admin(`CREATE FUNCTION cluster_o2_collab.test_break_projection()
+ RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+  RAISE EXCEPTION 'injected audit failure';
+ END; $$;
+ CREATE TRIGGER test_break_projection BEFORE INSERT ON cluster_o2_collab.event_audit
+ FOR EACH ROW EXECUTE FUNCTION cluster_o2_collab.test_break_projection()`,[]);
+ try{
+  await assert.rejects(audit.project(),/injected audit failure/);
+  assert.equal((await list()).length,0);
+ }finally{
+  await admin('DROP TRIGGER test_break_projection ON cluster_o2_collab.event_audit; DROP FUNCTION cluster_o2_collab.test_break_projection()',[]);
+ }
+ const race=await Promise.all([audit.project({limit:1}),peer.project({limit:1})]);
+ // With either a real race or serialized engine, no revision appears twice.
+ assert.ok(race.reduce((n,row)=>n+row.projected,0)>=1);
+ await peer.project();
+ const rows=(await list()).map(x=>x.envelope);
+ assert.equal(rows.length,2);
+ const [created,task]=rows;
+ assert.deepEqual(rows.map(r=>r.event_type),['COLLAB_TREE_CREATED','COLLAB_TASK_CREATED']);
+ assert.deepEqual(rows.map(r=>r.operation_id),[root.operationId,operationId]);
+ assert.equal(created.chain_run_id,created.event_id);
+ assert.equal(task.chain_run_id,created.event_id);
+ assert.equal(task.trace_id,created.trace_id);
+ assert.equal(task.parent_span_id,created.span_id);
+ assert.equal(created.parent_span_id,null);
+ assert.equal(task.task_id,'collab.task.create');
+ assert.ok(!JSON.stringify(rows).includes(append.taskId));
+ assert.deepEqual(Object.keys(task.attributes).sort(),['revision','source']);
+ assert.equal((await audit.project()).projected,0); // Unknown response retry is safe.
+ const [acl]=await admin(`SELECT NOT has_function_privilege('cluster_o2_google_worker',
+  'cluster_o2_collab.project_tree_audit(uuid,integer)','EXECUTE') AS private_callable`,[]);
+ assert.equal(acl.private_callable,true);
+}
+
 test('PostgreSQL Collab authority: competing connections, tenant scope, idempotency and atomic outbox',
  {skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
@@ -255,6 +319,9 @@ test('PostgreSQL Collab authority: competing connections, tenant scope, idempote
   await exerciseOutbox(a,b,admin);
   const cert=await readFile(certificateMigration,'utf8');await admin(cert);await admin(cert);
   await exerciseCertificates(a,b,admin);
+  await fixtureAuditSchema(admin);
+  const projection=await readFile(projectionMigration,'utf8');await admin(projection);await admin(projection);
+  await exerciseAudit(a,b,admin);
  }finally{await Promise.all(clients.map(c=>c.end()));}
 });
 
@@ -275,5 +342,8 @@ test('local PostgreSQL engine smoke with the same SQL and fixture (not separate 
   await exerciseOutbox(query,query,query);
   const cert=await readFile(certificateMigration,'utf8');await db.exec(cert);await db.exec(cert);
   await exerciseCertificates(query,query,query);
+  await fixtureAuditSchema(sql=>db.exec(sql));
+  const projection=await readFile(projectionMigration,'utf8');await db.exec(projection);await db.exec(projection);
+  await exerciseAudit(query,query,query);
  }finally{await db.close();}
 });

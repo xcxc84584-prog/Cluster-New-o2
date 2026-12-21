@@ -1,3 +1,4 @@
+import {fixtureAuditSchema} from './audit-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPair,SignJWT} from 'jose';
@@ -174,10 +175,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
   const client=new Client({connectionString:process.env.O2_TEST_PG_URL});
   await client.connect();
   try {
-    const migration=await readFile(new URL('../../db/001_google.sql',import.meta.url),'utf8');
-    await client.query(migration);await client.query(migration);
-    const auditMigration=await readFile(new URL('../../db/002_google_audit.sql',import.meta.url),'utf8');
-    await client.query(auditMigration);await client.query(auditMigration);
+    await fixtureAuditSchema(sql=>client.query(sql));
     const store=makeStore({query:(sql,args)=>client.query(sql,args).then(r=>r.rows)});
     assert.equal(await store.ready(),false);
     await client.query('SET ROLE cluster_o2_google_worker');assert.equal(await store.ready(),true);
@@ -225,13 +223,13 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     assert.deepEqual(result.rows.map(r=>r.envelope.actor_id),[previous.id,previous.id,null,null,null]);
     assert.deepEqual(result.rows.slice(-2).map(r=>r.envelope.error_code),
       ['GOOGLE_TOKEN_EXCHANGE_FAILED','GOOGLE_ID_TOKEN_VERIFICATION_FAILED']);
-    const all=(await client.query('SELECT envelope FROM cluster_o2_log.events')).rows;
+    const all=(await client.query("SELECT envelope FROM cluster_o2_log.events WHERE envelope->>'plugin_id'='auth'")).rows;
     assert.equal(all.length,29);
     assert(!JSON.stringify(all).includes('fixture-not-persisted'));
     assert(!JSON.stringify(all).includes(subject));
     assert(!JSON.stringify(all).includes(b));
     // Simulate audit failure at the final insert, while DB privileges remain correct.
-    await client.query('ALTER TABLE cluster_o2_log.events ADD CONSTRAINT fixture_no_event CHECK (false) NOT VALID');
+    await client.query("ALTER TABLE cluster_o2_log.events ADD CONSTRAINT fixture_no_event CHECK (envelope->>'plugin_id'<>'auth') NOT VALID");
     await client.query('SET ROLE cluster_o2_google_worker');
     subject='fixture-atomic-failure';
     const failed=await begin(worker);

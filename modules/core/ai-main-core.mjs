@@ -88,3 +88,6 @@ export const COLLAB_AUTHORITY_POLICY=Object.freeze({maxTasksPerTree:256,maxSnaps
 
 // Staging lease references are short-lived and never outlive the lease.
 export const COLLAB_CERTIFICATE_POLICY=Object.freeze({leaseTtlSeconds:60});
+
+// Bounds for the staged System Log projection; mirror the ceiling in migration 015.
+export const COLLAB_AUDIT_POLICY=Object.freeze({batchSize:32,maxBatchSize:128});
