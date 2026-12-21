@@ -92,12 +92,21 @@ def main():
             expect(f.locator('.attachment-dialog')).to_be_hidden()
             f.locator('#pending .attachment-group').tap()
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(4)
+            dlg=f.locator('.attachment-dialog')
+            add=dlg.get_by_role('button',name='Add attachments')
+            with page.expect_file_chooser() as pick:
+                add.tap()
+            pick.value.set_files({'name':'Draft-extra.txt','mimeType':'text/plain','buffer':b'draft extra'})
+            expect(dlg.locator('.attachment-summary')).to_contain_text('5 files')
+            expect(f.locator('#pending .attachment-group')).to_contain_text('5 files')
+            dlg.locator('.attachment-row').last.get_by_role('button',name='Remove draft attachment').tap()
+            expect(dlg.locator('.attachment-summary')).to_contain_text('4 files')
             expect(f.locator('.attachment-list button[aria-label="View"]')).to_have_count(0)
             expect(f.locator('.attachment-list button.attachment-hit')).to_have_count(4)
             assert f.locator('.attachment-list button.attachment-button').evaluate_all('els=>els.every(e=>e.offsetHeight===44&&e.offsetWidth===44)')
             f.locator('.attachment-list .attachment-row').last.get_by_role('button',name='Remove draft attachment').tap()
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(3)
-            f.locator('.attachment-dialog header button').tap()
+            f.locator('.attachment-dialog').get_by_role('button',name='Close',exact=True).tap()
             f.locator('#msg').fill('Separate text bubble')
             send_committed()
             expect(f.locator('.message .markdown')).to_have_text('Separate text bubble')
@@ -125,7 +134,7 @@ def main():
             expect(viewer).to_contain_text('Diagram.png')
             viewer.get_by_role('button',name='Close',exact=True).tap()
             expect(f.locator('.attachment-dialog')).to_be_visible()
-            f.locator('.attachment-dialog header button').tap()
+            f.locator('.attachment-dialog').get_by_role('button',name='Close',exact=True).tap()
             f.locator('#attachInput').set_input_files(files[-2:-1])
             expect(f.locator('#pending .attachment-row')).to_have_count(1)
             send_committed()
@@ -344,7 +353,7 @@ def main():
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(2)
             expect(group).to_contain_text('2 files')
             expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
-            f.locator('.attachment-dialog header button').click()
+            f.locator('.attachment-dialog').get_by_role('button',name='Close',exact=True).click()
             f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
             f.locator('#tools').get_by_role('button',name='Favorites',exact=True).evaluate('button=>button.click()')
             expect(f.locator('#workspace .attachment-hit')).to_contain_text('Camera.JPG')
@@ -384,6 +393,50 @@ def main():
             f.locator('#msg').fill('x'*400)
             assert f.locator('.compose').evaluate('e=>e.scrollWidth===e.clientWidth && e.querySelector("textarea").getBoundingClientRect().right<=e.querySelector("#send").getBoundingClientRect().left')
             assert f.locator('body').evaluate('e=>e.scrollWidth<=e.clientWidth')
+
+            # Append to the selected existing group, not the composer or another message.
+            groups=f.locator('.message-attachments .attachment-group')
+            expect(groups).to_have_count(1)
+            other=f.locator('.message-attachments:not(:has(.attachment-group))')
+            snapshot=lambda:other.evaluate_all('nodes=>nodes.map(n=>[n.textContent,[...n.querySelectorAll("img")].map(i=>i.alt)])')
+            untouched=snapshot()
+            assert untouched
+            groups.first.tap()
+            existing=dlg.locator('.attachment-list .attachment-meta strong').all_text_contents()
+            close=dlg.get_by_role('button',name='Close',exact=True)
+            for width in (320,1280):
+                page.set_viewport_size({'width':width,'height':690})
+                assert dlg.locator('.attachment-header-actions').evaluate('''el=>{
+                  const [a,b]=el.children;
+                  const s=getComputedStyle(a), t=getComputedStyle(b);
+                  return a.offsetWidth===b.offsetWidth&&a.offsetHeight===b.offsetHeight&&a.offsetHeight>=44&&
+                    s.backgroundColor===t.backgroundColor&&s.borderColor===t.borderColor&&s.color===t.color&&
+                    el.closest('dialog').scrollWidth<=el.closest('dialog').clientWidth;
+                }''')
+            page.set_viewport_size({'width':320,'height':690})
+            with page.expect_file_chooser() as pick:
+                add.tap()
+            pick.value.set_files({'name':'Too-large.bin','mimeType':'application/octet-stream','buffer':bytes(20*1024**2+1)})
+            expect(dlg.get_by_role('status')).to_contain_text('20 MiB per file')
+            expect(dlg.locator('.attachment-list .attachment-meta strong')).to_have_text(existing)
+            with page.expect_file_chooser() as pick:
+                add.tap()
+            pick.value.set_files({'name':'Extra.txt','mimeType':'text/plain','buffer':b'attachment append persistence'})
+            expect(dlg.locator('.attachment-list .attachment-meta strong')).to_have_text([*existing,'Extra.txt'])
+            expect(dlg.locator('.attachment-summary')).to_contain_text(str(len(existing)+1)+' files')
+            expect(groups.first).to_contain_text(str(len(existing)+1)+' files')
+            assert snapshot()==untouched
+            expect(f.locator('#pending .attachment-card')).to_have_count(0)
+            close.tap()
+            expect(groups.first).to_be_focused()
+            page.reload()
+            expect(groups.first).to_contain_text(str(len(existing)+1)+' files')
+            groups.first.tap()
+            expect(dlg.locator('.attachment-list .attachment-meta strong')).to_have_text([*existing,'Extra.txt'])
+            dlg.locator('.attachment-hit').filter(has_text='Extra.txt').click(button='right')
+            with page.expect_download() as appended:
+                actions.get_by_role('button',name='Download',exact=True).click()
+            assert Path(appended.value.path()).read_bytes()==b'attachment append persistence'
             assert not errors, errors
             browser.close()
         finally:

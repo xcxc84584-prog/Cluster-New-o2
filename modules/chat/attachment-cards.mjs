@@ -6,6 +6,14 @@ const words = {
  es:['Adjuntos','{n} archivos','Abrir adjuntos','Cerrar','Ver','Quitar adjunto del borrador'],
  hi:['अटैचमेंट','{n} फ़ाइलें','अटैचमेंट खोलें','बंद करें','देखें','मसौदे से अटैचमेंट हटाएँ'],
 };
+const appendWords = {
+ zh:['追加附件','未能追加檔案。','單檔上限 {file} MiB，附件合計上限 {total} MiB。'],
+ en:['Add attachments','Could not add files.','Limit: {file} MiB per file, {total} MiB total.'],
+ fr:['Ajouter des pièces jointes','Impossible d’ajouter les fichiers.','Limite : {file} Mio par fichier, {total} Mio au total.'],
+ ja:['添付ファイルを追加','ファイルを追加できませんでした。','上限：1 ファイル {file} MiB、合計 {total} MiB。'],
+ es:['Añadir adjuntos','No se pudieron añadir los archivos.','Límite: {file} MiB por archivo y {total} MiB en total.'],
+ hi:['अटैचमेंट जोड़ें','फ़ाइलें नहीं जोड़ी जा सकीं।','सीमा: प्रति फ़ाइल {file} MiB, कुल {total} MiB।'],
+};
 const languageTag = l => l === 'zh' ? 'zh-TW' : l;
 const ext = file => /\.([a-z0-9]{1,8})$/i.exec(file.name || '')?.[1].toUpperCase() || '';
 function badge(file) {
@@ -20,7 +28,7 @@ function badge(file) {
 }
 const make = (tag, cls) => Object.assign(document.createElement(tag),{className:cls});
 const bytes = f => Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
-export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage}) {
+export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits}) {
  const label = (i,n) => (words[language()] || words.en)[i].replace('{n}',String(n ?? ''));
  const size = n => {
   const unit = n >= 1024 ** 2 ? 'MB' : n >= 1024 ? 'KB' : 'B';
@@ -31,11 +39,45 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
  dialog.setAttribute('aria-labelledby','attachment-title');
  const header = document.createElement('header'), title = make('span','attachment-title');
  title.id = 'attachment-title';
+ const addLabel=()=> (appendWords[language()]||appendWords.en)[0];
  const close = action('close',3,() => dialog.close());close.autofocus = true;
+ const tools = make('div','attachment-header-actions');
+ const input = document.createElement('input');
+ input.type='file';input.multiple=true;input.hidden=true;input.className='attachment-append-input';
+ const add = action('attach',3,() => {
+  if(!active?.canAppend||!dialog.open)return;
+  picking=active;input.value='';input.click();
+ });
+ add.classList.add('attachment-append');
+ const status=make('p','attachment-append-status');status.setAttribute('role','status');status.hidden=true;
  const summary = make('p','attachment-summary');
  const list = make('div','attachment-list');
- header.append(title, close);dialog.append(header,summary,list);document.body.append(dialog);
- let active, owner;
+ tools.append(add,close);header.append(title,tools);dialog.append(header,summary,status,list,input);document.body.append(dialog);
+ let active, owner, picking, appendError='';
+ function showAppendStatus(){
+  const [,failed,limit]=appendWords[language()]||appendWords.en;
+  status.textContent=appendError==='ATTACHMENT_LIMIT'
+   ?limit.replace('{file}',String(limits.file/1024**2)).replace('{total}',String(limits.total/1024**2))
+   :appendError?failed:'';
+  status.hidden=!appendError;
+ }
+ input.addEventListener('cancel',()=>{picking=null;});
+ input.onchange=()=>{
+  const target=picking,files=Array.from(input.files||[]);
+  picking=null;input.value='';
+  if(!target||!files.length||target!==active||!dialog.open)return;
+  void guard.process(dialog,async()=>{
+   add.disabled=true;appendError='';showAppendStatus();
+   try{
+    const current=()=>dialog.open&&active===target;
+    const next=await appendFiles(target,files,current);
+    if(!current()||!next)return;
+    target.files=next.files;owner=next.owner||owner;renderDialog();
+   }catch(error){
+    if(dialog.open&&active===target){appendError=error.code||'ATTACHMENT_APPEND_FAILED';showAppendStatus();}
+   }finally{add.disabled=false;}
+  });
+ };
  function action(key, i, callback) {
   const btn = make('button','attachment-button');
   btn.type = 'button'; btn.innerHTML = icon(key);
@@ -66,13 +108,15 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
  function renderDialog() {
   title.textContent = label(0);summary.textContent = summarize(active.files);
   close.setAttribute('aria-label',label(3));close.title = label(3);
+  add.hidden=!active.canAppend;add.title=addLabel();add.setAttribute('aria-label',addLabel());
+  showAppendStatus();
   const scroll=list.scrollTop;
   list.replaceChildren(...active.files.map((f,i)=>row(f,active,i,true)));list.scrollTop=scroll;
  }
- dialog.addEventListener('close',()=>{if(owner?.isConnected)owner.focus();active=null;owner=null;});
- function render(files,{pending=false, readonly=false,message=null,onHold=null}={}) {
+ dialog.addEventListener('close',()=>{if(owner?.isConnected)owner.focus();active=null;owner=null;picking=null;});
+ function render(files,{pending=false, readonly=false,message=null,onHold=null,canAppend=false}={}) {
   const card = make('div','attachment-card');
-  const options = {files,pending,readonly,message,onHold};
+  const options = {files,pending,readonly,message,onHold,canAppend:!readonly&&canAppend};
   if (files.length === 1) { card.append(row(files[0],options,0));return card; }
   const group = make(readonly?'div':'button','attachment-group');
   const stack = make('span','attachment-stack');stack.innerHTML = icon('stack');
@@ -82,7 +126,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
    const chevron = make('span','attachment-arrow');chevron.innerHTML = icon('expandFile');group.append(chevron);
    group.type = 'button';group.setAttribute('aria-haspopup','dialog');group.setAttribute('aria-label',label(2)+' · '+desc.textContent);
    guard.bind(group,{canHold:()=>!!(onHold||message),hold:()=>onHold?onHold():manage(message,null)});
-   group.onclick = () => {active=options;owner=group;renderDialog();guard.open(dialog);};
+   group.onclick = () => {active=options;owner=group;appendError='';renderDialog();guard.open(dialog);};
   }
   card.append(group);return card;
  }
