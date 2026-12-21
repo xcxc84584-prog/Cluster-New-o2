@@ -20,10 +20,10 @@ SETUP = """async()=>{
  const {mountWpsPanel}=await import('/modules/wps/panel.mjs');
  const {ARTIFACT_COMMANDS}=await import('/modules/artifact/registry.mjs');
  let panel, received, seq=0;
- const events=[];
+ const events=[],collabCalls=[];
  const note=event=>{events.unshift(event);panel?.refreshHistory();return true;};
  const core=createCommandCore({actorId:'fixture',storage:localStorage,engine:{execute:async()=>({ok:true})},
-   approve:detail=>panel.authorization(detail),audit:note});
+   approve:detail=>panel.authorization(detail),audit:note,collabApi:async(op,args)=>{collabCalls.push({op,args});return {runtimeEnabled:true,mergeEnabled:false,mode:'READ_ONLY'}}});
  panel=mountWpsPanel(document.querySelector('#host'),{core,mounts:{list:async()=>[]},readLogs:()=>events,
   executeArtifact:async({command,content,signal})=>{
    const commandPath=command.trim().split(/\\s+/).slice(0,3).join(' '), descriptor=ARTIFACT_COMMANDS.find(c=>c.path===commandPath);
@@ -41,7 +41,7 @@ SETUP = """async()=>{
    return {status,error};
   }});
  window.fixture={review:()=>{window.reviewResult=null;void core.authorizeArtifact({source:'chat',commandId:'artifact.pdf.review-page',
-  roomId:'room-a',artifactId:'art_review',page:2,revision:4},{verify:()=>true}).then(g=>{window.reviewResult=g();});},localize:i=>panel.setLanguage(i),received:()=>received,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale]};
+  roomId:'room-a',artifactId:'art_review',page:2,revision:4},{verify:()=>true}).then(g=>{window.reviewResult=g();});},localize:i=>panel.setLanguage(i),received:()=>received,collabCalls:()=>collabCalls,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale]};
 }"""
 
 
@@ -127,6 +127,8 @@ def main():
         assert all('artifact md '+x in exported for x in ('create','write','append','read','inspect','validate','commit','export','delete'))
         assert 'wps direct file read' in exported
         assert '## wps stream resume' in exported
+        assert '## wps collab runtime run' in exported
+        assert '## wps collab runtime stop' in exported
         assert '## artifact pdf review-page' in exported and 'Chat only · one-time approval' in exported
         assert '## md document patch' in exported
         assert '## md file append' in exported and 'Internal only · '+chr(96)+'wps direct file append' in exported
@@ -149,6 +151,19 @@ def main():
         expect(control('output')).to_contain_text('SUCCESS')
         assert page.evaluate('fixture.received().command.endsWith("--content-ref content_inline")')
         assert page.evaluate('fixture.received().content')=='# Private test content'
+        control('input').fill('wps collab runtime create --prompt "test collaboration" --budget 12000')
+        control('run').click()
+        expect(control('auth')).to_contain_text('12000')
+        expect(control('always')).to_be_hidden()
+        assert page.evaluate('fixture.collabCalls().length')==0
+        control('once').click()
+        expect(control('output')).to_contain_text('"runtimeEnabled": true')
+        assert page.evaluate('fixture.collabCalls()[0].op')=='create'
+        control('input').fill('wps collab factor inspect')
+        control('run').click()
+        expect(control('output')).to_contain_text('"runtimeEnabled": true')
+        page.wait_for_function('fixture.collabCalls().length>=2')
+        assert page.evaluate('fixture.collabCalls()[1].op')=='status'
         page.locator('.wps-tabs [data-tab=logs]').click()
         control('logsearch').fill('art_fixture')
         record = page.locator('.wps-record')
@@ -168,3 +183,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

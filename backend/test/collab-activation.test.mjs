@@ -68,10 +68,17 @@ test('runtime CLI is registered but only an explicit local owner with one-time a
  decision='always';assert.equal((await core.execute(command,{owner:true})).status,'DENIED');assert.equal(calls,1);
 });
 test('PostgreSQL session-bound runtime rejects cross-account access, logout and direct worker table privileges',{skip:!process.env.O2_TEST_PG_URL},async()=>{
- const {Client}=await import('pg'),a=new Client({connectionString:process.env.O2_TEST_PG_URL}),b=new Client({connectionString:process.env.O2_TEST_PG_URL});
- await Promise.all([a.connect(),b.connect()]);
- const exec=async(c,sql,args=[])=>{const r=await c.query(sql,args);return r.rows};
+ const {Client}=await import('pg');
+ // The existing Google test checks the *whole table* count in its database.
+ // Use an isolated, uniquely named ephemeral database; never delete shared rows.
+ const admin=new Client({connectionString:process.env.O2_TEST_PG_URL}),fixture='collab_ci_'+crypto.randomUUID().replaceAll('-','');
+ await admin.connect();let a,b,created=false;
  try{
+  await admin.query('CREATE DATABASE '+fixture);created=true;
+  const connection=new URL(process.env.O2_TEST_PG_URL);connection.pathname='/'+fixture;
+  a=new Client({connectionString:connection.href});b=new Client({connectionString:connection.href});
+  await Promise.all([a.connect(),b.connect()]);
+  const exec=async(c,sql,args=[])=>{const r=await c.query(sql,args);return r.rows};
   for(const p of ['001_google.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
   const id=crypto.randomUUID(),other=crypto.randomUUID(),treeId=crypto.randomUUID(),h='a'+crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','').slice(0,31),j='b'+h.slice(1);
   await a.query('INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name) VALUES($1::uuid,$1::uuid::text,\'a\'),($2::uuid,$2::uuid::text,\'b\')',[id,other]);
@@ -87,7 +94,7 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   await assert.rejects(b.query('SELECT state FROM cluster_o2_collab_runtime.runtime_state'),/permission denied/);
   await runtime.runOne();assert.equal((await store.read()).tasks[0].result,'done');
   await a.query('DELETE FROM cluster_o2_google.sessions WHERE digest=$1',[h]);assert.equal(await store.read(),null);
- }finally{await Promise.all([a.end(),b.end()])}
+ }finally{await Promise.allSettled([a?.end(),b?.end()]);try{if(created)await admin.query('DROP DATABASE '+fixture)}finally{await admin.end()}}
 });
 
 test('local runtime cancel aborts the provider request without claiming durable tree stop',async()=>{
