@@ -107,3 +107,16 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 .md-diagram img{display:block;max-inline-size:100%;block-size:auto;margin:.5em auto}
 .md-diagram [hidden]{display:none!important}
 .md-diagram pre{overflow:auto;max-inline-size:100%}
+
+/* Keep wide diagrams inside a keyboard/touch scroll region. The main document
+   never expands with zoom and the isolated SVG stays in image mode. */
+.md-diagram-panel{min-inline-size:0;max-inline-size:100%;margin-block:.4em}
+.md-diagram-viewport{overflow:auto;max-inline-size:100%;max-block-size:65dvh;min-inline-size:0;overscroll-behavior:contain;touch-action:pan-x pan-y}
+.md-diagram-viewport img.md-mermaid{display:block;max-inline-size:none;block-size:auto;margin:0;user-select:none}
+.md-diagram-viewport.dragging{cursor:grabbing}
+.md-diagram-dialog{box-sizing:border-box;inline-size:calc(100vw - 16px);max-inline-size:none;block-size:calc(100dvh - 16px);max-block-size:none;padding:12px;background:var(--surface,Canvas);color:inherit;border:1px solid var(--line,#8885);border-radius:8px}
+.md-diagram-dialog[open]{display:flex;flex-direction:column;gap:6px}
+.md-diagram-dialog::backdrop{background:#0008}
+.md-diagram-dialog .md-diagram-panel{display:flex;flex-direction:column;flex:1;min-block-size:0}
+.md-diagram-dialog .md-diagram-viewport{flex:1;max-block-size:none;min-block-size:0}
+.md-diagram-dialog .md-diagram-close{align-self:flex-end;font:inherit;background:transparent;color:inherit;border:1px solid var(--line,#8885);border-radius:6px;cursor:pointer}
