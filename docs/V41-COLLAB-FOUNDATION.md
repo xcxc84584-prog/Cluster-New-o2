@@ -50,3 +50,9 @@
 - Stream 與自動 Markdown 會在「準備提交」日誌寫入後才最後核對原檔。確認原檔已變更時，不關閉寫入器、不發布，並保留已傳的片段。未明確得到關閉結果或寫後驗證失敗則保留未知狀態；後續新建暫存不會把新版未對帳日誌當成普通期限資料清掉。此保留不追溯先前已被清除的資料；暫存容量與對帳清理仍需完整合併流程。
 - 此處強化的是既有**瀏覽器本機寫入**，不是讓 Collab Runtime 開始執行。資料庫權威租約和跨裝置檔案引用尚未接到 native `close()`；IndexedDB 和作業系統檔案也不是同一交易。現有瀏覽器 API 無法將版本比較和寫入做成原子 CAS，不承諾消除最後一瞬間的外部程式競態。
 - CI Chromium 固定在 Ubuntu 24.04；前一回 `ubuntu-latest` 的 Ubuntu 26.04 runner 在安裝瀏覽器相依時遇到 Microsoft 套件庫 HTTP 403。若瀏覽器或建置階段未成功，後續測試不應再列成一串應用程式失敗；一旦建置完成，測試個別失敗不阻止其餘案例執行。
+
+### P0 第四段：可靠 Outbox 至持久接收端（候選）
+
+- 新增 `db/013_collab_outbox.sql`（依賴 011），把不可變 producer receipt 與 delivery state 分離。每帳號、每任務樹按 revision 尋找第一筆未交付事件，跨樹可並行；原子 claim、資料庫時間、30 秒 claim lease、單調 attempt、舊 claim 拒絕、上限 300 秒的指數退避，沒有永久丟棄事件。
+- `backend/src/collab-outbox.mjs` 提供可信帳號範圍的有界 drain。將事件交付給 PostgreSQL 持久 inbox（唯一事件鍵與原始 receipt 外鍵）；寫入 inbox 與完成 delivery 同一交易，重送不重複建立，未知結果不得撤銷已完成交付。不是外部事件匯流排的 exactly-once 保證。
+- 新增真實 PostgreSQL 多連線驗證：同事件競爭、租戶隔離、順序、重試、租約到期、舊 claim、重送及故障回滾；以最新 CI 為準。未新增 Worker 定時觸發、Unified Log 消費器或正式 Neon 角色，P0-09 仍待服務端接線及 staging 驗收。Runtime 保持停用，不開放文件合併。

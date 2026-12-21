@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {createCollabOutbox} from '../src/collab-outbox.mjs';
 import {createCollabLeases} from '../src/collab-leases.mjs';
 import {createCollabAuthority} from '../src/collab-authority.mjs';
 import {COLLAB_AUTHORITY_POLICY} from '../../modules/core/ai-main-core.mjs';
 
 const migration=new URL('../../db/011_collab_authority.sql',import.meta.url);
 const leasesMigration=new URL('../../db/012_collab_leases.sql',import.meta.url);
+const outboxMigration=new URL('../../db/013_collab_outbox.sql',import.meta.url);
 const id=()=>crypto.randomUUID();
 const first=()=>({treeId:'tree',rootId:'root',operationId:id(),tokenBudget:1200,lifetimeMs:60000});
 test('Collab authority is actor-bound and rejects invalid or unbounded requests before storage',async()=>{
@@ -119,6 +121,59 @@ async function exerciseLeases(sendA,sendB,admin){
  assert.equal(count.n,1);
 }
 
+async function exerciseOutbox(sendA,sendB,admin){
+ const actor=id(),otherId=id();
+ const authority=createCollabAuthority({query:sendA,verifiedActorId:actor});
+ const otherAuthority=createCollabAuthority({query:sendB,verifiedActorId:otherId});
+ await authority.create(first());
+ await authority.enqueue({treeId:'tree',expected:0,operationId:id(),taskId:'one'});
+ await otherAuthority.create(first());
+ const a=createCollabOutbox({query:sendA,verifiedActorId:actor});
+ const b=createCollabOutbox({query:sendB,verifiedActorId:actor});
+ const other=createCollabOutbox({query:sendB,verifiedActorId:otherId});
+ const race=await Promise.all([a.claim(),b.claim()]);
+ assert.deepEqual(race.map(x=>x.status).sort(),['CLAIMED','EMPTY']);
+ const e=race.find(x=>x.status==='CLAIMED');
+ assert.equal(e.revision,0);
+ assert.equal((await other.deliver(e)).status,'STALE_CLAIM');
+ assert.equal((await b.claim()).status,'EMPTY');
+ assert.equal((await a.retry(e)).status,'RETRY_SCHEDULED');
+ assert.equal((await b.claim()).status,'EMPTY');
+ await admin("UPDATE cluster_o2_collab.outbox_delivery SET next_attempt_at=clock_timestamp()-interval '1 second' WHERE actor_id=$1",[actor]);
+ const again=await b.claim();
+ assert.equal(again.attempt,'2');
+ assert.equal(again.revision,0);
+ assert.equal((await a.deliver(e)).status,'STALE_CLAIM');
+ await admin("UPDATE cluster_o2_collab.outbox_delivery SET lease_until=clock_timestamp()-interval '1 second' WHERE actor_id=$1",[actor]);
+ const recovered=await a.claim();
+ assert.equal(recovered.attempt,'3');
+ assert.equal((await b.deliver(again)).status,'STALE_CLAIM');
+ // A failure after receiver insertion must roll it back with the delivery.
+ await admin(`CREATE OR REPLACE FUNCTION cluster_o2_collab.test_break_delivery()
+ RETURNS trigger LANGUAGE plpgsql AS $ BEGIN
+ IF NEW.delivered_at IS NOT NULL THEN RAISE EXCEPTION 'fixture delivery unavailable'; END IF;
+ RETURN NEW; END $;
+ CREATE TRIGGER test_break_delivery BEFORE UPDATE ON cluster_o2_collab.outbox_delivery
+ FOR EACH ROW EXECUTE FUNCTION cluster_o2_collab.test_break_delivery()`,[]);
+ try{
+  await assert.rejects(a.deliver(recovered),/fixture delivery unavailable/);
+  const [n]=await admin('SELECT count(*)::int AS n FROM cluster_o2_collab.event_inbox WHERE actor_id=$1',[actor]);
+  assert.equal(n.n,0);
+ }finally{
+  await admin('DROP TRIGGER test_break_delivery ON cluster_o2_collab.outbox_delivery; DROP FUNCTION cluster_o2_collab.test_break_delivery()',[]);
+ }
+ assert.equal((await a.deliver(recovered)).status,'DELIVERED');
+ assert.equal((await b.deliver(recovered)).status,'DELIVERED');
+ assert.equal((await b.retry(recovered)).status,'STALE_CLAIM');
+ assert.deepEqual(await a.drain(),{delivered:1,retried:0,stale:0});
+ assert.equal((await b.claim()).status,'EMPTY');
+ assert.deepEqual(await other.drain(),{delivered:1,retried:0,stale:0});
+ const rows=await admin('SELECT revision FROM cluster_o2_collab.event_inbox WHERE actor_id=$1 ORDER BY revision',[actor]);
+ assert.deepEqual(rows,[{revision:0},{revision:1}]);
+ const [n]=await admin('SELECT count(*)::int AS n FROM cluster_o2_collab.tree_outbox WHERE actor_id=$1',[actor]);
+ assert.equal(n.n,2);
+}
+
 test('PostgreSQL Collab authority: competing connections, tenant scope, idempotency and atomic outbox',
  {skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
@@ -133,6 +188,8 @@ test('PostgreSQL Collab authority: competing connections, tenant scope, idempote
   await exercise(a,b,admin);
   const leases=await readFile(leasesMigration,'utf8');await admin(leases);await admin(leases);
   await exerciseLeases(a,b,admin);
+  const outbox=await readFile(outboxMigration,'utf8');await admin(outbox);await admin(outbox);
+  await exerciseOutbox(a,b,admin);
  }finally{await Promise.all(clients.map(c=>c.end()));}
 });
 
@@ -149,5 +206,7 @@ test('local PostgreSQL engine smoke with the same SQL and fixture (not separate 
   await exercise(query,query,query);
   const leases=await readFile(leasesMigration,'utf8');await db.exec(leases);await db.exec(leases);
   await exerciseLeases(query,query,query);
+  const outbox=await readFile(outboxMigration,'utf8');await db.exec(outbox);await db.exec(outbox);
+  await exerciseOutbox(query,query,query);
  }finally{await db.close();}
 });
