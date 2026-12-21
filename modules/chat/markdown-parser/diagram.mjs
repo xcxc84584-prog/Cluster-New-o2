@@ -72,13 +72,55 @@ function watch(node,start){
  }
  pending.set(node,start);observer.observe(node);
 }
+const navWords={
+ zh:['縮小','放大','還原','全螢幕','關閉'],
+ en:['Zoom out','Zoom in','Reset zoom','Fullscreen','Close'],
+ fr:['Zoom arrière','Zoom avant','Réinitialiser','Plein écran','Fermer'],
+ ja:['縮小','拡大','リセット','全画面','閉じる'],
+ es:['Alejar','Acercar','Restablecer','Pantalla completa','Cerrar'],
+ hi:['ज़ूम घटाएँ','ज़ूम बढ़ाएँ','रीसेट','पूर्ण स्क्रीन','बंद करें']
+};
+function diagramNavigation(figure,img){
+ const labels=navWords[document.documentElement.lang.split('-')[0]]||navWords.en;
+ const panel=document.createElement('div'),tools=document.createElement('div'),viewport=document.createElement('div');
+ panel.className='md-diagram-panel';tools.className='md-diagram-controls';viewport.className='md-diagram-viewport';
+ viewport.tabIndex=0;viewport.setAttribute('aria-label',locale()[2]);viewport.append(img);
+ let scale=1;
+ function setZoom(next){
+  const x=(viewport.scrollLeft+viewport.clientWidth/2)/(viewport.scrollWidth||1),y=(viewport.scrollTop+viewport.clientHeight/2)/(viewport.scrollHeight||1);
+  scale=Math.max(1,Math.min(8,next));
+  img.style.inlineSize='min('+(scale*100)+'%, '+((img.naturalWidth||viewport.clientWidth||1)*scale)+'px)';
+  viewport.scrollLeft=x*viewport.scrollWidth-viewport.clientWidth/2;
+  viewport.scrollTop=y*viewport.scrollHeight-viewport.clientHeight/2;
+  reset.textContent=Math.round(scale*100)+'%';
+  minus.disabled=scale===1;plus.disabled=scale===8;
+ }
+ function button(content,label,action){const b=document.createElement('button');b.type='button';b.textContent=content;b.setAttribute('aria-label',label);b.title=label;b.onclick=action;return b}
+ const minus=button('−',labels[0],()=>setZoom(scale/1.5)),plus=button('+',labels[1],()=>setZoom(scale*1.5)),reset=button('100%',labels[2],()=>setZoom(1));
+ const modal=document.createElement('dialog');modal.className='md-diagram-dialog';modal.setAttribute('aria-label',locale()[2]);
+ const close=button('×',labels[4],()=>modal.close());close.className='md-diagram-close';
+ const full=button('⛶',labels[3],()=>{if(!modal.open){modal.append(panel);modal.showModal();setZoom(scale);close.focus()}});
+ modal.addEventListener('close',()=>{figure.insertBefore(panel,modal);setZoom(scale);full.focus()});
+ tools.append(minus,reset,plus,full);panel.append(tools,viewport);modal.append(close);figure.append(panel,modal);
+ img.draggable=false;
+ img.addEventListener('load',()=>setZoom(scale),{once:true});
+ let drag=null;
+ viewport.addEventListener('pointerdown',e=>{
+  if(e.pointerType!=='mouse'||e.button!==0||viewport.scrollWidth<=viewport.clientWidth&&viewport.scrollHeight<=viewport.clientHeight)return;
+  drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};viewport.setPointerCapture(e.pointerId);viewport.classList.add('dragging');e.preventDefault();
+ });
+ viewport.addEventListener('pointermove',e=>{if(drag?.id===e.pointerId){viewport.scrollLeft=drag.left+drag.x-e.clientX;viewport.scrollTop=drag.top+drag.y-e.clientY}});
+ for(const event of ['pointerup','pointercancel','lostpointercapture'])viewport.addEventListener(event,e=>{if(drag?.id===e.pointerId){drag=null;viewport.classList.remove('dragging')}});
+ setZoom(1);
+ return {set hidden(value){panel.hidden=value;if(value&&modal.open)modal.close()},remove(){modal.remove();panel.remove()}};
+}
 export function mermaidBlock(source){
  const figure=document.createElement('figure');figure.className='md-diagram';
  const controls=document.createElement('div');controls.className='md-diagram-controls';
  const button=document.createElement('button');button.type='button';button.textContent=locale()[0];
  const code=document.createElement('pre'),text=document.createElement('code');text.textContent=source;code.append(text);
  const status=document.createElement('span');status.setAttribute('role','status');
- let img,loading=false,shown=false;
+ let img,nav,loading=false,shown=false;
  async function start(){
   if(loading||img||!figure.isConnected)return;
   unwatch(figure);loading=true;button.disabled=true;status.textContent='…';
@@ -88,12 +130,12 @@ export function mermaidBlock(source){
    img=document.createElement('img');img.className='md-svg md-mermaid';img.alt='Mermaid';img.decoding='async';img.referrerPolicy='no-referrer';
    // SVG image mode, never insert executable XML into the parent DOM.
    img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
-   img.onerror=()=>{img?.remove();img=null;shown=false;code.hidden=false;button.textContent=locale()[0];status.textContent=locale()[3]};
-   figure.append(img);shown=true;code.hidden=true;button.textContent=locale()[1];status.textContent='';
+   img.onerror=()=>{nav?.remove();img?.remove();img=null;shown=false;code.hidden=false;button.textContent=locale()[0];status.textContent=locale()[3]};
+   nav=diagramNavigation(figure,img);shown=true;code.hidden=true;button.textContent=locale()[1];status.textContent='';
   }catch(e){status.textContent=locale()[3]+' ('+(e.code||'DIAGRAM_RENDER_FAILED')+')'}
   finally{button.disabled=false;loading=false}
  }
- button.onclick=()=>{if(!img){void start();return}shown=!shown;img.hidden=!shown;code.hidden=shown;button.textContent=locale()[shown?1:2]};
+ button.onclick=()=>{if(!img){void start();return}shown=!shown;nav.hidden=!shown;code.hidden=shown;button.textContent=locale()[shown?1:2]};
  controls.append(button,status);figure.append(controls,code);
  // renderMarkdown appends the figure synchronously, then lazy-observe.
  queueMicrotask(()=>{if(figure.isConnected)watch(figure,()=>void start())});
