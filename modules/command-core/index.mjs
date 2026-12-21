@@ -1,5 +1,5 @@
 import {createFactorService} from '../collab/factor.mjs';
-import {parse,fail,UI_COMMANDS} from './registry.mjs';
+import {parse,fail,UI_COMMANDS,commandFor} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
@@ -16,7 +16,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
   const timing=()=>({permission_wait_ms:Math.round(permissionMs),execution_ms:Math.max(0,Math.round(clock()-started-permissionMs))});
   const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
-   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,...(remoteTiming||{}),...timing(),...extra}});
+   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,...(remoteTiming||{}),...timing(),...extra}});
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false};activeTasks.set(taskKey,task);
   try{
@@ -60,7 +60,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
      markMutation(){guard();mutating=true;task.mutation=true;},
      audit(detail){safeAudit({...event('STARTED'),event_type:'COLLAB_FACTOR_CHANGE',category:'SECURITY',
       message:'Collab factor update prepared.',attributes:{source:'modules/collab/factor.mjs',old_values:JSON.stringify(detail.old_values),new_values:JSON.stringify(detail.new_values),old_revision:detail.old_revision,new_revision:detail.new_revision}});}});
-    const result=await linker.invoke(request,{actorId,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
+    const invoke=()=>linker.invoke(request,{actorId,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
      guard();
      if(detail.kind!=='browser'){
       const choice=await approve({...detail,id,actorId,agentSession,request,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});guard();return choice==='once';
@@ -79,6 +79,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
       if(verifyRemote)await verifyRemote();guard();
       await onPhase?.('RUNNING');guard();
      }},markMutation(){guard();mutating=true;task.mutation=true;},markRolledBack(){mutating=false;task.mutation=false;}});
+    // Until resource arbitration is wired, keep all mount mutations account-scoped.
+    const operation=commandFor(request.command)?.operation;
+    const writes=typeof operation==='string'&&/[WD]/.test(operation);
+    const result=writes?await locks.request('cluster-o2:wps-writer:'+actorId,{ifAvailable:true},lock=>{if(!lock)throw fail('COMMAND_BUSY');guard();return invoke();}):await invoke();
     // Never label an already committed operation cancelled solely because the deadline elapsed.
     if(!mutating)guard();
     return result;
