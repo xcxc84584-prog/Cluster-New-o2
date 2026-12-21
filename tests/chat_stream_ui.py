@@ -263,6 +263,23 @@ def main():
             f.locator('#msg').fill(prompt)
             f.locator('#send').tap()
             expect(f.locator('#notice')).to_have_text('剩餘Token額度不足以完成任務')
+            quota_copy = {
+                'en':'Not enough tokens left to complete the task.',
+                'fr':'Solde de jetons insuffisant pour terminer la tâche.',
+                'ja':'タスクを完了するための残りトークンが不足しています。',
+                'es':'No quedan suficientes tokens para completar la tarea.',
+                'hi':'कार्य पूरा करने के लिए पर्याप्त टोकन शेष नहीं हैं।',
+                'zh':'剩餘Token額度不足以完成任務',
+            }
+            for language, message in quota_copy.items():
+                f.locator('body').evaluate('''(body,lang)=>{
+                  const win=body.ownerDocument.defaultView,root=body.ownerDocument.documentElement;
+                  const vars=Object.fromEntries(['bg','fg','panel','hover','selected','control-border']
+                    .map(k=>[k,root.style.getPropertyValue('--'+k)]));
+                  win.clusterChatTheme(lang,vars);
+                }''',language)
+                expect(f.locator('#notice')).to_have_text(message)
+                expect(f.locator('#notice')).not_to_contain_text('DAILY_QUOTA_EXCEEDED')
             expect(f.locator('#send')).to_have_attribute('aria-label','送出')
             f.locator('#msg').fill('Short retry in same room')
             f.locator('#send').tap()
