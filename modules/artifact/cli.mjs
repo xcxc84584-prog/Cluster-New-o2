@@ -7,8 +7,8 @@ import {templateArtifactPlugin} from './templates.mjs';
 import {referenceArtifactPlugin} from './references.mjs';
 export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
-// This release has no external Artifact transport.
-const sources=new Set(['chat','web']);
+// MCP calls are accepted only through the trusted browser host authorization.
+const sources=new Set(['chat','web','mcp']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
 const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render','repair']);
@@ -121,11 +121,12 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
 
   let began=false;
   try{
-   if(!input||!sources.has(input.source)||input.agentSession!=null)throw artifactError('ARTIFACT_INVALID_REQUEST');
+   if(!input||!sources.has(input.source)||(input.source==='mcp'?(!input.taskId||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.agentSession||'')):input.agentSession!=null))throw artifactError('ARTIFACT_INVALID_REQUEST');
    for(const key of ['taskId','messageId','callId'])if(input[key]!=null&&(typeof input[key]!=='string'||!ident.test(input[key])))throw artifactError('ARTIFACT_INVALID_REQUEST');
-   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal};
+   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal,...(input.source==='mcp'?{agentSession:input.agentSession}:{})};
    route=parseArtifactCommand(input.command,registry);
    ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??route.params['template-id']??null};
+   if(ctx.source==='mcp'&&(['template','reference'].includes(route.command.parts[2])||route.command.chatOnly))throw artifactError('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
    if(route.command.chatOnly){
     if(ctx.source!=='chat'||input.pdfVision!==true||!PDF_VISION_POLICY.levels.includes(input.profileLevel))throw artifactError('PDF_VISION_UNAVAILABLE');
     if(!/^[1-9][0-9]{0,3}$/.test(route.params.page))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
@@ -160,8 +161,8 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    const saved=await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
    const state=saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
-   const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId]);
-   const key=ctx.callId&&writes.has(route.command.action)?JSON.stringify([ctx.source,ctx.taskId,ctx.callId]):null;
+   const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]);
+   const key=ctx.callId&&writes.has(route.command.action)?JSON.stringify([ctx.source,ctx.taskId,ctx.callId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]):null;
    const fingerprint=key?(await artifactDigest(JSON.stringify([ctx.commandId,ctx.messageId,Object.entries(route.params).sort(([a],[b])=>a.localeCompare(b)),content??null]))).sha256:null;
    const prior=key&&state.receipts.find(x=>x.key===key);
    guard();
@@ -180,6 +181,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    // readable/exportable, but another task may not mutate its working copy.
    const owned=state.docs.find(d=>d.id===route.params.id);
    const edits= !['create','read','inspect','check','stream-read','export','review-page'].includes(route.command.action);
+   if(ctx.source==='mcp'&&edits&&owned&&(owned.ownerMcpSession!==ctx.agentSession||owned.published))throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
    if(ctx.source==='chat'&&edits&&owned&&(!ctx.taskId||owned.ownerTask!==ctx.taskId||owned.published))
     throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
    if(ctx.source==='chat'&&route.command.action==='create'&&!ctx.taskId)
@@ -208,8 +210,8 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(pdfAction==='export')progress('PDF_EXPORTING');
    const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary});
    if(out.dirty&&out.doc){
-    if(route.command.action==='create')out.doc.ownerTask=ctx.source==='chat'?ctx.taskId:null;
-    else if(edits&&ctx.source==='web')out.doc.ownerTask=null;
+    if(route.command.action==='create'){out.doc.ownerTask=ctx.source==='chat'?ctx.taskId:null;if(ctx.source==='mcp')out.doc.ownerMcpSession=ctx.agentSession;}
+    else if(edits&&ctx.source==='web'){out.doc.ownerTask=null;delete out.doc.ownerMcpSession;}
     if(route.command.action==='export'&&!out.error)out.doc.published=true;
    }
    const artifact=artifactMetadata(out.doc);

@@ -92,10 +92,14 @@ const remoteCrudCommands=['create','delete'].flatMap(kind=>Object.entries({
  requiresConsent:true,required:Object.freeze(['resource','path',...fields]),optional:Object.freeze([]),
  description:Object.freeze(['MCP staged '+kind,'MCP 交易式'+(kind==='create'?'建立':'刪除'),'MCP '+kind+' transactionnel','MCP トランザクション '+kind,'MCP '+kind+' transaccional','MCP लेनदेन '+kind].map(x=>x+' · '+phase))
 })));
+const remoteArtifactCommands=Object.entries({room:[[],[]],run:[['room','command'],['content-base64']]}).map(([phase,[required,optional]])=>Object.freeze({
+ id:'wps collab remote-artifact '+phase,action:'remoteArtifact.'+phase,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,requiresConsent:true,
+ required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(['MCP scoped chat artifact','MCP 聊天室文件','Artefact de chat MCP','MCP チャット資料','Artefacto de chat MCP','MCP चैट आर्टिफैक्ट'].map(x=>x+' · '+phase))
+}));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands));
+})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -154,7 +158,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  }
  if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mode)words.splice(1,0,'direct');else words[1]=mode;
  const depth=mode==='stream'?3:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');

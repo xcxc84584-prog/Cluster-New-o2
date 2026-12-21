@@ -1397,7 +1397,11 @@ async function saveMarkdownAttachment(file,value){
 }
 window.clusterArtifactWeb=async function(options){
  if(!ready||disposed||hasWork()||storageFailed)return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
- const room=chatId,cli=artifactsForRoom(room),taskId=crypto.randomUUID();
+ const remote=options.remote;
+ if(remote&&![remote.sessionId,remote.taskId].every(v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v||'')))return artifactError('ARTIFACT_INVALID_REQUEST');
+ if(options.discover)return remote?{status:'SUCCESS',roomId:chatId}:artifactError('ARTIFACT_INVALID_REQUEST');
+ if(remote&&(remote.roomId!==chatId||options.uploads))return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
+ const room=chatId,cli=artifactsForRoom(room),taskId=remote?.taskId??crypto.randomUUID();
  let created;
  const target={id:'web:'+room,choose(file){
   return messages.find(m=>m.artifactWeb===file.artifactId)||
@@ -1407,7 +1411,7 @@ window.clusterArtifactWeb=async function(options){
  try{
   await flushChat();
   const result=await cli.run({command:options.command,content:options.content,uploads:options.uploads?structuredClone(options.uploads):undefined,signal:options.signal,
-   source:'web',taskId,callId:taskId},target);
+   source:remote?'mcp':'web',taskId,callId:taskId,...(remote?{agentSession:remote.sessionId}:{})},target);
   if(target.updated){renderMessages();syncChatName();}
   return result;
  }catch(e){return artifactError(e.code||'ARTIFACT_UNAVAILABLE');}

@@ -72,3 +72,38 @@ test('MCP discovery includes mounted MD/PDF aliases and scoped operation flags',
  await f.core.setRule('wps direct file read','DENY');
  assert.equal((await f.core.execute('md file read --resource root --path doc.md',ctx)).error,'COMMAND_DENIED');
 });
+
+test('MCP Artifact gateway requires a claimed session and limits commands to room-scoped MD/PDF',async()=>{
+ const calls=[],data=new Map(),sessionId=crypto.randomUUID();
+ let active=true;
+ const core=createCommandCore({actorId:'actor',storage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)},engine:{},locks:{request:async(_k,_o,f)=>f({})},
+  approve:async()=> 'once',audit:()=>true,artifactApi:async(op,args,ctx)=>{await ctx.verify();calls.push({op,args,ctx});return {status:'SUCCESS',roomId:'room-a'}}});
+ const remote=()=>({agentSession:sessionId,remoteTask:crypto.randomUUID(),remoteBudgetMs:60000,verifyRemote:async()=>{if(!active)throw Object.assign(Error('closed'),{code:'TASK_CLOSED'})}});
+ const run=(cmd,extra='')=>core.execute("wps collab remote-artifact run --room room-a --command '"+cmd+"' "+extra,remote());
+ assert.equal((await core.execute('wps collab remote-artifact room',{owner:true})).error,'COLLAB_MCP_CLAIM_REQUIRED');
+ assert.equal((await core.execute('wps collab remote-artifact room',remote())).result.roomId,'room-a');
+ assert.equal((await run('artifact md write --id art_'+ 'a'.repeat(32)+' --content-ref content_inline','--content-base64 aGVsbG8=')).status,'SUCCESS');
+ assert.equal(calls.at(-1).ctx.content,'hello');
+ assert.equal((await run('artifact pdf template list')).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+ assert.equal((await run('artifact pdf review-page --id art_'+ 'a'.repeat(32)+' --if-revision 1 --page 1')).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+ await assert.rejects(core.authorizeArtifact({source:'mcp',roomId:'room-a',commandId:'artifact.md.read',agentSession:sessionId,taskId:crypto.randomUUID()},{verify:async()=>true}),{code:'SESSION_CLOSED'});
+ await core.setRule('wps collab remote-artifact run','DENY');
+ assert.equal((await run('artifact md create --name test.md')).error,'COMMAND_DENIED');
+ active=false;
+ assert.equal((await core.execute('wps collab remote-artifact room',remote())).error,'TASK_CLOSED');
+});
+
+test('MCP Artifact drafts enforce session ownership and published immutability',async()=>{
+ const {createArtifactCli}=await import('../../modules/artifact/cli.mjs');
+ let state;const cli=createArtifactCli({actorId:'actor',roomId:'room-a',store:{load:async()=>state,save:async v=>{state=structuredClone(v)}},authorize:async()=>true,audit:async()=>true,exportAttachment:async()=>{}});
+ const sid=crypto.randomUUID(),other=crypto.randomUUID();
+ const run=(command,agentSession=sid,content)=>cli.run({command,source:'mcp',agentSession,taskId:crypto.randomUUID(),callId:crypto.randomUUID(),content});
+ const created=await run('artifact md create --name test.md');assert.equal(created.status,'SUCCESS');
+ const id=created.artifact_id,write='artifact md write --id '+id+' --content-ref content_inline';
+ assert.equal((await run(write,other,'wrong')).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ assert.equal((await run(write,sid,'hello')).status,'SUCCESS');
+ assert.equal((await run('artifact md validate --id '+id)).status,'SUCCESS');
+ assert.equal((await run('artifact md commit --id '+id)).status,'SUCCESS');
+ assert.equal((await run('artifact md export --id '+id+' --target chat')).status,'SUCCESS');
+ assert.equal((await run(write,sid,'changed')).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+});
