@@ -46,6 +46,7 @@ def main():
             settings=page.locator('#settingsToggle')
             expect(page.locator('#sidebarEdge,#navShade,#workspaceChatSearch')).to_have_count(0)
             for item in (history,title,new):expect(item).to_be_hidden()
+            assert toggle.bounding_box()['x'] < settings.bounding_box()['x']
             for width in (320,390,768,899,900,1280,1920):
                 page.set_viewport_size({'width':width,'height':760})
                 toggle.tap()
@@ -91,9 +92,10 @@ def main():
             for width in (320,375,740,1280):
                 page.set_viewport_size({'width':width,'height':740})
                 page.wait_for_function(SPLIT)
-                controls=[c.bounding_box() for c in (history,title,new,settings,toggle)]
+                controls=[c.bounding_box() for c in (toggle,history,title,new,settings)]
                 assert all(a['x']+a['width']<=b['x'] for a,b in zip(controls,controls[1:]))
                 expect(title).to_have_css('text-overflow','ellipsis')
+                assert title.evaluate('el=>Math.abs(el.getBoundingClientRect().left+el.offsetWidth/2-document.documentElement.clientWidth/2)<=1')
             assert abs(panel.bounding_box()['width']-desktop)<=1
             long_name='V42 workspace title '+('long name '*18).strip()
             title.fill(long_name);title.press('Enter')
