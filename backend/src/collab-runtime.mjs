@@ -4,9 +4,14 @@
 import * as tree from '../../modules/runtime/tree.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const count=n=>Number.isSafeInteger(n)&&n>=0;
-const copy=structuredClone;
-export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,commandGateway,maxTasks=256}){
- if(!store?.read||!store?.commit||typeof model!=='function'||!contexts?.read||!contexts?.write)throw fail('COLLAB_RUNTIME_PORT_REQUIRED');
+function durableContext(value){
+ if(!Array.isArray(value))throw fail('COLLAB_CONTEXT_INVALID');
+ let json;try{json=JSON.stringify(value)}catch{throw fail('COLLAB_CONTEXT_INVALID')}
+ if(new TextEncoder().encode(json).length>65536)throw fail('COLLAB_CONTEXT_LIMIT');
+ return JSON.parse(json);
+}
+export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,commandGateway,onCompleted,maxTasks=256}){
+ if(!store?.read||!store?.commit||typeof model!=='function'||!contexts?.read)throw fail('COLLAB_RUNTIME_PORT_REQUIRED');
  const running=new Map();
  async function change(fn,args){
   for(let i=0;i<16;i++){
@@ -42,7 +47,7 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
   try{
    if(budget<=0)throw fail('COLLAB_BUDGET_EXCEEDED');
    const scope={actorId:state.actorId,treeId:state.id,agentId,taskId,fence,attempt,generation:agent.generation};
-   const context=copy(await contexts.read({actorId:state.actorId,treeId:state.id,agentId,generation:agent.generation})??[]);
+   const context=durableContext(agent.context??await contexts.read({actorId:state.actorId,treeId:state.id,agentId,generation:agent.generation})??[]);
    const answer=await model({scope,context,budget,capabilities:[...agent.capabilities],signal:controller.signal,...(commandGateway?{commands:commandGateway.bind(scope,controller.signal)}:{})});
    if(!['SUCCEEDED','FAILED',undefined].includes(answer?.outcome))throw fail('COLLAB_TASK_STATE');
    if(lost||controller.signal.aborted)throw fail('STALE_FENCING_TOKEN');
@@ -51,12 +56,14 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
    // context from another agent or arbitrary identity from the model result.
    const latest=await store.read(),current=latest.tasks.find(t=>t.id===taskId);
    if(current?.state!=='RUNNING'||current.fence!==fence||current.expiresAt<=clock()||latest.agents.find(a=>a.id===agentId)?.generation!==agent.generation)throw fail('STALE_FENCING_TOKEN');
+   const nextContext=durableContext(answer.context??context);
    const children=(answer.delegations??[]);
    if(!Array.isArray(children)||children.length>latest.limits.maxChildAgents)throw fail('COLLAB_AGENT_LIMIT');
    const childIds=children.map(()=>[crypto.randomUUID(),crypto.randomUUID()]);
    const complete=(s,a)=>{
     const outcome=answer.outcome??'SUCCEEDED';
     let next=tree.releaseAttempt(s,{...a,outcome,usedTokens:answer.usedTokens});
+    next.state.agents.find(a=>a.id===agentId).context=nextContext;
     const delegates=children;
     if(!Array.isArray(delegates)||delegates.length>s.limits.maxChildAgents||outcome!=='SUCCEEDED'&&delegates.length)throw fail('COLLAB_AGENT_LIMIT');
     // The model can propose a child, but authority derives the parent from the
@@ -66,6 +73,10 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
      const [childId,childTaskId]=childIds[index];
      next=tree.delegate(next.state,{expected:next.state.revision,parentId:agentId,childId,capabilities:child.capabilities,budget:child.budget,now:a.now});
      next=tree.createTask(next.state,{expected:next.state.revision,agentId:childId,taskId:childTaskId,now:a.now});
+     if(child.context!==undefined||child.prompt!==undefined){
+      if(child.prompt!==undefined&&(typeof child.prompt!=='string'||!child.prompt.trim()))throw fail('COLLAB_CONTEXT_INVALID');
+      next.state.agents.find(a=>a.id===childId).context=durableContext(child.context??[{role:'user',content:child.prompt}]);
+     }
     }
     if(outcome==='FAILED'){
      const bad=new Set([taskId]);
@@ -76,13 +87,18 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
     next.state.revision=s.revision+1;
     return {state:next.state,event:{type:outcome==='FAILED'?'TASK_FAILED':'TASK_SUCCEEDED',taskId}};
    };
-   // Reject invalid delegations before touching context. Stable generated IDs
-   // keep preflight and CAS retry equivalent. A production context port must
-   // bind its update atomically to the completion CAS before activation.
+   // Context, result authority and child reservations commit together.
+   // The optional context port is only an initial seed; no pre-CAS write.
    complete(latest,{expected:latest.revision,now:clock(),taskId,fence});
-   await contexts.write(scope,copy(answer.context??context));
    await change(complete,{taskId,fence});
-   return {scope,result:answer.result,usedTokens:answer.usedTokens};
+   controller.abort();
+   let settlement;
+   if(onCompleted&&answer.outcome!=='FAILED'){
+    // Durable task completion precedes independent, idempotent settlement.
+    // An ambiguous settlement never reruns the model or refunds usage.
+    try{settlement=await onCompleted(scope)}catch(error){settlement={status:'PENDING',code:error?.code||'COLLAB_SETTLEMENT_UNKNOWN'}}
+   }
+   return {scope,result:answer.result,usedTokens:answer.usedTokens,...(settlement?{settlement}:{})};
   }catch(error){
    // Unknown provider usage stays in RUNNING until explicit reconciliation.
    // Releasing it here would silently refund an uncertain token reservation.
