@@ -85,6 +85,16 @@ def main():
         control('search').fill('Collab (c)')
         expect(row('wps collab')).to_be_visible()
         expect(page.get_by_text('Collab (c)',exact=True)).to_have_count(1)
+        control('search').fill('wps collab merge commit')
+        row('wps collab merge commit').locator('.wps-mode').click()
+        expect(control('choices').locator('button')).to_have_count(3)
+        control('choices').locator('button').filter(has_text='AUTO').click()
+        control('save').first.click()
+        expect(row('wps collab merge commit').locator('.wps-mode')).to_have_text('AUTO')
+        row('wps collab merge commit').locator('.wps-mode').click()
+        control('choices').locator('button').filter(has_text='QUERY').click()
+        control('save').first.click()
+        expect(row('wps collab merge commit').locator('.wps-mode')).to_have_text('QUERY')
         control('search').fill('md document search')
         expect(row('md document search')).to_be_visible()
         expect(row('md file append')).to_have_count(0)
@@ -135,7 +145,7 @@ def main():
         assert '## wps stream resume' in exported
         assert '## wps collab runtime run' in exported
         assert '## wps collab runtime stop' in exported
-        assert '## artifact pdf review-page' in exported and 'Chat only · one-time approval' in exported
+        assert '## artifact pdf review-page' in exported and 'Chat only · explicit permission policy' in exported
         assert '## md document patch' in exported
         assert '## md file append' in exported and 'Internal only · '+chr(96)+'wps direct file append' in exported
         row('artifact md write').locator('.wps-mode').click()
@@ -184,6 +194,17 @@ def main():
         expect(control('always')).to_be_hidden()
         control('once').click()
         page.wait_for_function('reviewResult === true')
+        page.locator('.wps-tabs [data-tab=tree]').click()
+        control('search').fill('artifact pdf review-page')
+        row('artifact pdf review-page').locator('.wps-mode').click()
+        expect(control('choices').locator('button')).to_have_count(3)
+        control('choices').locator('button').filter(has_text='AUTO').click()
+        expect(control('consentWarning')).to_contain_text('without asking per page')
+        control('save').first.click()
+        expect(row('artifact pdf review-page').locator('.wps-mode')).to_have_text('AUTO')
+        page.evaluate('fixture.review()')
+        page.wait_for_function('reviewResult === true')
+        expect(control('auth')).to_be_hidden()
         browser.close()
 
 

@@ -1,0 +1,37 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {newWorkspaceIndex,attach,stage,inspect,list,clearingPlan} from '../../modules/collab/workspace-index.mjs';
+import {digest} from '../../modules/stream/core.mjs';
+const snapshot=(id,text)=>({snapshotId:id,hash:digest(text),size:new TextEncoder().encode(text).length});
+const start=()=>newWorkspaceIndex({actorId:'account',treeId:'tree',agentId:'worker'});
+test('CREATE/READ/UPDATE/DELETE are immutable staged versions; create-delete nets to no native writes',()=>{
+ let state=attach(start(),{expected:0,resource:'new',base:null}).state;
+ const a=snapshot('snap-a',''),b=snapshot('snap-b','data');
+ const first=stage(state,{expected:1,operationId:'a',resource:'new',kind:'CREATE',before:null,after:a});
+ assert.equal(inspect(state,'new').current,null);
+ state=first.state;
+ assert.deepEqual(inspect(state,'new').current,a);
+ state=stage(state,{expected:2,operationId:'b',resource:'new',kind:'UPDATE',before:a.hash,after:b}).state;
+ const args={expected:3,operationId:'c',resource:'new',kind:'DELETE',before:b.hash,after:null};
+ state=stage(state,args).state;
+ assert.deepEqual(list(state),[]);assert.equal(list(state,{includeDeleted:true}).length,1);
+ assert.equal(inspect(state,'new').base,null);
+ assert.deepEqual(clearingPlan(state).plan,[]);
+ assert.equal(stage(state,args).event,null);
+ assert.throws(()=>stage(state,{...args,after:a}),{code:'COLLAB_MANIFEST_INVALID'});
+});
+test('existing originals preserve baseline and reject stale versions, duplicate intent and resource spoofing',()=>{
+ const a=snapshot('original','before'),b=snapshot('working','after');
+ let state=attach(start(),{expected:0,resource:'file',base:a}).state;
+ assert.throws(()=>stage(state,{expected:0,operationId:'x',resource:'file',kind:'UPDATE',before:a.hash,after:b}),{code:'COLLAB_STATE_CONFLICT'});
+ assert.throws(()=>stage(state,{expected:1,operationId:'x',resource:'other',kind:'CREATE',before:null,after:b}),{code:'COLLAB_WORKSPACE_NOT_ATTACHED'});
+ state=stage(state,{expected:1,operationId:'x',resource:'file',kind:'UPDATE',before:a.hash,after:b}).state;
+ assert.deepEqual(inspect(state,'file').base,a);
+ assert.throws(()=>stage(state,{expected:2,operationId:'y',resource:'file',kind:'UPDATE',before:a.hash,after:b}),{code:'COLLAB_WORKSPACE_VERSION_CONFLICT'});
+ assert.throws(()=>stage(state,{expected:2,operationId:'x',resource:'file',kind:'DELETE',before:b.hash,after:null}),{code:'IDEMPOTENCY_CONFLICT'});
+ assert.throws(()=>attach(state,{expected:2,resource:'file',base:b}),{code:'COLLAB_WORKSPACE_BASE_CONFLICT'});
+ assert.deepEqual(clearingPlan(state).plan,[{resource:'file',kind:'UPDATE',before:a.hash,after:b.hash,sourceIds:['x']}]);
+ state=stage(state,{expected:2,operationId:'z',resource:'file',kind:'DELETE',before:b.hash,after:null}).state;
+ assert.deepEqual(clearingPlan(state).plan,[{resource:'file',kind:'DELETE',before:a.hash,after:null,sourceIds:['x','z']}]);
+ assert.equal(inspect(state,'file').current,null);
+});

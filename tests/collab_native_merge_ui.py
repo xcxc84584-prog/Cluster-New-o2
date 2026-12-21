@@ -17,13 +17,16 @@ INIT = """async actor=>{
  const root=await navigator.storage.getDirectory();
  // OPFS has implicit access. This fixture uses a trusted mount facade only for
  // the permission query; actual file identity/read/write are browser-native.
- const mount={queryPermission:async()=> 'granted',getFileHandle:(...args)=>root.getFileHandle(...args)};
+ const mount={queryPermission:async()=> 'granted',getFileHandle:(...args)=>root.getFileHandle(...args),removeEntry:(...args)=>root.removeEntry(...args),isSameEntry:async other=>other===mount};
  window.handle=await root.getFileHandle('merge.md',{create:true});
  window.core=createCommandCore({actorId:actor,storage:localStorage,
-  engine:createWps({permissions:{get:async()=>({R:'A',W:'A'})},
+  engine:createWps({permissions:{get:async()=>({R:'A',W:'A',X:'A',D:'A'})},
    mounts:{capability:async()=>({handle:mount,kind:'directory',revision:1})}}),
   approve:async()=> 'once',audit:()=>true,collabApi:async()=>({runtimeEnabled:true})});
  window.run=cmd=>core.execute('wps collab merge '+cmd,{owner:true});
+ window.remote=(sid,cmd)=>core.execute('wps collab remote-'+cmd,{agentSession:sid,remoteTask:crypto.randomUUID(),remoteBudgetMs:60000,verifyRemote:async()=>true});
+ window.remoteFile=async()=>{try{return await (await root.getFileHandle('remote.md')).getFile().then(f=>f.text())}catch(e){if(e.name==='NotFoundError')return null;throw e}};
+
  window.scope=' --resource fixture --path merge.md';
  window.read=async()=> (await handle.getFile()).text();
  window.put=async text=>{const w=await handle.createWritable();await w.write(text);await w.close()};
@@ -61,6 +64,32 @@ def main():
           return recovery.result?.verified===true;
         }""",plan)
         assert verified
+        staged=page.evaluate('''async()=>{
+          const sid=crypto.randomUUID(),scope=' --resource fixture --path remote.md',text='remote staged bytes',hash=sha(text);
+          const opened=await remote(sid,'create open'+scope+' --size '+text.length+' --sha256 '+hash);
+          if(opened.status!=='SUCCESS')throw Error(JSON.stringify(opened));
+          const session=opened.result.session;
+          const write=await remote(sid,'create write'+scope+' --session '+session+' --index 0 --offset 0 --sha256 '+hash+' --data '+btoa(text));
+          if(write.status!=='SUCCESS'||await remoteFile()!==null)throw Error(JSON.stringify(write));
+          return {sid,session,hash,text};
+        }''')
+        page.reload()
+        page.evaluate(INIT,'owner')
+        result=page.evaluate('''async p=>{
+          const scope=' --resource fixture --path remote.md';
+          const denied=await remote(crypto.randomUUID(),'create status'+scope+' --session '+p.session);
+          if(denied.error!=='STREAM_SESSION_NOT_FOUND')throw Error(JSON.stringify(denied));
+          const cmd='create commit'+scope+' --session '+p.session+' --sha256 '+p.hash+' --idempotency-key fixture-create';
+          const published=await remote(p.sid,cmd);
+          if(published.result?.state!=='COMMITTED'||await remoteFile()!==p.text)throw Error(JSON.stringify(published));
+          const opened=await remote(p.sid,'delete open'+scope+' --if-version '+p.hash);
+          if(opened.status!=='SUCCESS'||await remoteFile()!==p.text)throw Error(JSON.stringify(opened));
+          const remove='delete commit'+scope+' --session '+opened.result.session+' --if-version '+p.hash+' --idempotency-key fixture-delete';
+          const deleted=await remote(p.sid,remove);
+          if(deleted.result?.state!=='COMMITTED'||await remoteFile()!==null)throw Error(JSON.stringify(deleted));
+          return (await remote(p.sid,'delete reconcile'+scope+' --session '+opened.result.session)).result?.verified;
+        }''',staged)
+        assert result
         browser.close()
 
 if __name__=='__main__':

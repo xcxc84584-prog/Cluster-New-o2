@@ -343,6 +343,8 @@ const globalToolbar=$('globalToolbar'),toolbarToggle=$('toolbarToggle');
 let toolbarTransition=0;
 function setToolbarCollapsed(collapsed,{persist=false}={}){
  const root=document.documentElement,generation=++toolbarTransition;
+ // Closing the global toolbar also closes Explorer; expanding never reopens it.
+ if(collapsed)navOpen(false);
  if(persist){
   globalToolbar.dataset.transitioning='';
   if(collapsed){settingsOpen(false);toolbarToggle.focus({preventScroll:true});}

@@ -2,10 +2,11 @@ import {NATIVE_MERGE_ENABLED} from '../collab/native-merge.mjs';
 import {createFactorService} from '../collab/factor.mjs';
 import {parse,fail,UI_COMMANDS,commandFor} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
+import {parseArtifactCommand} from '../artifact/cli.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
-export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
+export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
  const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
  let active=true;const activeTasks=new Map();
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
@@ -21,11 +22,19 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   try{
-   const settings=policy.read().settings;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask});if(agentSession)request=Object.freeze({...request,agentSession});
+   const settings=policy.read().settings;const claimed=!!agentSession&&!!remoteTask&&typeof verifyRemote==='function'&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask||claimed});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
    const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),merge=request.action.startsWith('merge.');
-   if(merge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
-   if(runtime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
+   const claimedRemote=!owner&&typeof verifyRemote==='function'&&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentSession||'')&&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(remoteTask||'')&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;
+   const remoteArtifact=request.action.startsWith('remoteArtifact.');
+   if(remoteArtifact&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
+   const remoteMerge=merge&&/^wps collab remote-(?:merge|create|delete) /.test(request.command);
+   if(remoteMerge&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
+   if(merge&&!remoteMerge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
+   const remoteRuntime=runtime&&claimedRemote;
+   if(runtime&&!remoteRuntime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
    if(factor&&['factor.set','factor.reset'].includes(request.action)&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_FACTOR_OWNER_ONLY');
    const run=async()=>{
     let snapshot=policy.read();const revision=snapshot.revision;
@@ -34,10 +43,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     check();if(verifyRemote)await verifyRemote();check();
     const dependent=merge||request.mode==='STREAM'||request.action.startsWith('document.')||['file.append','file.inspect'].includes(request.action);
     if(dependent){
-     const base=['stream.read','file.inspect','document.index','document.search'].includes(request.action)?['read']:['read','write'];
+     const crud=merge&&/^merge\.(create|delete)\./.test(request.action)?request.action.split('.')[1]:null;
+     const base=crud?['read',crud]:['stream.read','file.inspect','document.index','document.search'].includes(request.action)?['read']:['read','write'];
      const targets=base.map(op=>({...request,command:'wps direct file '+op,action:'file.'+op,mode:'DIRECT'}));
      if(merge){
-      const action=request.action.slice(6);
+      const action=crud?request.action.split('.')[2]:request.action.slice(6);
+      if(remoteMerge&&policy.effective('wps collab merge '+action,snapshot)==='DENY')throw fail('COMMAND_DENIED');
       for(const operation of action==='prepare'?['open','write','status']:action==='reconcile'?['status']:[action]){
        targets.push({...request,command:'wps stream '+operation,action:'stream.'+operation,mode:'STREAM'});
       }
@@ -53,8 +64,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     }
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
-    const runtimeConsent=merge&&request.action==='merge.commit'||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
-    if(runtimeConsent||!policy.allowed(request,snapshot)){
+    const runtimeConsent=remoteArtifact||remoteMerge||merge&&request.action==='merge.commit'||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
+    // Explicit owner-selected AUTO skips the command prompt, not the owner,
+    // dependent permissions, runtime readiness or mounted writer checks.
+    if(!policy.allowed(request,snapshot)){
      const decision=await approve({kind:'command',onceOnly:runtimeConsent||factor&&['factor.set','factor.reset'].includes(request.action),request,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
      check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
      if(!['once','always'].includes(decision))throw fail('COMMAND_DENIED');
@@ -66,14 +79,45 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
-    if(merge&&!['merge.status','merge.reconcile','merge.cancel','merge.close'].includes(request.action)){
+    if(merge&&!remoteMerge&&!['merge.status','merge.reconcile','merge.cancel','merge.close'].includes(request.action)){
      if(!NATIVE_MERGE_ENABLED||typeof collabApi!=='function'||(await collabApi('status',{}, {signal:task.controller.signal})).runtimeEnabled!==true)throw fail('COLLAB_RUNTIME_UNAVAILABLE');
      guard();
     }
+    if(remoteArtifact){
+     if(typeof artifactApi!=='function')throw fail('ARTIFACT_UNAVAILABLE');
+     const op=request.action.slice(15),args=request.args;
+     let content,route;
+     if(op==='run'){
+      if(!/^[A-Za-z0-9_-]{1,180}$/.test(args.room||''))throw fail('ARTIFACT_ROOM_UNAVAILABLE');
+      try{route=parseArtifactCommand(args.command)}catch(e){throw fail(e.artifactCode||"INVALID_ARGUMENT")}
+      if(!['md','pdf'].includes(route.command.parts[1])||['template','reference'].includes(route.command.parts[2])||route.command.chatOnly)throw fail('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+      if(args['content-base64']!==undefined){
+       const value=args['content-base64'];
+       if(value.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(value))throw fail('INVALID_ARGUMENT');
+       try{content=new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(value),c=>c.charCodeAt(0)))}catch{throw fail('INVALID_ARGUMENT')}
+      }
+     }
+     const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
+     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+     const verify=async()=>{guard();await verifyRemote();guard();signal.throwIfAborted()};
+     await verify();await onPhase?.('RUNNING');
+     const result=await artifactApi(op,args,{content,signal,verify,guard,sessionId:agentSession,taskId:remoteTask});
+     if(result?.status!=='SUCCESS'){if(op==='run'&&['ARTIFACT_STORAGE_FAILED','ARTIFACT_CANCELLED'].includes(result?.error?.code)&&!['read','inspect','check','stream-read'].includes(route?.command.action))throw fail('UNKNOWN_OUTCOME');throw fail(result?.error?.code||'ARTIFACT_UNAVAILABLE');}
+     // A remote write/reset may have committed before a late transport loss.
+     if(op==='run'&&route&&!['read','inspect','check','stream-read'].includes(route.command.action)){mutating=true;task.mutation=true;}
+     await verify();return result;
+    }
     if(runtime){
      if(typeof collabApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
-     const result=await collabApi(request.action.slice(8),request.args,{signal:task.controller.signal});
-     guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false}:result;
+     // Local owner Factor preferences may only narrow the server's current profile.
+     const settings=request.action==='runtime.create'?factors.read():null;
+     const factorCeilings=settings?.revision>0?settings.values:undefined;
+     const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
+     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+     if(remoteRuntime){await verifyRemote();await onPhase?.('RUNNING');guard();}
+     const result=await collabApi(request.action.slice(8),request.args,{signal,factorCeilings,...(remoteRuntime?{remote:{sessionId:agentSession,taskId:remoteTask}}:{})});
+     if(remoteRuntime)await verifyRemote();
+     guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false,mcpMergeEnabled:true,mcpMergeMode:'SESSION_SCOPED_EXPLICIT_POLICY'}:result;
     }
     if(factor){
      const info=factors.execute(request.action,request.args,{guard,owner,
@@ -119,20 +163,21 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
    const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:'IO_ERROR';
-   const status=mutating?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
+   const uncertain=mutating||code==='UNKNOWN_OUTCOME';
+   const status=uncertain?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
    try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs'}));}catch{/* no false success */}
-   return {id,status,error:code,timing:timing(),...(mutating?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
+   return {id,status,error:code,timing:timing(),...(uncertain?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
   }finally{activeTasks.delete(taskKey);}
  }
  // The Artifact engine supplies a trusted, already-scoped invocation. No mount
  // permissions or WPS grants are accepted here; AUTO still verifies the caller.
- async function authorizeArtifact(context,{verify,signal}={}){
+ async function authorizeArtifact(context,{verify,signal,mcpVerified=false}={}){
   const {commandId,source,roomId,artifactId,taskId,operationId,agentSession}=context;
   const spec=UI_COMMANDS.find(c=>c.commandId===commandId&&c.id.startsWith('artifact '));
   if(!spec)throw fail('UNKNOWN_COMMAND');
-  if(typeof verify!=='function'||!roomId||agentSession!=null||!['web','chat'].includes(source))throw fail('SESSION_CLOSED');
+  if(typeof verify!=='function'||!roomId||(source==='mcp'?(!mcpVerified||![agentSession,taskId].every(v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v||''))):agentSession!=null)||!['web','chat','mcp'].includes(source))throw fail('SESSION_CLOSED');
   if(spec.chatOnly&&source!=='chat')throw fail('COMMAND_DENIED');
-  const request=Object.freeze({command:spec.id,action:spec.action,source,
+  const request=Object.freeze({command:spec.id,action:spec.action,source,...(source==='mcp'?{agentSession}:{}),
    args:Object.freeze({id:artifactId??null,room:roomId,...(spec.requiresConsent?{page:context.page,revision:context.revision}:{})})});
   const id=operationId||taskId||crypto.randomUUID();
   const deadline=clock()+policy.read().settings.timeoutSec*1000;
@@ -142,10 +187,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   if(policy.effective(spec.id,snapshot)==='DENY')throw fail('COMMAND_DENIED');
   if(!policy.allowed(request,snapshot)){
    const revision=snapshot.revision;
-   const decision=await approve({kind:'artifact-command',onceOnly:!!spec.requiresConsent,request,id,actorId,deadlineMs:Math.max(0,deadline-clock())});
+   const decision=await approve({kind:'artifact-command',onceOnly:!!spec.requiresConsent||source==='mcp',request,id,actorId,agentSession,deadlineMs:Math.max(0,deadline-clock())});
    check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
    if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
-   if(decision==='always'&&!spec.requiresConsent)snapshot=await policyLock(()=>policy.grant(request,revision));
+   if(decision==='always'&&!spec.requiresConsent&&source!=='mcp')snapshot=await policyLock(()=>policy.grant(request,revision));
    else if(decision==='once')once=true;
    else throw fail('COMMAND_DENIED');
    const trace=spec.requiresConsent&&taskId?taskId:null;
@@ -158,6 +203,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    if(s.revision!==snapshot.revision||policy.effective(spec.id,s)==='DENY'||(!once&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');
    return true;
   };
+  guard();
+  if(spec.requiresConsent&&!once&&policy.effective(spec.id,snapshot)==='AUTO'){
+   safeAudit({operation_id:id,chain_run_id:taskId||id,...(taskId?{trace_id:taskId,span_id:id,parent_span_id:taskId}:{}),plugin_id:'command-core',task_id:taskId||spec.id,
+    event_type:'COMMAND_APPROVED',category:'SECURITY',status:'SUCCESS',message:'Explicit AUTO artifact permission applied.',
+    attributes:{source:'modules/command-core/index.mjs',command:spec.id,source_channel:source,artifact_id:artifactId??null,decision:'auto'}});
+  }
   guard();return guard;
  }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}

@@ -32,7 +32,7 @@ export const PDF_COMMANDS=Object.freeze([
  pdf('compose','write'),pdf('render','validate'),
  spec(['artifact','pdf','stream-read'],i18n('讀取已提交 PDF 的二進位區段','Read committed PDF binary range','Lire une plage binaire PDF','確定 PDF の範囲を読む','Leer rango binario PDF','PDF बाइनरी खंड पढ़ें'),['id','offset','length'],['if-version']),
  spec(['artifact','pdf','check'],i18n('讀取 PDF 排版檢查','Read PDF layout check','Lire le contrôle de mise en page','PDF レイアウト診断','Leer revisión de diseño','PDF लेआउट जाँच'),['id']),
- spec(['artifact','pdf','review-page'],i18n('本次允許將指定頁面影像送給模型檢視','Ask consent to send a single PDF page image to the model','Autoriser l’envoi d’une page PDF au modèle','PDF の指定ページ画像をモデルへ送信する許可を求める','Pedir permiso para enviar una página PDF al modelo','एक PDF पृष्ठ की छवि मॉडल को भेजने की अनुमति लें'),['id','if-revision','page'],[],{requiresConsent:true,chatOnly:true}),
+ spec(['artifact','pdf','review-page'],i18n('依權限設定將指定頁面影像送給模型檢視','Send a single PDF page image to the model under the selected permission policy','Envoyer une page PDF au modèle selon la politique d’autorisation','権限設定に従って指定 PDF ページ画像をモデルへ送信する','Enviar una página PDF al modelo según la política de permisos','अनुमति नीति के अनुसार PDF पृष्ठ की छवि मॉडल को भेजें'),['id','if-revision','page'],[],{requiresConsent:true,chatOnly:true}),
  spec(['artifact','pdf','repair'],i18n('驗證候選修復排版','Validate candidate layout repair','Valider la correction de mise en page','レイアウト修正を検証','Validar reparación de diseño','लेआउट सुधार सत्यापित करें'),['id','content-ref','if-revision']),
 
 ]);

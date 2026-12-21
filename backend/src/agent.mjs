@@ -21,13 +21,31 @@ async function crypt(env,session,id,kind,value,decrypt=false){
  const iv=crypto.getRandomValues(new Uint8Array(12)),data=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:aad},key,encoder.encode(JSON.stringify(value))));
  const all=new Uint8Array(iv.length+data.length);all.set(iv);all.set(data,12);let str='';for(let i=0;i<all.length;i+=8192)str+=String.fromCharCode(...all.subarray(i,i+8192));return btoa(str);
 }
+// No remote session UUID alone is authority: require a live claimed task for
+// the authenticated actor, decrypt its original command and match the exact
+// runtime operation and parameters. This grants no mounted writer access.
+export async function verifyClaimedCollab(env,db,actorId,input,ownerHash){
+ const remote=input.remote;
+ if(!remote||Object.keys(remote).length!==2||!uuid(remote.sessionId)||!uuid(remote.taskId)||typeof db.agent?.claimedCollab!=='function')throw Error('COLLAB_REMOTE_DENIED');
+ const row=await db.agent.claimedCollab(actorId,remote.sessionId,remote.taskId,ownerHash);
+ if(!row)throw Error('COLLAB_REMOTE_DENIED');
+ const parsed=parse(await crypt(env,remote.sessionId,remote.taskId,'request',row.request_cipher,true),64);
+ if(parsed.mode!=='COLLAB'||parsed.action!=='runtime.'+input.op)throw Error('COLLAB_REMOTE_DENIED');
+ const args=parsed.args;
+ if(input.op==='create'&&(args.prompt!==input.prompt||Number(args.budget)!==input.budget||args.profile!==input.profileLevel))throw Error('COLLAB_REMOTE_DENIED');
+ if(!['create','status'].includes(input.op)&&args['tree-id']!==input.treeId)throw Error('COLLAB_REMOTE_DENIED');
+ if(input.op==='run'&&(args.drain!==undefined&&!['yes','no'].includes(args.drain)||(args.drain==='yes')!==(input.drain===true)))throw Error('COLLAB_REMOTE_DENIED');
+ const remaining=Math.min(Date.parse(row.expires_at),Date.parse(row.session_expires_at))-Date.parse(row.server_now);
+ if(!Number.isFinite(remaining)||remaining<=0)throw Error('COLLAB_REMOTE_DENIED');
+ return {sessionId:remote.sessionId,taskId:remote.taskId,remaining};
+}
 const timing=row=>({created_at:row.created_at??null,expires_at:row.expires_at??null,age_ms:row.created_at?Math.max(0,new Date(row.server_now??Date.now()).getTime()-new Date(row.created_at).getTime()):null});
 // Deliberately omit commands, file paths, credentials and payloads from server logs.
 export const taskLog=(event,id,detail={})=>console.info(JSON.stringify({event,task_id:id,at:new Date().toISOString(),...detail}));
 const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
 const protocols=new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const trustedOrigins=new Set(['https://claude.ai','https://claude.com','https://chatgpt.com']);
-const tool={name:'wps',description:'Execute registered WPS Direct and Stream commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
+const tool={name:'wps',description:'Execute registered WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime and explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
 function terminal(row,id){
  const marker=row.result_cipher;
  const base={task_id:id,...timing(row)};
@@ -88,7 +106,7 @@ export async function agentRoute(request,env,db){
     return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
-   try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
+   try{parse(args.command,64,{internal:true})}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
    if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:3000});}
    const busy=await a.busy(session.id);

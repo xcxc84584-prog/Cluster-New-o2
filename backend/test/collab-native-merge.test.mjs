@@ -83,3 +83,42 @@ test('512 MiB owner merge staging permits a 500 MiB manifest without materializi
  assert.equal(r.status,'SUCCESS');assert.equal(r.result.missing.length,500);assert.equal(r.result.stageLimit,512*1024*1024);
  assert.equal(f.writes(),0);assert.equal((await f.run('cancel'+f.scope+' --session '+r.result.session)).result.state,'CANCELLED');
 });
+
+test('explicit merge AUTO persists, is not implied by parent AUTO, and still checks owner and RWXD',async()=>{
+ const f=fixture(),plan=(await f.prepare()).result;
+ await f.core.setRule('wps collab','AUTO',true);
+ assert.equal(f.core.effective('wps collab merge commit'),'QUERY');
+ await f.core.setRule('wps collab merge commit','AUTO');
+ assert.equal(f.core.effective('wps collab merge commit'),'AUTO');
+ f.decision('deny');
+ assert.equal((await f.run('commit'+f.scope+' --session '+plan.session+' --idempotency-key merge-1 --if-version '+plan.base+' --sha256 '+plan.sha256,{agentSession:'remote',owner:true})).error,'COLLAB_MERGE_OWNER_ONLY');
+ f.rights({R:'A',W:'-'});assert.equal((await f.commit(plan)).error,'RWXD_DENIED');
+ f.rights({R:'A',W:'A'});
+ const approvals=f.approvals.length;
+ assert.equal((await f.commit(plan)).status,'SUCCESS');assert.equal(f.writes(),1);
+ assert.equal(f.approvals.length,approvals);
+ await f.core.setRule('wps collab','DENY');
+ assert.equal(f.core.effective('wps collab merge commit'),'DENY');
+});
+
+test('claimed MCP merge uses separate consent and encrypted session scope; owner and other agents cannot access',async()=>{
+ const f=fixture(),sid=crypto.randomUUID(),other=crypto.randomUUID();let live=true;
+ const context=session=>({agentSession:session,remoteTask:crypto.randomUUID(),remoteBudgetMs:60000,verifyRemote:async()=>{if(!live)throw Object.assign(Error('revoked'),{code:'TASK_CLOSED'});return true}});
+ const run=(command,session=sid)=>f.core.execute('wps collab remote-merge '+command,context(session));
+ const open='prepare'+f.scope+' --base "'+base+'" --base-sha256 '+sha(base)+' --data "'+proposed+'"';
+ await f.core.setRule('wps collab merge prepare','AUTO');
+ assert.equal(f.core.effective('wps collab remote-merge prepare'),'QUERY');
+ const p=await run(open);assert.equal(p.status,'SUCCESS');assert.equal(p.result.mergeScope,'MCP_SESSION');assert.equal(f.writes(),0);
+ const status='status'+f.scope+' --session '+p.result.session;
+ assert.equal((await run(status,other)).error,'STREAM_SESSION_NOT_FOUND');
+ assert.equal((await f.run(status)).error,'STREAM_SESSION_NOT_FOUND');
+ assert.equal((await f.core.execute('wps collab remote-merge '+status,{agentSession:sid})).error,'COLLAB_MCP_CLAIM_REQUIRED');
+ const commit='commit'+f.scope+' --session '+p.result.session+' --idempotency-key remote-1 --if-version '+p.result.base+' --sha256 '+p.result.sha256;
+ assert.equal((await run(commit,other)).error,'STREAM_SESSION_NOT_FOUND');
+ live=false;assert.equal((await run(commit)).error,'TASK_CLOSED');assert.equal(f.writes(),0);
+ live=true;await f.core.setRule('wps stream commit','DENY');assert.equal((await run(commit)).error,'COMMAND_DENIED');
+ await f.core.setRule('wps stream commit','AUTO');f.rights({R:'A',W:'-'});assert.equal((await run(commit)).error,'RWXD_DENIED');
+ f.rights({R:'A',W:'A'});const done=await run(commit);assert.equal(done.status,'SUCCESS');assert.equal(done.result.state,'COMMITTED');
+ assert.equal((await run(commit)).result.state,'COMMITTED');assert.equal(f.writes(),1);assert.equal(f.body(),result);
+ assert.ok(f.approvals.some(x=>x.request.command==='wps collab remote-merge commit'&&x.onceOnly));
+});

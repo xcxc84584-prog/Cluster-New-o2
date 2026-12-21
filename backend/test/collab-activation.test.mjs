@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {agentRoute} from '../src/agent.mjs';
 import {collabRoute} from '../src/plugins/collab-api.mjs';
 import {createReadOnlyRuntime} from '../src/collab-readonly.mjs';
 import {createSessionRuntimeStore} from '../src/collab-runtime-store.mjs';
@@ -55,7 +56,7 @@ test('budget reconciliation reserves no additional rights and rejects excessive 
  const store=memory(),runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId:crypto.randomUUID(),model:async()=>({usedTokens:300,result:'x',delegations:[{prompt:'huge',budget:800},{prompt:'valid',budget:300,capabilities:['write']},{prompt:'',budget:256}]})});
  await runtime.create({prompt:'test',budget:1000});const next=await runtime.runOne();assert.equal(next.state.agents.length,2);assert.equal(next.state.agents[1].budget,300);assert.deepEqual(next.state.agents[1].capabilities,[]);assert.equal(next.state.tasks[0].rejectedDelegations,2);
 });
-test('runtime CLI is registered but only an explicit local owner with one-time approval can start a provider',async()=>{
+test('runtime CLI requires explicit local owner or verified claimed MCP execution and command approval',async()=>{
  assert.equal(parse('wps collab runtime run --tree-id '+crypto.randomUUID()).action,'runtime.run');
  const data=new Map(),storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
  let calls=0,approvals=0,decision='once';
@@ -66,6 +67,11 @@ test('runtime CLI is registered but only an explicit local owner with one-time a
  assert.equal((await core.execute(command)).error,'COLLAB_RUNTIME_OWNER_ONLY');
  assert.equal((await core.execute(command,{owner:true})).status,'SUCCESS');assert.equal(calls,1);assert.equal(approvals,1);
  decision='always';assert.equal((await core.execute(command,{owner:true})).status,'DENIED');assert.equal(calls,1);
+ await core.setRule('wps collab runtime run','AUTO');
+ assert.equal((await core.execute(command,{owner:true})).status,'SUCCESS');assert.equal(calls,2);assert.equal(approvals,2);
+ assert.equal((await core.execute(command,{agentSession:'remote',owner:true})).error,'COLLAB_RUNTIME_OWNER_ONLY');
+ await core.setRule('wps collab runtime','DENY',true);
+ assert.equal((await core.execute(command,{owner:true})).error,'COMMAND_DENIED');assert.equal(calls,2);
 });
 test('PostgreSQL session-bound runtime rejects cross-account access, logout and direct worker table privileges',{skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
@@ -79,7 +85,7 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   a=new Client({connectionString:connection.href});b=new Client({connectionString:connection.href});
   await Promise.all([a.connect(),b.connect()]);
   const exec=async(c,sql,args=[])=>{const r=await c.query(sql,args);return r.rows};
-  for(const p of ['001_google.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
+  for(const p of ['001_google.sql','002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
   const id=crypto.randomUUID(),other=crypto.randomUUID(),treeId=crypto.randomUUID(),h='a'+crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','').slice(0,31),j='b'+h.slice(1);
   await a.query('INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name) VALUES($1::uuid,$1::uuid::text,\'a\'),($2::uuid,$2::uuid::text,\'b\')',[id,other]);
   await a.query("INSERT INTO cluster_o2_google.sessions VALUES($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes')",[h,id,j,other]);
@@ -93,6 +99,17 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   assert.equal(await createSessionRuntimeStore({query,sessionHash:j,verifiedActorId:other,treeId,encryptionKey:'c'.repeat(64)}).read(),null);
   await assert.rejects(b.query('SELECT state FROM cluster_o2_collab_runtime.runtime_state'),/permission denied/);
   await runtime.runOne();assert.equal((await store.read()).tasks[0].result,'done');
+  const agentId=crypto.randomUUID(),clientId=crypto.randomUUID(),remoteTaskId=crypto.randomUUID();
+  await a.query("INSERT INTO cluster_o2_agent.oauth_clients(id,name,redirect_uris) VALUES($1,'fixture',ARRAY['https://example.test'])",[clientId]);
+  await a.query("INSERT INTO cluster_o2_agent.sessions(id,token_digest,owner_digest,actor_id,channel,expires_at,oauth_client) VALUES($1,$2,$3,$4,$5,now()+interval '5 minutes',$6)",[agentId,'fixture-token',h,id,crypto.randomUUID(),clientId]);
+  await a.query("INSERT INTO cluster_o2_agent.tasks(id,session_id,request_cipher,state,expires_at) VALUES($1,$2,'fixture','CLAIMED',now()+interval '1 minute')",[remoteTaskId,agentId]);
+  const remoteStore=createSessionRuntimeStore({query,sessionHash:h,verifiedActorId:id,treeId:remoteTaskId,encryptionKey:'c'.repeat(64),remoteSessionId:agentId,remoteTaskId});
+  const remoteRuntime=createReadOnlyRuntime({store:remoteStore,actorId:id,treeId:remoteTaskId,model:async()=>({usedTokens:2,result:'done'})});
+  await remoteRuntime.create({prompt:'remote private',budget:1000,remoteSessionId:agentId});
+  const remoteTree=await remoteStore.read();assert.equal(remoteTree.remoteSessionId,agentId);
+  await a.query("UPDATE cluster_o2_agent.tasks SET state='DONE' WHERE id=$1",[remoteTaskId]);
+  await assert.rejects(remoteStore.read(),{code:'COLLAB_REMOTE_DENIED'});
+  assert.equal(await remoteStore.commit(remoteTree.revision,{...remoteTree,revision:remoteTree.revision+1},{type:'TASK_CLAIMED'}),'COLLAB_REMOTE_DENIED');
   await a.query('DELETE FROM cluster_o2_google.sessions WHERE digest=$1',[h]);assert.equal(await store.read(),null);
  }finally{await Promise.allSettled([a?.end(),b?.end()]);try{if(created)await admin.query('DROP DATABASE '+fixture)}finally{await admin.end()}}
 });
@@ -104,4 +121,39 @@ test('local runtime cancel aborts the provider request without claiming durable 
   locks:{request:async(_name,_opts,fn)=>fn({})},collabApi:async(_op,_args,{signal})=>new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});notify()})});
  const run=core.execute('wps collab runtime run --tree-id '+crypto.randomUUID(),{owner:true});
  await started;assert.equal(core.cancel(),true);assert.equal((await run).status,'CANCELLED');
+});
+
+
+test('claimed MCP collaboration is bound to original command, actor and OAuth session',async()=>{
+ const sessionId=crypto.randomUUID(),otherSession=crypto.randomUUID(),claims=new Map(),stores=new Map();
+ let currentSession=sessionId,live=true;
+ const runtimeEnv={...env,O2_FLOW_KEY:'fixture-flow'};
+ const db={session:async()=>actor,collabReady:async()=>true,collabRuntime:({treeId})=>{
+   if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId);
+  },agent:{
+   agent:async()=>({id:currentSession,actor_id:actor.id,json_mib:8}),
+   enqueue:async(session,id,request_cipher)=>{claims.set(id,{session,request_cipher});return {id,state:'QUEUED'}},
+   claimedCollab:async(a,s,id)=>live&&a===actor.id&&claims.get(id)?.session===s?{request_cipher:claims.get(id).request_cipher,expires_at:new Date(Date.now()+60000).toISOString(),session_expires_at:new Date(Date.now()+60000).toISOString(),server_now:new Date().toISOString()}:null
+  }};
+ async function submit(command){
+  const response=await agentRoute(new Request('https://cluster.test/mcp',{method:'POST',headers:{Authorization:'Bearer o2o_'+'a'.repeat(64),'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'wps',arguments:{command}}})}),runtimeEnv,db);
+  const result=JSON.parse((await response.json()).result.content[0].text);
+  assert.equal(result.status,'QUEUED');return {sessionId:currentSession,taskId:result.task_id};
+ }
+ const remote=await submit('wps collab runtime create --prompt hello --budget 1000 --profile L1');
+ const call=body=>collabRoute(req(body),runtimeEnv,db);
+ assert.equal((await call({op:'create',prompt:'spoof',budget:1000,profileLevel:'L1',remote})).status,403);
+ const created=await call({op:'create',prompt:'hello',budget:1000,profileLevel:'L1',remote});
+ assert.equal(created.status,201);const tree=(await created.json()).tree;assert.equal(tree.id,remote.taskId);
+ assert.equal(tree.remoteSessionId,sessionId);
+ const replay=await call({op:'create',prompt:'hello',budget:1000,profileLevel:'L1',remote});
+ assert.equal(replay.status,200);
+ assert.equal((await call({op:'inspect',treeId:tree.id,remote})).status,403);
+ currentSession=otherSession;
+ const foreign=await submit('wps collab runtime inspect --tree-id '+tree.id);
+ assert.equal((await call({op:'inspect',treeId:tree.id,remote:foreign})).status,403);
+ currentSession=sessionId;
+ const inspect=await submit('wps collab runtime inspect --tree-id '+tree.id);
+ assert.equal((await call({op:'inspect',treeId:tree.id,remote:inspect})).status,200);
+ live=false;assert.equal((await call({op:'inspect',treeId:tree.id,remote:inspect})).status,403);
 });

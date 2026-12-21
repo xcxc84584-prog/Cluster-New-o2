@@ -61,8 +61,8 @@ const factorCommands=Object.entries({
  description:Object.freeze(['Collab factors','協作參數','Paramètres de collaboration','協調パラメータ','Parámetros de colaboración','सहयोग पैरामीटर'].map(x=>x+' · '+name))
 }));
 const runtimeCommands=Object.entries({
- status:[[],[]],create:[['prompt','budget'],[]],inspect:[['tree-id'],[]],
- run:[['tree-id'],[]],stop:[['tree-id'],[]]
+ status:[[],[]],create:[['prompt','budget'],['profile']],inspect:[['tree-id'],[]],
+ run:[['tree-id'],['drain']],stop:[['tree-id'],[]]
 }).map(([name,[required,optional]])=>Object.freeze({
  id:'wps collab runtime '+name,action:'runtime.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
  requiresConsent:['create','run','stop'].includes(name),
@@ -76,10 +76,30 @@ const mergeCommands=Object.entries(mergeSpecs).map(([name,[required,optional]])=
  requiresConsent:name==='commit',required:Object.freeze(['resource',...required]),optional:Object.freeze(['path',...optional]),
  description:Object.freeze(['Owner-local file merge','本機擁有者文件合併','Fusion locale de fichiers','ローカルファイル結合','Fusión local de archivos','स्थानीय फ़ाइल विलय'].map(x=>x+' · '+name))
 }));
+// Separate remote leaves: existing owner grants cannot silently authorize an
+// OAuth agent to prepare, inspect or publish a mounted transaction.
+const remoteMergeCommands=mergeCommands.map(c=>Object.freeze({...c,
+ id:c.id.replace(' merge ',' remote-merge '),requiresConsent:true,
+ description:Object.freeze(['MCP session-scoped merge','MCP 工作階段合併','Fusion MCP par session','MCP セッション結合','Fusión MCP por sesión','MCP सत्र विलय'].map(x=>x+' · '+c.action.slice(6)))
+}));
+const remoteCrudCommands=['create','delete'].flatMap(kind=>Object.entries({
+ open:kind==='create'?['size','sha256']:['if-version'],
+ ...(kind==='create'?{write:['session','index','offset','sha256','data'],pause:['session'],resume:['session']}:{ }),
+ status:['session'],checkpoint:['session'],commit:['session','idempotency-key',kind==='create'?'sha256':'if-version'],
+ reconcile:['session'],cancel:['session'],close:['session']
+}).map(([phase,fields])=>Object.freeze({
+ id:'wps collab remote-'+kind+' '+phase,action:'merge.'+kind+'.'+phase,operation:kind==='create'?'RWX':'RD',engine:'WPS',mode:'COLLAB',version:VERSION,
+ requiresConsent:true,required:Object.freeze(['resource','path',...fields]),optional:Object.freeze([]),
+ description:Object.freeze(['MCP staged '+kind,'MCP 交易式'+(kind==='create'?'建立':'刪除'),'MCP '+kind+' transactionnel','MCP トランザクション '+kind,'MCP '+kind+' transaccional','MCP लेनदेन '+kind].map(x=>x+' · '+phase))
+})));
+const remoteArtifactCommands=Object.entries({room:[[],[]],run:[['room','command'],['content-base64']]}).map(([phase,[required,optional]])=>Object.freeze({
+ id:'wps collab remote-artifact '+phase,action:'remoteArtifact.'+phase,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,requiresConsent:true,
+ required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(['MCP scoped chat artifact','MCP 聊天室文件','Artefact de chat MCP','MCP チャット資料','Artefacto de chat MCP','MCP चैट आर्टिफैक्ट'].map(x=>x+' · '+phase))
+}));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands));
+})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -114,14 +134,14 @@ const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factors and authenticated owner-only read-only runtime). Owner-local Collab merge uses the verified Stream writer; remote/model writes are disabled. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
+const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factors and authenticated owner/claimed-MCP read-only runtime). Owner-local merge and separately authorized MCP remote-merge use the verified Stream writer; staging is isolated by OAuth session. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Mounted md/pdf aliases are also accepted by authenticated claimed MCP tasks and share their WPS policy. Artifact room commands are not mounted aliases. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
 export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
-export const chatOnlyLabel=(locale='en')=>['Chat only · one-time approval','僅限 Chat · 每次詢問','Chat uniquement · autorisation ponctuelle','チャット専用・毎回承認','Solo Chat · autorización por cada uso','केवल चैट · हर बार अनुमति'][LOCALES.indexOf(locale)]||'Chat only · one-time approval';
+export const chatOnlyLabel=(locale='en')=>['Chat only · explicit permission policy','僅限 Chat · 依明確權限設定','Chat uniquement · politique explicite','チャット専用・明示的な権限設定','Solo Chat · política explícita','केवल चैट · स्पष्ट अनुमति नीति'][LOCALES.indexOf(locale)]||'Chat only · explicit permission policy';
 const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
- if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+merge\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+(?:merge|remote-merge|remote-create)\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
  for(let i=0;i<text.length;i++){
   const ch=text[i];
@@ -138,7 +158,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  }
  if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'&&(!['factor','runtime','merge'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mode)words.splice(1,0,'direct');else words[1]=mode;
  const depth=mode==='stream'?3:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
@@ -158,7 +178,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(args.encoding==='base64'&&args.data!==undefined&&(args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT');
  if(args.executor!==undefined&&args.executor!=='sha256')throw fail('NOT_SUPPORTED');
  if(args.confirm!==undefined&&args.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
- if(mode!=='stream'&&c.action!=='merge.write'&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(mode!=='stream'&&!['merge.write','merge.create.write'].includes(c.action)&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
  if(c.action==='merge.prepare'&&new TextEncoder().encode(args.base).length>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
  if(c.action==='merge.commit'&&(!/^[a-f0-9]{64}$/.test(args.sha256)||!/^[a-f0-9]{64}$/.test(args['if-version'])))throw fail('VERSION_REQUIRED');
  if(c.action.startsWith('document.')&&!/\.(md|markdown)$/i.test(args.path||''))throw fail('INVALID_PATH');
