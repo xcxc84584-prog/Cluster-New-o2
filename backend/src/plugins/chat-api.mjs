@@ -152,7 +152,7 @@ export async function chatRoute(request,env,db,options={}){
   return new Response(body,{status:response.status,headers:response.headers});
  }catch(error){lease.release();throw error;}
 }
-async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
+async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},lease){
  if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return err('ACCESS_DENIED',403);
  if(!db)return err('AUTH_UNAVAILABLE',503);
@@ -169,6 +169,8 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
   try{return json({cancelled:await db.cancelChatTask(actor.id,body.taskId,body.roomId)})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  }
  const web=body.model==='web';if(!web&&!isByok(body.model))return err('INVALID_MODEL');
+ // Server-only caller option; never read token ceilings from the request body.
+ if(collabBudget!==null&&(!web||body.op!=='stream'||body.tools!==false||!Number.isSafeInteger(collabBudget)||collabBudget<CHAT_POLICY.minOutputTokens))return err('COLLAB_BUDGET_EXCEEDED',429);
  let profile;try{profile=resolveProfile(body.profileLevel??DEFAULT_PROFILE)}catch{return err(PROFILE_ERRORS.invalid)}
  if(body.profileVersion!=null&&body.profileVersion!==PROFILE_VERSION)return err(PROFILE_ERRORS.version,409);
  const model=web?webModel(env):body.model==='custom'?body.modelId:CHAT_POLICY.models[body.model],key=web?webKey(env):body.key;
@@ -249,10 +251,10 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
    await audit('ERROR','MODEL_TOKEN_COUNT_UNAVAILABLE');
    return err('MODEL_TOKEN_COUNT_UNAVAILABLE',503);
   }
-  const available=remaining-inputTokens;
-  if(available<CHAT_POLICY.minOutputTokens)return quotaError();
-  quotaBound=available<=payload.max_output_tokens;
-  payload.max_output_tokens=resolveProfile(profile.level,{provider:{outputTokens:cap},account:{outputTokens:available}}).domains.ai.outputTokens;
+  const available=Math.min(remaining,collabBudget??Infinity)-inputTokens;
+  if(available<CHAT_POLICY.minOutputTokens){if(collabBudget!==null&&collabBudget-inputTokens<CHAT_POLICY.minOutputTokens)return err('COLLAB_BUDGET_EXCEEDED',429);return quotaError();}
+  quotaBound=remaining-inputTokens<=payload.max_output_tokens&&(collabBudget===null||remaining<=collabBudget);
+  payload.max_output_tokens=Math.min(available,resolveProfile(profile.level,{provider:{outputTokens:cap},account:{outputTokens:available}}).domains.ai.outputTokens);
  }
  const wire=JSON.stringify(payload);
  const snapshot=profileSnapshot({taskId:body.taskId,actorId:actor.id,roomId:body.roomId,modelId:model,modelMode:body.model,profileLevel:profile.level});
@@ -341,3 +343,4 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  }});
  return new Response(response.body.pipeThrough(transform),{headers:{...headers,'Content-Type':'text/event-stream; charset=utf-8'}});
 }
+
