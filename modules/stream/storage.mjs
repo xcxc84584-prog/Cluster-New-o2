@@ -40,7 +40,7 @@ export async function staging(id,scope){
    const now=Date.now();
    await tx('readwrite',s=>{
     const r=s.openCursor(IDBKeyRange.bound('ttl/','ttl/\uffff'));
-    r.onsuccess=()=>{const c=r.result;if(!c)return;if(c.value<=now){s.delete(range(c.key.slice(4)));c.delete()}c.continue()};
+    r.onsuccess=()=>{const c=r.result;if(!c)return;if(typeof c.value==='number'&&c.value<=now){s.delete(range(c.key.slice(4)));c.delete()}c.continue()};
    });
    key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
   },
@@ -54,7 +54,9 @@ export async function staging(id,scope){
    const m=await seal('meta',enc.encode(JSON.stringify(meta)));
    const block=data&&await seal(index,data);
    await tx('readwrite',s=>{
-    s.put(key,prefix+'key');s.put(m,prefix+'meta');s.put(meta.expiry,'ttl/'+id);
+    s.put(key,prefix+'key');s.put(m,prefix+'meta');
+    // A possible publication must survive staging GC until reconciliation.
+    s.put(meta.state==='COMMITTING'?null:meta.expiry,'ttl/'+id);
     if(block)s.put(block,prefix+index);
    });
   },

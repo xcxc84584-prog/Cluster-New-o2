@@ -27,3 +27,22 @@ export function encode(bytes){
  return btoa(s);
 }
 export const digest=bytes=>sha256(bytes);
+
+// FileSystemHandle identity is trusted only after resolving the mounted path
+// again. The check is not atomic with FileSystemWritableFileStream.close().
+export async function readMountedSnapshot({handle,resolve,verify,compare,conflict='CONFLICT'}){
+ await verify();
+ const same=async()=>{
+  const live=await resolve();
+  if(!live||typeof handle.isSameEntry!=='function'||!await handle.isSameEntry(live))throw fail(conflict);
+  return live;
+ };
+ const live=await same(),snapshot=await live.getFile();
+ if(compare){
+  await compare(snapshot);
+  const fresh=await (await same()).getFile();
+  if(fresh.size!==snapshot.size||fresh.lastModified!==snapshot.lastModified)throw fail(conflict);
+ }
+ await verify();
+ return snapshot;
+}
