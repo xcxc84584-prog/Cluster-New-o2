@@ -49,7 +49,7 @@ export const PROFILE_ERRORS=Object.freeze({
  loop:'AI_TOOL_LOOP',snapshot:'AI_SNAPSHOT_MISMATCH',unknown:'UNKNOWN_OUTCOME',
 });
 
-export const INTERACTION_POLICY=Object.freeze({holdMs:480,movePx:9,actionMinWidth:48,auditIntervalMs:1500});
+export const INTERACTION_POLICY=Object.freeze({holdMs:480,movePx:9,actionMinWidth:48,actionMaxColumns:5,auditIntervalMs:1500});
 export const PDF_COMPILER_POLICY=Object.freeze({deadlineMs:120000,guardIntervalMs:300,idleMs:15000,idleWasmBytes:256*MiB,maxJobs:8,desktopMemoryGiB:8,desktopConcurrency:2,assetBytes:128*1024*1024,sourceChars:16*MiB});
 // Review is optional, revision-bound, and never a quality gate on its own.
 export const PDF_VISION_POLICY=Object.freeze({levels:Object.freeze(['L7','INF']),maxReviewsPerTask:2,maxSide:1024,maxRangeBytes:512*KiB,maxBase64Chars:260000,timeoutMs:20000});

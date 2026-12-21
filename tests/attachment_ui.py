@@ -243,8 +243,10 @@ def main():
             assert actions.locator('.opgrid').evaluate('''el=>{
                 const rows=new Map();
                 for(const b of el.children){const y=b.offsetTop;rows.set(y,(rows.get(y)||0)+1)}
-                return rows.size>0&&new Set(rows.values()).size===1;
+                return JSON.stringify([...rows.values()])==='[3,3]';
             }''')
+            assert actions.get_by_role('button',name='Edit',exact=True).locator('svg path').get_attribute('d') != \
+                actions.get_by_role('button',name='Rename',exact=True).locator('svg path').get_attribute('d')
             actions.get_by_role('button',name='Delete',exact=True).dispatch_event('click',{'detail':1})
             expect(f.locator('#attachmentConfirm')).to_be_hidden()
             page.mouse.up()
@@ -258,6 +260,27 @@ def main():
             expect(actions).to_be_hidden()
             entry.click(button='right')
             expect(actions.get_by_role('button',name='Favorite')).to_have_attribute('aria-pressed','true')
+            # Exercise the shared layout in the real dialog at phone width.
+            assert actions.locator('.opgrid').evaluate('''async grid=>{
+              const originals=[...grid.children];
+              const frame=()=>new Promise(requestAnimationFrame);
+              try{
+                for(const sizes of [[1],[5],[3,3],[4,3],[4,4],[5,4],[5,5],[4,4,3],[5,5,5,4]]){
+                  const count=sizes.reduce((a,b)=>a+b,0);
+                  grid.replaceChildren(...Array.from({length:count},(_,i)=>originals[i%originals.length].cloneNode(true)));
+                  await frame();await frame();
+                  const rows=new Map(),boxes=[];
+                  for(const b of grid.children){
+                    const rect=b.getBoundingClientRect();
+                    rows.set(rect.top,(rows.get(rect.top)||0)+1);boxes.push(rect);
+                  }
+                  if(JSON.stringify([...rows.values()])!==JSON.stringify(sizes))return false;
+                  if(boxes.some(r=>Math.abs(r.width-boxes[0].width)>1||Math.abs(r.height-boxes[0].height)>1))return false;
+                  if(boxes.some(r=>r.width<44||r.height<44))return false;
+                }
+                return true;
+              }finally{grid.replaceChildren(...originals);await frame();}
+            }''')
             actions.get_by_role('button',name='Rename').click()
             rename=f.locator('#attachmentRename')
             page.set_viewport_size({'width':320,'height':355})
