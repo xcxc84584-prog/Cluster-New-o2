@@ -26,3 +26,6 @@ Base: main 998c2636619d7ae993c6ccda4af1350a01ec3514 (PR #73). Keep V42.
 CP01 registry/rename regressions; CP02 profile-factor authority; CP03 transactional API runtime with durable fenced context; CP04 common CLI authorization; CP05 shared authority/lease/resource locks; CP06 workspace CRUD metadata + manifest/stream; CP07 settlement and recoverable multi-file merge; CP08 authenticated MCP/device execution; CP09 events, UI, live 500 MiB and all regressions. Never enable a write path through a flag alone. No production migration or merge in this increment.
 
 Do not count unverified checkpoints as complete. Local targeted tests are not evidence of deployed PostgreSQL/browser/MCP behavior.
+
+## CRUD staging foundation
+`modules/collab/workspace-index.mjs` implements pure revisioned metadata transitions with immutable original observation, CREATE/UPDATE/DELETE, working-version inspection, list, tombstones, idempotent operation IDs and existing Clearing lineage. This is not a public CRUD API or a live writer. A later CP06 integration must bind verified actor/tree/agent and mount identity, pin snapshots, persist CAS with the authority, enforce current permissions on every operation, and route to the existing ledger and writer. No production SQL migration in this increment.
