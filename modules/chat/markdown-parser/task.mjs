@@ -122,7 +122,7 @@ export function renderMarkdown(root,source){
    while(++i<lines.length&&!closing.test(lines[i]))buf.push(lines[i]);
    const raw=buf.join('\n'),diagram=type==='svg'&&i<lines.length?svgImage(raw):null;
    if(diagram)n=diagram;
-   else if(type==='mermaid'&&i<lines.length)n=mermaidBlock(raw);
+   else if(type==='mermaid'&&i<lines.length)n=mermaidBlock(raw,{inline:root.hasAttribute('data-mdv-document')});
    else {
     const pre=element('pre'),code=element('code'),copy=element('button',labels[locale()]||labels.en);
     copy.type='button';copy.className='md-copy';copy.onclick=()=>navigator.clipboard?.writeText(raw);

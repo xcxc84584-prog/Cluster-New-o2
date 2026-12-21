@@ -10,7 +10,7 @@ const error=code=>Object.assign(Error(code),{code});
 const darkMode=()=>{const rgb=getComputedStyle(document.body).backgroundColor.match(/[\d.]+/g)?.map(Number);return !!rgb&&rgb.length>=3&&rgb[0]*.2126+rgb[1]*.7152+rgb[2]*.0722<100&&rgb[3]!==0};
 // Each render gets a fresh opaque origin. No trusted same-origin DOM or
 // credentials are available to diagram syntax, even if the parser errs.
-function isolated(source,dark){
+function isolated(source,dark,palette){
  return new Promise((resolve,reject)=>{
   const frame=document.createElement('iframe'),id=crypto.randomUUID();
   frame.sandbox='allow-scripts';frame.title='Diagram rendering sandbox';frame.tabIndex=-1;frame.setAttribute('aria-hidden','true');
@@ -19,7 +19,7 @@ function isolated(source,dark){
   function finish(err,svg){if(done)return;done=true;clearTimeout(timer);removeEventListener('message',message);frame.remove();err?reject(error(err)):resolve(svg)}
   function message(event){
    if(event.source!==frame.contentWindow||event.origin!=='null')return;
-   if(event.data?.type==='cluster-diagram-ready'&&!sent){sent=true;frame.contentWindow.postMessage({type:'cluster-diagram-render',id,source,dark},'*');return}
+   if(event.data?.type==='cluster-diagram-ready'&&!sent){sent=true;frame.contentWindow.postMessage({type:'cluster-diagram-render',id,source,dark,palette},'*');return}
    if(event.data?.type!=='cluster-diagram-result'||event.data.id!==id||!sent)return;
    const svg=event.data.svg;
    if(typeof svg!=='string'||svg.length>policy.svgChars||!/^\s*<svg(?:\s|>)/i.test(svg))finish(event.data.error||'DIAGRAM_RENDER_FAILED');
@@ -30,12 +30,12 @@ function isolated(source,dark){
   frame.src=new URL('./diagram-frame.html',import.meta.url).href;document.body.append(frame);
  });
 }
-function enqueue(source,dark,alive){
+function enqueue(source,dark,alive,palette=null){
  if(source.length>policy.sourceChars||/%%\s*\{|^\s*---(?:\s|$)/m.test(source))return Promise.reject(error('DIAGRAM_CONFIG_OR_SIZE'));
- const key=JSON.stringify([dark,source]);
+ const key=JSON.stringify([dark,palette,source]);
  if(cache.has(key)){const saved=cache.get(key);cache.delete(key);cache.set(key,saved);return Promise.resolve(saved)}
  if(queue.length>=policy.maxQueue)return Promise.reject(error('DIAGRAM_QUEUE_LIMIT'));
- return new Promise((resolve,reject)=>{queue.push({key,source,dark,alive,resolve,reject});void drain()});
+ return new Promise((resolve,reject)=>{queue.push({key,source,dark,palette,alive,resolve,reject});void drain()});
 }
 async function drain(){
  if(running)return;running=true;
@@ -45,7 +45,7 @@ async function drain(){
    try{
     let svg=cache.get(job.key);
     if(!svg){
-     svg=await isolated(job.source,job.dark);
+     svg=await isolated(job.source,job.dark,job.palette);
      const size=2*(svg.length+job.key.length);
      if(size<=policy.cacheBytes){
       while(cache.size&&(cache.size>=policy.cacheEntries||cacheBytes+size>policy.cacheBytes)){
@@ -114,7 +114,8 @@ function diagramNavigation(figure,img){
  setZoom(1);
  return {set hidden(value){panel.hidden=value;if(value&&modal.open)modal.close()},remove(){modal.remove();panel.remove()}};
 }
-export function mermaidBlock(source){
+export function mermaidBlock(source,{inline=false}={}){
+ if(inline)return inlineDiagram(source);
  const figure=document.createElement('figure');figure.className='md-diagram';
  const controls=document.createElement('div');controls.className='md-diagram-controls';
  const button=document.createElement('button');button.type='button';button.textContent=locale()[0];
@@ -140,4 +141,38 @@ export function mermaidBlock(source){
  // renderMarkdown appends the figure synchronously, then lazy-observe.
  queueMicrotask(()=>{if(figure.isConnected)watch(figure,()=>void start())});
  return figure;
+}
+
+
+function inlineDiagram(source){
+ const host=document.createElement('div');host.className='md-mermaid-inline';
+ const status=document.createElement('span');status.role='status';host.append(status);
+ let epoch=0,started=false,requested;
+ const colorHex=value=>{
+  const rgb=/^rgba?\((\d+),\s*(\d+),\s*(\d+)/.exec(value);
+  return rgb?'#'+rgb.slice(1).map(v=>Number(v).toString(16).padStart(2,'0')).join(''):null;
+ };
+ async function render(){
+  if(!host.isConnected)return;
+  const style=getComputedStyle(host.closest('dialog')||document.body);
+  const bg=colorHex(style.backgroundColor),ink=colorHex(style.color);
+  const palette=bg&&ink?{bg,ink}:null;
+  const dark=bg?([1,3,5].reduce((n,i,j)=>n+parseInt(bg.slice(i,i+2),16)*[.2126,.7152,.0722][j],0)<120):darkMode();
+  const key=JSON.stringify([palette,dark]);if(key===requested)return;requested=key;
+  const ticket=++epoch;
+  try{
+   const svg=await enqueue(source,dark,()=>host.isConnected&&epoch===ticket,palette);
+   if(!host.isConnected||epoch!==ticket)return;
+   const img=document.createElement('img');img.className='md-svg md-mermaid';img.alt='Mermaid';img.decoding='async';img.referrerPolicy='no-referrer';
+   img.onerror=()=>{if(epoch===ticket){img.remove();status.textContent=locale()[3]}};
+   img.src='data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);
+   host.replaceChildren(img,status);status.textContent='';
+  }catch(e){
+   if(epoch===ticket&&host.isConnected)status.textContent=locale()[3]+' ('+(e.code||'DIAGRAM_RENDER_FAILED')+')';
+  }
+ }
+ const start=()=>{started=true;void render()};
+ host.addEventListener('mdv-palette',()=>{if(started)void render()});
+ queueMicrotask(()=>{if(host.isConnected){if(typeof IntersectionObserver==='function')watch(host,start);else start();}});
+ return host;
 }

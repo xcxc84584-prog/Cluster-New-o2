@@ -50,20 +50,43 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  if(typeof renderMarkdown!=='function')throw new TypeError('MARKDOWN_RENDERER_REQUIRED');
  const dialog=document.createElement('dialog');
  dialog.className='mdv';
+ dialog.dataset.markdownViewerVersion='V42';
  // Static markup only. File names, diagnostics and search content never enter HTML.
  dialog.innerHTML='<div class="mdv-header"><button type="button" id="mdv-toc" aria-controls="mdv-outline"></button><div class="mdv-meta"><h2 id="mdv-title"></h2><small id="mdv-size"></small></div><div class="mdv-header-actions"><button type="button" id="mdv-download"></button><button type="button" id="mdv-close" autofocus>×</button></div></div>'
-  +'<div class="mdv-main"><nav id="mdv-outline" aria-labelledby="mdv-outline-title" hidden><div class="mdv-outline-header"><h3 id="mdv-outline-title"></h3><button type="button" id="mdv-outline-close">×</button></div><div id="mdv-outline-list"></div></nav><article class="markdown" id="mdv-preview"></article><textarea id="mdv-source" spellcheck="false" hidden></textarea><span id="mdv-status" role="status"></span></div>'
+  +'<div class="mdv-main"><nav id="mdv-outline" aria-labelledby="mdv-outline-title" hidden><div class="mdv-outline-header"><h3 id="mdv-outline-title"></h3><button type="button" id="mdv-outline-close">×</button></div><div id="mdv-outline-list"></div></nav><div id="mdv-preview"><div class="mdv-extent"><article class="markdown" id="mdv-document" data-mdv-document></article></div></div><textarea id="mdv-source" spellcheck="false" hidden></textarea><span id="mdv-status" role="status"></span></div>'
   +'<div class="mdv-tools"><button type="button" id="mdv-save"></button><button type="button" id="mdv-mode"></button><div class="mdv-search"><input id="mdv-query" type="search" maxlength="128" autocomplete="off"><span id="mdv-count" role="status"></span></div><button type="button" id="mdv-prev">↑</button><button type="button" id="mdv-next">↓</button></div>'
   +'<div class="mdv-confirm" id="mdv-confirm" hidden><span id="mdv-confirm-text"></span><button type="button" id="mdv-keep"></button><button type="button" id="mdv-discard"></button></div>';
  dialog.setAttribute('aria-labelledby','mdv-title');
  document.body.append(dialog);
  const by=id=>dialog.querySelector('#mdv-'+id);
  const source=by('source'), preview=by('preview'), outline=by('outline'), outlineList=by('outline-list'), query=by('query');
- const mathLayout=createMarkdownMathLayout(preview);
+ const documentLayer=by('document'),extent=documentLayer.parentElement;
+ const mathLayout=createMarkdownMathLayout(documentLayer);
+ let scale=1,baseWidth=0,baseHeight=0;
+ function sizeExtent(){
+  if(!baseWidth)return;
+  extent.style.width=Math.round(baseWidth*scale)+'px';
+  extent.style.height=Math.ceil(baseHeight*scale)+'px';
+ }
+ function measure(){
+  const width=preview.clientWidth;
+  if(!width)return;
+  if(width!==baseWidth){baseWidth=width;documentLayer.style.width=width+'px';}
+  baseHeight=documentLayer.offsetHeight;sizeExtent();
+ }
+ const resize=new ResizeObserver(measure);resize.observe(preview);resize.observe(documentLayer);
+ const palette=new MutationObserver(()=>{
+  for(const diagram of documentLayer.querySelectorAll('.md-mermaid-inline'))diagram.dispatchEvent(new Event('mdv-palette'));
+ });
+ for(const element of [document.documentElement,document.body])palette.observe(element,{attributes:true});
  let lang='en',file,editable=false,large=false,mode='preview',saved='',rendered=null,busy=false,disposed=false,headings=[];
  let marks=[],matches=[],active=-1,truncated=false,timer,searchDirty=false,status=null,previewFailed=false;
  let viewportHost=window,outlineRoots=[],selectedChapter=null;
- const zoom=viewerZoom(dialog,{region:()=>mode==='source'?source:preview,draw:scale=>{dialog.style.setProperty('--viewer-zoom',scale);mathLayout.schedule()}});
+ const zoom=viewerZoom(dialog,{region:()=>preview,anchor:()=>documentLayer,
+  enabled:()=>mode==='preview',pan:true,draw:value=>{
+   scale=value;documentLayer.style.transform=value===1?'':'scale('+value+')';
+   preview.toggleAttribute('data-zoomed',value>1);sizeExtent();
+  }});
  const viewScroll={preview:0,source:0};
  const collapsed=new Set(),chapterButtons=new Map();
  const t=i=>(labels[lang]||labels.en)[i];
@@ -112,7 +135,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  }
  function clearMatches(){
   for(const m of marks)m.replaceWith(document.createTextNode(m.textContent));
-  if(marks.length)preview.normalize();
+  if(marks.length)documentLayer.normalize();
   marks=[];matches=[];active=-1;truncated=false;
  }
  function renderOutline(){
@@ -163,9 +186,9 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  function updatePreview(){
   if(rendered===source.value)return;
   clearMatches();
-  preview.replaceChildren();previewFailed=false;
-  try{renderMarkdown(preview,source.value);}
-  catch{preview.textContent=source.value;previewFailed=true;}
+  documentLayer.replaceChildren();previewFailed=false;
+  try{renderMarkdown(documentLayer,source.value);}
+  catch{documentLayer.textContent=source.value;previewFailed=true;}
   rendered=source.value;
   mathLayout.refresh();
   headings=[...preview.querySelectorAll('h1,h2,h3,h4,h5,h6')];
@@ -174,6 +197,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  function scrollTo(node){
   if(!node?.isConnected)return;
   preview.scrollTop+=node.getBoundingClientRect().top-preview.getBoundingClientRect().top-16;
+  if(scale>1)preview.scrollLeft=Math.max(0,preview.scrollLeft+node.getBoundingClientRect().left-preview.getBoundingClientRect().left-16);
  }
  function updateReadout(){
   by('prev').disabled=by('next').disabled=matches.length===0;
@@ -223,7 +247,10 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   updateReadout();
  }
  function switchMode(next){
-  if(dialog.open&&mode!==next)viewScroll[mode]=(mode==='source'?source:preview).scrollTop;
+  if(dialog.open&&mode!==next){
+   viewScroll[mode]=mode==='source'?source.scrollTop:preview.scrollTop/scale;
+   zoom.reset();preview.scrollLeft=0;
+  }
   mode=next;
   source.hidden=mode!=='source';preview.hidden=mode!=='preview';
   if(mode==='preview')updatePreview();
@@ -270,7 +297,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  });
  dialog.addEventListener('close',()=>{
   if(dialog.open)return;
-  watchPosition(false);clearTimeout(timer);clearMatches();source.value='';mathLayout.clear();preview.replaceChildren();outlineList.replaceChildren();focusOutline(false);
+  watchPosition(false);clearTimeout(timer);clearMatches();source.value='';mathLayout.clear();documentLayer.replaceChildren();outlineList.replaceChildren();focusOutline(false);
   file=null;large=false;saved='';rendered=null;headings=[];outlineRoots=[];collapsed.clear();chapterButtons.clear();selectedChapter=null;by('confirm').hidden=true;
  });
  by('keep').onclick=()=>{by('confirm').hidden=true;by('close').focus();};
@@ -306,12 +333,12 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
    query.value='';const raw=String(text??'');source.value=large?raw.slice(0,RENDER_POLICY.markdownSourcePreviewBytes):raw;saved=source.value;rendered=null;previewFailed=false;
    zoom.reset();viewScroll.preview=viewScroll.source=0;
    focusOutline(false);switchMode(large?'source':'preview');dialog.showModal();viewportHost=window.frameElement?window.parent:window;
-   position();watchPosition(true);preview.scrollTop=0;source.scrollTop=0;
+   position();measure();watchPosition(true);preview.scrollLeft=0;preview.scrollTop=0;source.scrollTop=0;
    return true;
   },
   setLanguage,
   close:requestClose,
-  dispose(){disposed=true;zoom.dispose();mathLayout.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
+  dispose(){disposed=true;zoom.dispose();resize.disconnect();palette.disconnect();mathLayout.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
  };
 }
 
