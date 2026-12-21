@@ -6,13 +6,15 @@ import {createCollabRuntime} from './collab-runtime.mjs';
 import {createResourceService} from './collab-resources.mjs';
 import {createWorkspace} from './collab-workspace.mjs';
 import {createLedgerService} from './collab-ledger-service.mjs';
+import {createStagingService} from './collab-staging-service.mjs';
 import {createMergeExecutor} from './collab-merge.mjs';
-export function createInternalCollab({query,verifiedActorId,treeId,model,contexts,resolve,writer,clock,limits}){
+export function createInternalCollab({query,verifiedActorId,treeId,model,contexts,resolve,writer,authorizeWorkspace,observeWorkspace,clock,limits}){
  const store=createRuntimeStore({query,verifiedActorId,treeId});
  const storage=createCollabStorage({query,verifiedActorId});
  const runtime=createCollabRuntime({store,model,contexts,clock,limits});
  const resources=createResourceService({store:storage.domain('resources','account'),resolve,clock});
  const workspace=createWorkspace({blobs:storage.blobs});
+ const staging=authorizeWorkspace&&observeWorkspace?createStagingService({store,workspace,manifests:storage.manifests,authorize:authorizeWorkspace,observe:observeWorkspace,clock}):null;
  const ledger=createLedgerService({store:storage.domain('ledger',treeId),readTree:runtime.read,actorId:verifiedActorId.toLowerCase(),treeId,clock});
  // Merge verification is conjunctive: resource fence and the actual writer's
  // independent identity, RWXD, native permission and version checks.
@@ -22,5 +24,5 @@ export function createInternalCollab({query,verifiedActorId,treeId,model,context
   stage:(id,parts,hash)=>writer.stage(id,parts,hash),
   publish:async args=>{await resources.verify(args.certificate,args.resource);await writer.verify(args.certificate,args.resource);return writer.publish(args)}
  }}):null;
- return Object.freeze({runtime,resources,workspace,ledger,merge,manifests:storage.manifests,runtimeEnabled:false});
+ return Object.freeze({runtime,resources,workspace,staging,ledger,merge,manifests:storage.manifests,runtimeEnabled:false});
 }

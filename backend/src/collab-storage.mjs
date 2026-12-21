@@ -33,6 +33,11 @@ export function createCollabStorage({query,verifiedActorId}){
   }
  });
  const manifests=Object.freeze({
+  async get(snapshotId){
+   if(!uuid.test(snapshotId||''))throw fail('COLLAB_MANIFEST_INVALID');
+   const [row]=await query('SELECT manifest FROM cluster_o2_collab_runtime.content_manifest WHERE actor_id=$1::uuid AND snapshot_id=$2::uuid',[actor,snapshotId]);
+   return row?.manifest??null;
+  },
   async pin(snapshotId,manifest){
    if(!uuid.test(snapshotId||'')||!Array.isArray(manifest?.chunks)||manifest.chunks.length>512||!hash.test(manifest.hash)||manifest.chunks.some(c=>!hash.test(c.hash)))throw fail('COLLAB_MANIFEST_INVALID');
    const payload=JSON.stringify(manifest),keys=[...new Set(manifest.chunks.map(c=>c.hash))];

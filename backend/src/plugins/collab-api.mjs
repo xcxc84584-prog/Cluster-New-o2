@@ -24,7 +24,7 @@ export function createChatModel({request,env,db,actorId,invoke=chatRoute,fetcher
  return async ({prompt,budget,scope,maxChildren,signal})=>{
   const instructions='Solve the user task. Return a JSON object with string result and optional delegations array. Each delegation must contain a specific prompt and integer budget (total tokens including input). You may propose at most '+maxChildren+' children. Do not request tools or files. Keep total child budgets below your remaining budget. Task budget: '+budget+'. User task follows as JSON data: '+JSON.stringify(prompt);
   const input={op:'stream',actorId,requestId:crypto.randomUUID(),taskId:scope.taskId,roomId:scope.treeId,
-   model:'web',tools:false,messages:[{role:'user',content:instructions}],contexts:[],round:1,profileVersion:PROFILE_VERSION,profileLevel:DEFAULT_PROFILE};
+   model:'web',tools:false,messages:[{role:'user',content:instructions}],contexts:[],round:1,profileVersion:PROFILE_VERSION,profileLevel:scope.profileLevel??DEFAULT_PROFILE};
   const headers=new Headers({'Content-Type':'application/json','Origin':new URL(request.url).origin});
   const cookie=request.headers.get('Cookie');if(cookie)headers.set('Cookie',cookie);
   const response=await invoke(new Request(new URL('/api/v1/chat',request.url),{method:'POST',headers,body:JSON.stringify(input),signal}),env,db,{collabBudget:budget,...(fetcher?{fetcher}:{})});
@@ -60,22 +60,23 @@ export async function collabRoute(request,env,db,options={}){
  try{const token=sessionToken(request);if(!token)return bad('AUTH_REQUIRED',401);hash=await digest(token);actor=await db.session(hash);if(!actor)return bad('AUTH_REQUIRED',401);if(actor.kind==='visitor')return bad('COLLAB_MEMBER_REQUIRED',403);input=await boundedBody(request)}catch{return bad('INVALID_REQUEST')}
  if(!uuid.test(actor.id||''))return bad('AUTH_REQUIRED',401);
  if(input.actorId!==actor.id)return bad('COLLAB_ACTOR_MISMATCH',403);
- const keys={status:['op'],create:['op','prompt','budget'],inspect:['op','treeId'],run:['op','treeId'],stop:['op','treeId']};
+ const keys={status:['op'],create:['op','prompt','budget','profileLevel'],inspect:['op','treeId'],run:['op','treeId','drain'],stop:['op','treeId']};
  if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>k!=='actorId'&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
  try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&providerConfigured(env)&&await db.collabReady?.()===true}catch{}
  if(input.op==='status')return json({runtimeEnabled:ready,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',mergeEnabled:false,providerConfigured:providerConfigured(env),maxParallel:4});
+ if(input.op==='run'&&input.drain!==undefined&&typeof input.drain!=='boolean')return bad('INVALID_REQUEST');
  if(!ready)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
  const treeId=input.op==='create'?crypto.randomUUID():input.treeId;
  if(!uuid.test(treeId||''))return bad('INVALID_REQUEST');
  try{
   const store=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId});
   const runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId,model:createChatModel({request,env,db,actorId:actor.id,...options})});
-  if(input.op==='create')return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget})},201);
+  if(input.op==='create')return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel})},201);
   if(input.op==='inspect'){const tree=await runtime.read();return tree?json({runtimeEnabled:true,tree}):bad('COLLAB_TREE_NOT_FOUND',404)}
   if(input.op==='stop')return json({runtimeEnabled:true,tree:(await runtime.stop()).state});
-  // A single explicit run advances up to four agents. It does not auto-loop,
-  // invoke tools, or transfer any file authority to a model.
-  const outcomes=await Promise.allSettled(Array.from({length:4},()=>runtime.runOne({signal:request.signal})));
+  // Explicit bounded drain can advance subsequent delegated tasks without
+  // a separate click. The default remains one wave. No tool authority.
+  const outcomes=await runtime.runBatch({signal:request.signal,drain:input.drain===true});
   const state=await runtime.read();if(!state)return bad('COLLAB_TREE_NOT_FOUND',404);
   return json({runtimeEnabled:true,tree:state,outcomes:outcomes.map(r=>r.status==='fulfilled'?{status:'COMPLETED'}:{status:'NOT_COMPLETED',code:r.reason?.code||'COLLAB_UNKNOWN_OUTCOME'})});
  }catch(e){const code=e?.code||'COLLAB_STORAGE_UNAVAILABLE';return bad(code,code==='COLLAB_TREE_NOT_FOUND'?404:code==='COLLAB_INVALID_TASK'?400:code==='COLLAB_STORAGE_UNAVAILABLE'?503:409)}

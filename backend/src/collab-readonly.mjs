@@ -1,9 +1,10 @@
 // Authenticated text-only collaboration. Reuse the tested tree transitions;
 // input, result, generation and metering commit in one CAS. No file/tool access.
 import * as tree from '../../modules/runtime/tree.mjs';
-import {COLLAB_FACTOR} from '../../modules/core/ai-main-core.mjs';
+import {DEFAULT_PROFILE,PROFILE_LEVELS} from '../../modules/core/ai-main-core.mjs';
+import {resolveProfileFactors} from '../../modules/collab/factor.mjs';
 export const READ_ONLY_RUNTIME_ENABLED=true;
-const defaults=Object.freeze(Object.fromEntries(Object.entries(COLLAB_FACTOR).map(([k,v])=>[k,v.default])));
+export const READ_ONLY_CEILINGS=Object.freeze({maxAgentsPerTree:16,maxConcurrentAgents:4,treeTokenBudget:100000});
 const fail=code=>Object.assign(Error(code),{code});
 const bytes=s=>new TextEncoder().encode(s).length;
 const promptValid=s=>typeof s==='string'&&!!s.trim()&&bytes(s)<=8192;
@@ -22,12 +23,14 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }
   throw fail('COLLAB_STATE_CONFLICT');
  }
- async function create({prompt,budget}){
-  if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||budget>100000)throw fail('COLLAB_INVALID_TASK');
+ async function create({prompt,budget,profileLevel=DEFAULT_PROFILE}){
+  if(!PROFILE_LEVELS.includes(profileLevel))throw fail('COLLAB_INVALID_TASK');
+  const limits=resolveProfileFactors(profileLevel,READ_ONLY_CEILINGS);
+  if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||budget>limits.treeTokenBudget)throw fail('COLLAB_INVALID_TASK');
   const now=clock(),rootId=crypto.randomUUID(),taskId=crypto.randomUUID();
-  const s=tree.newTree({treeId,rootId,actorId,values:defaults,tokenBudget:budget,capabilities:[],deadline:now+14*60*1000,now});
+  const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:[],deadline:now+14*60*1000,now});
   const next=tree.createTask(s,{expected:0,agentId:rootId,taskId,now}).state;
-  next.mode='READ_ONLY';next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
+  next.mode='READ_ONLY';next.profileLevel=profileLevel;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
   const status=await store.commit(-1,next,{type:'TREE_CREATED'});
   if(status!=='COMMITTED')throw fail(status);
   return next;
@@ -42,7 +45,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   const renew=async()=>{if(pending||modelSignal.aborted)return;pending=true;try{await change((s,now)=>tree.heartbeat(s,{expected:s.revision,taskId:task.id,fence:task.fence,now}))}catch{controller.abort()}finally{pending=false}};
   const timer=setInterval(()=>void renew(),state.limits.heartbeatSeconds*1000);
   try{
-   const response=await model({prompt:task.prompt,budget,scope:{treeId,taskId:task.id,agentId:agent.id,fence:task.fence},signal:modelSignal,
+   const response=await model({prompt:task.prompt,budget,scope:{treeId,taskId:task.id,agentId:agent.id,fence:task.fence,profileLevel:state.profileLevel??DEFAULT_PROFILE},signal:modelSignal,
     maxChildren:agent.depth<state.limits.maxAgentDepth?state.limits.maxChildAgents:0});
    modelSignal.throwIfAborted();
    if(!Number.isSafeInteger(response?.usedTokens)||response.usedTokens<0||response.usedTokens>budget)throw fail('COLLAB_USAGE_UNKNOWN');
@@ -69,6 +72,25 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
    });
   }finally{clearInterval(timer);controller.abort()}
  }
+ // Optional bounded drain: each wave is separately fenced and quota-admitted.
+ // Never retry unknown provider outcomes or spin on another runner's leases.
+ async function runBatch({signal,drain=false}={}){
+  const outcomes=[];
+  for(let wave=0;wave<(drain?3:1);wave++){
+   signal?.throwIfAborted();
+   const state=await store.read();
+   if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
+   if(state.actorId!==actorId||state.id!==treeId||state.mode!=='READ_ONLY')throw fail('COLLAB_AUTHORITY_REQUIRED');
+   if(state.stopped||clock()>=state.deadline)break;
+   const parallel=Math.min(READ_ONLY_CEILINGS.maxConcurrentAgents,state.limits.maxConcurrentAgents);
+   const batch=await Promise.allSettled(Array.from({length:parallel},()=>runOne({signal})));
+   outcomes.push(...batch);
+   if(!batch.some(x=>x.status==='fulfilled')||batch.some(x=>x.status==='rejected'&&!['COLLAB_NO_READY_TASK','COLLAB_SLOT_LIMIT'].includes(x.reason?.code)))break;
+   const next=await store.read();
+   if(!next?.tasks.some(t=>t.state==='QUEUED'||t.state==='WAITING'))break;
+  }
+  return outcomes;
+ }
  async function stop(){
   return change((s,now)=>{
    if(s.tasks.every(t=>terminal.has(t.state)))throw fail('COLLAB_TREE_FINISHED');
@@ -78,5 +100,5 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
    next.state.stopped=true;return next;
   });
  }
- return Object.freeze({create,runOne,stop,read:()=>store.read()});
+ return Object.freeze({create,runOne,runBatch,stop,read:()=>store.read()});
 }

@@ -24,8 +24,8 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
        approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),
        collabApi:async(op,args,{signal}={})=>{
         const body={op,actorId:account.id};
-        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget)}
-        else if(op!=='status')body.treeId=args['tree-id'];
+        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget);if(args.profile!==undefined)body.profileLevel=args.profile}
+        else if(op!=='status'){body.treeId=args['tree-id'];if(op==='run'&&args.drain!==undefined){if(!['yes','no'].includes(args.drain))throw Object.assign(Error('INVALID_REQUEST'),{code:'INVALID_REQUEST'});body.drain=args.drain==='yes'}}
         const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(op==='run'?360000:10000)]):AbortSignal.timeout(op==='run'?360000:10000)});
         const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
         return data;

@@ -70,14 +70,21 @@ export const PDF_AUDIT_POLICY=Object.freeze({
 // Collab factor schema: static defaults and hard safety boundaries. Account
 // preferences are not a grant; future scheduler must intersect negotiated budgets.
 export const COLLAB_FACTOR=Object.freeze({
- maxAgentDepth:Object.freeze({default:3,min:1,max:12}),
- maxChildAgents:Object.freeze({default:3,min:1,max:64}),
+ maxAgentDepth:Object.freeze({default:3,min:0,max:12}),
+ maxChildAgents:Object.freeze({default:3,min:0,max:64}),
  maxAgentsPerTree:Object.freeze({default:16,min:1,max:256}),
  maxConcurrentAgents:Object.freeze({default:4,min:1,max:16}),
  treeTokenBudget:Object.freeze({default:200000,min:1,max:5000000}),
  heartbeatSeconds:Object.freeze({default:15,min:5,max:300}),
  leaseSeconds:Object.freeze({default:60,min:15,max:1800}),
 });
+
+// Profile preferences are not execution authority. INF uses a null preference
+// and resolves against hard/system/account bounds before a tree is created.
+const collabProfileKeys=['maxAgentDepth','maxChildAgents','maxAgentsPerTree','maxConcurrentAgents','treeTokenBudget'];
+const collabProfileRows=[[0,0,1,1,512],[1,1,2,1,16000],[2,2,8,2,80000],[3,3,16,4,200000],[4,5,32,6,400000],[5,8,64,8,800000],[8,16,128,12,2000000],[12,32,256,16,5000000],[null,null,null,null,null]];
+export const COLLAB_PROFILE_FACTORS=Object.freeze(Object.fromEntries(PROFILE_LEVELS.map((level,i)=>[level,
+ Object.freeze({...Object.fromEntries(collabProfileKeys.map((key,j)=>[key,collabProfileRows[i][j]])),heartbeatSeconds:15,leaseSeconds:60})])));
 
 // Static rendering limits are intentionally finite even at INF profile.
 export const DIAGRAM_POLICY=Object.freeze({sourceChars:20000,svgChars:700000,maxQueue:24,timeoutMs:15000,cacheBytes:2*MiB,cacheEntries:16,svgSourceChars:256000,svgNodes:1600,svgDepth:32,svgIntrinsicSide:4096});

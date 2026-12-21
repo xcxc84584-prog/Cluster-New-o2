@@ -61,8 +61,8 @@ const factorCommands=Object.entries({
  description:Object.freeze(['Collab factors','協作參數','Paramètres de collaboration','協調パラメータ','Parámetros de colaboración','सहयोग पैरामीटर'].map(x=>x+' · '+name))
 }));
 const runtimeCommands=Object.entries({
- status:[[],[]],create:[['prompt','budget'],[]],inspect:[['tree-id'],[]],
- run:[['tree-id'],[]],stop:[['tree-id'],[]]
+ status:[[],[]],create:[['prompt','budget'],['profile']],inspect:[['tree-id'],[]],
+ run:[['tree-id'],['drain']],stop:[['tree-id'],[]]
 }).map(([name,[required,optional]])=>Object.freeze({
  id:'wps collab runtime '+name,action:'runtime.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
  requiresConsent:['create','run','stop'].includes(name),
