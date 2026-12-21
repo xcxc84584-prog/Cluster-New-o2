@@ -262,7 +262,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    $('auth').showModal();
   }catch{finish('reject');}
  }
- function finish(choice){approvals.finish(choice);activeApproval=approvals.current();}
+ function finish(choice){if(!approvals.current())return;approvals.finish(choice);activeApproval=approvals.current();if($('auth').open)$('auth').close();}
  function cancelApprovals(){approvals.dispose();activeApproval=null;}
  $('reject').onclick=$('rejectX').onclick=()=>finish('reject');$('once').onclick=async()=>{
   const p=approvals.current();if(!p?.detail.requestPermission){finish('once');return;}
