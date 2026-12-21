@@ -70,7 +70,6 @@ const words={
  issue:['建立 Agent Session','Create Agent Session','Créer une session Agent','Agent Session を作成','Crear sesión Agent','Agent सत्र बनाएँ'],
  revoke:['撤銷','Revoke','Révoquer','取り消す','Revocar','रद्द करें'],
  copy:['複製憑證','Copy token','Copier le jeton','トークンをコピー','Copiar token','टोकन कॉपी करें'],
- reserved:['尚未實作','Not implemented','Non implémenté','未実装','No implementado','अभी लागू नहीं'],
  tree:['命令樹','Command tree','Arbre des commandes','コマンドツリー','Árbol de comandos','कमांड ट्री'],
  logs:['執行紀錄','Execution history','Historique','実行履歴','Historial','निष्पादन इतिहास'],
  settings:['設定','Settings','Paramètres','設定','Ajustes','सेटिंग्स'],
@@ -147,9 +146,10 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  async function runSafe(fn){try{await fn();}catch(e){notice(e.code||'ERROR');}}
  function labelButton(id,k,glyph){const short=['refresh','unify','download'].includes(k);$(id).replaceChildren(icon(glyph),el('span',t(short?k+'Short':k)));if(short){$(id).title=t(k);$(id).setAttribute('aria-label',t(k));}}
  function select(id,values){const s=$(id),old=s.value;s.replaceChildren(...values.map(([v,txt])=>{const o=el('option',txt);o.value=v;return o;}));s.value=values.some(([v])=>v===old)?old:values[0][0];}
+ const commandLabel=id=>id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':id==='wps collab'?'Collab (c)':id.split(' ').at(-1);
  function renderTree(){
   const state=core.state(),q=$('search').value.trim().toLocaleLowerCase(),filter=$('state').value;
-  const matched=UI_COMMANDS.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).map(id=>branches.has(id)?desc(branches.get(id)):'')].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
+  const matched=UI_COMMANDS.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).flatMap(id=>[commandLabel(id),branches.has(id)?desc(branches.get(id)):''])].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
   const list=$('tree'),hierarchy=new Map();list.replaceChildren();
   for(const command of matched){
    let parent='';
@@ -162,7 +162,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    const isLeaf=leaf.has(id),set=isLeaf?details:open;
    const expanded=set.has(id)||(!isLeaf&&Boolean(q||filter));
    const descriptor=leaf.get(id)||branches.get(id);
-   const segment=id.split(' ').at(-1),label=id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':segment;
+   const label=commandLabel(id);
    const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);r.dataset.command=id;
    const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);rememberTree();renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
    b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
@@ -183,7 +183,6 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    }
    if(expanded&&!isLeaf){
     for(const child of hierarchy.get(id)||[])row(child,level+1);
-    if(id==='wps'&&!q&&!filter)for(const [name,alias] of [['Collab','c']]){const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',1);r.append(el('span',name+' ('+alias+')'),el('small',t('reserved')));list.append(r);}
    }
   }
   for(const id of hierarchy.get('')||[])row(id,0);
