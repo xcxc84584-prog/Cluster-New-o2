@@ -1,0 +1,94 @@
+// Internal orchestration over the existing tree state machine. The model port
+// is trusted and receives only the selected agent's context. No mounted writer
+// or public route is made available by this module.
+import * as tree from '../../modules/runtime/tree.mjs';
+const fail=code=>Object.assign(Error(code),{code});
+const count=n=>Number.isSafeInteger(n)&&n>=0;
+const copy=structuredClone;
+export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,maxTasks=256}){
+ if(!store?.read||!store?.commit||typeof model!=='function'||!contexts?.read||!contexts?.write)throw fail('COLLAB_RUNTIME_PORT_REQUIRED');
+ const running=new Map();
+ async function change(fn,args){
+  for(let i=0;i<16;i++){
+   const s=await store.read();if(!s)throw fail('COLLAB_TREE_NOT_FOUND');
+   const next=fn(s,{...args,expected:s.revision,now:clock()});
+   if(!next.event)return {state:s,event:null};
+   const status=await store.commit(s.revision,next.state,next.event);
+   if(status==='COMMITTED')return next;
+   if(status!=='STATE_CONFLICT')throw fail(status);
+  }
+  throw fail('COLLAB_STATE_CONFLICT');
+ }
+ async function init(spec){
+  const s=tree.newTree({...spec,now:clock()});
+  const status=await store.commit(-1,s,{type:'TREE_CREATED'});
+  if(status!=='COMMITTED')throw fail(status);
+  return s;
+ }
+ async function enqueue(args){
+  return change((s,a)=>{if(s.tasks.length>=maxTasks)throw fail('COLLAB_TASK_COUNT_LIMIT');return tree.createTask(s,a)},args);
+ }
+ async function spawn(args){return change(tree.delegate,args)}
+ async function claim(){return change(tree.claimReady,{})}
+ async function runOne(){
+  const {state,event}=await claim();
+  const {taskId,agentId,fence,attempt}=event,agent=state.agents.find(a=>a.id===agentId);
+  const reserved=state.agents.filter(a=>a.parent===agentId).reduce((n,a)=>n+a.budget,0),budget=Math.min(agent.budget-agent.used-reserved,limits?.outputTokens??Infinity);
+  const controller=new AbortController(),key=taskId+':'+fence;
+  running.set(key,controller);
+  let renewing=false,lost=false;
+  const renew=async()=>{if(renewing||controller.signal.aborted)return;renewing=true;try{await change(tree.heartbeat,{taskId,fence})}catch{lost=true;controller.abort()}finally{renewing=false}};
+  const timer=setInterval(()=>void renew(),state.limits.heartbeatSeconds*1000);
+  try{
+   if(budget<=0)throw fail('COLLAB_BUDGET_EXCEEDED');
+   const scope={actorId:state.actorId,treeId:state.id,agentId,taskId,fence,attempt,generation:agent.generation};
+   const context=copy(await contexts.read({actorId:state.actorId,treeId:state.id,agentId,generation:agent.generation})??[]);
+   const answer=await model({scope,context,budget,capabilities:[...agent.capabilities],signal:controller.signal});
+   if(!['SUCCEEDED','FAILED',undefined].includes(answer?.outcome))throw fail('COLLAB_TASK_STATE');
+   if(lost||controller.signal.aborted)throw fail('STALE_FENCING_TOKEN');
+   if(!count(answer?.usedTokens)||answer.usedTokens>budget)throw fail('COLLAB_USAGE_UNKNOWN');
+   // The context port must fence writes using the supplied scope. Never accept
+   // context from another agent or arbitrary identity from the model result.
+   const latest=await store.read(),current=latest.tasks.find(t=>t.id===taskId);
+   if(current?.state!=='RUNNING'||current.fence!==fence||current.expiresAt<=clock()||latest.agents.find(a=>a.id===agentId)?.generation!==agent.generation)throw fail('STALE_FENCING_TOKEN');
+   await contexts.write(scope,copy(answer.context??context));
+   await change((s,a)=>{
+    const outcome=answer.outcome??'SUCCEEDED';
+    let next=tree.releaseAttempt(s,{...a,outcome,usedTokens:answer.usedTokens});
+    const delegates=answer.delegations??[];
+    if(!Array.isArray(delegates)||delegates.length>s.limits.maxChildAgents||outcome!=='SUCCEEDED'&&delegates.length)throw fail('COLLAB_AGENT_LIMIT');
+    // The model can propose a child, but authority derives the parent from the
+    // claimed task, generates IDs, and validates rights and remaining budget.
+    for(const child of delegates){
+     if(next.state.tasks.length>=maxTasks)throw fail('COLLAB_TASK_COUNT_LIMIT');
+     const childId=crypto.randomUUID(),childTaskId=crypto.randomUUID();
+     next=tree.delegate(next.state,{expected:next.state.revision,parentId:agentId,childId,capabilities:child.capabilities,budget:child.budget,now:a.now});
+     next=tree.createTask(next.state,{expected:next.state.revision,agentId:childId,taskId:childTaskId,now:a.now});
+    }
+    if(outcome==='FAILED'){
+     const bad=new Set([taskId]);
+     let changed=true;
+     while(changed){changed=false;for(const t of next.state.tasks)if(['QUEUED','WAITING'].includes(t.state)&&t.depends.some(d=>bad.has(d))){bad.add(t.id);t.state='CANCELLED';t.fence++;changed=true;}}
+    }
+    // The entire completion, including child reservations, is one durable CAS.
+    next.state.revision=s.revision+1;
+    return {state:next.state,event:{type:outcome==='FAILED'?'TASK_FAILED':'TASK_SUCCEEDED',taskId}};
+   },{taskId,fence});
+   return {scope,result:answer.result,usedTokens:answer.usedTokens};
+  }catch(error){
+   // Unknown provider usage stays in RUNNING until explicit reconciliation.
+   // Releasing it here would silently refund an uncertain token reservation.
+   controller.abort();throw error;
+  }finally{clearInterval(timer);running.delete(key);}
+ }
+ async function cancel({taskId,fence}){
+  const controller=running.get(taskId+':'+fence);
+  if(!controller)return false;controller.abort();return true;
+ }
+ return Object.freeze({init,enqueue,spawn,claim,runOne,cancel,read:()=>store.read(),
+  heartbeat:args=>change(tree.heartbeat,args),recover:args=>{
+   if(args.verifiedUnusedBudget!==true||running.has(args.taskId+':'+args.fence))throw fail('COLLAB_RECONCILIATION_REQUIRED');
+   return change((s,a)=>{if(s.tasks.find(t=>t.id===a.taskId)?.fence!==a.fence)throw fail('STALE_FENCING_TOKEN');return tree.takeOver(s,a)},args);
+  },
+  terminate:args=>change(tree.terminate,args)});
+}
