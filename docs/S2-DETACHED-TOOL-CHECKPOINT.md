@@ -1,0 +1,9 @@
+# S2: detached BYOK tool checkpoint
+
+A BYOK provider round may already be running when its owner switches rooms. If its complete, metered response requests tools, Chat now saves a `TOOL_READY` checkpoint in the original encrypted room and releases the room lock. No local command is dispatched while detached. The observer gets only a display status, not the tool continuation, draft or credentials.
+
+In the original room, an authenticated writer can explicitly resume after reloading or closing the tab **after the checkpoint has been saved**. Resume reuses the completed model response, respects the original profile version, model binding revision and deadline, and starts the first tool through normal WPS/Artifact authorization. It does not grant approval. Stopping a paused task cancels its server task and removes the stored continuation. An interrupted `MODEL_PENDING` or `TOOL_PENDING` is still ambiguous and is not resumed or replayed.
+
+## Remaining: execution while no page is open
+
+This change is not a detached cloud executor. The page still runs the provider request; closing before the checkpoint is saved cannot be treated as a success. For real closed-tab execution, the backend needs a durable opt-in task with an independently revocable, bounded credential grant (never a raw key in workflow parameters, logs or checkpoint state), actor/room ownership and idempotent result delivery. Provider requests with unknown outcomes must not be replayed, even if the scheduler supports retries. Browser-only file handles and interactive command approvals must remain gated until an authorized browser reconnects; the server cannot acquire them by making a new model request. Test cancellation, expiry, logout/revocation, browser close during a provider call, ownership isolation and reconciliation on re-open before release.

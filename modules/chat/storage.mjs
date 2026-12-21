@@ -649,7 +649,7 @@ export async function openChatStore(actor) {
     const pack=(header,preview,removed)=> {
      if(!header?._paged)return null;
      const {draft,pending,run,archivedRuns,_replicaPatch,...room}=header;
-     const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,rows:r.rows||[]});
+     const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,waitingForTool:r.state===2&&r.checkpoint?.status==='TOOL_READY',rows:r.rows||[]});
      return {room:{...room,run:run?displayRun(run):null,archivedRuns:(archivedRuns||[]).map(displayRun)},
       ...preview,removed,observer:true,id};
     };

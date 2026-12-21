@@ -281,16 +281,25 @@ def workspace_ui(project):
             expect(fa.locator('#detachedTask')).to_be_visible()
             first.evaluate('streamFixture.release=true')
             expect(fa.locator('#detachedTask')).to_be_hidden()
-            if not fb.locator('.runlog').last.locator('.runrow').is_visible():
-                fb.locator('.runhead').last.click()
-            expect(fb.locator('.runlog').last.locator('.runrow.error')).to_contain_text('CHAT_FOREGROUND_REQUIRED')
-            assert first.evaluate('streamFixture.modelRequests')==1  # one since reload, no follow-up round
+            pending = fb.locator('.runlog[data-waiting-for-tool]')
+            expect(pending).to_be_visible()
+            expect(pending.locator('.runrow')).to_have_count(0)
+            expect(pending.locator('.md-copy')).to_have_count(0)
+            assert first.evaluate('streamFixture.modelRequests')==1  # do not repeat or continue without the room
             first.close()
             fb.locator('#replicaEdit').click()
             expect(fb.locator('body')).not_to_have_attribute('data-room-observer','')
             expect(second.locator('#workspaceChatName')).to_have_js_property('readOnly',False)
             expect(fb.locator('#send')).to_be_visible()
+            second.reload()
+            expect(fb.locator('body')).to_have_attribute('data-ready','true')
+            expect(pending.locator('.md-copy')).to_have_count(2)
             assert second.evaluate('streamFixture.modelRequests||0')==0
+            second.evaluate("Object.assign(streamFixture,{header:'Resumed round',deltas:360,release:true})")
+            pending.locator('.md-copy').first.click()
+            expect(fb.locator('body')).to_have_attribute('data-local-task-state','FINISHED')
+            expect(fb.locator('.msgrow:not(.self) .markdown').last).to_contain_text('Resumed round')
+            assert second.evaluate('streamFixture.modelRequests')==1  # only round two
             # The independently saved draft is still intact.
             second.locator('#workspaceHistory').click()
             fb.locator('.history-row').filter(has_text='Multi-tab room B').click()

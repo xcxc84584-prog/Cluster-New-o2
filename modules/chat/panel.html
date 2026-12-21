@@ -780,7 +780,7 @@ function restoreChat(c,reservation){
  messages=reservation.messages||[];bound=normalizeConfig((c ? c.bound : reservation.modelPreference)||{profileLevel:PROFILE_LEVELS.at(-1)});
  customName=c?.customName||'';titleDraft=null;pending=c?.pending||[];$('msg').value=c?.draft||'';
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
- if(c?.run){runs[chatId]=c.run;if(!roomObserver&&c.run.state===0){c.run.state=2;if(c.run.checkpoint&&c.run.checkpoint.status!=='ROUND_READY')c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
+ if(c?.run){runs[chatId]=c.run;if(!roomObserver&&c.run.state===0){c.run.state=2;if(c.run.checkpoint&&!['ROUND_READY','TOOL_READY'].includes(c.run.checkpoint.status))c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
  log=runs[chatId]||null;collapsed=!(roomObserver&&log?.state===0);selectionMode='';selected.clear();renderSelection();
  view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
  syncChatName();menu='main';renderPending();renderMessages();renderMenu(true);renderBinding();setNotice();bottom();
@@ -1364,14 +1364,18 @@ const runWords=()=>toolWords[lang]||toolWords.en;const runKeys=Object.keys(toolP
 const activityNodes=new Map();
 let activityFrame=null;
 const dirtyActivity=new Set();
+const toolWaitWords={zh:'已暫停，等待在原聊天室繼續',en:'Paused until resumed in the original chat',fr:'En pause jusqu’à la reprise dans le chat d’origine',ja:'一時停止中：元のチャットで再開',es:'En pausa hasta reanudar en el chat original',hi:'रुका है: मूल चैट में फिर से शुरू करें'};
+const waitingForTool=run=>run?.state===2&&(run?.checkpoint?.status==='TOOL_READY'||run?.waitingForTool===true);
 function drawRun(){
  activityNodes.clear();
  const w=$('workspace');w.querySelectorAll('.runlog').forEach(n=>n.remove());if(view!=='chat')return;
  for(const run of [...(archivedRuns[chatId]||[]).filter(run=>olderCursor===null||messages.some(m=>m.runId===run.id)),...(log&&log.chat===chatId?[log]:[])]){
   const el=document.createElement('section');el.className='runlog';const h=document.createElement('button');h.className='runhead';
   h.innerHTML=icon('agent')+'<span>'+runWords()[run.state]+'</span><small>'+ (run.tokens===null?'…':Number(run.tokens).toLocaleString())+' TOKEN</small><span></span>';
+  if(run===log&&waitingForTool(run)){h.children[1].textContent=toolWaitWords[lang]||toolWaitWords.en;el.dataset.waitingForTool='true';}
   const expanded=run===log?!collapsed:!!run.expanded;h.lastElementChild.textContent=expanded?'⌃':'⌄';h.onclick=()=>{if(run===log)collapsed=!collapsed;else run.expanded=!expanded;drawRun()};el.append(h);
   if(canResume(run)){const resumeButton=document.createElement('button');resumeButton.type='button';resumeButton.className='md-copy';resumeButton.textContent=t('resumeTask');resumeButton.onclick=()=>void resumeRun();el.append(resumeButton);}
+  if(run===log&&!roomObserver&&waitingForTool(run)){const stop=document.createElement('button');stop.type='button';stop.className='md-copy';stop.textContent=t('stop');stop.onclick=()=>void cancelWaitingTool(run);el.append(stop);}
   if(expanded){const rows=document.createElement('div');rows.className='runrows';for(const r of run.rows){if(!runKeys.includes(r.op))continue;const row=document.createElement('div');row.className='runrow '+r.state;row.dataset.op=r.op;row.innerHTML=svgOp(r.op);const d=document.createElement('div');d.textContent=r.op+' · '+runWords()[4+runKeys.indexOf(r.op)];const small=document.createElement('small');small.textContent=r.target+(r.durationMs!=null?' · '+r.durationMs+' ms':'')+(r.error?' · '+r.error:'')+(r.resultSummary?.bytes!=null?' · '+r.resultSummary.bytes+' B':'')+(r.resultSummary?.entries!=null?' · '+r.resultSummary.entries:'');d.append(small);row.append(d,document.createTextNode(r.state==='done'?'✓':r.state==='stopped'?'■':r.state==='error'?'!':'…'));if(run===log)activityNodes.set(r.id,row);paintActivity(row,r,lang);rows.append(row)}el.append(rows)}
   const answer=[...w.querySelectorAll('.msgrow')].find(n=>n.dataset.runId===run.id);if(answer)w.insertBefore(el,answer);else w.append(el)
  }
@@ -1404,6 +1408,11 @@ send=async function(){
  if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
  if(sourceHasAttachments(messages)){setNotice('attachmentsLocal');return}
  const id=chatId,config={...bound,key:secrets.get(id)||''},runId=crypto.randomUUID();
+ // Sending a new prompt replaces a paused task, never authorizes its tools.
+ const prior=runs[id];
+ if(prior?.checkpoint?.status==='TOOL_READY'){
+  if(!await cancelWaitingTool(prior))return;
+ }
  messages.at(-1).modelTaskId=runId;
  const snapshot=profileSnapshot({taskId:runId,actorId:host.actor,roomId:id,modelId:bound.modelId||webModelId||CHAT_POLICY.defaultWebModel,profileLevel:bound.profileLevel,modelMode:bound.model});
  let source;
@@ -1412,7 +1421,22 @@ send=async function(){
  if(!ready||id!==chatId)return;
  await executeRun({id,config,runId,snapshot,source});
 };
-const canResume=run=>!roomObserver&&run===log&&run?.state===2&&run.checkpoint?.status==='ROUND_READY'&&run.snapshot?.profileVersion===PROFILE_VERSION&&run.configRevision===bound.revision&&run.snapshot.modelMode===bound.model&&remainingMs(run.snapshot)>0;
+const canResume=run=>!roomObserver&&run===log&&run?.state===2&&['ROUND_READY','TOOL_READY'].includes(run.checkpoint?.status)&&run.snapshot?.profileVersion===PROFILE_VERSION&&run.configRevision===bound.revision&&run.snapshot.modelMode===bound.model&&remainingMs(run.snapshot)>0;
+async function cancelWaitingTool(run){
+ if(!ready||hasWork()||roomObserver||run!==log||!waitingForTool(run))return false;
+ const id=chatId;sending=true;
+ try{
+  // Revoke local replay first. If persistence fails, don't send a server
+  // cancellation that would leave a resumable local checkpoint behind.
+  const {history,contexts,supportsReview,...metadata}=run.checkpoint;
+  run.checkpoint={...metadata,status:'CANCELLED'};
+  await saveChat();await flushChat();drawRun();
+  const r=await host.request({op:'cancel',taskId:run.id,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs));
+  if(!r.ok||disposed||!ready||id!==chatId)throw Error('CHAT_TASK_CANCEL_UNAVAILABLE');
+  return true;
+ }catch{if(!disposed)setNotice('apiError','CHAT_TASK_CANCEL_UNAVAILABLE');return false}
+ finally{sending=false}
+}
 async function resumeRun(){
  if(!ready||hasWork()||storageFailed||!canResume(log))return;
  const run=log;if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
@@ -1425,7 +1449,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  else{
   if(runs[id]){
    // Never archive tool continuation payloads. Preserve only metadata/receipts.
-   const previous=runs[id];if(previous.checkpoint){const {history,contexts,...meta}=previous.checkpoint;previous.checkpoint=meta;}
+   const previous=runs[id];if(previous.checkpoint){const {history,contexts,supportsReview,...meta}=previous.checkpoint;previous.checkpoint=meta;}
    (archivedRuns[id]||=[]).push(previous);
   }
   log=runs[id]={id:runId,chat:id,state:0,tokens:null,rows:[],snapshot,configRevision:bound.revision,chainId:CHAT_POLICY.chainId,checkpoint:null};
@@ -1453,8 +1477,9 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  const taskMessages=()=>entry.detached?.data.messages||messages;
  const addAnswer=()=>{if(!paint.added){taskMessages().push(answer);paint.added=true}};
  const artifactTarget={id:runId,choose:()=>answer,attach:addAnswer};
+ let paused=false;
  try{
- await linker.run({messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>{needsRoom();return artifactsForRoom(id).run(options,artifactTarget);},emit:event=>{
+ const outcome=await linker.run({beforeToolRound:foreground,messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>{needsRoom();return artifactsForRoom(id).run(options,artifactTarget);},emit:event=>{
   if(disposed||!execution.current())return;
   if(event.type==='snapshot'){run.snapshot=event.snapshot;persist();}
   if(event.type==='tool'){
@@ -1491,6 +1516,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   if(disposed||!execution.current())return;
   execution.signal.throwIfAborted();addAnswer();run.state=1;if(foreground())collapsed=true;await persist();await flush();
  },getOutput:()=>answer.text});
+ if(outcome?.paused){paused=true;run.state=2;await persist();await flush();}
  }catch(e){
   if(e.code==='DAILY_QUOTA_EXCEEDED'){
    // Preserve the visible conversation and attachments, but don't auto-resend
@@ -1508,7 +1534,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  }
  finally{
   entry.closing=true;
-  if(run.state!==1&&!disposed)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
+  if(run.state!==1&&!paused&&!disposed)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
   if(run.state!==1&&!disposed)await persist();
   if(entry.detached){
    entry.detached.checkpoint.cancel();
@@ -1517,7 +1543,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
    roomReplica?.notify(id);roomReplica?.refresh();
    if(entry.detached.error&&!disposed)setNotice('storageError');
   }else collapsed=true;
-  execution.finish(run.state===1?'FINISHED':execution.signal.aborted?'CANCELLED':'STOPPED');
+  execution.finish(run.state===1?'FINISHED':paused?'WAITING_FOR_ROOM':execution.signal.aborted?'CANCELLED':'STOPPED');
   finishStreamPaint(paint);
   attachedRun=null;renderDetached();
   if(!disposed&&canPaint()&&answer.files.length&&view==='chat'){
