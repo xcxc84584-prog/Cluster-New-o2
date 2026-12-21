@@ -72,3 +72,17 @@ test('claimed MCP runtime requires live verification and same command policy as 
  await core.setRule('wps collab runtime run','DENY');
  assert.equal((await core.execute(command,context)).error,'COMMAND_DENIED');assert.equal(calls,1);
 });
+
+test('remote store includes atomic claim CTE on both read and commit',async()=>{
+ const {createSessionRuntimeStore}=await import('../src/collab-runtime-store.mjs');
+ const actorId=crypto.randomUUID(),treeId=crypto.randomUUID(),remoteSessionId=crypto.randomUUID(),remoteTaskId=crypto.randomUUID();
+ let calls=0;
+ const store=createSessionRuntimeStore({query:async(sql,args)=>{
+  assert.match(sql,/WITH claim AS MATERIALIZED/);assert.match(sql,/FOR SHARE OF s,t/);
+  assert.deepEqual(args.slice(-3),[actorId,remoteSessionId,remoteTaskId]);calls++;
+  return sql.includes('commit_session_tree')?[{status:'COLLAB_REMOTE_DENIED'}]:[{claimed:false,state:null}];
+ },verifiedActorId:actorId,treeId,remoteSessionId,remoteTaskId,sessionHash:'a'.repeat(64),encryptionKey:'b'.repeat(64)});
+ await assert.rejects(store.read(),{code:'COLLAB_REMOTE_DENIED'});
+ assert.equal(await store.commit(-1,{mode:'READ_ONLY',actorId,id:treeId,revision:0,remoteSessionId,tasks:[]},{type:'TREE_CREATED'}),'COLLAB_REMOTE_DENIED');
+ assert.equal(calls,2);
+});

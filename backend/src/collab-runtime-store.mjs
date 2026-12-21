@@ -72,7 +72,9 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
    const payload=JSON.stringify(await transform(state,true));
    if(encoder.encode(payload).length>900000)throw fail('COLLAB_SNAPSHOT_LIMIT');
    const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(JSON.stringify([expected,event.type,state]))));
-   const [row]=await query('SELECT cluster_o2_collab_runtime.commit_session_tree($1,$2,$3::int,$4::uuid,$5,$6::jsonb,$7) AS status',[sessionHash,treeId,expected,operationId,fp,payload,event.type]);
+   const fn='cluster_o2_collab_runtime.commit_session_tree($1,$2,$3::int,$4::uuid,$5,$6::jsonb,$7)';
+   const [row]=await query(remote?claim(8,9,10)+`SELECT CASE WHEN EXISTS(SELECT 1 FROM claim) THEN ${fn} ELSE 'COLLAB_REMOTE_DENIED' END AS status`:`SELECT ${fn} AS status`,
+    [sessionHash,treeId,expected,operationId,fp,payload,event.type,...(remote?[actorId,remoteSessionId,remoteTaskId]:[])]);
    if(typeof row?.status!=='string')throw fail('COLLAB_COMMIT_UNKNOWN');
    return row.status;
   }
