@@ -155,7 +155,26 @@ def main():
             page.wait_for_timeout(560)
             touch('touchEnd',[])
             expect(iframe.locator('#historyManage')).to_be_visible()
-            assert abs(iframe.locator('#historyDelete').evaluate('e=>e.offsetWidth') - iframe.locator('#historyDownload').evaluate('e=>e.offsetWidth')) <= 1
+            manage = iframe.locator('#historyManage')
+            expect(manage.locator('.history-actions > button')).to_have_count(3)
+            for width in (320, 375, 1280):
+                page.set_viewport_size({'width':width,'height':740})
+                for loc in range(6):
+                    page.evaluate('(i)=>{const l=document.querySelector("#lang");l.value=i;l.dispatchEvent(new Event("change"))}',str(loc))
+                    assert manage.evaluate("""element => {
+                      const buttons = [...element.querySelectorAll('.history-actions > button')];
+                      const bounds = buttons.map(button=>button.getBoundingClientRect());
+                      return element.scrollWidth <= element.clientWidth &&
+                        bounds.every(b=>Math.abs(b.width-bounds[0].width)<=1 && b.top===bounds[0].top && b.height>=44) &&
+                        buttons.every(button=>{
+                          const css=getComputedStyle(button),icon=button.querySelector('svg');
+                          return css.borderTopWidth==='0px' && css.boxShadow==='none' &&
+                            css.backgroundColor==='rgba(0, 0, 0, 0)' &&
+                            css.flexDirection==='column' && getComputedStyle(icon).width==='24px';
+                        });
+                    }""")
+            page.set_viewport_size({'width':375,'height':740})
+            page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             iframe.locator('#historyRename').tap()
             iframe.locator('#historyRenameInput').fill('Renamed active room')
             iframe.locator('#historyRenameSave').tap()
