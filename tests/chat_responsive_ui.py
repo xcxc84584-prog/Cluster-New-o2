@@ -166,7 +166,13 @@ def main():
             seam=page.locator('#toolbarToggle')
             toolbar=page.locator('#globalToolbar')
             original=page.locator('body > header').bounding_box()['height']
+            if page.locator('#explorerToggle').get_attribute('aria-expanded')!='true':
+                page.locator('#explorerToggle').click()
+            expect(page.locator('#explorerToggle')).to_have_attribute('aria-expanded','true')
             seam.click()
+            expect(page.locator('#explorerToggle')).to_have_attribute('aria-expanded','false')
+            expect(page.locator('#sidebarDivider')).to_be_hidden()
+            assert page.locator('#sidebar').evaluate('el=>el.inert')
             expect(seam).to_have_attribute('aria-expanded','false')
             expect(toolbar).to_have_attribute('aria-hidden','true')
             assert toolbar.evaluate('el=>el.inert&&el.offsetHeight===0')
@@ -212,6 +218,16 @@ def main():
             assert toolbar.evaluate('el=>el.inert&&el.offsetHeight===0')
             seam.press('Enter')
             expect(seam).to_have_attribute('aria-expanded','true')
+            page.wait_for_function("()=>!document.querySelector('#globalToolbar').hasAttribute('data-transitioning')")
+            # Expanding after reload must not reopen Explorer; repeat at desktop width.
+            expect(page.locator('#explorerToggle')).to_have_attribute('aria-expanded','false')
+            page.locator('#explorerToggle').click()
+            expect(page.locator('#explorerToggle')).to_have_attribute('aria-expanded','true')
+            seam.click()
+            expect(page.locator('#explorerToggle')).to_have_attribute('aria-expanded','false')
+            expect(page.locator('#sidebarDivider')).to_be_hidden()
+            seam.click()
+            expect(page.locator('#explorerToggle')).to_have_attribute('aria-expanded','false')
             page.wait_for_function("()=>!document.querySelector('#globalToolbar').hasAttribute('data-transitioning')")
             # Leaving Chat restores the workspace chrome and the log page's normal scrolling.
             page.locator('#explorerToggle').click()

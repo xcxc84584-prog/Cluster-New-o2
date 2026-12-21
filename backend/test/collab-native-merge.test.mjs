@@ -83,3 +83,20 @@ test('512 MiB owner merge staging permits a 500 MiB manifest without materializi
  assert.equal(r.status,'SUCCESS');assert.equal(r.result.missing.length,500);assert.equal(r.result.stageLimit,512*1024*1024);
  assert.equal(f.writes(),0);assert.equal((await f.run('cancel'+f.scope+' --session '+r.result.session)).result.state,'CANCELLED');
 });
+
+test('explicit merge AUTO persists, is not implied by parent AUTO, and still checks owner and RWXD',async()=>{
+ const f=fixture(),plan=(await f.prepare()).result;
+ await f.core.setRule('wps collab','AUTO',true);
+ assert.equal(f.core.effective('wps collab merge commit'),'QUERY');
+ await f.core.setRule('wps collab merge commit','AUTO');
+ assert.equal(f.core.effective('wps collab merge commit'),'AUTO');
+ f.decision('deny');
+ assert.equal((await f.run('commit'+f.scope+' --session '+plan.session+' --idempotency-key merge-1 --if-version '+plan.base+' --sha256 '+plan.sha256,{agentSession:'remote',owner:true})).error,'COLLAB_MERGE_OWNER_ONLY');
+ f.rights({R:'A',W:'-'});assert.equal((await f.commit(plan)).error,'RWXD_DENIED');
+ f.rights({R:'A',W:'A'});
+ const approvals=f.approvals.length;
+ assert.equal((await f.commit(plan)).status,'SUCCESS');assert.equal(f.writes(),1);
+ assert.equal(f.approvals.length,approvals);
+ await f.core.setRule('wps collab','DENY');
+ assert.equal(f.core.effective('wps collab merge commit'),'DENY');
+});

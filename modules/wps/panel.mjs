@@ -189,7 +189,8 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  }
  function edit(id,policyId=id){target=policyId;draft=core.effective(policyId);$('editpath').textContent=id===policyId?id:id+' → '+policyId;$('cascade').hidden=leaf.has(id);$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
  function renderChoices(){
-  const consent=UI_COMMANDS.some(c=>c.id===target&&c.requiresConsent);
+  // WPS consent commands support explicit leaf AUTO; Artifact's separate data-release consent is unchanged.
+  const consent=target.startsWith('artifact ')&&UI_COMMANDS.some(c=>c.id===target&&c.requiresConsent);
   $('choices').replaceChildren(...(consent?['DENY','QUERY']:['DENY','QUERY','AUTO']).map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
  }
  function save(cascade){runSafe(async()=>{await core.setRule(target,draft,cascade);$('editor').close();renderTree();notice('saved');});}

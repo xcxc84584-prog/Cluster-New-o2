@@ -54,7 +54,9 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
     const runtimeConsent=merge&&request.action==='merge.commit'||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
-    if(runtimeConsent||!policy.allowed(request,snapshot)){
+    // Explicit owner-selected AUTO skips the command prompt, not the owner,
+    // dependent permissions, runtime readiness or mounted writer checks.
+    if(!policy.allowed(request,snapshot)){
      const decision=await approve({kind:'command',onceOnly:runtimeConsent||factor&&['factor.set','factor.reset'].includes(request.action),request,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
      check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
      if(!['once','always'].includes(decision))throw fail('COMMAND_DENIED');

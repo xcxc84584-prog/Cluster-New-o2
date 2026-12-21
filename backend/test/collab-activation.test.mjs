@@ -66,6 +66,11 @@ test('runtime CLI is registered but only an explicit local owner with one-time a
  assert.equal((await core.execute(command)).error,'COLLAB_RUNTIME_OWNER_ONLY');
  assert.equal((await core.execute(command,{owner:true})).status,'SUCCESS');assert.equal(calls,1);assert.equal(approvals,1);
  decision='always';assert.equal((await core.execute(command,{owner:true})).status,'DENIED');assert.equal(calls,1);
+ await core.setRule('wps collab runtime run','AUTO');
+ assert.equal((await core.execute(command,{owner:true})).status,'SUCCESS');assert.equal(calls,2);assert.equal(approvals,2);
+ assert.equal((await core.execute(command,{agentSession:'remote',owner:true})).error,'COLLAB_RUNTIME_OWNER_ONLY');
+ await core.setRule('wps collab runtime','DENY',true);
+ assert.equal((await core.execute(command,{owner:true})).error,'COMMAND_DENIED');assert.equal(calls,2);
 });
 test('PostgreSQL session-bound runtime rejects cross-account access, logout and direct worker table privileges',{skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
