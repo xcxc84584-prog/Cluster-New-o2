@@ -21,12 +21,16 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   try{
-   const settings=policy.read().settings;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask});if(agentSession)request=Object.freeze({...request,agentSession});
+   const settings=policy.read().settings;const claimed=!!agentSession&&!!remoteTask&&typeof verifyRemote==='function'&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask||claimed});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
    const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),merge=request.action.startsWith('merge.');
-   if(merge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
-   const remoteRuntime=runtime&&!owner&&typeof verifyRemote==='function'&&
-    /^[0-9a-f-]{36}$/i.test(agentSession||'')&&/^[0-9a-f-]{36}$/i.test(remoteTask||'')&&remoteBudgetMs!==null;
+   const claimedRemote=!owner&&typeof verifyRemote==='function'&&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentSession||'')&&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(remoteTask||'')&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;
+   const remoteMerge=merge&&/^wps collab remote-(?:merge|create|delete) /.test(request.command);
+   if(remoteMerge&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
+   if(merge&&!remoteMerge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
+   const remoteRuntime=runtime&&claimedRemote;
    if(runtime&&!remoteRuntime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
    if(factor&&['factor.set','factor.reset'].includes(request.action)&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_FACTOR_OWNER_ONLY');
    const run=async()=>{
@@ -36,10 +40,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     check();if(verifyRemote)await verifyRemote();check();
     const dependent=merge||request.mode==='STREAM'||request.action.startsWith('document.')||['file.append','file.inspect'].includes(request.action);
     if(dependent){
-     const base=['stream.read','file.inspect','document.index','document.search'].includes(request.action)?['read']:['read','write'];
+     const crud=merge&&/^merge\.(create|delete)\./.test(request.action)?request.action.split('.')[1]:null;
+     const base=crud?['read',crud]:['stream.read','file.inspect','document.index','document.search'].includes(request.action)?['read']:['read','write'];
      const targets=base.map(op=>({...request,command:'wps direct file '+op,action:'file.'+op,mode:'DIRECT'}));
      if(merge){
-      const action=request.action.slice(6);
+      const action=crud?request.action.split('.')[2]:request.action.slice(6);
+      if(remoteMerge&&policy.effective('wps collab merge '+action,snapshot)==='DENY')throw fail('COMMAND_DENIED');
       for(const operation of action==='prepare'?['open','write','status']:action==='reconcile'?['status']:[action]){
        targets.push({...request,command:'wps stream '+operation,action:'stream.'+operation,mode:'STREAM'});
       }
@@ -55,7 +61,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     }
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
-    const runtimeConsent=merge&&request.action==='merge.commit'||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
+    const runtimeConsent=remoteMerge||merge&&request.action==='merge.commit'||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
     // Explicit owner-selected AUTO skips the command prompt, not the owner,
     // dependent permissions, runtime readiness or mounted writer checks.
     if(!policy.allowed(request,snapshot)){
@@ -70,7 +76,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
-    if(merge&&!['merge.status','merge.reconcile','merge.cancel','merge.close'].includes(request.action)){
+    if(merge&&!remoteMerge&&!['merge.status','merge.reconcile','merge.cancel','merge.close'].includes(request.action)){
      if(!NATIVE_MERGE_ENABLED||typeof collabApi!=='function'||(await collabApi('status',{}, {signal:task.controller.signal})).runtimeEnabled!==true)throw fail('COLLAB_RUNTIME_UNAVAILABLE');
      guard();
     }
@@ -84,7 +90,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(remoteRuntime){await verifyRemote();await onPhase?.('RUNNING');guard();}
      const result=await collabApi(request.action.slice(8),request.args,{signal,factorCeilings,...(remoteRuntime?{remote:{sessionId:agentSession,taskId:remoteTask}}:{})});
      if(remoteRuntime)await verifyRemote();
-     guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false}:result;
+     guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false,mcpMergeEnabled:true,mcpMergeMode:'SESSION_SCOPED_EXPLICIT_POLICY'}:result;
     }
     if(factor){
      const info=factors.execute(request.action,request.args,{guard,owner,
@@ -130,9 +136,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
    const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:'IO_ERROR';
-   const status=mutating?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
+   const uncertain=mutating||code==='UNKNOWN_OUTCOME';
+   const status=uncertain?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
    try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs'}));}catch{/* no false success */}
-   return {id,status,error:code,timing:timing(),...(mutating?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
+   return {id,status,error:code,timing:timing(),...(uncertain?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
   }finally{activeTasks.delete(taskKey);}
  }
  // The Artifact engine supplies a trusted, already-scoped invocation. No mount

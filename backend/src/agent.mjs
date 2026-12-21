@@ -45,7 +45,7 @@ export const taskLog=(event,id,detail={})=>console.info(JSON.stringify({event,ta
 const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
 const protocols=new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const trustedOrigins=new Set(['https://claude.ai','https://claude.com','https://chatgpt.com']);
-const tool={name:'wps',description:'Execute registered WPS Direct, Stream and scoped read-only Collab runtime commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
+const tool={name:'wps',description:'Execute registered WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime and explicitly authorized remote-merge, remote-create and remote-delete commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
 function terminal(row,id){
  const marker=row.result_cipher;
  const base={task_id:id,...timing(row)};
@@ -106,7 +106,7 @@ export async function agentRoute(request,env,db){
     return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
-   try{parse(args.command,64)}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
+   try{parse(args.command,64,{internal:true})}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
    if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:3000});}
    const busy=await a.busy(session.id);

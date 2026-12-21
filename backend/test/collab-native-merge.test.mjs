@@ -100,3 +100,25 @@ test('explicit merge AUTO persists, is not implied by parent AUTO, and still che
  await f.core.setRule('wps collab','DENY');
  assert.equal(f.core.effective('wps collab merge commit'),'DENY');
 });
+
+test('claimed MCP merge uses separate consent and encrypted session scope; owner and other agents cannot access',async()=>{
+ const f=fixture(),sid=crypto.randomUUID(),other=crypto.randomUUID();let live=true;
+ const context=session=>({agentSession:session,remoteTask:crypto.randomUUID(),remoteBudgetMs:60000,verifyRemote:async()=>{if(!live)throw Object.assign(Error('revoked'),{code:'TASK_CLOSED'});return true}});
+ const run=(command,session=sid)=>f.core.execute('wps collab remote-merge '+command,context(session));
+ const open='prepare'+f.scope+' --base "'+base+'" --base-sha256 '+sha(base)+' --data "'+proposed+'"';
+ await f.core.setRule('wps collab merge prepare','AUTO');
+ assert.equal(f.core.effective('wps collab remote-merge prepare'),'QUERY');
+ const p=await run(open);assert.equal(p.status,'SUCCESS');assert.equal(p.result.mergeScope,'MCP_SESSION');assert.equal(f.writes(),0);
+ const status='status'+f.scope+' --session '+p.result.session;
+ assert.equal((await run(status,other)).error,'STREAM_SESSION_NOT_FOUND');
+ assert.equal((await f.run(status)).error,'STREAM_SESSION_NOT_FOUND');
+ assert.equal((await f.core.execute('wps collab remote-merge '+status,{agentSession:sid})).error,'COLLAB_MCP_CLAIM_REQUIRED');
+ const commit='commit'+f.scope+' --session '+p.result.session+' --idempotency-key remote-1 --if-version '+p.result.base+' --sha256 '+p.result.sha256;
+ assert.equal((await run(commit,other)).error,'STREAM_SESSION_NOT_FOUND');
+ live=false;assert.equal((await run(commit)).error,'TASK_CLOSED');assert.equal(f.writes(),0);
+ live=true;await f.core.setRule('wps stream commit','DENY');assert.equal((await run(commit)).error,'COMMAND_DENIED');
+ await f.core.setRule('wps stream commit','AUTO');f.rights({R:'A',W:'-'});assert.equal((await run(commit)).error,'RWXD_DENIED');
+ f.rights({R:'A',W:'A'});const done=await run(commit);assert.equal(done.status,'SUCCESS');assert.equal(done.result.state,'COMMITTED');
+ assert.equal((await run(commit)).result.state,'COMMITTED');assert.equal(f.writes(),1);assert.equal(f.body(),result);
+ assert.ok(f.approvals.some(x=>x.request.command==='wps collab remote-merge commit'&&x.onceOnly));
+});

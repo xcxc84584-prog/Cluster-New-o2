@@ -1,15 +1,15 @@
 import {prepareTextMerge} from '../collab/native-merge.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
-import {COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
+import {COMMANDS,UI_COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
 import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
 import {resumeMarkdownWrite} from '../md/write-journal.mjs';
 import {scan,route,digest,readMountedSnapshot} from '../stream/core.mjs';
-import {transfer,readRange} from '../stream/session.mjs';
+import {transfer,transferCrud,readRange} from '../stream/session.mjs';
 import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const source='modules/wps/index.mjs';
 const known=new Map([['NotFoundError','FILE_NOT_FOUND'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
 const bytes=new TextEncoder();
-const requiredMode=op=>['W','D','WX','RW'].includes(op)?'readwrite':'read';
+const requiredMode=op=>typeof op==='string'&&/[WD]/.test(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
 // Trusted data-operation verifier. Linker only checks the API contract.
 export function createWps({permissions,mounts,mergeStore}){
@@ -22,8 +22,12 @@ export function createWps({permissions,mounts,mergeStore}){
   }
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
-   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,collabMode:'OWNER_LOCAL_MERGE',lps:false};
-   if(action==='command.list')return {commands:COMMANDS.map(c=>({command:c.id,usage:usage(c)}))};
+   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
+   if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.internalOnly)].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
+     ...(c.id.startsWith('wps collab merge ')||['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
+     ...(c.id.startsWith('wps collab remote-')?{mcpClaimOnly:true,requiresConsent:true}:{}),
+     ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{})
+    }))};
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];
    let id=args.resource;
@@ -32,8 +36,8 @@ export function createWps({permissions,mounts,mergeStore}){
    if(path.length&&initial.kind!=='directory')throw fail('INVALID_PATH');
    if(action==='permission.get'){const policy=await permissions.get(id);if(context.verifyRemote)await context.verifyRemote();guard();return {resource:id,policy};}
    const op=commandFor(request.command).operation;
-   const needed=op==='X'?['R','X']:op==='RW'?['R','W']:op==='WX'?['W','X']:[op];
-   const parentId=action==='file.create'?path.slice(0,-1).reduce(childId,args.resource):null;
+   const needed=op==='X'?['R','X']:op==='RW'?['R','W']:op&&op.length>1?op.split(''):[op];
+   const parentId=(action==='file.create'||action.startsWith('merge.create.'))?path.slice(0,-1).reduce(childId,args.resource):null;
    const parentPolicy=parentId?await permissions.get(parentId):null;
    if(parentPolicy&&needed.some(right=>parentPolicy[right]==='-'))throw fail('RWXD_DENIED');
    const current=await permissions.get(id);const consent=new Set();
@@ -76,8 +80,43 @@ export function createWps({permissions,mounts,mergeStore}){
    };
    if(action==='document.index'||action==='document.search')return locate(await (await file()).getFile(),args,{verify,progress});
    if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
+   if(/^merge\.(create|delete)\./.test(action)){
+    if(!request.agentSession||typeof context.verifyRemote!=='function'||!path.length||initial.kind!=='directory')throw fail('COLLAB_MCP_CLAIM_REQUIRED');
+    const [,type,phase]=action.split('.'),kind=type.toUpperCase(),parent=await directory(path.slice(0,-1)),name=path.at(-1);
+    const verifyParent=async()=>{await verify();if(typeof parent.isSameEntry!=='function'||!await parent.isSameEntry(await directory(path.slice(0,-1))))throw fail('STREAM_VERSION_CONFLICT')};
+    const observe=async()=>{
+     await verifyParent();
+     let handle;try{handle=await parent.getFileHandle(name)}catch(e){if(e.name==='NotFoundError'){await verify();return {version:null,handle:null}}throw e}
+     let version;
+     await readMountedSnapshot({handle,resolve:file,verify,conflict:'STREAM_VERSION_CONFLICT',compare:async snapshot=>{version=await scan(snapshot,{verify,progress})}});
+     return {version,handle};
+    };
+    const create=async({parts,size,hash,verify,markMutation,progress})=>{
+     if((await observe()).version!==null)throw fail('STREAM_VERSION_CONFLICT');
+     await verifyParent();markMutation();
+     const h=await parent.getFileHandle(name,{create:true}),original=await h.getFile(),before=stamp(original);
+     if(original.size!==0)throw fail('CONFLICT');
+     if(typeof h.createWritable!=='function')throw fail('NOT_SUPPORTED');
+     const writer=await h.createWritable({keepExistingData:false,mode:'exclusive'});let done=false,written=0;
+     try{
+      for await(const block of parts){await verify();await writer.write(block);written+=block.length;progress('REASSEMBLING',written,size)}
+      await readMountedSnapshot({handle:h,resolve:file,verify,conflict:'STREAM_VERSION_CONFLICT',compare:async snapshot=>{if(stamp(snapshot)!==before)throw fail('STREAM_VERSION_CONFLICT')}});
+      await verify();await writer.close();done=true;
+     }finally{if(!done)await writer.abort().catch(()=>{})}
+     if((await observe()).version!==hash)throw fail('UNKNOWN_OUTCOME');
+    };
+    const remove=async({prior,base,verify,markMutation})=>{
+     const now=await observe();
+     if(now.version!==base||!prior.handle||!await prior.handle.isSameEntry(now.handle))throw fail('STREAM_VERSION_CONFLICT');
+     await verifyParent();markMutation();await parent.removeEntry(name,{recursive:false});
+    };
+    return transferCrud(phase,args,{kind,scope:[context.actorId,request.agentSession,id,initial.revision,path,'COLLAB_MCP_CRUD_V1',kind],
+     observe,create,remove,verify,progress,markMutation:context.markMutation,...(mergeStore?{store:mergeStore}:{})});
+   }
    if(action.startsWith('merge.')){
-    const env={scope:[context.actorId,null,id,initial.revision,path,'COLLAB_OWNER_MERGE_V1'],file,verify,progress,markMutation:context.markMutation,strictMerge:true,...(mergeStore?{store:mergeStore}:{})};
+    const remote=request.command.startsWith('wps collab remote-merge ');
+    if(remote&&(!request.agentSession||typeof context.verifyRemote!=='function'))throw fail('COLLAB_MCP_CLAIM_REQUIRED');
+    const env={scope:[context.actorId,remote?request.agentSession:null,id,initial.revision,path,remote?'COLLAB_MCP_MERGE_V1':'COLLAB_OWNER_MERGE_V1'],file,verify,progress,markMutation:context.markMutation,strictMerge:true,mergeScope:remote?'MCP_SESSION':'OWNER_LOCAL',...(mergeStore?{store:mergeStore}:{})};
     const run=(op,options)=>transfer(op,options,env);
     if(action==='merge.prepare')return prepareTextMerge(args,{file,verify,progress,transfer:run,limit:max});
     return run(action.slice(6),args);
