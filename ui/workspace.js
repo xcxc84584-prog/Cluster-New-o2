@@ -154,30 +154,45 @@ function syncChatTheme(){
 let chatChrome=null,titleComposing=false;
 const workspaceTitle=$('workspaceChatName');
 function syncChatToolbar(){
- const show=currentPage==='chat'&&$('chatWorkspace').dataset.chatState==='ready'&&chatChrome?.roomView;
- document.body.toggleAttribute('data-chat-toolbar',Boolean(show));
- for(const id of ['workspaceHistory','workspaceChatName','workspaceNewChat'])$(id).hidden=!show;
+ const show=currentPage==='chat'&&$('chatWorkspace').dataset.chatState==='ready'&&Boolean(chatChrome?.view);
+ const room=show&&chatChrome.view==='chat';
+ document.body.toggleAttribute('data-chat-toolbar',show);
+ document.body.toggleAttribute('data-chat-library-toolbar',show&&!room);
+ workspaceTitle.hidden=!show;
+ $('workspaceHistory').hidden=$('workspaceNewChat').hidden=!room;
  if(!show)return;
- workspaceTitle.placeholder=tr('chatName');
- workspaceTitle.title=chatChrome.value||tr('chatName');
+ const kind=room?'text':'search',label=room?tr('chatName'):chatChrome.label;
+ if(workspaceTitle.type!==kind){titleComposing=false;workspaceTitle.type=kind}
+ workspaceTitle.placeholder=label;
+ workspaceTitle.setAttribute('aria-label',label);
+ workspaceTitle.title=room?(chatChrome.value||label):label;
  if(!titleComposing&&workspaceTitle.value!==chatChrome.value)workspaceTitle.value=chatChrome.value;
 }
 function chatToolbarAction(action,value){
  if(currentPage!=='chat'||!document.body.hasAttribute('data-chat-toolbar'))return;
  $('chatFrame').contentWindow?.clusterChatToolbarAction?.(action,value);
 }
-workspaceTitle.oninput=()=>chatToolbarAction('title-input',workspaceTitle.value);
+function forwardToolbarInput(){
+ if(chatChrome?.view==='chat')chatToolbarAction('title-input',workspaceTitle.value);
+ else if(chatChrome){
+  chatChrome.value=workspaceTitle.value;
+  chatToolbarAction('library-input',workspaceTitle.value);
+ }
+}
+workspaceTitle.oninput=forwardToolbarInput;
 workspaceTitle.oncompositionstart=()=>{titleComposing=true};
 workspaceTitle.oncompositionend=()=>{
  titleComposing=false;
- chatToolbarAction('title-input',workspaceTitle.value);
- if(document.activeElement!==workspaceTitle)chatToolbarAction('title-commit');
+ forwardToolbarInput();
+ if(chatChrome?.view==='chat'&&document.activeElement!==workspaceTitle)chatToolbarAction('title-commit');
 };
 workspaceTitle.onblur=()=>{
- if(!titleComposing)chatToolbarAction('title-commit');
+ if(chatChrome?.view==='chat'&&!titleComposing)chatToolbarAction('title-commit');
 };
 workspaceTitle.onkeydown=e=>{
- if(e.key==='Enter'&&!titleComposing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();workspaceTitle.blur();}
+ if(chatChrome?.view==='chat'&&e.key==='Enter'&&!titleComposing&&!e.isComposing&&e.keyCode!==229){
+  e.preventDefault();workspaceTitle.blur();
+ }
 };
 $('workspaceHistory').onclick=()=>chatToolbarAction('history');
 $('workspaceNewChat').onclick=()=>chatToolbarAction('new');
