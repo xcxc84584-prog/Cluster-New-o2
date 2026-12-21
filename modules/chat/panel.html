@@ -34,7 +34,9 @@ dialog #mdv-preview,dialog #mdv-preview :where(*){-webkit-user-select:text;user-
 #messageOps .opgrid .tool,#attachmentConfirm .opgrid .tool,#attachmentRename .opgrid .tool{min-inline-size:0;min-block-size:64px}
 #attachmentConfirm .opgrid,#attachmentRename .opgrid{grid-template-columns:1fr 1fr}#attachmentRename label{display:grid;gap:6px}#attachmentRename input{font-size:16px;min-width:0;max-width:100%}#attachmentRename p[role=status]:empty{display:none}
 dialog[open]:is([data-modal-state=OPENING],[data-modal-state=WAIT_RELEASE],[data-modal-state=PROCESSING]) *{pointer-events:none!important}
-#messageOps .opgrid{grid-template-columns:repeat(var(--op-count,5),minmax(0,1fr));align-items:stretch;overflow:visible;gap:2px}
+#messageOps .opgrid{grid-template-columns:repeat(var(--op-tracks,2),minmax(0,1fr));grid-auto-rows:1fr;align-items:stretch;overflow:visible;gap:2px}
+#messageOps .opgrid .tool{display:grid;grid-template-rows:20px 1fr;justify-items:center;align-items:start;align-content:start}
+#messageOps .opgrid .tool>span{align-self:start}
 /* All three operation surfaces share intrinsic-height buttons. Never shrink or crop label glyphs. */
 :is(#messageOps,#attachmentConfirm,#attachmentRename) .opgrid .tool{height:auto;min-height:64px;padding:8px 4px;gap:5px;line-height:1.6;justify-content:center;overflow:visible;font-size:clamp(11px,3.2vw,14px);white-space:normal;text-align:center}
 :is(#messageOps,#attachmentConfirm,#attachmentRename) .opgrid .tool svg{width:20px;height:20px;flex:none}
@@ -800,7 +802,7 @@ $('editSave').onclick=()=>{
  message.text=editText.value;
  editDialog.close(); renderMessages(); saveChat();
 };
-const opWords={zh:['不使用模型','訊息操作','編輯','刪除','下載','收藏','複製','取消','全選','確認刪除？','儲存','選取'],en:['No model','Message actions','Edit','Delete','Download','Favorite','Copy','Cancel','Select all','Confirm deletion?','Save','Select'],fr:['Sans modèle','Actions','Modifier','Supprimer','Télécharger','Favori','Copier','Annuler','Tout sélectionner','Confirmer ?','Enregistrer','Sélectionner'],ja:['モデルなし','操作','編集','削除','保存','お気に入り','コピー','取消','全選択','削除しますか？','保存','選択'],es:['Sin modelo','Acciones','Editar','Eliminar','Descargar','Favorito','Copiar','Cancelar','Seleccionar todo','¿Eliminar?','Guardar','Seleccionar'],hi:['बिना मॉडल','संदेश','संपादित','हटाएँ','डाउनलोड','पसंदीदा','कॉपी','रद्द','सभी','हटाएँ?','सहेजें','चुनें']};function ops(){return Object.fromEntries(['none','title','edit','del','down','fav','copy','cancel','all','confirm','save','select'].map((k,i)=>[k,(opWords[lang]||opWords.en)[i]]))}let selectionMode='',selected=new Set();Object.assign(paths,{edit:'M4 20h4L20 8l-4-4L4 16z',trash:'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',copy:'M8 8h12v12H8z M4 16V4h12',check:'m4 12 5 5L20 6'});const fileDownloadWords={zh:'無法下載檔案',en:'Could not download files',fr:'Impossible de télécharger les fichiers',ja:'ファイルをダウンロードできません',es:'No se pudieron descargar los archivos',hi:'फ़ाइलें डाउनलोड नहीं हो सकीं'};
+const opWords={zh:['不使用模型','訊息操作','編輯','刪除','下載','收藏','複製','取消','全選','確認刪除？','儲存','選取'],en:['No model','Message actions','Edit','Delete','Download','Favorite','Copy','Cancel','Select all','Confirm deletion?','Save','Select'],fr:['Sans modèle','Actions','Modifier','Supprimer','Télécharger','Favori','Copier','Annuler','Tout sélectionner','Confirmer ?','Enregistrer','Sélectionner'],ja:['モデルなし','操作','編集','削除','保存','お気に入り','コピー','取消','全選択','削除しますか？','保存','選択'],es:['Sin modelo','Acciones','Editar','Eliminar','Descargar','Favorito','Copiar','Cancelar','Seleccionar todo','¿Eliminar?','Guardar','Seleccionar'],hi:['बिना मॉडल','संदेश','संपादित','हटाएँ','डाउनलोड','पसंदीदा','कॉपी','रद्द','सभी','हटाएँ?','सहेजें','चुनें']};function ops(){return Object.fromEntries(['none','title','edit','del','down','fav','copy','cancel','all','confirm','save','select'].map((k,i)=>[k,(opWords[lang]||opWords.en)[i]]))}let selectionMode='',selected=new Set();Object.assign(paths,{rename:'M3 5h13l5 7-5 7H3z M8 9h4m-2 0v6m-2 0h4',edit:'M4 20h4L20 8l-4-4L4 16z',trash:'M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14',copy:'M8 8h12v12H8z M4 16V4h12',check:'m4 12 5 5L20 6'});const fileDownloadWords={zh:'無法下載檔案',en:'Could not download files',fr:'Impossible de télécharger les fichiers',ja:'ファイルをダウンロードできません',es:'No se pudieron descargar los archivos',hi:'फ़ाइलें डाउनलोड नहीं हो सकीं'};
 for(const [l,fileDownloadError] of Object.entries(fileDownloadWords))dict[l].fileDownloadError=fileDownloadError;
 const isLibraryMessage=item=>Array.isArray(item?.files);
 const librarySelection=()=>selectionMode.startsWith('library-');
@@ -983,7 +985,7 @@ function showAttachmentOps(message,file){
    try{await saveChat();await flushChat()}catch(e){favoriteFiles=previous;throw e}
   }),'tool'),
   button('copy',o.copy,finish(async f=>navigator.clipboard.writeText(f.name)),'tool'),
-  button('edit',(renameWords[lang]||renameWords.en)[0],()=>renameAttachment(ctx),'tool')
+  button('rename',(renameWords[lang]||renameWords.en)[0],()=>renameAttachment(ctx),'tool')
  ];
  nodes[0].disabled=!isMarkdownFile(file);nodes[3].setAttribute('aria-pressed',String(favorite));nodes[4].disabled=!navigator.clipboard?.writeText;
  $('opGrid').replaceChildren(...nodes);openOperation(modal);
@@ -996,7 +998,7 @@ function showOps(m,file=null){
   ['copy',o.copy,()=>navigator.clipboard?.writeText(m.text)]];
  if(m.files.length===1){
   const f=m.files[0];
-  actions.push(['edit',(renameWords[lang]||renameWords.en)[0],()=>renameAttachment({...context,scope:'attachment',attachmentId:fileRef(f),message:m})]);
+  actions.push(['rename',(renameWords[lang]||renameWords.en)[0],()=>renameAttachment({...context,scope:'attachment',attachmentId:fileRef(f),message:m})]);
  }
  $('opGrid').replaceChildren(...actions.filter((_,i)=>![0,4].includes(i)||!!m.text).map(([i,k,fn])=>button(i,k,()=>{if(context.roomId!==chatId||!messages.includes(m))return;$('messageOps').close();fn()},'tool')));
  openOperation($('messageOps'));

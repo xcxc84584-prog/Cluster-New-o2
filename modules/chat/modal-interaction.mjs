@@ -128,18 +128,36 @@ export function createModalInteraction(doc=document,onReject){
 }
 
 
-// Prefer one row. Otherwise use the widest exact factor that fits, never a
-// short last row, and keep button ordering and keyboard traversal unchanged.
+// Use the fewest rows that fit, distributing extras to the first rows.
+export function actionRowSizes(count,capacity){
+ const rows=Math.ceil(count/capacity);
+ if(!rows)return [];
+ const each=Math.floor(count/rows);
+ return Array.from({length:rows},(_,i)=>each+Number(i<count%rows));
+}
+
 export function observeActionGrid(grid){
+ let lastCount=-1,lastCapacity=0,first;
  function layout(){
-  const real=grid.childElementCount,width=grid.clientWidth;
-  if(real===0||!width)return;
+  const width=grid.clientWidth,buttons=Array.from(grid.children);
+  if(!width)return;
   const gap=parseFloat(getComputedStyle(grid).columnGap)||0;
-  let cols=Math.min(real,Math.max(1,Math.floor((width+gap)/(policy.actionMinWidth+gap))));
-  while(real%cols!==0)cols--;
-  grid.style.setProperty('--op-count',String(cols));
+  const capacity=Math.max(1,Math.min(policy.actionMaxColumns,Math.floor((width+gap)/(policy.actionMinWidth+gap))));
+  if(first===buttons[0]&&lastCount===buttons.length&&lastCapacity===capacity)return;
+  first=buttons[0];lastCount=buttons.length;lastCapacity=capacity;
+  const sizes=actionRowSizes(buttons.length,capacity),columns=sizes[0]||1;
+  grid.style.setProperty('--op-tracks',String(columns*2));
+  let index=0;
+  for(const [row,size] of sizes.entries()){
+   for(let col=0;col<size;col++){
+    const button=buttons[index++];
+    button.style.gridColumn=(columns-size+1+col*2)+' / span 2';
+    button.style.gridRow=String(row+1);
+   }
+  }
  }
  const size=new ResizeObserver(layout);size.observe(grid);
- const structure=new MutationObserver(layout);structure.observe(grid,{childList:true});
+ const structure=new MutationObserver(()=>{lastCount=-1;layout()});structure.observe(grid,{childList:true});
+ layout();
  return ()=>{size.disconnect();structure.disconnect()};
 }
