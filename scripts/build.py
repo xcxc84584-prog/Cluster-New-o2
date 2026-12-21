@@ -182,7 +182,7 @@ def build(*, pages_only=False, worker_only=False):
             permission.mkdir(exist_ok=True)
             for name in ("index.mjs","resource-id.mjs","inheritance.mjs","storage.mjs","mounts.mjs","mount-storage.mjs","bridge.mjs","panel.mjs","panel.css"):
                 shutil.copyfile(ROOT/"modules"/"permission-registry"/name,permission/name)
-            for plugin,names in (("command-core",("registry.mjs","policy.mjs","linker.mjs","index.mjs")),("wps",("index.mjs","panel.mjs","panel.css","approval-queue.mjs"))):
+            for plugin,names in (("command-core",("registry.mjs","policy.mjs","linker.mjs","index.mjs")),("wps",("index.mjs","panel.mjs","panel.css"))):
                 target=out/"assets"/plugin
                 target.mkdir(exist_ok=True)
                 for name in names:
