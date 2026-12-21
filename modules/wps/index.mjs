@@ -7,6 +7,7 @@ import {scan,route,digest,readMountedSnapshot} from '../stream/core.mjs';
 import {transfer,transferCrud,readRange} from '../stream/session.mjs';
 import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const source='modules/wps/index.mjs';
+const catalogLeaf=id=>/^artifact pdf reference (list|use)$/.test(id)?'reference':/^artifact pdf template (list|inspect|read-file|use|analyze)$/.test(id)?'template-read':null;
 const known=new Map([['NotFoundError','FILE_NOT_FOUND'],['NotAllowedError','BROWSER_PERMISSION_REQUIRED'],['SecurityError','BROWSER_PERMISSION_REQUIRED'],['TypeMismatchError','INVALID_PATH'],['InvalidModificationError','CONFLICT'],['AbortError','CANCELLED']]);
 const bytes=new TextEncoder();
 const requiredMode=op=>typeof op==='string'&&/[WD]/.test(op)?'readwrite':'read';
@@ -23,11 +24,11 @@ export function createWps({permissions,mounts,mergeStore}){
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
    if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
-   if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.internalOnly||c.id.startsWith('artifact ')&&!c.chatOnly&&!/^(artifact pdf (template|reference) )/.test(c.id))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
+   if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.internalOnly||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
      ...(c.id.startsWith('wps collab merge ')||['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
      ...(c.id.startsWith('wps collab remote-')?{mcpClaimOnly:true,requiresConsent:true}:{}),
      ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{}),
-     ...(c.id.startsWith('artifact ')?{mcpSupported:true,via:'wps collab remote-artifact run',roomScoped:true}:{})
+     ...(c.id.startsWith('artifact ')?{mcpSupported:true,via:'wps collab remote-artifact '+(catalogLeaf(c.id)??'run'),roomScoped:true,...(catalogLeaf(c.id)==='template-read'?{accountScoped:true,mountedTemplateAccess:false}:{})}:{})
     }))};
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];

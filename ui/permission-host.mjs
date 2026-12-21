@@ -31,11 +31,12 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
         if(op==='room')return executeArtifact({discover:true,remote:{sessionId,taskId},signal});
         if(remoteArtifacts.has(taskId))throw denied();
         const controller=new AbortController(),combined=AbortSignal.any([signal,controller.signal]);
-        const lease={roomId:args.room,sessionId,commandId:parseArtifactCommand(args.command).command.id,verify,guard,signal:combined};
+        const catalog=op==='run'?null:op;
+        const lease={roomId:args.room,sessionId,catalog,commandId:parseArtifactCommand(args.command).command.id,verify,guard,signal:combined};
         remoteArtifacts.set(taskId,lease);
         let checking=false;
         const heartbeat=setInterval(async()=>{if(checking)return;checking=true;try{await verify()}catch{controller.abort()}finally{checking=false}},2000);
-        try{return await executeArtifact({command:args.command,content,signal:combined,remote:{sessionId,taskId,roomId:args.room}});}
+        try{return await executeArtifact({command:args.command,content,signal:combined,remote:{sessionId,taskId,roomId:args.room,catalog}});}
         finally{clearInterval(heartbeat);remoteArtifacts.delete(taskId);controller.abort();}
        },
        collabApi:async(op,args,{signal,factorCeilings,remote}={})=>{
@@ -52,7 +53,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');
    return Object.freeze({api:bridge.invoke,authorizeArtifact(context,verify){if(!core)throw Error("ARTIFACT_UNAVAILABLE");if(context.source!=='mcp')return core.authorizeArtifact(context,{verify,signal:context.signal});
     const lease=remoteArtifacts.get(context.taskId);
-    if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId)throw denied();
+    if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId||lease.catalog!==(context.mcpCatalog??null))throw denied();
     const live=()=>{if(remoteArtifacts.get(context.taskId)!==lease||lease.signal.aborted)throw denied();lease.guard();};
     const combinedVerify=async()=>{live();await lease.verify();await verify();live();};
     return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});

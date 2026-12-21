@@ -92,7 +92,7 @@ const remoteCrudCommands=['create','delete'].flatMap(kind=>Object.entries({
  requiresConsent:true,required:Object.freeze(['resource','path',...fields]),optional:Object.freeze([]),
  description:Object.freeze(['MCP staged '+kind,'MCP 交易式'+(kind==='create'?'建立':'刪除'),'MCP '+kind+' transactionnel','MCP トランザクション '+kind,'MCP '+kind+' transaccional','MCP लेनदेन '+kind].map(x=>x+' · '+phase))
 })));
-const remoteArtifactCommands=Object.entries({room:[[],[]],run:[['room','command'],['content-base64']]}).map(([phase,[required,optional]])=>Object.freeze({
+const remoteArtifactCommands=Object.entries({room:[[],[]],run:[['room','command'],['content-base64']],reference:[['room','command'],[]],'template-read':[['room','command'],[]]}).map(([phase,[required,optional]])=>Object.freeze({
  id:'wps collab remote-artifact '+phase,action:'remoteArtifact.'+phase,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,requiresConsent:true,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(['MCP scoped chat artifact','MCP 聊天室文件','Artefact de chat MCP','MCP チャット資料','Artefacto de chat MCP','MCP चैट आर्टिफैक्ट'].map(x=>x+' · '+phase))
 }));

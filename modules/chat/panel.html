@@ -1411,7 +1411,7 @@ window.clusterArtifactWeb=async function(options){
  try{
   await flushChat();
   const result=await cli.run({command:options.command,content:options.content,uploads:options.uploads?structuredClone(options.uploads):undefined,signal:options.signal,
-   source:remote?'mcp':'web',taskId,callId:taskId,...(remote?{agentSession:remote.sessionId}:{})},target);
+   source:remote?'mcp':'web',taskId,callId:taskId,...(remote?{agentSession:remote.sessionId,mcpCatalog:remote.catalog??null}:{})},target);
   if(target.updated){renderMessages();syncChatName();}
   return result;
  }catch(e){return artifactError(e.code||'ARTIFACT_UNAVAILABLE');}

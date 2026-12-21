@@ -11,7 +11,7 @@ export function threeWay(base,ours,theirs){
 }
 export function createMergeExecutor({writer,workspace,journal}){
  if(!writer?.verify||!writer?.reserve||!writer?.stage||!writer?.publish||!writer?.observe||!journal?.begin||!journal?.finish)throw fail('COLLAB_MERGE_PORT_REQUIRED');
- return Object.freeze({async apply({operationId,certificate,resource,before,after}){
+ function prepare({operationId,certificate,resource,before,after}){
   if(typeof operationId!=='string'||!operationId||!resource||!certificate||
      (before!==null&&!hash.test(before||''))||(after===null&&before===null))throw fail('COLLAB_MERGE_INVALID');
   const kind=before===null?'CREATE':after===null?'DELETE':'UPDATE';
@@ -20,7 +20,21 @@ export function createMergeExecutor({writer,workspace,journal}){
   if(after!==null)workspace.validate(after);
   const nextHash=after?.hash??null;
   const intent={operationId,certificate,resource,before,after:nextHash,kind};
-  const entry=await journal.begin(kind==='UPDATE'?{operationId,certificate,resource,before,after:nextHash}:intent);
+  return {intent,record:kind==='UPDATE'?{operationId,certificate,resource,before,after:nextHash}:intent};
+ }
+ return Object.freeze({async inspect(request){
+  if(typeof journal.inspect!=='function')throw fail('COLLAB_MERGE_PORT_REQUIRED');
+  const {intent,record}=prepare(request);
+  const {certificate,resource,kind,before,after}=intent;
+  const guard=async()=>{if(await writer.verify(certificate,resource)===false)throw fail('COLLAB_MERGE_DENIED');if(kind!=='UPDATE'&&await writer.verifyOperation(intent)===false)throw fail('COLLAB_MERGE_DENIED')};
+  await guard();const entry=await journal.inspect(record);const observed=await writer.observe(resource);await guard();
+  // Matching bytes are evidence, not proof of causation: external editors may
+  // have written them. Never mutate the ledger or retry publication here.
+  return {status:entry.status,observed,comparison:observed===after?'MATCHES_TARGET':observed===before?'MATCHES_BASELINE':'DIVERGED',requiresReconciliation:entry.status!=='COMMITTED'||observed!==after};
+ },async apply(request){
+  const {intent,record}=prepare(request);
+  const {operationId,certificate,resource,before,kind}=intent,nextHash=intent.after,after=request.after;
+  const entry=await journal.begin(record);
   if(entry.status==='COMMITTED')return entry;
   if(entry.status!=='NEW')throw fail('COLLAB_RECONCILIATION_REQUIRED');
   let possibleWrite=false;

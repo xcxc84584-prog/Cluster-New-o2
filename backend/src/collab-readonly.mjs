@@ -9,6 +9,8 @@ const fail=code=>Object.assign(Error(code),{code});
 const bytes=s=>new TextEncoder().encode(s).length;
 const promptValid=s=>typeof s==='string'&&!!s.trim()&&bytes(s)<=8192;
 const resultValid=s=>typeof s==='string'&&bytes(s)<=16384;
+const MAX_RESUME_ROUNDS=4,MIN_RESUME_BUDGET=256;
+const excerpt=s=>typeof s==='string'?s.slice(0,1024):'';
 const terminal=new Set(['SUCCEEDED','FAILED','CANCELLED']);
 export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now}){
  if(!store?.read||!store?.commit||typeof model!=='function')throw fail('COLLAB_RUNTIME_PORT_REQUIRED');
@@ -51,30 +53,38 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   const renew=async()=>{if(pending||modelSignal.aborted)return;pending=true;try{await change((s,now)=>tree.heartbeat(s,{expected:s.revision,taskId:task.id,fence:task.fence,now}))}catch{controller.abort()}finally{pending=false}};
   const timer=setInterval(()=>void renew(),state.limits.heartbeatSeconds*1000);
   try{
-   const response=await model({prompt:task.prompt,budget,scope:{treeId,taskId:task.id,agentId:agent.id,fence:task.fence,profileLevel:state.profileLevel??DEFAULT_PROFILE},signal:modelSignal,
-    maxChildren:agent.depth<state.limits.maxAgentDepth?state.limits.maxChildAgents:0});
+   const previous=task.attempt>1?{result:excerpt(task.result),children:(task.terminalChildDependencies??[]).map(id=>{
+    const child=state.tasks.find(t=>t.id===id);return {taskId:id,status:child.state,result:excerpt(child.result)};
+   })}:undefined;
+   const maxChildren=task.attempt<MAX_RESUME_ROUNDS&&agent.depth<state.limits.maxAgentDepth?Math.max(0,Math.min(state.limits.maxChildAgents-state.agents.filter(a=>a.parent===agent.id).length,state.limits.maxAgentsPerTree-state.agents.length,16-state.tasks.length)):0;
+   const response=await model({prompt:task.prompt,budget,scope:{treeId,taskId:task.id,agentId:agent.id,fence:task.fence,round:task.attempt,profileLevel:state.profileLevel??DEFAULT_PROFILE},signal:modelSignal,maxChildren,previous});
    modelSignal.throwIfAborted();
    if(!Number.isSafeInteger(response?.usedTokens)||response.usedTokens<0||response.usedTokens>budget)throw fail('COLLAB_USAGE_UNKNOWN');
    const result=resultValid(response.result)?response.result:'[Result omitted: invalid or exceeds storage limit]';
-   const proposed=Array.isArray(response.delegations)?response.delegations.slice(0,state.limits.maxChildAgents):[];
+   const proposed=Array.isArray(response.delegations)?response.delegations.slice(0,maxChildren):[];
    const ids=proposed.map(()=>[crypto.randomUUID(),crypto.randomUUID()]);
    return await change((s,now)=>{
     if(modelSignal.aborted)throw fail('STALE_FENCING_TOKEN');
-    const current=s.agents.find(a=>a.id===agent.id);
-    let next=tree.releaseAttempt(s,{expected:s.revision,taskId:task.id,fence:task.fence,now,outcome:response.failed?'FAILED':'SUCCEEDED',usedTokens:response.usedTokens});
-    const completed=next.state.tasks.find(t=>t.id===task.id);completed.result=result;completed.usedTokens=response.usedTokens;
-    let remaining=current.budget-current.used-response.usedTokens-next.state.agents.filter(a=>a.parent===current.id).reduce((n,a)=>n+a.budget,0);
-    let rejected=0;
+    const current=s.agents.find(a=>a.id===agent.id),live=s.tasks.find(t=>t.id===task.id);
+    if(s.stopped||!current||current.state==='TERMINATED'||current.generation!==agent.generation||live?.state!=='RUNNING'||live.fence!==task.fence||now>=live.expiresAt)throw fail('STALE_FENCING_TOKEN');
+    // Child reservations, measured usage and parent suspension share one CAS.
+    // Reserve a continuation budget before accepting wait-and-resume proposals.
+    const wantsWait=response.waitForChildren===true&&task.attempt<MAX_RESUME_ROUNDS&&!response.failed;
+    let next={state:s},remaining=current.budget-current.used-response.usedTokens-s.agents.filter(a=>a.parent===current.id).reduce((n,a)=>n+a.budget,0);
+    const waitFor=[];let rejected=0;
     for(const [i,child] of proposed.entries()){
-     if(response.failed||current.depth>=s.limits.maxAgentDepth||next.state.agents.length>=s.limits.maxAgentsPerTree||next.state.tasks.length>=16||!promptValid(child?.prompt)||!Number.isSafeInteger(child.budget)||child.budget<256||child.budget>remaining){rejected++;continue}
+     if(response.failed||current.depth>=s.limits.maxAgentDepth||next.state.agents.length>=s.limits.maxAgentsPerTree||next.state.tasks.length>=16||!promptValid(child?.prompt)||!Number.isSafeInteger(child.budget)||child.budget<256||child.budget>remaining-(wantsWait?MIN_RESUME_BUDGET:0)){rejected++;continue}
      const [childId,childTaskId]=ids[i];
      next=tree.delegate(next.state,{expected:next.state.revision,parentId:current.id,childId,capabilities:[],budget:child.budget,now});
      next=tree.createTask(next.state,{expected:next.state.revision,agentId:childId,taskId:childTaskId,now});
-     next.state.tasks.find(t=>t.id===childTaskId).prompt=child.prompt;remaining-=child.budget;
+     next.state.tasks.find(t=>t.id===childTaskId).prompt=child.prompt;remaining-=child.budget;waitFor.push(childTaskId);
     }
-    next.state.tasks.find(t=>t.id===task.id).rejectedDelegations=rejected;
+    const outcome=response.failed?'FAILED':wantsWait&&waitFor.length?'WAITING':'SUCCEEDED';
+    next=tree.releaseAttempt(next.state,{expected:next.state.revision,taskId:task.id,fence:task.fence,now,outcome,usedTokens:response.usedTokens,...(outcome==='WAITING'?{waitFor,waitForTerminalChildren:true}:{})});
+    const completed=next.state.tasks.find(t=>t.id===task.id);
+    completed.result=result;completed.usedTokens=(completed.usedTokens??0)+response.usedTokens;completed.rejectedDelegations=(completed.rejectedDelegations??0)+rejected;
     next.state.revision=s.revision+1;
-    return {state:next.state,event:{type:response.failed?'TASK_FAILED':'TASK_SUCCEEDED'}};
+    return {state:next.state,event:{type:'TASK_'+outcome}};
    });
   }finally{clearInterval(timer);controller.abort()}
  }

@@ -54,7 +54,7 @@ export function claimReady(state,{expected,now}){
  const running=s.tasks.filter(t=>t.state==='RUNNING');
  if(running.length>=s.limits.maxConcurrentAgents)fail('COLLAB_SLOT_LIMIT');
  const t=s.tasks.filter(t=>['QUEUED','WAITING'].includes(t.state)&&active(agent(s,t.agentId))&&
-  !running.some(r=>r.agentId===t.agentId)&&t.depends.every(d=>task(s,d).state==='SUCCEEDED'))
+  !running.some(r=>r.agentId===t.agentId)&&t.depends.every(d=>t.terminalChildDependencies?.includes(d)?terminal.has(task(s,d).state):task(s,d).state==='SUCCEEDED'))
  .sort((a,b)=>b.priority-a.priority||a.createdAt-b.createdAt||a.id.localeCompare(b.id))[0];
  if(!t)fail('COLLAB_NO_READY_TASK');
  t.state='RUNNING';t.attempt++;t.fence++;t.expiresAt=Math.min(s.deadline,now+s.limits.leaseSeconds*1000);
@@ -70,7 +70,7 @@ export function heartbeat(state,{expected,taskId,fence,now}){
  t.expiresAt=Math.min(s.deadline,now+s.limits.leaseSeconds*1000);
  return finish(s,{type:'TASK_LEASE_RENEWED',taskId,fence});
 }
-export function releaseAttempt(state,{expected,taskId,fence,now,outcome,usedTokens=0,waitFor=[]}){
+export function releaseAttempt(state,{expected,taskId,fence,now,outcome,usedTokens=0,waitFor=[],waitForTerminalChildren=false}){
  const s=checked(state,expected),t=current(s,taskId,fence,now),a=agent(s,t.agentId);
  if(!['WAITING','SUCCEEDED','FAILED'].includes(outcome)||!token(usedTokens))fail('COLLAB_TASK_STATE');
  const reserved=s.agents.filter(c=>c.parent===a.id).reduce((n,c)=>n+c.budget,0);
@@ -79,7 +79,11 @@ export function releaseAttempt(state,{expected,taskId,fence,now,outcome,usedToke
   if(!Array.isArray(waitFor)||!waitFor.length||new Set(waitFor).size!==waitFor.length)fail('COLLAB_TASK_INVALID');
   const seen=new Set(),visit=k=>{if(k===taskId)fail('COLLAB_DAG_CYCLE');if(seen.has(k))return;seen.add(k);for(const d of task(s,k).depends)visit(d)};
   for(const d of waitFor)visit(d);
-  if(waitFor.every(d=>task(s,d).state==='SUCCEEDED'))fail('COLLAB_TASK_INVALID');
+  if(waitForTerminalChildren){
+   if(waitFor.some(d=>agent(s,task(s,d).agentId).parent!==a.id))fail('COLLAB_DELEGATION_DENIED');
+   t.terminalChildDependencies=[...new Set([...(t.terminalChildDependencies??[]),...waitFor])];
+  }
+  if(waitFor.every(d=>waitForTerminalChildren?terminal.has(task(s,d).state):task(s,d).state==='SUCCEEDED'))fail('COLLAB_TASK_INVALID');
   t.depends=[...new Set([...t.depends,...waitFor])];
  }
  a.used+=usedTokens;t.state=outcome;t.expiresAt=0;

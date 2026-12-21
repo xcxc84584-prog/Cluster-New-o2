@@ -2,7 +2,7 @@ import {NATIVE_MERGE_ENABLED} from '../collab/native-merge.mjs';
 import {createFactorService} from '../collab/factor.mjs';
 import {parse,fail,UI_COMMANDS,commandFor} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
-import {parseArtifactCommand} from '../artifact/cli.mjs';
+import {parseArtifactCommand,mcpArtifactCatalog} from '../artifact/cli.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
@@ -87,10 +87,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(typeof artifactApi!=='function')throw fail('ARTIFACT_UNAVAILABLE');
      const op=request.action.slice(15),args=request.args;
      let content,route;
-     if(op==='run'){
+     if(op!=='room'){
       if(!/^[A-Za-z0-9_-]{1,180}$/.test(args.room||''))throw fail('ARTIFACT_ROOM_UNAVAILABLE');
       try{route=parseArtifactCommand(args.command)}catch(e){throw fail(e.artifactCode||"INVALID_ARGUMENT")}
-      if(!['md','pdf'].includes(route.command.parts[1])||['template','reference'].includes(route.command.parts[2])||route.command.chatOnly)throw fail('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+      if(!['md','pdf'].includes(route.command.parts[1])||route.command.chatOnly||(op==='run'?['template','reference'].includes(route.command.parts[2]):mcpArtifactCatalog(route.command)!==op))throw fail('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
       if(args['content-base64']!==undefined){
        const value=args['content-base64'];
        if(value.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(value))throw fail('INVALID_ARGUMENT');

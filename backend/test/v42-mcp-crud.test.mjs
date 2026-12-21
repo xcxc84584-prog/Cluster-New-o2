@@ -67,6 +67,8 @@ test('MCP discovery includes mounted MD/PDF aliases and scoped operation flags',
  assert.equal(list.status,'SUCCESS');
  assert.ok(list.result.commands.some(c=>c.command==='md file read'&&c.mcpSupported&&c.policy==='wps direct file read'));
  assert.ok(list.result.commands.some(c=>c.command==='wps collab remote-create commit'&&c.mcpClaimOnly&&c.requiresConsent));
+ assert.ok(list.result.commands.some(c=>c.command==='artifact pdf template list'&&c.accountScoped&&c.mountedTemplateAccess===false&&c.via.endsWith('template-read')));
+ assert.ok(list.result.commands.some(c=>c.command==='artifact pdf reference list'&&c.via.endsWith('reference')));
  const read=await f.core.execute('md file read --resource root --path doc.md',ctx);
  assert.equal(read.status,'SUCCESS');assert.equal(read.result.text,'hello');
  await f.core.setRule('wps direct file read','DENY');
@@ -85,6 +87,14 @@ test('MCP Artifact gateway requires a claimed session and limits commands to roo
  assert.equal((await run('artifact md write --id art_'+ 'a'.repeat(32)+' --content-ref content_inline','--content-base64 aGVsbG8=')).status,'SUCCESS');
  assert.equal(calls.at(-1).ctx.content,'hello');
  assert.equal((await run('artifact pdf template list')).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+ const catalog=(leaf,cmd)=>core.execute("wps collab remote-artifact "+leaf+" --room room-a --command '"+cmd+"'",remote());
+ assert.equal((await catalog('template-read','artifact pdf template list')).status,'SUCCESS');
+ assert.equal(calls.at(-1).op,'template-read');
+ assert.equal((await catalog('reference','artifact pdf reference list')).status,'SUCCESS');
+ assert.equal((await catalog('template-read','artifact pdf reference list')).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+ assert.equal((await catalog('template-read','artifact pdf template unregister --template-id tpl_'+'a'.repeat(32))).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+ await core.setRule('wps collab remote-artifact template-read','DENY');
+ assert.equal((await catalog('template-read','artifact pdf template list')).error,'COMMAND_DENIED');
  assert.equal((await run('artifact pdf review-page --id art_'+ 'a'.repeat(32)+' --if-revision 1 --page 1')).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
  await assert.rejects(core.authorizeArtifact({source:'mcp',roomId:'room-a',commandId:'artifact.md.read',agentSession:sessionId,taskId:crypto.randomUUID()},{verify:async()=>true}),{code:'SESSION_CLOSED'});
  await core.setRule('wps collab remote-artifact run','DENY');
@@ -106,4 +116,22 @@ test('MCP Artifact drafts enforce session ownership and published immutability',
  assert.equal((await run('artifact md commit --id '+id)).status,'SUCCESS');
  assert.equal((await run('artifact md export --id '+id+' --target chat')).status,'SUCCESS');
  assert.equal((await run(write,sid,'changed')).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+});
+
+test('MCP catalogue reads require separate bound scope and never invoke mounted template tools or mutations',async()=>{
+ const {createArtifactCli}=await import('../../modules/artifact/cli.mjs');
+ const id='tpl_'+'a'.repeat(32),fileId='tf_'+'b'.repeat(32),approved=[];
+ const localId='tpl_'+'c'.repeat(32),localFile='tf_'+'d'.repeat(32),prompt='local prompt';
+ const templates=[{id,name:'Mounted template',files:[{id:fileId,name:'prompt.md',role:'prompt',source:'mount',resource:'root',relativePath:'prompt.md'}]},{id:localId,name:'Local template',files:[{id:localFile,name:'prompt.md',role:'prompt',source:'indexeddb',size:prompt.length,sha256:digest(prompt)}]}];
+ const cli=createArtifactCli({actorId:'actor',roomId:'room-a',store:{load:async()=>assert.fail('not room artifact'),save:async()=>assert.fail('not room artifact')},authorize:async ctx=>{approved.push(ctx);return true},audit:async()=>true,
+  templateStore:{run:fn=>fn({index:{schema:1,templates},read:async key=>{assert.equal(key,localFile);return prompt},commit:async()=>assert.fail('no catalogue mutation')})},
+  templateMount:async()=>assert.fail('must not invoke mounted template tools')});
+ const sid=crypto.randomUUID(),run=(command,mcpCatalog)=>cli.run({command,source:'mcp',agentSession:sid,taskId:crypto.randomUUID(),callId:crypto.randomUUID(),mcpCatalog});
+ assert.equal((await run('artifact pdf reference list',null)).error.code,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+ const references=await run('artifact pdf reference list','reference');assert.equal(references.status,'SUCCESS');assert.ok(references.references.length>0);
+ const listed=await run('artifact pdf template list','template-read');assert.equal(listed.status,'SUCCESS');assert.equal(listed.templates[0].id,id);
+ assert.equal(approved.at(-1).mcpCatalog,'template-read');
+ const local=await run('artifact pdf template read-file --template-id '+localId+' --file-id '+localFile,'template-read');assert.equal(local.status,'SUCCESS');assert.equal(atob(local.content),prompt);
+ assert.equal((await run('artifact pdf template inspect --template-id '+id,'template-read')).error.code,'PDF_TEMPLATE_MOUNT_UNAVAILABLE');
+ assert.equal((await run('artifact pdf template unregister --template-id '+id,'template-read')).error.code,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
 });
