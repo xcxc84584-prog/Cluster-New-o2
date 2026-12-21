@@ -1,4 +1,5 @@
 import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
+import {createApprovalQueue} from './approval-queue.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
  artifactVisionPage:['頁碼／修訂','Page / revision','Page / révision','ページ／リビジョン','Página / revisión','पृष्ठ / संशोधन'],
@@ -113,7 +114,8 @@ const icons={trash:'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7',faq:
 function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');p.setAttribute('d',icons[k]);svg.append(p);return svg;}
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
 export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0}){
- let lang=language,tab='tree',draft,target,pending=[],activeApproval=null,disposed=false;
+ let lang=language,tab='tree',draft,target,activeApproval=null,disposed=false;
+ const approvals=createApprovalQueue({onActivate:item=>{activeApproval=item;showApproval(item.detail);}});
  // Expansion is presentation state, independent of command policy. Scope it to
  // the existing actor-specific browser key. An explicit refresh persists closure.
  const memoryKey=core.policyStorageKey+':tree-expanded-v1';
@@ -237,17 +239,11 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   renderTree();renderTab();reloadMounts();showAgent();showNotice();
  }
  function authorization(detail){
-  if(disposed||pending.length>=16)return Promise.resolve('reject');
-  return new Promise(resolve=>{
-   const item={detail,resolve,timer:null};
-   item.timer=setTimeout(()=>completeApproval(item,'reject'),Math.max(0,detail.deadlineMs));
-   pending.push(item);activateApproval();
-  });
+  if(disposed)return Promise.resolve('reject');
+  return approvals.request(detail,detail.deadlineMs);
  }
- function activateApproval(){
-  if(activeApproval||disposed)return;
-  activeApproval=pending.shift()||null;if(!activeApproval)return;
-  const detail=activeApproval.detail,args=detail.request.args,artifact=detail.kind==='artifact-command';
+ function showApproval(detail){
+  const args=detail.request.args,artifact=detail.kind==='artifact-command';
   $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
   $('authcmd').textContent=detail.request.command;
   const rows=artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
@@ -266,23 +262,13 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    $('auth').showModal();
   }catch{finish('reject');}
  }
- function completeApproval(item,choice){
-  if(!item)return;
-  clearTimeout(item.timer);
-  if(activeApproval===item){
-   activeApproval=null;if($('auth').open)$('auth').close();item.resolve(choice);
-   setTimeout(activateApproval,0);return;
-  }
-  const index=pending.indexOf(item);
-  if(index>=0){pending.splice(index,1);item.resolve(choice);}
- }
- function finish(choice){completeApproval(activeApproval,choice);}
- function cancelApprovals(){finish('reject');for(const item of [...pending])completeApproval(item,'reject');}
+ function finish(choice){approvals.finish(choice);activeApproval=approvals.current();}
+ function cancelApprovals(){approvals.dispose();activeApproval=null;}
  $('reject').onclick=$('rejectX').onclick=()=>finish('reject');$('once').onclick=async()=>{
-  const p=activeApproval;if(!p?.detail.requestPermission){finish('once');return;}
+  const p=approvals.current();if(!p?.detail.requestPermission){finish('once');return;}
   $('once').disabled=true;
-  try{const result=await p.detail.requestPermission();if(activeApproval===p)finish(result==='granted'?'once':'reject');}
-  catch{if(activeApproval===p)finish('reject');}finally{$('once').disabled=false;}
+  try{const result=await p.detail.requestPermission();if(approvals.current()===p)finish(result==='granted'?'once':'reject');}
+  catch{if(approvals.current()===p)finish('reject');}finally{$('once').disabled=false;}
  };$('always').onclick=()=>finish('always');auth.oncancel=e=>{e.preventDefault();finish('reject');};
  auth.onclose=()=>{if(!auth.open)finish('reject');};
  $('close').onclick=()=>$('editor').close();$('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
