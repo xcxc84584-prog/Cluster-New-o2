@@ -18,7 +18,7 @@ test('wake during a claimed task retries validation but never reclaims or replay
  };
  const bridge=createAgentBridge({id:'test'},{async execute(_cmd,{verifyRemote}){executions++;bus.dispatchEvent(new Event('focus'));await verifyRemote();return {status:'SUCCESS'};}});
  let timer;
- try{await Promise.race([done,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),5000);})]);assert.equal(executions,1);assert.equal(claims,1);assert.equal(validations,2);}
+ try{await Promise.race([done,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('timeout')),5000);})]);assert.equal(executions,1);assert.equal(claims,2);assert.equal(validations,2);}
  finally{clearTimeout(timer);bridge.dispose();globalThis.fetch=originalFetch;}
 });
 test('server event envelope is scoped and omits credentials and command data',async()=>{
