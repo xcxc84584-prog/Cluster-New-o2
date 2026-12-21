@@ -55,6 +55,13 @@ export function parseArtifactCommand(input,registry=artifactCliRegistry){
    ['if-version','if-revision'].some(k=>Object.hasOwn(params,k)&&!(/^(?:0|[1-9][0-9]{0,12})$/.test(params[k]))))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
  return {...resolved,params};
 }
+// Separate consent leaves for public references and account template reads.
+export function mcpArtifactCatalog(command){
+ if(command?.parts?.[1]!=='pdf')return null;
+ if(command.parts[2]==='reference'&&['list','use'].includes(command.action))return 'reference';
+ if(command.parts[2]==='template'&&['list','inspect','read-file','use','analyze'].includes(command.action))return 'template-read';
+ return null;
+}
 function payload(ref,content){
  if(ref===undefined){if(content!==undefined)throw artifactError('ARTIFACT_UNEXPECTED_CONTENT');return undefined;}
  let value;
@@ -123,10 +130,13 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
   try{
    if(!input||!sources.has(input.source)||(input.source==='mcp'?(!input.taskId||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.agentSession||'')):input.agentSession!=null))throw artifactError('ARTIFACT_INVALID_REQUEST');
    for(const key of ['taskId','messageId','callId'])if(input[key]!=null&&(typeof input[key]!=='string'||!ident.test(input[key])))throw artifactError('ARTIFACT_INVALID_REQUEST');
-   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal,...(input.source==='mcp'?{agentSession:input.agentSession}:{})};
+   ctx={...ctx,source:input.source,taskId:input.taskId??null,messageId:input.messageId??null,callId:input.callId??null,signal:input.signal,...(input.source==='mcp'?{agentSession:input.agentSession,mcpCatalog:input.mcpCatalog??null}:{})};
    route=parseArtifactCommand(input.command,registry);
    ctx={...ctx,commandId:route.command.id,command:route.command.path,artifactId:route.params.id??route.params['template-id']??null};
-   if(ctx.source==='mcp'&&(['template','reference'].includes(route.command.parts[2])||route.command.chatOnly))throw artifactError('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+   if(ctx.source==='mcp'){
+    const isCatalog=['template','reference'].includes(route.command.parts[2]);
+    if(route.command.chatOnly||(isCatalog?(!ctx.mcpCatalog||mcpArtifactCatalog(route.command)!==ctx.mcpCatalog):ctx.mcpCatalog!==null))throw artifactError('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+   }
    if(route.command.chatOnly){
     if(ctx.source!=='chat'||input.pdfVision!==true||!PDF_VISION_POLICY.levels.includes(input.profileLevel))throw artifactError('PDF_VISION_UNAVAILABLE');
     if(!/^[1-9][0-9]{0,3}$/.test(route.params.page))throw artifactError('ARTIFACT_INVALID_ARGUMENTS');
@@ -153,7 +163,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    };
    guard();
    if(['template','reference'].includes(route.command.parts[2])){
-    const out=await route.execute(route.command,route.params,{templateStore,templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress,observePdf});
+    const out=await route.execute(route.command,route.params,{templateStore,templateMount:ctx.source==='mcp'?undefined:templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress,observePdf});
     const {error,...data}=out;
     if(!error&&route.command.parts[2]==='template'&&route.command.action==='use')progress('PDF_TEMPLATE_LOADED');
     answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
