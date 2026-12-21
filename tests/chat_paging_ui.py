@@ -85,7 +85,7 @@ def main():
             tab.get_by_role('link',name='Google 登入').click()
             tab.wait_for_url(origin+'/cloud/workspace')
             actor=tab.evaluate(SEED)
-            tab.locator('#navToggle').click();tab.locator('#chatNav').click()
+            tab.locator('#sidebarEdge').click();tab.locator('#chatNav').click()
             frame=tab.frame_locator('#chatFrame'); body=frame.locator('body')
             rows=frame.locator('.msgrow')
             expect(body).to_have_attribute('data-ready','true',timeout=10000)
@@ -180,7 +180,7 @@ def main():
             assert Path(complete.value.path()).read_bytes()==large
             assert body.evaluate('()=>pageReads.chunks')==2+expected
             frame.locator('#mdv-close').click()
-            frame.locator('#historyButton').click()
+            tab.locator('#workspaceHistory').click()
             frame.locator('.history-row[data-room="paging-fixture"]').press('Shift+F10')
             frame.locator('#historyDownload').click()
             frame.locator('#historyCommit').click()

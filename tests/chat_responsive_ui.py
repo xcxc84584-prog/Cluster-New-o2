@@ -76,9 +76,9 @@ DECODE = """async ({data,points})=>{
 
 def check_blur(page, frame):
     page.locator('body > header').evaluate(PATCH)
-    # Anchor the chat patch to its toolbar, without affecting the layout.
-    frame.locator('.topbar').evaluate("el=>el.style.position='relative'")
-    frame.locator('.topbar').evaluate(PATCH)
+    # Anchor the chat patch in the transcript; its toolbar now lives in the parent.
+    frame.locator('#workspace').evaluate("el=>el.style.position='relative'")
+    frame.locator('#workspace').evaluate(PATCH)
     patches = [page.locator('[data-blur-fixture]'), frame.locator('[data-blur-fixture]')]
     points = []
     for patch in patches:
@@ -86,7 +86,7 @@ def check_blur(page, frame):
         x, y = round(rect['x']), round(rect['y'] + rect['height']/2)
         points.extend([[x+40,y],[x+140,y],[x+142,y]])
     before = page.screenshot()
-    frame.locator('#historyButton').click()
+    page.locator('#workspaceHistory').click()
     expect(page.locator('#chatOuterScrim')).to_be_visible()
     during = page.screenshot()
     # Use a plain local document to decode the two screenshots, independent of app CSP.
@@ -127,7 +127,7 @@ def main():
             page.goto(origin+'/signin')
             page.get_by_role('link', name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             page.locator('#chatNav').click()
             frame = page.frame_locator('#chatFrame')
             expect(page.locator('#chatWorkspace')).to_have_attribute('data-chat-state', 'ready')
@@ -149,7 +149,7 @@ def main():
             expect(history).to_be_hidden()
             expect(veil).to_be_hidden()
             assert not page.locator('body > header').evaluate('el=>el.inert')
-            expect(frame.locator('#historyButton')).to_be_focused()
+            expect(page.locator('#workspaceHistory')).to_be_focused()
             # Model setup is another native dialog; it uses the same scrim.
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             frame.locator('#plus').click()
@@ -185,10 +185,8 @@ def main():
                 page.set_viewport_size({'width':w,'height':h})
                 assert page.evaluate(PARENT_LAYOUT)
                 expect(seam).to_have_attribute('aria-expanded','false')
-            frame.locator('#historyButton').click()
-            expect(history).to_be_visible()
-            frame.locator('#historyClose').press('Escape')
             expect(history).to_be_hidden()
+            expect(page.locator('#workspaceHistory')).to_be_hidden()
             expect(seam).to_have_attribute('aria-expanded','false')
             # Exercise normal-motion reversal and show that the menu is not clipped afterward.
             page.emulate_media(reduced_motion='no-preference')
@@ -216,7 +214,7 @@ def main():
             expect(seam).to_have_attribute('aria-expanded','true')
             page.wait_for_function("()=>!document.querySelector('#globalToolbar').hasAttribute('data-transitioning')")
             # Leaving Chat restores the workspace chrome and the log page's normal scrolling.
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             page.locator('#logNav').click()
             expect(page.locator('#logPage')).to_be_visible()
             assert page.locator('body').evaluate('el=>getComputedStyle(el).overflowY!=="hidden"')

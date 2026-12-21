@@ -1,0 +1,9 @@
+# V42 workspace toolbar and sidebar
+
+This is the V42 toolbar/sidebar revision based on the V42.6 design prototype. It does not roll back the application-wide release or migrate account, chat, or attachment data.
+
+- The shared toolbar keeps Settings in the rightmost position. In the conversation view, History sits at left, the editable room title is centered, and New chat is next to Settings. Library views keep their own search field and non-chat pages have no reserved chat cells. The chat frame still owns the room, title draft, IndexedDB writes, and history dialog.
+- The continuous left rail is a keyboard-focusable toggle. Tap anywhere on it to open or close it; hold for 350 ms, then drag to resize. Movement greater than 10 CSS pixels before activation cancels the gesture. Escape closes the drawer; the arrow keys resize the focused rail. Cancellation restores the previous width and does not write a preference.
+- Desktop (900 CSS px and wider) uses a split layout; the compact layout overlays the main area with a blur-only dismiss layer below the toolbar. The default width is `clamp(200px, 32vw + 95px, 360px)`. Desktop resizing reserves at least 420px before the rail gutter; compact resizing is capped at 85%. Width ratios are local to the browser and stored independently for compact and desktop layouts, then clamped to the current viewport.
+- The title bar, drawer edge, and junction share live geometry with no flashing animation. The existing settings, theme, locale, and chat-modal ownership remain in place.
+- Browser regression: `tests/workspace_shell_ui.py` exercises 320–1920 CSS px, the 899/900 breakpoint, real Chromium mouse and touch input, touch cancellation, independent saved widths, joined borders, chat history/title/new-room actions, and six locale labels. Chromium emulation is not a physical-device or Safari result.

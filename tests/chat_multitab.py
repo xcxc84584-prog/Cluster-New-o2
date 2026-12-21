@@ -120,16 +120,16 @@ def workspace_ui(project):
             errors = []
             def open_chat(tab):
                 tab.on('pageerror', lambda e:errors.append(str(e)))
-                tab.locator('#navToggle').click()
+                tab.locator('#sidebarEdge').click()
                 tab.locator('#chatNav').click()
                 frame = tab.frame_locator('#chatFrame')
                 expect(frame.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
                 return frame
-            def draft(frame, name, note):
-                frame.locator('#chatName').fill(name)
-                frame.locator('#chatName').press('Enter')
+            def draft(tab, frame, name, note):
+                tab.locator('#workspaceChatName').fill(name)
+                tab.locator('#workspaceChatName').press('Enter')
                 frame.locator('#msg').fill(note)
-                frame.locator('#historyButton').click()
+                tab.locator('#workspaceHistory').click()
                 expect(frame.locator('.history-row').filter(has_text=name)).to_be_visible()
                 frame.locator('#historyClose').click()
             first = context.new_page()
@@ -137,11 +137,11 @@ def workspace_ui(project):
             first.get_by_role('link',name='Google 登入').click()
             first.wait_for_url(origin+'/cloud/workspace')
             fa = open_chat(first)
-            draft(fa,'Multi-tab room A','Browser tab one draft')
-            title=fa.locator('#chatName')
+            draft(first,fa,'Multi-tab room A','Browser tab one draft')
+            title=first.locator('#workspaceChatName')
             title.fill('Renamed room A')
             title.evaluate('''input=>{
-                const doc=input.ownerDocument,style=doc.documentElement.style;
+                const doc=input.ownerDocument.querySelector('#chatFrame').contentDocument,style=doc.documentElement.style;
                 const palette=Object.fromEntries(['bg','fg','panel','hover','selected','control-border']
                    .map(k=>[k,style.getPropertyValue('--'+k)]));
                 doc.defaultView.clusterChatTheme(2,palette);
@@ -154,18 +154,18 @@ def workspace_ui(project):
             second.goto(origin+'/cloud/workspace')
             fb = open_chat(second)
             expect(fb.locator('#msg')).to_have_value('')
-            draft(fb,'Multi-tab room B','Browser tab two draft')
+            draft(second,fb,'Multi-tab room B','Browser tab two draft')
             expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
 
             first.reload()
             expect(fa.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
-            expect(fa.locator('#chatName')).to_have_value('Renamed room A')
+            expect(first.locator('#workspaceChatName')).to_have_value('Renamed room A')
             expect(fb.locator('#msg')).to_have_value('Browser tab two draft')
 
             # Both drafts were saved; closing one tab lets the other open it from History.
             first.close()
-            fb.locator('#historyButton').click()
+            second.locator('#workspaceHistory').click()
             candidate=fb.locator('.history-row').filter(has_text='Renamed room A')
             expect(candidate).to_be_visible()
             for _ in range(15):

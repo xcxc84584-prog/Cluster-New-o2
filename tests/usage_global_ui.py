@@ -83,11 +83,11 @@ def main():
             page.evaluate('''()=>{
               const lang=document.querySelector('#lang');lang.value='1';lang.dispatchEvent(new Event('change'));
             }''')
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             page.locator('#chatNav').click()
             f = page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
-            expect(f.locator('#chatName')).to_have_value('Billing room A')
+            expect(page.locator('#workspaceChatName')).to_have_value('Billing room A')
 
             def usage():
                 if f.locator('#plus').get_attribute('aria-expanded') == 'true':
@@ -113,7 +113,7 @@ def main():
                 assert next(row for row in rows if row['Model']=='model-b')['Cache Hit Rate']=='—'
 
             def remove_room(room_name):
-                f.locator('#historyButton').click()
+                page.locator('#workspaceHistory').click()
                 unopened=f.locator('.history-row').filter(has_text=room_name)
                 unopened.click(button='right')
                 f.locator('#historyDelete').click()

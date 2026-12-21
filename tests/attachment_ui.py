@@ -44,7 +44,7 @@ def main():
             page.route('**/assets/chat/image-viewer.mjs', lambda r:held.append(r))
             page.goto(origin+'/signin');page.get_by_role('link',name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             with page.expect_request('**/assets/chat/image-viewer.mjs'):
                 page.locator('#chatNav').click()
             expect(page.locator('#chatStartup')).to_be_visible()
