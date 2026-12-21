@@ -53,7 +53,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   const hit=make(options.readonly?'div':'button','attachment-hit');
   if(!options.readonly){
    hit.type='button';hit.onclick=()=>canPreview(file)?preview(options.files,index):unsupported();
-   guard.bind(hit,{canHold:()=>!!options.message,hold:()=>manage(options.message,inCollection?file:null)});
+   guard.bind(hit,{canHold:()=>!!(options.onHold||options.message),hold:()=>options.onHold?options.onHold(file):manage(options.message,inCollection?file:null)});
   }
   hit.append(badge(file),metadata(file));el.append(hit);
   if(!options.readonly&&options.pending)el.append(action('trash',5,()=>{
@@ -70,9 +70,9 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   list.replaceChildren(...active.files.map((f,i)=>row(f,active,i,true)));list.scrollTop=scroll;
  }
  dialog.addEventListener('close',()=>{if(owner?.isConnected)owner.focus();active=null;owner=null;});
- function render(files,{pending=false, readonly=false,message=null}={}) {
+ function render(files,{pending=false, readonly=false,message=null,onHold=null}={}) {
   const card = make('div','attachment-card');
-  const options = {files,pending,readonly,message};
+  const options = {files,pending,readonly,message,onHold};
   if (files.length === 1) { card.append(row(files[0],options,0));return card; }
   const group = make(readonly?'div':'button','attachment-group');
   const stack = make('span','attachment-stack');stack.innerHTML = icon('stack');
@@ -81,7 +81,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   if (!readonly) {
    const chevron = make('span','attachment-arrow');chevron.innerHTML = icon('expandFile');group.append(chevron);
    group.type = 'button';group.setAttribute('aria-haspopup','dialog');group.setAttribute('aria-label',label(2)+' · '+desc.textContent);
-   guard.bind(group,{canHold:()=>!!message,hold:()=>manage(message,null)});
+   guard.bind(group,{canHold:()=>!!(onHold||message),hold:()=>onHold?onHold():manage(message,null)});
    group.onclick = () => {active=options;owner=group;renderDialog();guard.open(dialog);};
   }
   card.append(group);return card;
