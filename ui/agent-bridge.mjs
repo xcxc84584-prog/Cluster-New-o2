@@ -66,11 +66,12 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
  }
  async function tick(){
   if(claiming||disposed||activeTasks.size>=concurrencyLimit){schedule();return;}
-  claiming=true;const epoch=generation;
+  claiming=true;const epoch=generation;let claimed=false;
   try{
    const task=await request('device.claim',{channels:channels()}),selected=task?.channel;
    if(epoch!==generation||disposed)return;
    if(task){
+    claimed=true;
     if(activeTasks.has(task.session)){
      // The database claim guard should make this impossible. Report the invariant
      // failure and close the duplicate task instead of running two writers.
@@ -87,7 +88,7 @@ export function createAgentBridge(account,core,onEvent=()=>{}){
     }
    }else{active=true;failures=0;idle++;}
   }catch(e){if(active||failures===0)audit('WPS_AGENT_DISCONNECTED',e.code||'NETWORK_ERROR');active=false;failures++;}
-  finally{claiming=false;if(!disposed)schedule(!!task&&activeTasks.size<concurrencyLimit);}
+  finally{claiming=false;if(!disposed)schedule(claimed&&activeTasks.size<concurrencyLimit);}
  }
  async function list(){return request('device.list',{channels:channels()});}
  async function status(){return (await list())[0]||null;}
