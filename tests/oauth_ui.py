@@ -50,6 +50,11 @@ def main():
                 expect(page.locator("#sidebar .brand-version")).to_have_text(release)
                 expect(page.locator('meta[name="app-version"]')).to_have_attribute("content",release)
                 assert context.request.get(origin+"/health").json()["version"]==release
+                # Exercise the production Worker route as well as its ASSETS binding.
+                module = context.request.get(origin+"/assets/collab/native-merge.mjs")
+                assert module.status == 200 and "javascript" in module.headers["content-type"]
+                assert context.request.get(origin+"/assets/collab/native-merge-private.mjs").status == 404
+                assert page.evaluate("""async()=>typeof (await import('/assets/wps/index.mjs')).createWps==='function'""")
                 expect(page.locator("#permissionNav")).to_have_attribute("aria-label","本地文件 權限與掛載")
                 expect(page.locator("#permissionNav .nav-primary")).to_have_text("本地文件")
                 expect(page.locator("#permissionNav .nav-secondary")).to_have_text("權限與掛載")
