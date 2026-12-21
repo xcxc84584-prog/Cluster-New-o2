@@ -122,10 +122,15 @@ dialog{max-height:min(85dvh,calc(100dvh - 16px));overscroll-behavior:contain}
   <div class="history-batchhead"><span id="historyCount" aria-live="polite"></span><button id="historyAll" type="button"></button></div>
   <div class="history-actions"><button id="historyCancel" type="button"></button><button id="historyCommit" type="button"></button></div>
  </div>
- <p id="historyStatus" role="status"></p>
+ <p id="historyHint"></p><p id="historyStatus" role="status"></p>
 </dialog>
 <dialog id="historyManage" aria-labelledby="historyManageTitle"><header><span id="historyManageTitle"></span><button class="iconbtn close" data-close="historyManage" type="button"></button></header>
- <div class="history-actions"><button id="historyDelete" class="history-danger" type="button"></button><button id="historyDownload" type="button"></button></div>
+ <div class="history-actions"><button id="historyRename" type="button"></button><button id="historyDownload" type="button"></button><button id="historyDelete" class="history-danger" type="button"></button></div>
+</dialog>
+<dialog id="historyRenameDialog" aria-labelledby="historyRenameTitle">
+ <header><span id="historyRenameTitle"></span></header>
+ <form id="historyRenameForm"><label for="historyRenameInput" id="historyRenameLabel"></label><input id="historyRenameInput" type="text" autocomplete="off" maxlength="300" required>
+ <p id="historyRenameError" role="status"></p><div class="history-actions"><button id="historyRenameCancel" type="button" autofocus></button><button id="historyRenameSave" type="submit"></button></div></form>
 </dialog>
 <dialog id="historyConfirm" aria-labelledby="historyConfirmTitle" aria-describedby="historyConfirmText"><h2 id="historyConfirmTitle"></h2><p id="historyConfirmText"></p>
  <div class="history-actions"><button id="historyNo" type="button" autofocus></button><button id="historyYes" type="button"></button></div>
@@ -659,6 +664,11 @@ function tabRoom(){
 }
 const historyUI=createChatHistory({guard:modalGuard,
  state:()=>ready&&store,language:()=>lang,t,icon,flush:flushChat,openRoom:id=>switchChat(id),
+ async renameRoom(id,name){
+  if(hasWork()||!ready||disposed)throw Error('CHAT_BUSY');
+  const db=store;await db.rename(id,name);
+  if(ready&&store===db&&chatId===id){customName=name;titleDraft=null;syncChatName();}
+ },
  busy:hasWork,download,notice:setNotice,audit:event=>{if(!disposed)host?.audit?.(event)},
  async deleteRooms(ids){
   if(hasWork())throw Error('CHAT_BUSY');

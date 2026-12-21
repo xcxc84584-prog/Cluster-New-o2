@@ -13,6 +13,14 @@ const words = {
  es:['Gestionar chats','Eliminar','Descargar','Cancelar selección','Seleccionar todo','Deseleccionar todo','{n} seleccionados','Confirmar eliminación','Confirmar descarga','¿Eliminar {n} chats? No se puede deshacer.','Descargar {n} chats y sus adjuntos en un ZIP.','Cargar más','Procesando…','No se pudo completar la operación.','Chats eliminados','ZIP listo para descargar'],
  hi:['चैट प्रबंधन','हटाएँ','डाउनलोड','चयन रद्द करें','सभी चुनें','सभी का चयन हटाएँ','{n} चयनित','हटाने की पुष्टि','डाउनलोड की पुष्टि','{n} चैट हटाएँ? यह वापस नहीं लिया जा सकता।','{n} चैट और उनके अटैचमेंट ZIP में डाउनलोड करें।','और लोड करें','प्रक्रिया चल रही है…','कार्रवाई पूरी नहीं हो सकी।','चैट हटाई गईं','ZIP डाउनलोड के लिए तैयार है'],
 };
+const layoutWords = {
+ zh:['短按開啟 · 長按管理','重新命名','聊天室名稱','儲存'],
+ en:['Tap to open · Hold to manage','Rename','Chat title','Save'],
+ fr:['Appuyer pour ouvrir · Appui long pour gérer','Renommer','Titre du chat','Enregistrer'],
+ ja:['タップで開く · 長押しで管理','名前を変更','チャット名','保存'],
+ es:['Toca para abrir · Mantén pulsado para gestionar','Renombrar','Nombre del chat','Guardar'],
+ hi:['खोलने के लिए टैप करें · प्रबंधन के लिए दबाए रखें','नाम बदलें','चैट का नाम','सहेजें'],
+};
 const zipLimit = {
  zh:'ZIP 已超過 100 MiB 或 10,000 個檔案，請分批下載。',
  en:'ZIP exceeds 100 MiB or 10,000 entries. Download a smaller batch.',
@@ -23,9 +31,11 @@ const zipLimit = {
 };
 const keys = ['manage','delete','download','cancelSelection','all','none','count','confirmDelete','confirmDownload','deleteText','downloadText','more','working','failed','deleted','downloaded'];
 
-export function createChatHistory({ state, language, t, icon, flush, openRoom, deleteRooms, busy, download, notice, audit, guard }) {
+export function createChatHistory({ state, language, t, icon, flush, openRoom, renameRoom, deleteRooms, busy, download, notice, audit, guard }) {
  const history = $('chatHistory'), menu = $('historyManage'), confirmation = $('historyConfirm');
+ const rename = $('historyRenameDialog'), renameInput = $('historyRenameInput');
  const tags = [], selected = new Set();
+ let filters = [], searchTimer = 0, renameError = '';
  let target, cursor, loading = false, complete = false, acting = false, mode = '', allCount = null, epoch = 0;
  const tabBusy={zh:'聊天室正由另一個分頁使用。',en:'The chat is open in another tab.',fr:'Le chat est ouvert dans un autre onglet.',ja:'チャットは別のタブで使用中です。',es:'El chat está abierto en otra pestaña.',hi:'चैट दूसरे टैब में खुली है।'};
  const w = (key, n) => key === 'tabBusy' ? tabBusy[language()] : key === 'zipLimit' ? zipLimit[language()] : (words[language()] || words.en)[keys.indexOf(key)].replace('{n}', String(n ?? ''));
@@ -42,6 +52,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   const allShown = allCount !== null ? allCount > 0 && selected.size === allCount
    : complete && visibleRows().length > 0 && visibleRows().every(row => selected.has(row.dataset.room));
   $('historyBatch').hidden = !mode;
+  $('historyHint').hidden = Boolean(mode);
   $('historyCount').textContent = w('count', selected.size);
   $('historyAll').textContent = w(allShown ? 'none' : 'all');
   $('historyAll').disabled = acting || (!visibleRows().length && complete);
@@ -55,6 +66,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   for (const row of visibleRows()) {
    const on = selected.has(row.dataset.room);
    row.classList.toggle('history-selected', on);
+   row.classList.toggle('history-target', !mode && (menu.open || rename.open) && target === row.dataset.room);
    row.disabled = acting;
    row.querySelector('.history-circle').hidden = !mode;
    row.querySelector('.history-circle').textContent = on ? '✓' : '';
@@ -79,7 +91,18 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   $('historyAdd').title = labels[2]; $('historyAdd').setAttribute('aria-label', labels[2]);
   $('historyQuery').placeholder = t('searchChat'); $('historyQuery').setAttribute('aria-label', t('searchChat'));
   $('historyStart').setAttribute('aria-label', t('fromDate')); $('historyEnd').setAttribute('aria-label', t('toDate'));
+  const [hint, renameLabel, titleLabel, saveLabel] = layoutWords[l] || layoutWords.en;
+  $('historyHint').textContent = hint;
   $('historyManageTitle').textContent = w('manage');
+  $('historyRename').innerHTML = icon('rename');
+  $('historyRename').append(document.createTextNode(renameLabel));
+  $('historyRenameTitle').textContent = renameLabel;
+  $('historyRenameLabel').textContent = titleLabel;
+  $('historyRenameSave').textContent = saveLabel;
+  $('historyRenameCancel').textContent = t('cancel');
+  $('historyRenameError').textContent = renameError ? w(renameError) : '';
+  $('historyClose').setAttribute('aria-label', t('close'));
+  $('historyClose').innerHTML = icon('close');
   $('historyDelete').innerHTML = icon('trash'); $('historyDelete').append(document.createTextNode(w('delete')));
   $('historyDownload').innerHTML = icon('download'); $('historyDownload').append(document.createTextNode(w('download')));
   $('historyCancel').textContent = w('cancelSelection'); $('historyNo').textContent = t('cancel');
@@ -97,7 +120,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
  function menuFor(id) {
   if (acting || mode || !history.open || menu.open) return false;
   if (busy()) { notice('runningChat'); return false; }
-  target = id; guard.open(menu); return true;
+  target = id; guard.open(menu); controls(); return true;
  }
  function append(room) {
   const button = document.createElement('button'), circle = document.createElement('span'), content = document.createElement('span');
@@ -108,7 +131,8 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   content.className = 'history-content'; title.textContent = room.title || t('chat');
   time.dateTime = Number.isFinite(Date.parse(room.time)) ? room.time : '';
   time.textContent = time.dateTime ? new Date(time.dateTime).toLocaleString(locale(language()), {timeZone:'Asia/Taipei'}) : '—';
-  content.append(title, time); button.append(circle, content);
+  if (room.title) title.title = room.title;
+  content.append(title); button.append(circle, content, time);
   guard.bind(button,{hold:()=>menuFor(room.id),canHold:()=>!mode&&!acting});
   button.onkeydown = e => {
    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); menuFor(room.id); }
@@ -164,7 +188,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   let first;
   try {
    const list = [];
-   for await (const room of matching(cursor, tags.slice(), token)) {
+   for await (const room of matching(cursor, filters, token)) {
     list.push(room);
     if (list.length === SIZE) break;
    }
@@ -188,17 +212,34 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   }
  }
  function reset({ keepStatus = false } = {}) {
+  clearTimeout(searchTimer); searchTimer = 0;
+  const draft = draftFilter();
+  filters = draft ? [...tags, draft] : tags.slice();
   epoch++; cursor = undefined; complete = false; loading = false; allCount = null;
   if (!keepStatus) say('');
   rows().replaceChildren(); rows().scrollTop = 0; renderTags(); controls(); void loadNext();
  }
+ function draftFilter() {
+  if ($('historyType').value === 'keyword') {
+   const q = $('historyQuery').value.trim();
+   return q ? {type:'keyword', q} : null;
+  }
+  const a = $('historyStart').value, b = $('historyEnd').value;
+  return (a || b) && !(a && b && a>b) ? {type:'time', a, b} : null;
+ }
  function add() {
   controls();
-  if ($('historyAdd').disabled) return;
-  const type = $('historyType').value;
-  tags.push(type === 'keyword' ? {type, q:$('historyQuery').value.trim()} : {type, a:$('historyStart').value, b:$('historyEnd').value});
+  const draft = draftFilter();
+  if ($('historyAdd').disabled || !draft) return;
+  tags.push(draft);
   for (const id of ['historyQuery','historyStart','historyEnd']) $(id).value = '';
   reset();
+ }
+ function queueSearch() {
+  controls(); clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+   if (history.open && !mode && !acting && !menu.open && !rename.open) reset();
+  }, 260);
  }
  function record(op, status, count, run) {
   try { audit({
@@ -223,16 +264,61 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   $('historyConfirmText').textContent = w(mode === 'delete' ? 'deleteText' : 'downloadText', selected.size);
   $('historyYes').classList.toggle('history-danger', mode === 'delete');
  }
- function close() { history.close(); epoch++; loading = false; endSelection(); }
+ function close() { clearTimeout(searchTimer); history.close(); epoch++; loading = false; endSelection(); }
  rows().addEventListener('scroll', () => {
   const box = rows();
   if (box.scrollHeight - box.scrollTop - box.clientHeight < 48) void loadNext();
  }, {passive:true});
- for (const id of ['historyQuery','historyType','historyStart','historyEnd']) $(id).oninput = controls;
+ for (const id of ['historyQuery','historyType','historyStart','historyEnd']) $(id).oninput = queueSearch;
  $('historyQuery').onkeydown = e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(); } };
  $('historyAdd').onclick = add;
  history.addEventListener('cancel', e => { e.preventDefault(); if (!acting) { if (mode) endSelection(); else close(); } });
  $('historyClose').onclick = () => { if (!acting) close(); };
+ menu.addEventListener('close', controls);
+ rename.addEventListener('close', () => {
+  controls();
+  if (history.open && !menu.open)
+   (visibleRows().find(row => row.dataset.room === target) || $('historyClose')).focus({preventScroll:true});
+ });
+ $('historyRename').onclick = () => {
+  if (acting || busy()) return;
+  const row = visibleRows().find(row => row.dataset.room === target);
+  if (!row) return;
+  renameInput.value = row.dataset.untitled ? '' : row.querySelector('strong').textContent;
+  renameError = ''; $('historyRenameError').textContent = '';
+  $('historyRenameSave').disabled = !renameInput.value.trim();
+  menu.close(); guard.open(rename);
+ };
+ renameInput.oninput = () => { $('historyRenameSave').disabled = !renameInput.value.trim(); };
+ $('historyRenameCancel').onclick = () => rename.close();
+ $('historyRenameForm').onsubmit = e => {
+  e.preventDefault();
+  void guard.process(rename, async () => {
+   const title = renameInput.value.trim(), id = target;
+   if (!title || acting || !history.open) return;
+   acting = true; controls();
+   const run = {id:crypto.randomUUID(),start:performance.now()};
+   record('rename','STARTED',1,run);
+   try {
+    await flush(); await renameRoom(id,title);
+    const row = visibleRows().find(row => row.dataset.room === id);
+    if (row) {
+     delete row.dataset.untitled;
+     const text = row.querySelector('strong'); text.textContent = title; text.title = title;
+    }
+    record('rename','SUCCESS',1,run);
+    rename.close();
+
+   } catch (error) {
+    record('rename','ERROR',1,run);
+    renameError = error.code==='CHAT_ROOM_BUSY'?'tabBusy':'failed';
+    $('historyRenameError').textContent = w(renameError);
+   } finally {
+    acting = false; controls();
+    if (!rename.open && filters.some(x => x.type === 'keyword')) reset();
+   }
+  });
+ };
  $('historyDelete').onclick = () => begin('delete');
  $('historyDownload').onclick = () => begin('download');
  $('historyCancel').onclick = () => { endSelection(); (visibleRows().find(r => r.dataset.room === target) || $('historyClose')).focus({preventScroll:true}); };
@@ -242,7 +328,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   try {
    if (allCount && selected.size === allCount) { selected.clear(); say(''); return; }
    const ids = [];
-   for await (const room of matching(undefined, tags.slice(), epoch)) ids.push(room.id);
+   for await (const room of matching(undefined, filters, epoch)) ids.push(room.id);
    const deselect = ids.length > 0 && ids.every(id => selected.has(id));
    selected.clear(); allCount = ids.length;
    if (!deselect) for (const id of ids) selected.add(id);
