@@ -150,9 +150,9 @@ async function exerciseOutbox(sendA,sendB,admin){
  assert.equal((await b.deliver(again)).status,'STALE_CLAIM');
  // A failure after receiver insertion must roll it back with the delivery.
  await admin(`CREATE OR REPLACE FUNCTION cluster_o2_collab.test_break_delivery()
- RETURNS trigger LANGUAGE plpgsql AS $ BEGIN
+ RETURNS trigger LANGUAGE plpgsql AS $fixture$ BEGIN
  IF NEW.delivered_at IS NOT NULL THEN RAISE EXCEPTION 'fixture delivery unavailable'; END IF;
- RETURN NEW; END $;
+ RETURN NEW; END $fixture$;
  CREATE TRIGGER test_break_delivery BEFORE UPDATE ON cluster_o2_collab.outbox_delivery
  FOR EACH ROW EXECUTE FUNCTION cluster_o2_collab.test_break_delivery()`,[]);
  try{
