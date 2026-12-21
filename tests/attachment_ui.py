@@ -216,6 +216,23 @@ def main():
                 assert d.suggested_filename.lower().endswith(('.md','.pdf'))
                 assert Path(d.path()).read_bytes()==expected
 
+            docs.filter(has_text=md['name']).click(button='right')
+            library_ops.get_by_role('button',name='Rename',exact=True).click()
+            rename_file=f.locator('#attachmentRename')
+            rename_file.get_by_role('textbox').fill('更新筆記.md')
+            rename_file.get_by_role('button',name='Save',exact=True).tap()
+            expect(rename_file).to_be_hidden()
+            expect(docs.filter(has_text='更新筆記.md')).to_have_count(1)
+            expect(docs.filter(has_text=md['name'])).to_have_count(0)
+            docs.filter(has_text='更新筆記.md').click(button='right')
+            library_ops.get_by_role('button',name='Download',exact=True).click()
+            f.locator('#selection .commit').click()
+            with page.expect_download() as renamed_download:
+                f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
+            assert renamed_download.value.suggested_filename=='更新筆記.md'
+            assert Path(renamed_download.value.path()).read_bytes()==md['buffer']
+            expect(f.locator('#selection')).to_be_hidden()
+
             f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
             f.locator('#tools').get_by_role('button',name='Back',exact=True).evaluate('button=>button.click()')
             f.locator('#tools').get_by_role('button',name='Files',exact=True).evaluate('button=>button.click()')
@@ -229,6 +246,7 @@ def main():
             page.reload()
             expect(f.locator('.message-attachments .attachment-group')).to_have_count(2)
             expect(f.locator('.message-attachments .attachment-group').first).to_contain_text('3 files')
+            expect(f.locator('.message-attachments .attachment-hit').filter(has_text='更新筆記.md')).to_have_count(2)
             expect(f.locator('.message .markdown')).to_have_text(['Separate text bubble','Separate text bubble'])
             # Hold a single entry, then try activating its modal before release.
             group=f.locator('.message-attachments .attachment-group').first
