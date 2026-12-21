@@ -105,11 +105,33 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
    controller.abort();throw error;
   }finally{clearInterval(timer);running.delete(key);}
  }
+ // A completed task is the durable source of truth, not the transient
+ // PENDING return value. Recover only its original fenced workspace, never
+ // rerun a provider or release its token reservation.
+ async function reconcileCompleted({after='',limit=16}={}){
+  if(typeof onCompleted!=='function')throw fail('COLLAB_SETTLEMENT_PORT_REQUIRED');
+  if(typeof after!=='string'||after.length>128||!Number.isSafeInteger(limit)||limit<1||limit>32)throw fail('COLLAB_INVALID_TASK');
+  const state=await store.read();if(!state||state.deadline<=clock())throw fail('COLLAB_TASK_EXPIRED');
+  const candidates=state.tasks.filter(t=>t.state==='SUCCEEDED'&&t.id>after&&state.workspaces?.some(w=>w.taskId===t.id&&w.fence===t.fence&&w.index?.operations?.length))
+   .sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  const results=[];
+  for(const task of candidates.slice(0,limit)){
+   const latest=await store.read(),current=latest?.tasks.find(t=>t.id===task.id),agent=latest?.agents.find(a=>a.id===task.agentId);
+   const workspace=latest?.workspaces?.find(w=>w.taskId===task.id&&w.fence===task.fence&&w.index?.operations?.length);
+   if(!latest||latest.deadline<=clock()||current?.state!=='SUCCEEDED'||current.fence!==task.fence||!agent||agent.state==='TERMINATED'||!workspace||workspace.generation!==agent.generation){
+    results.push({taskId:task.id,status:'BLOCKED',code:'COLLAB_SETTLEMENT_DENIED'});continue;
+   }
+   const scope={actorId:latest.actorId,treeId:latest.id,agentId:agent.id,taskId:task.id,fence:task.fence,attempt:task.attempt,generation:workspace.generation};
+   try{results.push({taskId:task.id,...await onCompleted(scope)})}
+   catch(error){results.push({taskId:task.id,status:'PENDING',code:error?.code||'COLLAB_SETTLEMENT_UNKNOWN'})}
+  }
+  return {results,next: candidates.length>limit?results.at(-1).taskId:null};
+ }
  async function cancel({taskId,fence}){
   const controller=running.get(taskId+':'+fence);
   if(!controller)return false;controller.abort();return true;
  }
- return Object.freeze({init,enqueue,spawn,claim,runOne,cancel,read:()=>store.read(),
+ return Object.freeze({init,enqueue,spawn,claim,runOne,cancel,reconcileCompleted,read:()=>store.read(),
   heartbeat:args=>change(tree.heartbeat,args),recover:args=>{
    if(args.verifiedUnusedBudget!==true||running.has(args.taskId+':'+args.fence))throw fail('COLLAB_RECONCILIATION_REQUIRED');
    return change((s,a)=>{if(s.tasks.find(t=>t.id===a.taskId)?.fence!==a.fence)throw fail('STALE_FENCING_TOKEN');return tree.takeOver(s,a)},args);

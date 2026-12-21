@@ -66,6 +66,13 @@ export function createCollabStorage({query,verifiedActorId}){
   }
  });
  const journal=Object.freeze({
+  async inspect(intent){
+   if(!uuid.test(intent.operationId||''))throw fail('COLLAB_MERGE_INVALID');
+   const [row]=await query('SELECT status,fingerprint FROM cluster_o2_collab_runtime.merge_journal WHERE actor_id=$1::uuid AND operation_id=$2::uuid',[actor,intent.operationId]);
+   if(!row)throw fail('COLLAB_MERGE_NOT_FOUND');
+   if(row.fingerprint!==digest(JSON.stringify(intent)))throw fail('IDEMPOTENCY_CONFLICT');
+   return {status:row.status};
+  },
   async begin(intent){
    if(!uuid.test(intent.operationId||''))throw fail('COLLAB_MERGE_INVALID');
    const fingerprint=digest(JSON.stringify(intent));
