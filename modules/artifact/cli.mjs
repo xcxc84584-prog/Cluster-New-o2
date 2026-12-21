@@ -1,4 +1,4 @@
-import {PDF_QUALITY_POLICY} from '../core/ai-main-core.mjs';
+import {PDF_QUALITY_POLICY,PDF_AUDIT_POLICY} from '../core/ai-main-core.mjs';
 import {CHAT_POLICY,resolveProfile} from '../core/ai-profile.mjs';
 import {createCliRegistry} from './registry.mjs';
 import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX_MARKDOWN_BYTES} from './markdown.mjs';
@@ -74,15 +74,38 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
  async function runOne(input){
   const started=now(),operationId='artifact-operation-'+crypto.randomUUID();
   const stages=new Set(),pdfEvents=Object.create(null);
-  const observePdf=event=>{
-   if(!['PDF_COMPILE_START','PDF_COMPILE_END','PDF_WORKER_REUSE','PDF_WORKER_RELEASE','PDF_TEMPLATE_CACHE_HIT','PDF_TEMPLATE_CACHE_MISS','PDF_RESOURCE_BUDGET_EXCEEDED'].includes(event))return;
-   pdfEvents[event]=Math.min(65535,(pdfEvents[event]??0)+1);
+  let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer,repairStarted=false,wasmBytes=null;
+  const observePdf=(event,measured)=>{
+   if(!PDF_AUDIT_POLICY.events.includes(event))return;
+   pdfEvents[event]=Math.min(PDF_AUDIT_POLICY.maxCounter,(pdfEvents[event]??0)+1);
+   if(event==='PDF_COMPILE_END'&&Number.isSafeInteger(measured)&&measured>0&&measured<=2**32)wasmBytes=measured;
   };
-  const progress=(phase,done,total)=>{if(typeof phase==='string'&&/^[A-Z_]{1,38}$/.test(phase)&&stages.size<24)stages.add(phase);try{input.progress?.(phase,done,total)}catch{/* Presentation is not part of commit. */}};
-  let route=null,ctx={actorId,roomId,operationId,artifactId:null,commandId:null,command:null,source:null,taskId:null,messageId:null,callId:null},answer;
+  const progress=(phase,done,total)=>{
+   if(PDF_AUDIT_POLICY.phases.includes(phase)){
+    if(!stages.has(phase)&&route?.command.parts[1]==='pdf'){
+     const event={TRANSFERRING:'PDF_STREAM_START',VISUAL_CHECK:'PDF_QUALITY_ANALYZE',PDF_COMMITTED:'PDF_STREAM_COMMIT',PDF_REPAIR:'PDF_REPAIR_START'}[phase];
+     if(event)observePdf(event);
+     if(phase==='PDF_REPAIR')repairStarted=true;
+    }
+    stages.add(phase);
+   }
+   try{input.progress?.(phase,done,total)}catch{/* Presentation is not part of commit. */}
+  };
   const log=async(stage,code,artifactId)=>{try{
-   return (await audit?.({operation_id:operationId,chain_run_id:operationId,command_id:ctx.commandId,actor_id:actorId,task_id:ctx.taskId||operationId,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status:stage==='START'?'STARTED':code?'ERROR':'SUCCESS',message:ctx.command||'Artifact dispatch',time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),...(stage==='END'&&Object.keys(pdfEvents).length?{pdf_events:Object.entries(pdfEvents).map(([event,count])=>event+':'+count).join(',')}:{}),location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+   const trace=ctx.taskId||operationId;
+   const status=stage==='START'?'STARTED':code==='ARTIFACT_CANCELLED'?'CANCELLED':code==='PDF_REPAIR_RESULT_UNKNOWN'?'UNKNOWN_OUTCOME':code?'ERROR':'SUCCESS';
+   return (await audit?.({operation_id:operationId,chain_id:ctx.source==='chat'?CHAT_POLICY.chainId:'ARTIFACT_V38',
+    chain_run_id:trace,trace_id:trace,span_id:operationId,parent_span_id:ctx.taskId||null,command_id:ctx.commandId,actor_id:actorId,
+    task_id:trace,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status,message:ctx.command||'Artifact dispatch',
+    time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,
+    attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,
+     ...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),
+     ...(stage==='END'&&Object.keys(pdfEvents).length?{pdf_events:Object.entries(pdfEvents).map(([event,count])=>event+':'+count).join(',')}:{}),
+     ...(stage==='END'&&wasmBytes?{wasm_linear_bytes:wasmBytes}:{}),
+     ...(stage==='END'&&Number.isSafeInteger(answer?.version)?{published_version:answer.version}:{}),
+     location:'modules/artifact/cli.mjs:runOne'}}))!==false;
   }catch{return false;/* No document content or transport exception enters logs. */}};
+
   let began=false;
   try{
    if(!input||!sources.has(input.source)||input.agentSession!=null)throw artifactError('ARTIFACT_INVALID_REQUEST');
@@ -170,13 +193,14 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(out.dirty||guardedRepair||key&&!out.error)await store.save(state,guard);
    if(!out.error){
     if(['write','append','compose'].includes(pdfAction))progress('PDF_SOURCE_SAVED');
-    if(pdfAction==='commit')progress('PDF_COMMITTED');
+    if(pdfAction==='commit'&&out.dirty)progress('PDF_COMMITTED');
     if(pdfAction==='export')progress('PDF_EXPORTED');
    }
    return answer;
   }catch(error){
    answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
   }finally{
+   if(repairStarted)observePdf('PDF_REPAIR_END');
    if(!began)await log('START',null,ctx.artifactId);
    await log('END',answer?.error?.code??null,answer?.artifact_id??ctx.artifactId);
   }

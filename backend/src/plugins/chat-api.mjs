@@ -154,7 +154,8 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  if(!web&&body.modelId&&body.modelId!==model)return err('MODEL_MISMATCH');
  if(!validModelId(model)||!validKey(key))return err(web?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',web?503:400);
  const auth={'Authorization':'Bearer '+key,'Content-Type':'application/json'};
- const audit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{task:uuid.test(body.taskId||'')?body.taskId:null,category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
+ let admittedTrace=null;
+ const audit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{task:uuid.test(body.taskId||'')?body.taskId:null,trace:admittedTrace,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
  if(body.op==='verify'){
   // Workers before 2026-12-22 reject redirect:'error' before fetch. Manual
   // redirects are never followed, so Authorization cannot reach another origin.
@@ -235,6 +236,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch}={},lease){
  let admission;
  try{
   admission=await db.beginChatRound({...roundKey,room:body.roomId,snapshot,prior:await digest(JSON.stringify(contexts)),usedTools,bytes:bodyBytes,reserved,quota});
+  if(admission?.decision==='OK')admittedTrace=body.taskId;
   if(admission?.decision!=='OK'){
    const code=admission?.decision==='QUOTA'?'DAILY_QUOTA_EXCEEDED':admission?.decision==='DUPLICATE'?'DUPLICATE_REQUEST':admission?.decision||'CHAT_STORAGE_UNAVAILABLE';
    await audit('ERROR',code);return err(code,code==='DAILY_QUOTA_EXCEEDED'||code==='AI_TASK_BUSY'||code===PROFILE_ERRORS.budget?429:409);

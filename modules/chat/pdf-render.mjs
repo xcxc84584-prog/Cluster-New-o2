@@ -38,7 +38,7 @@ export async function renderPdf({text,name,style,format,signal,progress,guard,ma
   reusable=true;
  }catch(e){reusable=e?.artifactCode==='PDF_TYPST_COMPILE_FAILED';if(e?.artifactCode==='ARTIFACT_TOO_LARGE')observePdf?.('PDF_RESOURCE_BUDGET_EXCEEDED');throw e}
  finally{
-  observePdf?.('PDF_COMPILE_END');
+  observePdf?.('PDF_COMPILE_END',wasmLinearBytes);
   active--;worker.onmessage=worker.onerror=worker.onmessageerror=null;
   // The allocator may keep its historical high-water mark after a job.
   // Refuse to park a large or unmeasurable live WASM heap between jobs.

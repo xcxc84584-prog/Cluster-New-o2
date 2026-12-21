@@ -55,3 +55,10 @@ export const PDF_COMPILER_POLICY=Object.freeze({deadlineMs:120000,guardIntervalM
 export const PDF_QUALITY_POLICY=Object.freeze({samplePages:12,repairAttempts:2,rasterSide:480,maxIssues:32,maxItems:20000,timeoutMs:90000,rangeBytes:65536,rasterCaps:Object.freeze([0,0,0,0,4,12,2000,2000,2000])});
 
 export const PDF_TEMPLATE_POLICY=Object.freeze({maxPrompt:MiB,maxFile:16*MiB,maxTotal:64*MiB,maxTemplates:96,maxFiles:16,chunkBytes:64*KiB,featureCacheBytes:MiB,featureCacheEntries:64,analyzerVersion:1,analysisConfig:'default-v1'});
+
+
+export const PDF_AUDIT_POLICY=Object.freeze({
+ phases:Object.freeze(['TYPST_LOADING','TYPST_INIT','TYPST_COMPILE','VISUAL_CHECK','INSPECTING','SLICING','REASSEMBLING','TRANSFERRING','VERIFYING','WAIT_CHUNK','PAUSED','COMMITTING','COMMITTED','PDF_REPAIR','PDF_SOURCE_SAVED','PDF_TEMPLATE_LOADED','PDF_COMMITTING','PDF_COMMITTED','PDF_EXPORTING','PDF_EXPORTED']),
+ events:Object.freeze(['PDF_COMPILE_START','PDF_COMPILE_END','PDF_WORKER_REUSE','PDF_WORKER_RELEASE','PDF_TEMPLATE_CACHE_HIT','PDF_TEMPLATE_CACHE_MISS','PDF_RESOURCE_BUDGET_EXCEEDED','PDF_STREAM_START','PDF_STREAM_COMMIT','PDF_QUALITY_ANALYZE','PDF_REPAIR_START','PDF_REPAIR_END']),
+ maxCounter:65535
+});

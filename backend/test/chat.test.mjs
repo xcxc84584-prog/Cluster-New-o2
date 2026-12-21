@@ -200,3 +200,42 @@ test('Artifact CLI is never dispatched through text output or while the model to
  assert.equal(events[0].choices[0].delta.content,encoded);
  assert.equal(events[1].choices[0].finish_reason,'stop');assert.ok(!events[1].providerItems);
 });
+
+test('admitted provider and local PDF events share a task trace without logging private inputs',async()=>{
+ const log=[],local=[],trace=crypto.randomUUID();
+ const db={session:async()=>actor,recordSystemEvent:async e=>log.push(e),reserveChat:async()=> 'OK'};
+ const upstream=()=>sse([{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{input_tokens:7,output_tokens:0,total_tokens:7}}}]);
+ const r=await chatRoute(make({...data,taskId:trace,messages:[{role:'user',content:'PRIVATE-PROMPT'}]}),env,db,{fetcher:upstream});
+ assert.equal(r.status,200);await r.text();
+ const remote=log.find(e=>e.trace_id===trace);
+ assert.ok(remote);assert.equal(remote.chain_run_id,trace);assert.equal(remote.actor_id,actor.id);assert.equal(remote.status,'SUCCESS');
+ assert.match(remote.span_id,/^[0-9a-f-]{36}$/);
+ let state;
+ const {createArtifactCli}=await import('../../modules/artifact/cli.mjs');
+ const cli=createArtifactCli({store:{load:async()=>state,save:async x=>{state=x}},authorize:()=>true,
+  audit:e=>local.push(e),actorId:actor.id,roomId,renderPdf:async({progress,observePdf})=>{
+   observePdf('PDF_COMPILE_START');
+   progress('PRIVATE_PROMPT');progress('VISUAL_CHECK',1,1);
+   observePdf('PDF_COMPILE_END',16777216);
+   return {pages:1,bytes:new TextEncoder().encode('%PDF-1.7 fixture output bytes')};
+  }});
+ let call=0;
+ const run=(command,content)=>cli.run({source:'chat',profileLevel:'L3',taskId:trace,callId:'call'+(++call),command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await run('create --name "PRIVATE-FILE.pdf"');
+ await run('write --id '+id+' --content-ref content_inline','# PRIVATE-TEXT');
+ await run('validate --id '+id);
+ await run('commit --id '+id);
+ const validated=local.find(e=>e.event_type==='ARTIFACT_END'&&e.message==='artifact pdf validate');
+ assert.equal(validated.trace_id,remote.trace_id);
+ assert.equal(validated.chain_run_id,remote.chain_run_id);
+ assert.equal(validated.parent_span_id,trace);
+ assert.equal(validated.span_id,validated.operation_id);
+ assert.match(validated.attributes.pdf_events,/PDF_QUALITY_ANALYZE:1/);
+ assert.equal(validated.attributes.wasm_linear_bytes,16777216);
+ assert.equal(local.find(e=>e.message==='artifact pdf commit'&&e.event_type==='ARTIFACT_END').attributes.published_version,1);
+ assert.ok(!JSON.stringify([remote,local]).match(/PRIVATE[-_]|fixture-key/));
+ db.reserveChat=async()=> 'QUOTA';
+ const denied=await chatRoute(make({...data,taskId:crypto.randomUUID()}),env,db,{fetcher:()=>assert.fail('not admitted')});
+ assert.equal(denied.status,429);
+ assert.equal(log.at(-1).trace_id,null);
+});
