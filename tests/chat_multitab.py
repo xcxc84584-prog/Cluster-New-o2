@@ -121,13 +121,13 @@ def workspace_ui(project):
             def open_chat(tab):
                 tab.on('pageerror', lambda e:errors.append(str(e)))
                 tab.locator('#sidebarEdge').click()
-                tab.locator('#chatNav').click()
+                tab.locator('#chatNav').click(); tab.locator('#explorerToggle').click()
                 frame = tab.frame_locator('#chatFrame')
                 expect(frame.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
                 return frame
             def draft(tab, frame, name, note):
-                tab.locator('#workspaceChatName').fill(name)
-                tab.locator('#workspaceChatName').press('Enter')
+                frame.locator('#chatName').fill(name)
+                frame.locator('#chatName').press('Enter')
                 frame.locator('#msg').fill(note)
                 tab.locator('#workspaceHistory').click()
                 expect(frame.locator('.history-row').filter(has_text=name)).to_be_visible()
@@ -138,10 +138,10 @@ def workspace_ui(project):
             first.wait_for_url(origin+'/cloud/workspace')
             fa = open_chat(first)
             draft(first,fa,'Multi-tab room A','Browser tab one draft')
-            title=first.locator('#workspaceChatName')
+            title=fa.locator('#chatName')
             title.fill('Renamed room A')
             title.evaluate('''input=>{
-                const doc=input.ownerDocument.querySelector('#chatFrame').contentDocument,style=doc.documentElement.style;
+                const doc=input.ownerDocument,style=doc.documentElement.style;
                 const palette=Object.fromEntries(['bg','fg','panel','hover','selected','control-border']
                    .map(k=>[k,style.getPropertyValue('--'+k)]));
                 doc.defaultView.clusterChatTheme(2,palette);
@@ -160,7 +160,7 @@ def workspace_ui(project):
             first.reload()
             expect(fa.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
-            expect(first.locator('#workspaceChatName')).to_have_value('Renamed room A')
+            expect(fa.locator('#chatName')).to_have_value('Renamed room A')
             expect(fb.locator('#msg')).to_have_value('Browser tab two draft')
 
             # Both drafts were saved; closing one tab lets the other open it from History.

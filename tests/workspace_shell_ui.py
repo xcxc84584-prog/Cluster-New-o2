@@ -54,14 +54,23 @@ def main():
             seam=page.locator('#toolbarToggle')
             shade=page.locator('#navShade')
             history=page.locator('#workspaceHistory')
-            title=page.locator('#workspaceChatName')
+            search=page.locator('#workspaceChatSearch')
+            explorer=page.locator('#explorerToggle')
             new=page.locator('#workspaceNewChat')
             settings=page.locator('#settingsToggle')
             expect(page.locator('#navToggle')).to_have_count(0)
             expect(page.locator('#globalToolbar')).to_have_attribute('data-shell-version','V42')
-            for control in [history,title,new]:
+            for control in [history,search,new]:
                 expect(control).to_be_hidden()
-            settings_right=settings.bounding_box()['x']
+            expect(explorer).to_be_visible()
+            explorer.tap()
+            expect(explorer).to_have_attribute('aria-expanded','true')
+            expect(shade).to_have_css('backdrop-filter','none')
+            expect(shade).to_have_css('background-color','rgba(0, 0, 0, 0)')
+            drawer.locator('.brand-name').tap()
+            expect(explorer).to_have_attribute('aria-expanded','true')
+            shade.tap(position={'x':25,'y':80})
+            expect(explorer).to_have_attribute('aria-expanded','false')
             for width in (320,390,768,899,900,1280,1920):
                 page.set_viewport_size({'width':width,'height':760})
                 edge_size=edge.bounding_box()
@@ -98,8 +107,13 @@ def main():
             desktop=drawer.bounding_box()['width']
             seam.click()
             assert page.evaluate(LAYOUT)
+            expect(edge).to_have_attribute('aria-expanded','false')
+            edge.press('Enter')
             expect(edge).to_have_attribute('aria-expanded','true')
+            assert page.evaluate(LAYOUT)
             seam.click()
+            expect(edge).to_have_attribute('aria-expanded','false')
+            edge.press('Enter')
             page.set_viewport_size({'width':390,'height':760})
             page.wait_for_function(DEFAULT_WIDTH)
             page.wait_for_function(LAYOUT)
@@ -127,14 +141,21 @@ def main():
                 arg=desktop)
             page.locator('#chatNav').click()
             expect(history).to_be_visible()
-            expect(title).to_be_visible()
+            expect(search).to_be_visible()
+            expect(explorer).to_have_attribute('aria-expanded','true')
+            explorer.click()
             expect(new).to_be_visible()
             assert abs(settings.bounding_box()['x']-settings_right)<1
             f=page.frame_locator('#chatFrame')
-            expect(f.locator('#chatLocalBar')).to_be_hidden()
+            title=f.locator('#chatName')
+            expect(title).to_be_visible()
             for width in (320,375,740,1280):
                 page.set_viewport_size({'width':width,'height':740})
-                assert title.evaluate('el=>{let r=el.getBoundingClientRect();return Math.abs((r.left+r.right)/2-innerWidth/2)<=1}')
+                assert search.evaluate('el=>{let r=el.getBoundingClientRect();return Math.abs((r.left+r.right)/2-innerWidth/2)<=1}')
+                order=[x.bounding_box() for x in [explorer,history,search,new,settings]]
+                assert all(a['x']+a['width']<=b['x'] for a,b in zip(order,order[1:]))
+                for button in [explorer,history,new,settings]:
+                    expect(button).to_have_css('border-top-width','0px')
                 assert title.evaluate("el=>getComputedStyle(el).textOverflow==='ellipsis'")
                 assert page.evaluate(LAYOUT)
             for lang,label in enumerate(['聊天歷史','Chat history','Historique des discussions','チャット履歴','Historial de chats','चैट इतिहास']):
@@ -147,11 +168,20 @@ def main():
             expect(f.locator('#historyList')).to_contain_text('V42 workspace title')
             f.locator('#historyClose').click()
             expect(history).to_be_focused()
+            search.fill('V42 workspace title');search.press('Enter')
+            expect(f.locator('#chatHistory')).to_be_visible()
+            expect(f.locator('#historyTags')).to_contain_text('V42 workspace title')
+            expect(f.locator('#historyList')).to_contain_text('V42 workspace title')
+            f.locator('#historyClose').click()
+            expect(search).to_be_focused()
             new.click()
             expect(title).to_have_value('')
             edge.click()
             page.locator('#logNav').click()
-            for control in [history,title,new]:
+            expect(explorer).to_have_attribute('aria-expanded','true')
+            page.locator('#loadStatus').click()
+            expect(explorer).to_have_attribute('aria-expanded','false')
+            for control in [history,search,new]:
                 expect(control).to_be_hidden()
             assert not errors,errors
             browser.close()

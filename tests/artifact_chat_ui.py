@@ -80,7 +80,7 @@ def main():
             page.goto(origin+'/signin')
             page.get_by_role('link',name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
-            page.locator('#sidebarEdge').click(); page.locator('#chatNav').click()
+            page.locator('#sidebarEdge').click(); page.locator('#chatNav').click(); page.locator('#explorerToggle').click()
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
