@@ -28,3 +28,11 @@
 - Python unittest：7 通過；Worker 與 Pages 建置通過。
 - Chromium：markdown_mermaid_ui、markdown_svg_ui、markdown_viewer_ui、image_viewer_ui、pdf_viewer_ui、artifact_command_ui、artifact_chat_ui 通過（本機 Chromium npm 測試執行器；未使用正式模型或 Neon）。Chat 測試首次因測試 fixture 未列 factor asset 404，修正白名單並重新建置後通過。
 - 未做正式環境、多裝置並行、跨帳號資料庫 CAS、500 MiB Stream、完整 320–2560 寬度矩陣或全 Mermaid 圖類驗收。GitHub CI 尚待執行。
+
+## P0 接手：權威任務樹與交易式事件暫存
+
+- `db/011_collab_authority.sql` 新增隔離的 `cluster_o2_collab` schema、任務樹快照與 append-only outbox。SQL 於同一交易比對版本、保存新狀態及寫入回執；重送以帳號、任務樹及操作 ID 辨識，不重複入列，換參數重用同 ID 則拒絕。資料庫取得鎖後再次檢查期限，並限定只能附加排隊任務，不能改寫先前的列或根權限。不同帳號即使使用相同任務樹 ID 也彼此獨立。
+- `backend/src/collab-authority.mjs` 僅供可信 Worker 呼叫者注入已驗證帳號。現階段只可建立無執行權限的根及排入任務；不領取、不建立子代理程序、不執行工具、不存取掛載文件，亦不供 MCP／HTTP 呼叫。主程式未接線，`runtimeEnabled=false` 不變。Outbox 只存固定事件、識別碼、版本及用於冪等的意圖摘要，不存任務原文、提示詞、路徑或模型金鑰；**尚無發送器**。
+- 部署：本 SQL 自成一個交易，對現有 V40 schema 為附加項，暫不授權任何既有 Worker 角色。待明確批准後，先在 staging 用資料庫擁有者執行並確認 schema／函式權限；勿直接在 Neon 正式庫試跑。回退先停用呼叫者；若已有稽核或回執，不刪表，保留備查。未接線且空表的測試環境可由管理者在備份確認後清除隔離 schema。
+- 驗收：CI 的 `O2_TEST_PG_URL` 走三條 PostgreSQL 連線測同版本競爭、帳號隔離、重送衝突及故意讓 outbox 寫入失敗時的回滾；本機若用 PGlite 只代表 SQL 實際執行及同一引擎回滾，不代替跨連線／正式 Neon 驗證。
+- P0 下一步：權威租約和資源 fence、發送器與合併 journal、最終 writer 驗證與外部檔案衝突檢測。尚不得啟用 Collab Runtime 或合併寫入。

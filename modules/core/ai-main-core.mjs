@@ -81,3 +81,7 @@ export const COLLAB_FACTOR=Object.freeze({
 
 // Static rendering limits are intentionally finite even at INF profile.
 export const DIAGRAM_POLICY=Object.freeze({sourceChars:20000,svgChars:700000,maxQueue:24,timeoutMs:15000,cacheBytes:2*MiB,cacheEntries:16,svgSourceChars:256000,svgNodes:1600,svgDepth:32,svgIntrinsicSide:4096});
+
+// Staging authority is not a capability to execute. Keep these hard ceilings
+// aligned with the Collab database schema before exposing any trusted route.
+export const COLLAB_AUTHORITY_POLICY=Object.freeze({maxTasksPerTree:256,maxSnapshotBytes:384*KiB,maxLifetimeMs:15*60*1000,maxDependencies:64});
