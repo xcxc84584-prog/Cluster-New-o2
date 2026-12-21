@@ -38,6 +38,11 @@ function resourceIcon(kind){
  paths.forEach((d,i)=>{const p=document.createElementNS('http://www.w3.org/2000/svg','path');p.setAttribute('d',d);if(i===0||kind==='open'&&i===1){p.setAttribute('fill','currentColor');p.setAttribute('fill-opacity','.09');}svg.append(p);});return svg;
 }
 const modes=['-','Q','A'];
+const modeIcons=[
+ ['M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2Z','M8 10V7a4 4 0 0 1 8 0v3','M12 14v3'],
+ ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z','M9 8a3 3 0 1 1 4.6 2.6c-1 .6-1.6 1.2-1.6 2.4M12 17h.01'],
+ ['M13 2 4.5 13H11l-1 9 9.5-12H13l1-8Z'],
+];
 export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null,audit=()=>{}}){
  let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[],autoProgress=null;const autoAttempted=new Set();const expanded=new Set(),descendants=new Map(),nodes=new Map();
  let saved={};try{if(viewKey)saved=JSON.parse(localStorage.getItem(viewKey)||'{}')||{};}catch{}
@@ -51,7 +56,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
  let ready=false,restoring=false,scrollY=Number(saved.scroll)||0,anchor=saved.anchor;
 
  const root=document.createElement('div');root.className='permission-panel';host.append(root);
- root.innerHTML='<section data-role="mountArea"><div class="pp-line"><h2 data-word="mountTitle"></h2><button data-role="mount" data-word="mount"></button></div><div class="pp-line pp-toolbar"><small data-role="summary"></small><div class="pp-batch"><button data-role="unify"><span data-word="unify"></span></button><button data-role="all"><span data-word="all"></span></button></div></div><div data-role="autoProgress" hidden><progress data-role="autoBar" max="1" value="0"></progress><small data-role="autoResult" aria-live="polite"></small></div><p data-role="status" aria-live="polite"></p></section><section><div class="pp-line pp-searchline"><input data-role="search" type="search"><button data-role="refresh"><span data-word="refresh"></span></button></div><div data-role="rows"></div></section><dialog data-role="picker"><div class="pp-line"><b data-word="choose"></b><button class="pp-close" data-close="picker">×</button></div><div class="pp-choices"><button data-role="file"><span data-word="file"></span></button><button data-role="folder"><span data-word="folder"></span></button></div></dialog><dialog data-role="recover"><div class="pp-line"><b data-word="all"></b><button class="pp-close" data-close="recover">×</button></div><strong data-role="count"></strong><progress data-role="progress" max="1" value="0"></progress><p data-role="results" aria-live="polite"></p><button data-role="done" data-word="done"></button></dialog><dialog data-role="lost"><div class="pp-line"><b data-word="lost"></b><button class="pp-close" data-close="lost">×</button></div><p data-word="remount"></p></dialog><dialog data-role="editor"><div class="pp-line"><b data-word="edit"></b><button class="pp-close" data-close="editor">×</button></div><div class="pp-line"><span data-role="name"></span><button data-role="cycle"></button></div><div class="pp-hex" data-role="hex"></div><div class="pp-cards" data-role="cards"></div><div class="pp-descriptions" data-role="descriptions"></div><div class="pp-save"><button data-role="cascade" data-word="cascade"></button><button data-role="save" data-word="save"></button></div></dialog>';
+ root.innerHTML='<section data-role="mountArea"><div class="pp-line pp-mount-head"><h2 data-word="mountTitle"></h2><button type="button" data-role="mount"><span data-word="mount"></span></button></div><div class="pp-line pp-toolbar"><small data-role="summary"></small><div class="pp-batch"><button data-role="unify"><span data-word="unify"></span></button><button data-role="all"><span data-word="all"></span></button></div></div><div data-role="autoProgress" hidden><progress data-role="autoBar" max="1" value="0"></progress><small data-role="autoResult" aria-live="polite"></small></div><p data-role="status" aria-live="polite"></p></section><section><div class="pp-line pp-searchline"><input data-role="search" type="search"><button data-role="refresh"><span data-word="refresh"></span></button></div><div data-role="rows"></div></section><dialog data-role="picker"><div class="pp-line"><b data-word="choose"></b><button class="pp-close" data-close="picker">×</button></div><div class="pp-choices"><button data-role="file"><span data-word="file"></span></button><button data-role="folder"><span data-word="folder"></span></button></div></dialog><dialog data-role="recover"><div class="pp-line"><b data-word="all"></b><button class="pp-close" data-close="recover">×</button></div><strong data-role="count"></strong><progress data-role="progress" max="1" value="0"></progress><p data-role="results" aria-live="polite"></p><button data-role="done" data-word="done"></button></dialog><dialog data-role="lost"><div class="pp-line"><b data-word="lost"></b><button class="pp-close" data-close="lost">×</button></div><p data-word="remount"></p></dialog><dialog data-role="editor"><div class="pp-line"><b data-word="edit"></b><button class="pp-close" data-close="editor">×</button></div><div class="pp-line"><span data-role="name"></span><button data-role="cycle"></button></div><div class="pp-hex" data-role="hex"></div><div class="pp-cards" data-role="cards"></div><div class="pp-save"><button data-role="cascade" data-word="cascade"></button><button data-role="save" data-word="save"></button></div></dialog>';
  const $=id=>root.querySelector('[data-role="'+id+'"]');
  const t=k=>words[k]?.[lang]||words[k]?.[1]||k;
  const btn=(label,click)=>{const b=document.createElement('button');b.textContent=label;b.onclick=click;return b;};
@@ -60,6 +65,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');
    for(const d of paths){const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',d);svg.append(p);}return svg;
  }
+ $('mount').prepend(actionIcon(['M12 5v14M5 12h14']));
  $('unify').prepend(actionIcon(['M4 6h16M4 12h16M4 18h16','M8 3v6M16 9v6M10 15v6']));
  $('refresh').prepend(actionIcon(['M3 11a9 9 0 1 1 3 8M3 4v7h7']));
  $('all').prepend(actionIcon(['M3 11a9 9 0 1 1 3 8M3 4v7h7']));
@@ -203,12 +209,14 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    const next=(Math.min(...OPERATIONS.map(op=>modes.indexOf(draft[op])))+1)%3;
    $('cycle').textContent=['DENY','QUERY','AUTO'][next];$('cycle').setAttribute('aria-label',t(['deny','ask','auto'][next]));
    $('cycle').onclick=()=>{OPERATIONS.forEach(op=>draft[op]=modes[next]);drawEdit();};
-   $('cards').replaceChildren();$('descriptions').replaceChildren();
+   $('cards').replaceChildren();
    OPERATIONS.forEach((op,i)=>{
      const m=modes.indexOf(draft[op]),key=['read','write','execute','delete'][i],desc=t(key)+' · '+t(['deny','ask','auto'][m]);
-     const b=btn(['▣','?','ϟ'][m]+'\n'+op+draft[op],()=>{draft[op]=modes[(m+1)%3];drawEdit();$('cards').children[i].focus();});
-     b.dataset.mode=m;b.setAttribute('aria-label',desc);$('cards').append(b);
-     const d=document.createElement('span');d.textContent=op+draft[op]+' · '+desc;$('descriptions').append(d);
+     const b=btn('',()=>{draft[op]=modes[(m+1)%3];drawEdit();$('cards').children[i].focus();});
+     const code=document.createElement('strong'), caption=document.createElement('span');
+     code.textContent=op+draft[op];caption.className='pp-mode-caption';caption.textContent=desc;
+     b.type='button';b.dataset.mode=m;b.setAttribute('aria-label',desc);
+     b.append(actionIcon(modeIcons[m]),code,caption);$('cards').append(b);
    });
  }
  async function save(cascade){await run(async()=>{if(editing.ids){

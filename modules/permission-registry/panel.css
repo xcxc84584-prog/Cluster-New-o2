@@ -10,7 +10,7 @@
 .permission-panel .pp-line{display:flex;gap:8px;align-items:center;margin-bottom:12px}
 .permission-panel .pp-line input,.permission-panel .pp-line [data-role=name]{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .permission-panel .pp-toolbar{flex-wrap:wrap;justify-content:space-between}
-.permission-panel small,.permission-panel p,.permission-panel .pp-descriptions{color:var(--muted)}
+.permission-panel small,.permission-panel p{color:var(--muted)}
 .permission-panel .pp-row{display:flex;align-items:center;gap:8px;border-top:1px solid var(--border);padding:7px 0}
 .permission-panel .pp-row span{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .permission-panel .pp-row button{flex:none;max-width:55%}
@@ -18,18 +18,26 @@
 .permission-panel dialog{width:min(420px,calc(100% - 24px));max-width:100%;max-height:90vh;overflow:auto}
 .permission-panel dialog::backdrop{background:var(--scrim,#0008)}
 .permission-panel .pp-close{margin-left:auto;width:40px;height:40px;min-height:40px;aspect-ratio:1;padding:0;font-size:23px}
-.permission-panel .pp-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
-.permission-panel .pp-cards button{aspect-ratio:1;min-height:0;white-space:pre-line;font-size:clamp(16px,5vw,23px);padding:2px}
+.permission-panel .pp-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:clamp(4px,1.7vw,8px);margin-bottom:14px}
+.permission-panel .pp-cards button{display:grid;grid-template-rows:auto auto 1fr;justify-items:center;align-items:center;gap:6px;min-width:0;min-height:104px;padding:10px 3px;border-radius:10px;background:var(--hover);line-height:1.2}
+.permission-panel .pp-cards strong{font-size:clamp(15px,4vw,20px)}
+.permission-panel .pp-mode-caption{max-width:100%;font-size:clamp(10px,2.8vw,12px);overflow-wrap:anywhere}
+.permission-panel .pp-cards svg,.permission-panel [data-role=mount] svg{fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.permission-panel .pp-cards svg{width:clamp(21px,6vw,27px);height:auto;aspect-ratio:1}
 .permission-panel .pp-cards button[data-mode="0"]{border-style:dashed}
-.permission-panel .pp-cards button[data-mode="1"]{background:var(--hover)}
-.permission-panel .pp-cards button[data-mode="2"]{background:var(--selected);border-color:var(--fg)}
-.permission-panel .pp-descriptions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:14px 0;overflow-wrap:anywhere;font-size:12px}
+.permission-panel .pp-cards button[data-mode="2"]{background:var(--selected);color:var(--selected-fg,var(--fg));border-color:var(--selected-edge,var(--fg))}
+.permission-panel .pp-cards button:hover{background:var(--pressed,var(--selected))}
 .permission-panel progress{display:block;width:100%;height:12px;accent-color:var(--fg);margin:14px 0}
 .permission-panel [data-role=save],.permission-panel [data-role=done]{width:100%}
 .permission-panel .pp-save{display:flex;gap:8px}.permission-panel .pp-save button{flex:1;min-width:0;overflow-wrap:anywhere}.permission-panel [hidden]{display:none!important}
 
 /* Compact, fixed-column V2 resource tree. State changes do not resize rows. */
-.permission-panel [data-role=mountArea] h2{margin:0;font-size:17px;min-width:0;white-space:normal}
+.permission-panel [data-role=mountArea] h2{margin:0;font-size:clamp(15px,4vw,18px);min-width:0;overflow-wrap:anywhere}
+.permission-panel .pp-mount-head{gap:12px}
+.permission-panel [data-role=mount]{display:inline-flex;align-items:center;justify-content:center;gap:6px;flex:0 0 auto;min-height:44px;max-width:52%;padding:8px clamp(10px,3vw,16px);border-radius:10px;background:var(--selected);color:var(--selected-fg,var(--fg));border-color:var(--selected-edge,var(--control-border,var(--border)));font-weight:650;line-height:1.2}
+.permission-panel [data-role=mount] span{min-width:0;overflow-wrap:anywhere}
+.permission-panel [data-role=mount] svg{width:18px;height:18px;flex:none}
+.permission-panel [data-role=mount]:not(:disabled):is(:hover,:active){background:var(--pressed,var(--hover))}
 .permission-panel [data-role=mountArea] .pp-line{justify-content:space-between}
 .permission-panel [data-role=status]:empty{display:none}
 .permission-panel .pp-row{gap:5px;min-height:49px;overflow:hidden;padding-block:5px}

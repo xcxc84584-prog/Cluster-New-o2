@@ -5,7 +5,7 @@ import http.server
 import os
 import pathlib
 import threading
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 
@@ -40,18 +40,67 @@ def main():
               if((await other.list()).length!==0)throw Error('scope');
               const {mountPermissionPanel}=await import(base+'panel.mjs');
               const host=document.createElement('div');document.body.replaceChildren(host);
-              await mountPermissionPanel(host,{registry:r,mounts:{
+              window.panel=await mountPermissionPanel(host,{registry:r,picker:{showDirectoryPicker:async()=>null},mounts:{
                 refresh:async()=>{},list:async()=>[{id:'file',kind:'file',name:'test.txt',state:'granted'},{id:'otherRoot',kind:'file',name:'other.txt',state:'lost'}],
                 recover:async(ids,cb)=>{cb({total:1,completed:1,success:0,failed:1});return {failed:1};}
               }});
               window.registry=r;window.other=other;window.descendant=descendant;
             }""")
+            page.add_script_tag(url='/ui/theme.js')
+            mount=page.locator('[data-role=mount]')
+            for width in (320,360,1280):
+                page.set_viewport_size({'width':width,'height':800})
+                for language, label in enumerate(('掛載','Mount','Monter','マウント','Montar','माउंट')):
+                    page.evaluate('(i)=>panel.setLanguage(i)',language)
+                    expect(mount).to_have_accessible_name(label)
+                    assert mount.locator('svg[aria-hidden=true]').count()==1
+                    assert mount.evaluate("""button=>{
+                      const title=button.previousElementSibling.getBoundingClientRect(), b=button.getBoundingClientRect();
+                      return title.right<=b.left && b.height>=44 &&
+                        button.parentElement.scrollWidth<=button.parentElement.clientWidth;
+                    }""")
+            for color in ('#141414','#f5f5f5','#427bca','#817140'):
+                page.evaluate('(color)=>ClusterPalette.apply(color)',color)
+                assert mount.evaluate("""button=>{
+                  const lum=color=>color.match(/[0-9.]+/g).slice(0,3).map(n=>Number(n)/255)
+                    .map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4)
+                    .reduce((s,v,i)=>s+v*[.2126,.7152,.0722][i],0);
+                  const contrast=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+                  const s=getComputedStyle(button), panel=getComputedStyle(button.closest('section')).backgroundColor;
+                  return s.backgroundColor!==panel && contrast(s.color,s.backgroundColor)>=4.5 &&
+                    contrast(s.borderTopColor,panel)>=3 && contrast(s.borderTopColor,s.backgroundColor)>=3;
+                }""")
+            page.set_viewport_size({'width':360,'height':800})
+            page.evaluate('()=>panel.setLanguage(0)')
+            mount.press('Enter')
+            expect(page.locator('[data-role=picker]')).to_be_visible()
+            page.locator('[data-close=picker]').click()
             page.get_by_role('button',name='48').click()
             assert page.locator('[data-role=editor]').evaluate('(e)=>e.open')
             cards=page.locator('.pp-cards button')
-            for i in range(4):
-                b=cards.nth(i).bounding_box()
-                assert abs(b['width']-b['height'])<2,b
+            expect(cards).to_have_count(4)
+            for width in (320,360,1280):
+                page.set_viewport_size({'width':width,'height':800})
+                for language in range(6):
+                    page.evaluate('(i)=>panel.setLanguage(i)',language)
+                    assert cards.evaluate_all("""buttons=>{
+                      const boxes=buttons.map(b=>b.getBoundingClientRect());
+                      return boxes.every(b=>Math.abs(b.width-boxes[0].width)<=1 &&
+                        b.top===boxes[0].top && b.height===boxes[0].height) &&
+                        buttons.every(b=>b.scrollWidth<=b.clientWidth && b.querySelector('svg[aria-hidden=true]') &&
+                          b.querySelector('.pp-mode-caption').textContent===b.getAttribute('aria-label'));
+                    }""")
+            page.set_viewport_size({'width':360,'height':800})
+            page.evaluate('()=>panel.setLanguage(0)')
+            expected=('讀取 · 自動','讀取 · 拒絕','讀取 · 詢問')
+            paths=set()
+            for mode,label in zip(('2','0','1'),expected):
+                expect(cards.first).to_have_attribute('data-mode',mode)
+                expect(cards.first).to_have_accessible_name(label)
+                paths.add(cards.first.locator('svg path').first.get_attribute('d'))
+                cards.first.press('Enter')
+            assert len(paths)==3
+            expect(cards.first.locator('strong')).to_have_text('RA')
             assert page.locator('[data-role=cycle]').inner_text()=='QUERY'
             page.locator('[data-role=cycle]').click()
             page.locator('[data-role=save]').click()
