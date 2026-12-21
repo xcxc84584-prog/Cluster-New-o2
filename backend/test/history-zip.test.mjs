@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildHistoryZip} from '../../modules/chat/history-zip.mjs';
+import {buildHistoryZip,nativeFileNames} from '../../modules/chat/history-zip.mjs';
 
 const time = '2026-12-19T13:00:00.000Z';
 const utf8 = new TextDecoder();
@@ -87,3 +87,7 @@ test('batch ZIP bounds archive size before decoding/output and handles chunk bou
  const room = makeRoom({draft: 'x'.repeat(100 * 1024 * 1024 + 1)});
  await assert.rejects(buildHistoryZip([room]), {code: 'CHAT_HISTORY_ZIP_TOO_LARGE'});
 });
+
+ test('native filenames preserve extensions and resolve case-insensitive collisions',()=>{
+  assert.deepEqual(nativeFileNames(['Report.pdf','report.pdf','notes.md','../a.jpg','NUL.pdf']),['Report.pdf','report (2).pdf','notes.md','_a.jpg','_NUL.pdf']);
+ });

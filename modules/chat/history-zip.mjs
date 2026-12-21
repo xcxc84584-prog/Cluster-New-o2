@@ -175,14 +175,3 @@ export function nativeFileNames(names) {
   }
  });
 }
-export async function buildNativeFilesZip(files, readChunks) {
- if(!files.length||files.length>MAX_ENTRIES)throw limited();
- const names=nativeFileNames(files.map(f=>f.name));
- const zip=writer();
- for(const [index,file] of files.entries()){
-  if(!Number.isSafeInteger(file.size)||file.size<0)throw corrupt();
-  await zip.add(names[index],file.size,readChunks(file));
-  await pause();
- }
- return zip.finish();
-}
