@@ -1,8 +1,7 @@
-// V42 workspace chrome. The rail is one native button: pointer releases
-// implement taps; keyboard/assistive activation uses the native click.
-window.createWorkspaceSidebar=function({body,panel,edge,shade,toggle,label}){
+// The toolbar is the only Explorer disclosure. The straight divider only resizes.
+window.createWorkspaceSidebar=function({body,panel,divider,toggle,label}){
  const wide=matchMedia('(min-width:900px)');
- const storageKey='cluster-o2:sidebar-width-ratios',holdMs=350,slop=10;
+ const storageKey='cluster-o2:sidebar-width-ratios';
  let prefs={},width=0,gesture=null,open=false,blocked=false;
  try{
   const stored=JSON.parse(localStorage.getItem(storageKey));
@@ -13,11 +12,17 @@ window.createWorkspaceSidebar=function({body,panel,edge,shade,toggle,label}){
  }catch{}
  const mode=()=>wide.matches?'desktop':'mobile';
  const available=()=>document.documentElement.clientWidth;
+ function bounds(w){
+  const max=Math.max(0,wide.matches?Math.min(w*.65,w-420):Math.min(w*.42,w-200));
+  return {min:Math.floor(Math.min(max,wide.matches?200:108)),max:Math.floor(max)};
+ }
  function setWidth(value,remember=false){
-  const w=available();
-  const max=wide.matches?Math.min(w*.65,w-420):w*.85;
-  width=Math.round(Math.min(max,Math.max(Math.min(w*.55,wide.matches?200:140),value)));
+  const w=available(),{min,max}=bounds(w);
+  width=Math.max(Math.min(min,max),Math.min(max,Math.round(value)));
   body.style.setProperty('--sidebar-width',width+'px');
+  divider.setAttribute('aria-valuemin',min);
+  divider.setAttribute('aria-valuemax',max);
+  divider.setAttribute('aria-valuenow',width);
   if(remember&&w>0){
    prefs[mode()]=width/w;
    try{localStorage.setItem(storageKey,JSON.stringify(prefs))}catch{}
@@ -29,75 +34,55 @@ window.createWorkspaceSidebar=function({body,panel,edge,shade,toggle,label}){
  }
  function localize(){
   const name=label(open?'collapseNav':'expandNav');
-  edge.setAttribute('aria-label',name);
-  edge.title=label('resizeNav');
-  toggle.setAttribute('aria-label',name);
-  toggle.title=name;
+  toggle.setAttribute('aria-label',name);toggle.title=name;
+  divider.setAttribute('aria-label',label('resizeNav'));
  }
  function updateInert(){
-  const overlay=open&&!wide.matches&&!blocked;
-  for(const content of document.querySelectorAll('body > main'))content.inert=overlay;
   panel.inert=!open||blocked;
-  edge.inert=blocked;
+  divider.inert=!open||blocked;
  }
  function show(next){
-  if(!next&&panel.contains(document.activeElement))(toggle.closest('[inert]')?edge:toggle).focus({preventScroll:true});
+  if(!next&&(panel.contains(document.activeElement)||divider===document.activeElement))
+   toggle.focus({preventScroll:true});
   open=Boolean(next);body.toggleAttribute('data-sidebar-open',open);
-  panel.classList.toggle('open',open);shade.classList.toggle('open',open);
-  for(const control of [edge,toggle])control.setAttribute('aria-expanded',String(open));
+  panel.classList.toggle('open',open);
+  divider.hidden=!open;
+  toggle.setAttribute('aria-expanded',String(open));
   localize();updateInert();
  }
  function finish(cancel=false){
   if(!gesture)return;
-  const g=gesture;gesture=null;clearTimeout(g.timer);
-  if(edge.hasPointerCapture(g.id))edge.releasePointerCapture(g.id);
-  if(g.drag){
-   if(cancel){fit();show(g.open)}else setWidth(width,true);
-   body.removeAttribute('data-sidebar-drag');
-  }else if(!cancel&&!g.moved)show(!open);
+  const g=gesture;gesture=null;
+  if(divider.hasPointerCapture(g.id))divider.releasePointerCapture(g.id);
+  if(cancel)fit();
+  else if(g.moved)setWidth(width,true);
+  body.removeAttribute('data-sidebar-drag');
  }
- edge.addEventListener('pointerdown',e=>{
-  if(gesture||blocked||!e.isPrimary||e.button!==0)return;
-  edge.setPointerCapture(e.pointerId);
-  const g=gesture={id:e.pointerId,x:e.clientX,y:e.clientY,width,open};
-  g.timer=setTimeout(()=>{
-   if(gesture!==g||g.moved)return;
-   g.drag=true;body.setAttribute('data-sidebar-drag','');show(true);
-  },holdMs);
+ divider.addEventListener('pointerdown',e=>{
+  if(gesture||blocked||!open||!e.isPrimary||e.button!==0)return;
+  divider.setPointerCapture(e.pointerId);
+  gesture={id:e.pointerId,x:e.clientX,width,moved:false};
+  body.setAttribute('data-sidebar-drag','');
  });
- edge.addEventListener('pointermove',e=>{
+ divider.addEventListener('pointermove',e=>{
   const g=gesture;if(g?.id!==e.pointerId)return;
-  if(g.drag)setWidth(g.open?g.width+e.clientX-g.x:e.clientX);
-  else if(Math.hypot(e.clientX-g.x,e.clientY-g.y)>slop){g.moved=true;clearTimeout(g.timer)}
+  const delta=e.clientX-g.x;
+  if(Math.abs(delta)>4)g.moved=true;
+  if(g.moved)setWidth(g.width+delta);
  });
- edge.addEventListener('pointerup',e=>{
-  if(gesture?.id!==e.pointerId)return;
-  if(!gesture.drag&&Math.hypot(e.clientX-gesture.x,e.clientY-gesture.y)>slop)gesture.moved=true;
-  finish();
+ divider.addEventListener('pointerup',e=>{if(gesture?.id===e.pointerId)finish()});
+ for(const name of ['pointercancel','lostpointercapture'])
+  divider.addEventListener(name,e=>{if(gesture?.id===e.pointerId)finish(true)});
+ divider.addEventListener('contextmenu',e=>e.preventDefault());
+ divider.addEventListener('keydown',e=>{
+  if(blocked||!open||!['ArrowLeft','ArrowRight'].includes(e.key))return;
+  e.preventDefault();setWidth(width+(e.key==='ArrowRight'?20:-20),true);
  });
- for(const name of ['pointercancel','lostpointercapture'])edge.addEventListener(name,e=>{if(gesture?.id===e.pointerId)finish(true)});
- edge.addEventListener('contextmenu',e=>e.preventDefault());
- edge.addEventListener('click',e=>{if(!blocked&&e.detail===0&&!e.pointerType)show(!open)});
- edge.addEventListener('keydown',e=>{
-  if(blocked||!['ArrowLeft','ArrowRight'].includes(e.key))return;
-  e.preventDefault();show(true);setWidth(width+(e.key==='ArrowRight'?20:-20),true);
- });
- toggle.addEventListener('click',()=>{finish(true);show(!open)});
- function dismissOutside(){if(open&&!blocked){finish(true);show(false)}}
- document.addEventListener('click',e=>{
-  const path=e.composedPath();
-  if(![panel,edge,toggle].some(el=>path.includes(el)))dismissOutside();
- });
- const observedFrames=new WeakSet();
- function observeFrame(doc){
-  if(!doc||observedFrames.has(doc))return;
-  observedFrames.add(doc);
-  doc.addEventListener('click',dismissOutside);
- }
- addEventListener('resize',()=>{finish(true);fit();updateInert()});
+ toggle.addEventListener('click',()=>{if(!blocked){finish(true);show(!open)}});
+ addEventListener('resize',()=>{finish(true);fit()});
  addEventListener('blur',()=>finish(true));
  addEventListener('pagehide',()=>finish(true));
  document.addEventListener('visibilitychange',()=>{if(document.hidden)finish(true)});
  fit();show(false);
- return {show(value){finish(true);show(value)},localize,observeFrame,block(value){if(value)finish(true);blocked=value;updateInert()}};
+ return {show(value){finish(true);show(value)},localize,block(value){if(value)finish(true);blocked=value;updateInert()}};
 };

@@ -38,7 +38,7 @@ def main():
             page.route('**/api/v1/chat',model)
             page.goto(origin+'/signin');page.get_by_role('link',name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
-            page.locator('#sidebarEdge').click();expect(page.locator('#sidebar nav a').first).to_have_attribute('id','chatNav');page.locator('#chatNav').click(); page.locator('#explorerToggle').click()
+            page.locator('#explorerToggle').click();expect(page.locator('#sidebar nav a').first).to_have_attribute('id','chatNav');page.locator('#chatNav').click(); page.locator('#explorerToggle').click()
             f=page.frame_locator('#chatFrame');expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             def choose_model(mode):
                 f.locator('#modelPickerToggle').click()
@@ -64,7 +64,7 @@ def main():
             page.wait_for_timeout(600);page.reload()
             expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             expect(f.locator('#msg')).to_have_value('draft content')
-            f.locator('#chatName').fill('Manual title');f.locator('#chatName').press('Enter')
+            page.locator('#workspaceChatName').fill('Manual title');page.locator('#workspaceChatName').press('Enter')
             # UI navigation and six languages/contrast via the global palette event.
             for width in (320,375,1280):
                 page.set_viewport_size({'width':width,'height':800})
@@ -103,7 +103,7 @@ def main():
             expect(f.locator('.runhead')).to_contain_text('Completed')
             f.locator('.runhead').click();expect(f.locator('.runrow')).to_contain_text('USE')
             assert len(stream_requests)==2
-            expect(f.locator('#chatName')).to_have_value('Manual title')
+            expect(page.locator('#workspaceChatName')).to_have_value('Manual title')
             # View switching preserves title and draft; history tags are AND intersections.
             f.locator('#msg').fill('retained draft')
             if f.locator('#plus').get_attribute('aria-expanded')=='false':
@@ -112,11 +112,11 @@ def main():
             f.locator('#tools button').filter(has_text='Chat').click()
             f.locator('#tools button').filter(has_text='Gallery').click()
             expect(f.locator('#msg')).to_be_hidden()
-            expect(page.locator('#workspaceChatSearch')).to_be_hidden()
+            expect(page.locator('#workspaceChatName')).to_be_hidden()
             expect(f.locator('#chatName')).to_have_attribute('placeholder','Search keywords')
             f.locator('#chatName').fill('no-match')
             f.locator('#tools button').filter(has_text='Chat').click()
-            expect(f.locator('#chatName')).to_have_value('Manual title')
+            expect(page.locator('#workspaceChatName')).to_have_value('Manual title')
             expect(f.locator('#msg')).to_have_value('retained draft')
             page.locator('#workspaceHistory').click()
             f.locator('#historyQuery').fill('Manual title');f.locator('#historyAdd').click()
@@ -142,7 +142,7 @@ def main():
                 f.locator('#tools button').filter(has_text='Agent').click()
                 f.locator('#tools button').filter(has_text='Model setup').click()
             page.locator('#workspaceNewChat').click()
-            expect(f.locator('#chatName')).not_to_have_value('Manual title')
+            expect(page.locator('#workspaceChatName')).not_to_have_value('Manual title')
             model_setup()
             choose_model('luna')
             f.locator('#key').fill('fixture-byok-key')
@@ -180,7 +180,7 @@ def main():
             page.locator('#workspaceHistory').click()
             f.locator('#historyQuery').fill('Manual title');f.locator('#historyAdd').click()
             f.locator('#historyList button').first.click()
-            expect(f.locator('#chatName')).to_have_value('Manual title')
+            expect(page.locator('#workspaceChatName')).to_have_value('Manual title')
             model_setup()
             expect(f.locator('#model')).to_have_value('web')
             expect(f.locator('#profileLevel')).to_have_value('3')

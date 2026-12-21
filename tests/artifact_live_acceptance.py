@@ -79,7 +79,7 @@ def run_browser(browser, origin, bootstrap, expect):
           const {createPolicy}=await import('/assets/command-core/policy.mjs');
           createPolicy({storage:localStorage,actorId:JSON.stringify([actor.kind||'google',actor.id])}).setRule('wps','DENY',true);
         }""")
-        page.locator("#sidebarEdge").click()
+        page.locator("#explorerToggle").click()
         page.locator("#chatNav").click(); page.locator('#explorerToggle').click()
         page.evaluate('''()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}''')
         frame = page.frame_locator("#chatFrame")
