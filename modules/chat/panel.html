@@ -165,6 +165,7 @@ import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VE
 import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
 import {createStreamCheckpoint} from "./stream-checkpoint.mjs";
 import {createChatLinker} from "./linker.mjs";
+import {createLocalTaskRuntime} from './local-task-runtime.mjs';
 import {createRoomReplica} from './room-replica.mjs';
 import {createChatHistory} from "./history.mjs";
 import {INTERACTION_POLICY} from '../core/ai-main-core.mjs';
@@ -207,7 +208,7 @@ document.addEventListener('click',collapseChatMenu,{signal:outsideMenu.signal});
 try{
  if(window.parent!==window)window.parent.document.addEventListener('click',collapseChatMenu,{signal:outsideMenu.signal});
 }catch{}
-function action(a){if(fileIO&&selectionMode)return;if(selectionMode&&(a.startsWith('view:')||a==='main'))endSelect();if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){view='chat';syncChatName();renderMessages()}renderMenu(true);return}if(a.startsWith('view:')){view=a.slice(5);menu='chat';open=true;syncChatName();renderMenu(true);renderMessages();if(view!=='chat')void loadLibrary();return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!running&&!sending)$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
+function action(a){if(fileIO&&selectionMode)return;if(selectionMode&&(a.startsWith('view:')||a==='main'))endSelect();if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){view='chat';syncChatName();renderMessages()}renderMenu(true);return}if(a.startsWith('view:')){view=a.slice(5);menu='chat';open=true;syncChatName();renderMenu(true);renderMessages();if(view!=='chat')void loadLibrary();return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!localTaskRuntime.active&&!sending)$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
 let noticeKey='',noticeDetail='';
 function renderNotice(){$('notice').textContent=noticeKey?t(noticeKey)+(noticeDetail?' · '+noticeDetail:''):''}
 function setNotice(k='',detail=''){noticeKey=k;noticeDetail=detail;renderNotice()}
@@ -463,10 +464,10 @@ const followsTail=w=>w.scrollHeight-w.clientHeight-w.scrollTop<=56;
 function planStreamPaint(runChanged=false){
  const state=streamPaint;if(!state)return;
  state.runChanged||=runChanged;
- if(state.frame!==null||view!=='chat'||disposed)return;
+ if(state.frame!==null||view!=='chat'||disposed||!canPaint())return;
  state.frame=requestAnimationFrame(()=>{
   state.frame=null;
-  if(state!==streamPaint||view!=='chat'||disposed)return;
+  if(state!==streamPaint||view!=='chat'||disposed||!canPaint())return;
   paintStream(state);
  });
 }
@@ -489,7 +490,7 @@ function paintStream(state,finished=false){
 }
 function finishStreamPaint(state){
  if(state.frame!==null){cancelAnimationFrame(state.frame);state.frame=null;}
- try{if(state===streamPaint&&view==='chat'&&!disposed)paintStream(state,true);}
+ try{if(state===streamPaint&&view==='chat'&&!disposed&&canPaint())paintStream(state,true);}
  finally{if(state===streamPaint)streamPaint=null;}
 }
 const thumbnailObserver = new IntersectionObserver(entries=>{
@@ -634,7 +635,7 @@ function loadLibrary(){
  })();
  libraryTask=slot;return slot.promise;
 }
-function hasWork(){return running||sending||configuring||switching||fileIO}
+function hasWork(){return localTaskRuntime.active||sending||configuring||switching||fileIO}
 function saveChat(options){
  if(!ready||roomObserver||storageFailed)return saving;
  streamSave.cancel();
@@ -687,7 +688,7 @@ function renderReplicaBanner(){
  $('replicaEdit').textContent=copy[1];$('replicaEdit').disabled=switching||replicaMessage===3;
 }
 function applyRoomReplica(snapshot){
- if(!roomObserver||disposed||document.querySelector('dialog:modal'))return;
+ if(!roomObserver||disposed||snapshot?.unchanged||document.querySelector('dialog:modal'))return;
  if(!snapshot){
   replicaMessage=3;messages=[];roomState=null;customName='';favoriteFiles=[];log=null;olderCursor=null;
   delete archivedRuns[chatId];renderReplicaBanner();renderMessages();syncChatName();return;
@@ -697,8 +698,15 @@ function applyRoomReplica(snapshot){
  appliedRevision=revision;
  const w=$('workspace'),top=w.scrollTop,tail=followsTail(w);
  pagingEpoch++;loadingOlder=false;libraryLoading=false;
- roomState=snapshot.room;olderCursor=snapshot.older;customName=roomState.customName||'';
- messages=snapshot.messages;favoriteFiles=roomState.favoriteFiles||[];
+ roomState=snapshot.room;customName=roomState.customName||'';
+ if(snapshot.delta){
+  const minimum=olderCursor===null?-Infinity:(messages[0]?._seq??olderCursor);
+  const items=new Map(messages.map(m=>[m._seq,m]));
+  for(const seq of snapshot.removed)items.delete(seq);
+  for(const next of snapshot.messages)if(next._seq>=minimum)items.set(next._seq,next);
+  messages=[...items.values()].sort((a,b)=>a._seq-b._seq);
+ }else{messages=snapshot.messages;olderCursor=snapshot.older;}
+ favoriteFiles=roomState.favoriteFiles||[];
  const sameRun=log?.id&&log.id===roomState.run?.id;
  log=roomState.run;archivedRuns[chatId]=roomState.archivedRuns||[];
  if(!sameRun)collapsed=log?.state!==0;
@@ -1304,7 +1312,7 @@ function renderSelection(){
 }
 
 
-let runGeneration=0,running=false,log=null,collapsed=false;
+let log=null,collapsed=false;
 const toolPaths={READ:'M5 3H14L19 8V21H5ZM14 3V8H19M8 12H16M8 16H16',WRITE:'M5 3H14L19 8V21H5ZM12 10V18M8 14H16',UPDATE:'M4 4H13M4 4V20H20V12M10 15L11 11L19 3L22 6L14 14Z',DELETE:'M3 6H21M9 6V3H15V6M6 6L7 21H17L18 6M10 10V17M14 10V17',SEARCH:'M16 16L21 21M18 11A7 7 0 1 1 4 11A7 7 0 1 1 18 11',USE:'M14 6L18 10L22 6Q23 13 16 14L7 23L2 18L11 9Q10 3 17 2Z'};
 const toolWords={zh:['思考中','已完成','已停止','模擬','讀取','寫入','更新','刪除','搜尋','使用工具'],en:['Thinking','Completed','Stopped','Demo','Read','Write','Update','Delete','Use search','Use tool'],fr:['Réflexion','Terminé','Arrêté','Démo','Lire','Écrire','Modifier','Supprimer','Chercher','Outil'],ja:['思考中','完了','停止','デモ','読取','書込','更新','削除','検索','ツール'],es:['Pensando','Completado','Detenido','Demo','Leer','Escribir','Actualizar','Eliminar','Buscar','Herramienta'],hi:['सोच रहा है','पूर्ण','रुका','डेमो','पढ़ें','लिखें','अपडेट','हटाएँ','खोजें','टूल']};
 const runWords=()=>toolWords[lang]||toolWords.en;const runKeys=Object.keys(toolPaths);const svgOp=k=>'<svg viewBox="0 0 24 24"><path d="'+toolPaths[k]+'"/></svg>';
@@ -1324,11 +1332,27 @@ function drawRun(){
  }
 }
 const originalRender=renderMessages;renderMessages=function(){originalRender();if(view!=='chat'&&!$('workspace').children.length){const e=document.createElement('p');e.style.cssText='text-align:center;padding:24px 8px';e.textContent=libraryLoading?t('libraryLoading'):({zh:'沒有符合的搜尋結果',en:'No matching results',fr:'Aucun résultat',ja:'該当する結果なし',es:'Sin resultados',hi:'कोई परिणाम नहीं'})[lang];$('workspace').append(e)}drawRun()};
-let controller=null,linker=null,sending=false,configuring=false;
+let linker=null,sending=false,configuring=false,chatSurfaceVisible=true;
+const localTaskRuntime=createLocalTaskRuntime({onState:({taskId,state})=>{
+ document.body.dataset.localTaskState=state;
+ try{host?.audit?.({plugin_id:'chat',task_id:'chat.local.runtime',chain_run_id:taskId,category:'EC',
+  event_type:'CHAT_LOCAL_TASK_'+state,status:'SUCCESS',message:'Local chat task lifecycle',
+  attributes:{source:'modules/chat/local-task-runtime.mjs'}});}catch{}
+}});
+const canPaint=()=>chatSurfaceVisible&&!document.hidden;
+function updateRuntimeVisibility(){
+ localTaskRuntime.setVisible(canPaint());
+ if(canPaint()&&!disposed&&ready){
+  if(streamPaint)planStreamPaint(true);
+  else if(view==='chat'){const w=$('workspace'),top=w.scrollTop,follow=followsTail(w);renderMessages();w.scrollTop=follow?w.scrollHeight:top;}
+ }
+}
+window.clusterChatSurfaceVisible=value=>{chatSurfaceVisible=Boolean(value);updateRuntimeVisibility();};
+document.addEventListener('visibilitychange',updateRuntimeVisibility,{signal:outsideMenu.signal});
 const sourceHasAttachments=messages=>messages.at(-1)?.files?.length>0;
 const originalSend=send;
 send=async function(){
- if(running){if(!controller.signal.aborted){controller.abort();saveChat()}return}
+ if(localTaskRuntime.active){if(localTaskRuntime.cancel())saveChat();return}
  if(!ready||roomObserver||storageFailed||sending||configuring||switching||fileIO)return;
  const before=messages.length;originalSend();if(messages.length===before)return;sending=true;saveChat();await saving;sending=false;
  if(storageFailed||bound.model==='none')return;
@@ -1351,7 +1375,7 @@ async function resumeRun(){
  await executeRun({id:chatId,config,runId:run.id,snapshot:run.snapshot,source:[],resume:structuredClone(run.checkpoint)});
 }
 async function executeRun({id,config,runId,snapshot,source,resume=null}){
- controller=new AbortController();running=true;
+ const execution=localTaskRuntime.start({roomId:id,taskId:runId});if(!execution)return;
  if(resume){log=runs[id];log.state=0;}
  else{
   if(runs[id]){
@@ -1369,8 +1393,8 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  const addAnswer=()=>{if(!paint.added){messages.push(answer);paint.added=true}};
  const artifactTarget={id:runId,choose:()=>answer,attach:addAnswer};
  try{
- await linker.run({messages:source,config,snapshot,resume,signal:controller.signal,runId,checkpoint:async state=>{log.checkpoint=state;saveChat();await flushChat()},artifact:options=>artifactsForRoom(id).run(options,artifactTarget),emit:event=>{
-  if(disposed||chatId!==id)return;
+ await linker.run({messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{execution.signal.throwIfAborted();log.checkpoint=state;saveChat();await flushChat()},artifact:options=>artifactsForRoom(id).run(options,artifactTarget),emit:event=>{
+  if(disposed||!execution.current()||chatId!==id)return;
   if(event.type==='snapshot'){log.snapshot=event.snapshot;saveChat();}
   if(event.type==='tool'){
    if(event.data?.state==='running'&&!event.data.intermediate)collapsed=false;
@@ -1381,7 +1405,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
     if(event.data?.intermediate){
      deferRoomSnapshot(runId);
      dirtyActivity.add(r);
-     if(activityFrame===null)activityFrame=requestAnimationFrame(()=>{
+     if(canPaint()&&activityFrame===null)activityFrame=requestAnimationFrame(()=>{
       activityFrame=null;
       for(const row of dirtyActivity)if(log?.rows.includes(row))paintActivity(activityNodes.get(row.id),row,lang);
       dirtyActivity.clear();
@@ -1402,8 +1426,8 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   }else if(event.type==='tool'||event.type==='usage'){saveChat();}
 
  },publish:async()=>{
-  if(disposed)return;
-  addAnswer();log.state=1;collapsed=true;saveChat();await flushChat();
+  if(disposed||!execution.current())return;
+  execution.signal.throwIfAborted();addAnswer();log.state=1;collapsed=true;saveChat();await flushChat();
  },getOutput:()=>answer.text});
  }catch(e){
   if(e.code==='DAILY_QUOTA_EXCEEDED'){
@@ -1415,17 +1439,17 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   }
   log.state=2;log.rows.filter(r=>r.state==='running').forEach(r=>r.state='stopped');
   if(!disposed){
-   if(controller.signal.aborted)setNotice('stopped');
+   if(execution.signal.aborted)setNotice('stopped');
    else if(e.code==='DAILY_QUOTA_EXCEEDED')setNotice('taskQuotaExceeded');
    else setNotice('apiError',e.code||'UNAVAILABLE')
   }
  }
  finally{
   if(log.state!==1&&!disposed)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
-  running=false;collapsed=true;controller=null;
+  execution.finish(log.state===1?'FINISHED':execution.signal.aborted?'CANCELLED':'STOPPED');collapsed=true;
   if(log.state!==1)saveChat();
   finishStreamPaint(paint);
-  if(!disposed&&answer.files.length&&view==='chat'){
+  if(!disposed&&canPaint()&&answer.files.length&&view==='chat'){
    const w=$('workspace'),follow=followsTail(w),top=w.scrollTop;
    renderMessages();w.scrollTop=follow?w.scrollHeight:top;
   }
@@ -1548,7 +1572,7 @@ window.clusterChatInit=async function(init){
  try{
   store=await openChatStore(init.actor);
   if(disposed){store.close();return}
-  roomReplica=createRoomReplica({actor:init.actor,read:id=>store.observe(id),apply:applyRoomReplica,onError:()=>{if(roomObserver){replicaMessage=4;renderReplicaBanner();}}});
+  roomReplica=createRoomReplica({actor:init.actor,read:id=>store.observe(id,{since:appliedRevision}),apply:applyRoomReplica,onError:()=>{if(roomObserver){replicaMessage=4;renderReplicaBanner();}}});
   tabRoomKey='cluster-o2:chat-tab-room:'+init.actor;
   const preferred=tabRoom(),active=preferred??await store.active();
   // A reload of this tab must wait briefly for its old document's Web Lock.
@@ -1575,7 +1599,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- disposed=true;roomReplica?.close();controller?.abort();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
+ disposed=true;roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();pagingEpoch++;ready=false;
  return saving.finally(()=>store?.close());
 };
 localize();

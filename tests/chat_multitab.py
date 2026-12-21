@@ -52,6 +52,22 @@ def main():
             assert a.evaluate("async()=>(await store.read('beta')).draft") == 'draft B'
             assert b.evaluate("async()=>await store.claim('alpha')") is None
 
+            # Same transaction revision patch, a missed notification, and no credentials in the reader.
+            observed=b.evaluate("async()=>await store.observe('alpha')")
+            assert observed['room']['_revision']==1 and 'credential' not in observed and 'draft' not in observed['room']
+            a.evaluate("""async()=>{
+              const prior=await store.read('alpha');
+              const message={role:'assistant',text:'checkpoint',time:prior.time,files:[],_seq:0};
+              await store.save({...prior,messages:[message],run:{id:'replica-tool',state:0,rows:[
+                {id:'tool-1',op:'READ',state:'running',target:'fixture'}]}});
+            }""")
+            delta=b.evaluate("async()=>await store.observe('alpha',{since:1})")
+            assert delta['delta'] and delta['messages'][0]['text']=='checkpoint'
+            assert delta['room']['run']['rows'][0]['state']=='running'
+            assert b.evaluate("async()=>await store.observe('alpha',{since:2})")['unchanged']
+            full=b.evaluate("async()=>await store.observe('alpha',{since:0})")
+            assert not full.get('delta') and full['messages'][0]['text']=='checkpoint'
+
             # Closing an editor releases only its room. Both keys survive independent writes.
             assert a.evaluate("""async()=>{
               const legacyAccess=await navigator.locks.request('cluster-o2-chat-writer:multi-tab-fixture',
@@ -196,8 +212,17 @@ def workspace_ui(project):
             second.reload()
             expect(fb.locator('body')).to_have_attribute('data-room-observer','',timeout=10000)
             expect(fb.locator('.replica-stream')).to_contain_text('# Streaming fixture')
+            first.locator('#explorerToggle').click()
+            first.locator('#logNav').click()
+            first.locator('#explorerToggle').click()
+            expect(fa.locator('body')).to_have_attribute('data-local-task-state','BACKGROUND')
             first.evaluate('streamFixture.release=true')
             expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail')
+            expect(fa.locator('body')).to_have_attribute('data-local-task-state','FINISHED')
+            first.locator('#explorerToggle').click()
+            first.locator('#chatNav').click()
+            first.locator('#explorerToggle').click()
+            expect(fa.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail')
             expect(fb.locator('.replica-stream')).to_have_count(0)
             first.close()
             fb.locator('#replicaEdit').click()
