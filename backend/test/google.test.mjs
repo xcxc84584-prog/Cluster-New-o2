@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {generateKeyPair,SignJWT} from 'jose';
-import {readFile} from 'node:fs/promises';
+import {readFile,readdir} from 'node:fs/promises';
 import {Client} from 'pg';
 import {makeStore} from '../src/google-store.mjs';
 import {makeWorker} from '../src/index.mjs';
@@ -31,6 +31,28 @@ function session(response) {
   assert.match(value,/Path=\/; Max-Age=2592000; Secure; HttpOnly; SameSite=Lax/);
   return value.split(';')[0];
 }
+
+// A successful build alone cannot prove that the Worker publishes its modules.
+test('all packaged Chat JavaScript modules are exposed by the actual Worker',async()=>{
+  const worker=makeWorker(()=>{throw Error('Static assets must not open the database')});
+  const walk=async(dir,prefix='')=>{
+    const out=[];
+    for(const entry of await readdir(dir,{withFileTypes:true})){
+      const path=prefix+entry.name;
+      if(entry.isDirectory())out.push(...await walk(new URL(entry.name+'/',dir),path+'/'));
+      else if(entry.name.endsWith('.mjs'))out.push(path);
+    }
+    return out;
+  };
+  const paths=await walk(new URL('../../modules/chat/',import.meta.url));
+  assert.ok(paths.includes('pdf-review-page.mjs'));
+  for(const file of paths){
+    const path='/assets/chat/'+file,response=await worker.fetch(get(path),env);
+    assert.equal(response.status,200,path);
+    assert.equal(await response.text(),path);
+  }
+  assert.equal((await worker.fetch(get('/assets/chat/not-a-public-module.mjs'),env)).status,404);
+});
 
 test('signed Google ID token binds issuer, audience, expiry and nonce',async()=>{
   const keys=await generateKeyPair('RS256'), claims={sub:'fixture-google-user',nonce:'expected'};

@@ -200,3 +200,95 @@ test('Artifact CLI is never dispatched through text output or while the model to
  assert.equal(events[0].choices[0].delta.content,encoded);
  assert.equal(events[1].choices[0].finish_reason,'stop');assert.ok(!events[1].providerItems);
 });
+
+test('admitted provider and local PDF events share a task trace without logging private inputs',async()=>{
+ const log=[],local=[],trace=crypto.randomUUID();
+ const db={session:async()=>actor,recordSystemEvent:async e=>log.push(e),reserveChat:async()=> 'OK'};
+ const upstream=()=>sse([{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{input_tokens:7,output_tokens:0,total_tokens:7}}}]);
+ const r=await chatRoute(make({...data,taskId:trace,messages:[{role:'user',content:'PRIVATE-PROMPT'}]}),env,db,{fetcher:upstream});
+ assert.equal(r.status,200);await r.text();
+ const remote=log.find(e=>e.trace_id===trace);
+ assert.ok(remote);assert.equal(remote.chain_run_id,trace);assert.equal(remote.actor_id,actor.id);assert.equal(remote.status,'SUCCESS');
+ assert.match(remote.span_id,/^[0-9a-f-]{36}$/);
+ let state;
+ const {createArtifactCli}=await import('../../modules/artifact/cli.mjs');
+ const cli=createArtifactCli({store:{load:async()=>state,save:async x=>{state=x}},authorize:()=>true,
+  audit:e=>local.push(e),actorId:actor.id,roomId,renderPdf:async({progress,observePdf})=>{
+   observePdf('PDF_COMPILE_START');
+   progress('PRIVATE_PROMPT');
+   observePdf('PDF_COMPILE_END',16777216);
+   observePdf('PDF_QUALITY_ANALYZE');progress('VISUAL_CHECK',1,1);
+   return {pages:1,bytes:new TextEncoder().encode('%PDF-1.7 fixture output bytes'),quality:{
+    completion:'FINISHED',status:'NO_HEURISTIC_ISSUES',totalPages:1,
+    scope:{completedTextPages:1,completedRasterPages:0,plannedRasterPages:0},textFingerprint:'PRIVATE-FINGERPRINT'
+   }};
+  }});
+ let call=0;
+ const run=(command,content)=>cli.run({source:'chat',profileLevel:'L3',taskId:trace,callId:'call'+(++call),command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await run('create --name "PRIVATE-FILE.pdf"');
+ await run('write --id '+id+' --content-ref content_inline','# PRIVATE-TEXT');
+ await run('validate --id '+id);
+ await run('commit --id '+id);
+ const validated=local.find(e=>e.event_type==='ARTIFACT_END'&&e.message==='artifact pdf validate');
+ assert.equal(validated.trace_id,remote.trace_id);
+ assert.equal(validated.chain_run_id,remote.chain_run_id);
+ assert.equal(validated.parent_span_id,trace);
+ assert.equal(validated.span_id,validated.operation_id);
+ assert.match(validated.attributes.pdf_events,/PDF_QUALITY_ANALYZE:1/);
+ assert.equal(validated.attributes.wasm_linear_bytes,16777216);
+ assert.equal(validated.attributes.pdf_quality_completion,'FINISHED');
+ assert.equal(validated.attributes.pdf_page_total,1);
+ assert.equal(validated.attributes.pdf_raster_pages,0);
+ assert.equal(local.find(e=>e.message==='artifact pdf commit'&&e.event_type==='ARTIFACT_END').attributes.published_version,1);
+ assert.ok(!JSON.stringify([remote,local]).match(/PRIVATE[-_]|fixture-key/));
+ db.reserveChat=async()=> 'QUOTA';
+ const denied=await chatRoute(make({...data,taskId:crypto.randomUUID()}),env,db,{fetcher:()=>assert.fail('not admitted')});
+ assert.equal(denied.status,429);
+ assert.equal(log.at(-1).trace_id,null);
+});
+
+test('approved PDF page goes through the quota-metered provider once and is excluded from checkpoints and audits',async()=>{
+ const seen=[],events=[],checkpoints=[],actorLogs=[],jpeg='/9j/REVIEWPAGE==',artifactId='art_'+'a'.repeat(32);
+ const cfg={...env,AI_PDF_VISION_MODELS:'other, fixture-model'},usage={total_tokens:9,input_tokens:7,output_tokens:2};
+ const modelCall=(callId,command)=>({type:'function_call',id:'fc_'+callId,call_id:callId,name:'artifact_cli',arguments:JSON.stringify({command,content:null})});
+ const store={session:async()=>actor,reserveChat:async()=> 'OK',recordSystemEvent:async e=>actorLogs.push(e)};
+ const fetcher=async(url,options)=>{
+  const p=JSON.parse(options.body);seen.push(p);
+  const imageItems=p.input.flatMap(i=>Array.isArray(i.output)?i.output:[]).filter(i=>i.type==='input_image');
+  if(seen.length===2)assert.deepEqual(imageItems,[{type:'input_image',image_url:'data:image/jpeg;base64,'+jpeg,detail:'high'}]);
+  else assert.deepEqual(imageItems,[]);
+  const output=seen.length===1?[modelCall('review','artifact pdf review-page --id '+artifactId+' --if-revision 1 --page 2')]:
+   seen.length===2?[modelCall('check','artifact pdf check --id '+artifactId)]:[{type:'message',role:'assistant',content:[{type:'output_text',text:'Reviewed sampled page only'}]}];
+  return sse([{type:'response.completed',response:{status:'completed',model:'fixture-model',output,usage}}]);
+ };
+ const linker=createChatLinker({
+  request:async body=>chatRoute(make({...body,profileLevel:'L7'}),cfg,store,{fetcher}),
+  tool:()=>assert.fail('not WPS'),
+  audit:e=>events.push(e)
+ });
+ await linker.run({messages:[{role:'user',text:'Review the current PDF layout'}],
+  config:{model:'web',profileLevel:'L7'},signal:new AbortController().signal,runId:taskId,
+  checkpoint:async state=>checkpoints.push(state),emit:()=>{},publish:async()=>{},getOutput:()=>'',
+  artifact:async request=>request.command.includes('review-page')?
+   (assert.equal(request.pdfVision,true),{status:'SUCCESS',pdfReview:{artifactId,revision:1,page:2,jpeg}}):{status:'SUCCESS'}});
+ assert.equal(seen.length,3);
+ assert.ok(!JSON.stringify([events,checkpoints,actorLogs]).includes(jpeg));
+ assert.equal(actorLogs.filter(e=>e.event_type==='PDF_REVIEW_PROVIDER_INPUT'&&e.trace_id===taskId).length,1);
+});
+
+test('worker rejects disabled vision, wrong revision, and non-review tool image transport',async()=>{
+ const id='art_'+'c'.repeat(32),jpeg='/9j/REVIEWPAGE==';
+ const run=async({command,settings,revision=1})=>{
+  const argumentsValue=JSON.stringify({command,content:null});
+  return chatRoute(make({...data,profileLevel:'L7',messages:[...data.messages,
+   {role:'assistant',content:null,tool_calls:[{type:'function',id:'c1',function:{name:'artifact_cli',arguments:argumentsValue}}]},
+   {role:'tool',tool_call_id:'c1',content:'No text contained an image'}],
+   contexts:[[{type:'function_call',id:'f1',call_id:'c1',name:'artifact_cli',arguments:argumentsValue}]],
+   pdfReviewImage:{artifactId:id,revision,page:1,jpeg,callId:'c1'}}),settings,
+   {session:async()=>actor,reserveChat:()=>assert.fail('do not reserve')},{fetcher:()=>assert.fail('no provider request')});
+ };
+ const command='artifact pdf review-page --id '+id+' --if-revision 1 --page 1',enabled={...env,AI_PDF_VISION_MODELS:'fixture-model'};
+ assert.equal((await run({command,settings:env})).status,400);
+ assert.equal((await run({command,settings:enabled,revision:2})).status,400);
+ assert.equal((await run({command:'artifact pdf check --id '+id,settings:enabled})).status,400);
+});

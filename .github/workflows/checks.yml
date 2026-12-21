@@ -54,6 +54,8 @@ jobs:
         if: ${{ !cancelled() }}
       - run: python tests/image_viewer_ui.py
         if: ${{ !cancelled() }}
+      - run: python tests/modal_guard_ui.py
+        if: ${{ !cancelled() }}
       - run: python tests/attachment_ui.py
         if: ${{ !cancelled() }}
       - run: python tests/chat_multitab.py
@@ -71,6 +73,12 @@ jobs:
       - run: python tests/chat_responsive_ui.py
         if: ${{ !cancelled() }}
       - run: python tests/artifact_command_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/pdf_worker_benchmark.py
+        if: ${{ !cancelled() }}
+      - run: python tests/pdf_index_storage_ui.py
+        if: ${{ !cancelled() }}
+      - run: python tests/pdf_stage_resume_ui.py
         if: ${{ !cancelled() }}
       - run: python tests/pdf_viewer_ui.py
         if: ${{ !cancelled() }}

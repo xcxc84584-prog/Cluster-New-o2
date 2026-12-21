@@ -28,11 +28,11 @@ export function createPolicy({storage,actorId}){
  function effective(id,s=read()){
   id=canonical(id);if(!nodes.includes(id))throw fail('UNKNOWN_COMMAND');
   const a=lineage(id).map(k=>s.rules[k]).filter(Boolean);
-  return a.includes('DENY')?'DENY':a.at(-1)||'AUTO';
+  return a.includes('DENY')?'DENY':registeredCommandFor(id)?.requiresConsent?'QUERY':a.at(-1)||'AUTO';
  }
  // An always grant is scoped to the command, mount, path and executor; payload size is still enforced.
  const scope=r=>r.command.startsWith('artifact ')?JSON.stringify(['artifact',r.source,r.args.room,r.args.id??null,r.agentSession??null]):JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
- function allowed(r,s=read()){const state=effective(r.command,s);return state==='AUTO'||state==='QUERY'&&s.grants.some(g=>g.command===r.command&&g.scope===scope(r));}
+ function allowed(r,s=read()){const state=effective(r.command,s);return state==='AUTO'||state==='QUERY'&&!registeredCommandFor(r.command)?.requiresConsent&&s.grants.some(g=>g.command===r.command&&g.scope===scope(r));}
  function setRule(id,mode,cascade=false){
   id=canonical(id);if(!nodes.includes(id)||!modes.includes(mode))throw fail('INVALID_ARGUMENT');
   return update(s=>{s.rules[id]=mode;if(cascade)for(const k of Object.keys(s.rules))if(k.startsWith(id+' '))delete s.rules[k];

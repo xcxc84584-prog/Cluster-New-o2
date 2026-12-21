@@ -1,8 +1,8 @@
 const locales=['zh','en','fr','ja','es','hi'];
 const i18n=(...words)=>Object.freeze(Object.fromEntries(locales.map((key,i)=>[key,words[i]])));
-function spec(parts,description,required=[],optional=[]){
+function spec(parts,description,required=[],optional=[],extra={}){
  const id=parts.join('.'),path=parts.join(' '),action=parts.at(-1);
- return Object.freeze({id,path,parts:Object.freeze(parts),action,engine:'artifact',mode:parts[1]||null,version:'V1',label:i18n(...locales.map(()=>action)),description,defaultPermission:'AUTO',required:Object.freeze(required),optional:Object.freeze(optional),usage:[path,...required.map(x=>'--'+x+' <'+x+'>'),...optional.map(x=>'[--'+x+' <'+x+'>]')].join(' ')});
+ return Object.freeze({id,path,parts:Object.freeze(parts),action,engine:'artifact',mode:parts[1]||null,version:'V1',label:i18n(...locales.map(()=>action)),description,defaultPermission:extra.requiresConsent?'QUERY':'AUTO',...extra,required:Object.freeze(required),optional:Object.freeze(optional),usage:[path,...required.map(x=>'--'+x+' <'+x+'>'),...optional.map(x=>'[--'+x+' <'+x+'>]')].join(' ')});
 }
 export const ARTIFACT_NODES=Object.freeze([
  spec(['artifact'],i18n('管理產出的附件','Manage generated attachments','Gérer les pièces jointes générées','生成された添付ファイルを管理','Gestionar archivos adjuntos generados','बनाए गए अटैचमेंट प्रबंधित करें')),
@@ -32,6 +32,7 @@ export const PDF_COMMANDS=Object.freeze([
  pdf('compose','write'),pdf('render','validate'),
  spec(['artifact','pdf','stream-read'],i18n('讀取已提交 PDF 的二進位區段','Read committed PDF binary range','Lire une plage binaire PDF','確定 PDF の範囲を読む','Leer rango binario PDF','PDF बाइनरी खंड पढ़ें'),['id','offset','length'],['if-version']),
  spec(['artifact','pdf','check'],i18n('讀取 PDF 排版檢查','Read PDF layout check','Lire le contrôle de mise en page','PDF レイアウト診断','Leer revisión de diseño','PDF लेआउट जाँच'),['id']),
+ spec(['artifact','pdf','review-page'],i18n('本次允許將指定頁面影像送給模型檢視','Ask consent to send a single PDF page image to the model','Autoriser l’envoi d’une page PDF au modèle','PDF の指定ページ画像をモデルへ送信する許可を求める','Pedir permiso para enviar una página PDF al modelo','एक PDF पृष्ठ की छवि मॉडल को भेजने की अनुमति लें'),['id','if-revision','page'],[],{requiresConsent:true,chatOnly:true}),
  spec(['artifact','pdf','repair'],i18n('驗證候選修復排版','Validate candidate layout repair','Valider la correction de mise en page','レイアウト修正を検証','Validar reparación de diseño','लेआउट सुधार सत्यापित करें'),['id','content-ref','if-revision']),
 
 ]);

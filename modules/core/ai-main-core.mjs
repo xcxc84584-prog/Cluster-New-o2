@@ -6,8 +6,11 @@ export const PROFILE_LEVELS=Object.freeze(['L0','L1','L2','L3','L4','L5','L6','L
 export const DEFAULT_PROFILE='L3';
 export const MODEL_MODES=Object.freeze(['none','web','luna','sol','custom']);
 export const STORAGE_POLICY=Object.freeze({attachmentUploadBytes:20*MiB,attachmentPendingBytes:32*MiB,markdownAttachmentChunkBytes:384*KiB,artifactFileBytes:16*MiB,artifactRoomBytes:128*MiB,artifactDocuments:96});
-export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSourcePreviewBytes:512*KiB,pdfCanvasPixels:4*MiB,pdfMaxPages:2000});
-export const TRANSFER_POLICY=Object.freeze({threshold:8*MiB,chunkBytes:MiB,inflight:1,retries:3,previewBytes:64*KiB,stageBytes:256*MiB,stagingReserveBytes:8*MiB,sessionMs:360000});
+export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSourcePreviewBytes:512*KiB,markdownMathReflowNodes:160,markdownMathReflowBatch:24,pdfCanvasPixels:4*MiB,pdfMaxPages:2000,
+ pdfViewer:Object.freeze({low:Object.freeze({canvasBytes:32*MiB,dpr:1.5,marginPx:0}),standard:Object.freeze({canvasBytes:64*MiB,dpr:2,marginPx:420}),high:Object.freeze({canvasBytes:128*MiB,dpr:3,marginPx:760})}),
+ pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096,maxIdentifiers:8})
+});
+export const TRANSFER_POLICY=Object.freeze({threshold:8*MiB,chunkBytes:MiB,inflight:1,retries:3,previewBytes:64*KiB,stageBytes:256*MiB,stagingReserveBytes:8*MiB,sessionMs:360000,pdfStageResumeMs:30*minute});
 export const CHAT_POLICY=Object.freeze({
  models:Object.freeze({luna:'gpt-6-luna',sol:'gpt-6.2-sol'}),
  defaultWebModel:'gpt-6-luna',defaultMode:'web',guestLimit:10000,memberLimit:100000,
@@ -44,4 +47,22 @@ export const PROFILE_ERRORS=Object.freeze({
  rounds:'TOOL_ROUND_LIMIT',tools:'AI_TOOL_LIMIT',deadline:'AI_TASK_TIMEOUT',
  backpressure:'AI_REQUEST_BUSY',stream:'AI_STREAM_LIMIT',
  loop:'AI_TOOL_LOOP',snapshot:'AI_SNAPSHOT_MISMATCH',unknown:'UNKNOWN_OUTCOME',
+});
+
+export const INTERACTION_POLICY=Object.freeze({holdMs:480,movePx:9,actionMinWidth:48,auditIntervalMs:1500});
+export const PDF_COMPILER_POLICY=Object.freeze({deadlineMs:120000,guardIntervalMs:300,idleMs:15000,idleWasmBytes:256*MiB,maxJobs:8,desktopMemoryGiB:8,desktopConcurrency:2,assetBytes:128*1024*1024,sourceChars:16*MiB});
+// Review is optional, revision-bound, and never a quality gate on its own.
+export const PDF_VISION_POLICY=Object.freeze({levels:Object.freeze(['L7','INF']),maxReviewsPerTask:2,maxSide:1024,maxRangeBytes:512*KiB,maxBase64Chars:260000,timeoutMs:20000});
+// Deterministic PDF layout analysis; semantic/vision capability is negotiated separately.
+export const PDF_QUALITY_POLICY=Object.freeze({samplePages:12,repairAttempts:2,rasterSide:480,maxIssues:32,maxItems:20000,timeoutMs:90000,rangeBytes:65536,rasterCaps:Object.freeze([0,0,0,0,4,12,2000,2000,2000])});
+
+export const PDF_TEMPLATE_POLICY=Object.freeze({maxPrompt:MiB,maxFile:16*MiB,maxTotal:64*MiB,maxTemplates:96,maxFiles:16,chunkBytes:64*KiB,featureCacheBytes:MiB,featureCacheEntries:64,analyzerVersion:2,analysisConfig:'default-v1'});
+
+
+export const PDF_AUDIT_POLICY=Object.freeze({
+ phases:Object.freeze(['TYPST_LOADING','TYPST_INIT','TYPST_COMPILE','VISUAL_CHECK','INSPECTING','SLICING','REASSEMBLING','TRANSFERRING','VERIFYING','WAIT_CHUNK','PAUSED','COMMITTING','COMMITTED','PDF_REPAIR','PDF_SOURCE_SAVED','PDF_TEMPLATE_LOADED','PDF_COMMITTING','PDF_COMMITTED','PDF_EXPORTING','PDF_EXPORTED','PDF_REVIEW_RENDERING','PDF_REVIEW_PAGE_READY']),
+ events:Object.freeze(['PDF_COMPILE_START','PDF_COMPILE_END','PDF_WORKER_REUSE','PDF_WORKER_RELEASE','PDF_TEMPLATE_CACHE_HIT','PDF_TEMPLATE_CACHE_MISS','PDF_RESOURCE_BUDGET_EXCEEDED','PDF_STREAM_START','PDF_STREAM_COMMIT','PDF_QUALITY_ANALYZE','PDF_REVIEW_PAGE_READY','PDF_REPAIR_START','PDF_REPAIR_END']),
+ qualityCompletions:Object.freeze(['FINISHED','INCOMPLETE','TIMED_OUT']),
+ qualityStatuses:Object.freeze(['INCOMPLETE','REVIEW_REQUIRED','STRUCTURE_ONLY','NO_ISSUES_IN_SAMPLE','NO_HEURISTIC_ISSUES','TEXT_INVENTORY_ONLY']),
+ maxCounter:65535
 });

@@ -93,7 +93,8 @@ def main():
                 if f.locator('#plus').get_attribute('aria-expanded') == 'true':
                     f.locator('#plus').click()
                 f.locator('#plus').click()
-                f.locator('#tools button').filter(has_text='Agent').click()
+                if not f.locator('#tools button').filter(has_text='Usage').count():
+                    f.locator('#tools button').filter(has_text='Agent').click()
                 f.locator('#tools button').filter(has_text='Usage').click()
 
             def bill():

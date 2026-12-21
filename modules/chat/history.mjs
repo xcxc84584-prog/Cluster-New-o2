@@ -23,7 +23,7 @@ const zipLimit = {
 };
 const keys = ['manage','delete','download','cancelSelection','all','none','count','confirmDelete','confirmDownload','deleteText','downloadText','more','working','failed','deleted','downloaded'];
 
-export function createChatHistory({ state, language, t, icon, flush, openRoom, deleteRooms, busy, download, notice, audit }) {
+export function createChatHistory({ state, language, t, icon, flush, openRoom, deleteRooms, busy, download, notice, audit, guard }) {
  const history = $('chatHistory'), menu = $('historyManage'), confirmation = $('historyConfirm');
  const tags = [], selected = new Set();
  let target, cursor, loading = false, complete = false, acting = false, mode = '', allCount = null, epoch = 0;
@@ -97,7 +97,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
  function menuFor(id) {
   if (acting || mode || !history.open || menu.open) return false;
   if (busy()) { notice('runningChat'); return false; }
-  target = id; menu.showModal(); return true;
+  target = id; guard.open(menu); return true;
  }
  function append(room) {
   const button = document.createElement('button'), circle = document.createElement('span'), content = document.createElement('span');
@@ -109,30 +109,12 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   time.dateTime = Number.isFinite(Date.parse(room.time)) ? room.time : '';
   time.textContent = time.dateTime ? new Date(time.dateTime).toLocaleString(locale(language()), {timeZone:'Asia/Taipei'}) : '—';
   content.append(title, time); button.append(circle, content);
-  let timer, origin, suppress = false;
-  const stop = () => { clearTimeout(timer); origin = null; };
-  button.onpointerdown = e => {
-   if (!e.isPrimary || e.button !== 0) return;
-   stop(); suppress = false;
-   origin = e; if (!mode && !acting) timer = setTimeout(() => { suppress = menuFor(room.id); stop(); }, 480);
-  };
-  button.onpointermove = e => {
-   if (origin && origin.pointerId === e.pointerId && Math.hypot(e.clientX - origin.clientX, e.clientY - origin.clientY) > 10) {
-    suppress = true; stop();
-   }
-  };
-  button.onpointerup = stop;
-  button.onpointercancel = () => { suppress = true; stop(); };
-  button.onpointerleave = () => { if (origin) suppress = true; stop(); };
-  button.oncontextmenu = e => {
-   e.preventDefault();
-   if (!suppress) { stop(); suppress = menuFor(room.id); }
-  };
+  guard.bind(button,{hold:()=>menuFor(room.id),canHold:()=>!mode&&!acting});
   button.onkeydown = e => {
    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); menuFor(room.id); }
   };
   button.onclick = async e => {
-   if (acting || (e.detail && suppress) || menu.open) return;
+   if (acting || menu.open) return;
    if (mode) { selected.has(room.id) ? selected.delete(room.id) : selected.add(room.id); controls(); return; }
    if (busy()) { notice('runningChat'); return; }
    acting = true; controls();
@@ -268,10 +250,10 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
   } catch { record('select', 'ERROR', 0); say('failed'); }
   finally { acting = false; controls(); }
  };
- $('historyCommit').onclick = () => { if (selected.size && !acting) { updateConfirmation(); confirmation.showModal(); } };
+ $('historyCommit').onclick = () => { if (selected.size && !acting) { updateConfirmation(); guard.open(confirmation); } };
  confirmation.addEventListener('cancel', e => { if (acting) e.preventDefault(); });
  $('historyNo').onclick = () => confirmation.close();
- $('historyYes').onclick = async () => {
+ $('historyYes').onclick = () => guard.process(confirmation,async () => {
   if (!selected.size || acting) return;
   const ids = [...selected], op = mode, db = state();
   const run = {id:crypto.randomUUID(),start:performance.now()};
@@ -303,13 +285,13 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
    acting = false; controls();
    if (op === 'delete' && !mode) { reset({keepStatus:true}); $('historyClose').focus({preventScroll:true}); }
   }
- };
+ });
  return {
   localize,
   async open() {
    if (!state() || acting || history.open) return;
    if (busy()) { notice('runningChat'); return; }
-   history.showModal(); acting = true; controls(); say('working');
+   guard.open(history); acting = true; controls(); say('working');
    try { await flush(); acting = false; reset(); }
    catch { acting = false; say('failed'); controls(); }
   }

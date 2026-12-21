@@ -1,4 +1,5 @@
 import {CHAT_POLICY,PROFILE_ERRORS,resolveProfile,remainingMs,fault,byteSize} from "../core/ai-profile.mjs";
+import {PDF_VISION_POLICY} from '../core/ai-main-core.mjs';
 import {processInput} from './ai-io-processor/input.mjs';
 import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
@@ -10,6 +11,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
   const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
   const signal=AbortSignal.any([userSignal,timer]);
   const meter={rounds:0,tools:0,artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
+  let reviewImage=null;
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
   const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(performance.now()-started)})};
   const usageKeys={inputTokens:'input',outputTokens:'output',cachedTokens:'cached',reasoningTokens:'reasoning',totalTokens:'total'};
@@ -39,9 +41,14 @@ export function createChatLinker({request,tool,audit=()=>true}){
     // through the validated, actor-scoped WPS host and its permission/approval gates.
     const toolsAllowed=meter.tools<limits.tools&&round+1<limits.rounds;
     const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
-    const response=await requestModel(async(body,sig)=>{meter.requestBytes+=byteSize(JSON.stringify({...body,actorId:snapshot?.actorId||''}));return request(body,sig)},config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
+    const transient=reviewImage;reviewImage=null;
+    const response=await requestModel(async(body,sig)=>{
+     const next=transient?{...body,pdfReviewImage:transient}:body;
+     meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
+    },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
+    let supportsReview=false;
     let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
-    try{for await(const e of response.events){const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+    try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
     }finally{addUsage(roundUsage)}
     const result=response.result();log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
     if(result.finish!=='tool_calls'){
@@ -61,7 +68,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
      if(call.function?.name==='artifact_cli'){
       const started=performance.now(),id=call.id;
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
-       const match=typeof args?.command==='string'?args.command.match(/^artifact (md|pdf) (create|read|inspect|write|append|validate|commit|export|delete|compose|render|repair|check)\b/):null;
+       const match=typeof args?.command==='string'?args.command.match(/^artifact (md|pdf) (create|read|inspect|write|append|validate|commit|export|delete|compose|render|repair|check|review-page|template)\b/):null;
        const action=match?.[2];
        const op=({read:'READ',inspect:'SEARCH',write:'UPDATE',append:'UPDATE',create:'WRITE',delete:'DELETE'})[action]||'USE';
        const emitArtifact=data=>emit({type:'tool',id,op,target:action?match[1].toUpperCase()+' · '+action:'artifact_cli',data});
@@ -70,8 +77,23 @@ export function createChatLinker({request,tool,audit=()=>true}){
       else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
        Object.keys(args).some(k=>k!=='command'&&k!=='content')||!(args.content==null||typeof args.content==='string'))
        result={status:'ERROR',error:{code:'INVALID_ARGUMENT'}};
-      else result=await artifact({progress:(phase,done,total)=>emitArtifact({state:'running',intermediate:true,phase,done,total}),command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
-      emitArtifact({intermediate:false,state:result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
+      else if(action==='review-page'&&(!supportsReview||reviewImage||(meter.pdfReviewRequests??0)>=PDF_VISION_POLICY.maxReviewsPerTask))
+       result={status:'ERROR',error:{code:'PDF_VISION_UNAVAILABLE'}};
+      else {
+       if(action==='review-page')meter.pdfReviewRequests=(meter.pdfReviewRequests??0)+1;
+       result=await artifact({pdfVision:action==='review-page'&&supportsReview,progress:(phase,done,total)=>emitArtifact({state:'running',intermediate:true,phase,done,total}),command:args.command,content:args.content??undefined,callId:id,taskId:runId,source:'chat',signal,profileLevel:snapshot?.profileLevel||config.profileLevel||undefined});
+       if(result.pdfReview){
+        const {pdfReview,...rest}=result;
+        result=rest;
+        const candidate={...pdfReview,callId:id};
+        if(rest.status==='SUCCESS'&&byteSize(candidate)+byteSize(history)+byteSize(contexts)+4096<=limits.requestBytes){
+         reviewImage=candidate;
+         result.pdf_review={page:pdfReview.page,revision:pdfReview.revision,scope:'SINGLE_PAGE',status:'NOT_RUN_WITHOUT_IMAGE'};
+        }else result={...rest,status:'ERROR',error:{code:'PDF_VISION_REQUEST_LIMIT'}};
+       }
+      }
+      const cancelled=result.error?.code==='ARTIFACT_CANCELLED'||signal?.aborted;
+      emitArtifact({intermediate:false,...(cancelled&&match?.[1]==='pdf'?{phase:'PDF_CANCELLED',done:undefined,total:undefined}:{}),state:cancelled?'stopped':result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
      }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
      // A large local Artifact can be valid but its complete text may not fit
      // into the next bounded provider request. Do not claim a truncated read.

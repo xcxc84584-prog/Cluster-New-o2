@@ -124,7 +124,7 @@ def main():
             expect(attachments).to_have_count(2)
             expect(attachments.filter(has_text='old evidence.pdf').locator('button')).to_have_count(1)
             assert body.evaluate('()=>pageReads.files') == 0
-            attachments.filter(has_text='old note.md').locator('.attachment-button').click()
+            attachments.filter(has_text='old note.md').locator('.attachment-hit').click()
             expect(frame.locator('#mdv-preview h1')).to_have_text('Saved note')
             # Viewing a paged-in Markdown file reads only that file, not the PDF.
             assert body.evaluate('()=>pageReads.files') == 1
@@ -170,7 +170,7 @@ def main():
             expect(pending).to_be_visible()
             assert body.evaluate('()=>pageReads.chunks')==0
             assert body.evaluate('()=>pageReads.files')==0
-            pending.locator('.attachment-button').first.click()
+            pending.locator('.attachment-hit').click()
             expect(frame.locator('#mdv-source')).to_be_visible()
             prefix=frame.locator('#mdv-source').input_value()
             assert prefix == large[:512*1024].decode('utf-8',errors='ignore')
@@ -221,7 +221,7 @@ def main():
             }"""
             tab.evaluate(swap)
             frame.locator('#notice').evaluate("e=>e.textContent=''")
-            pending.locator('.attachment-button').first.click()
+            pending.locator('.attachment-hit').click()
             expect(frame.locator('#notice')).not_to_be_empty()
             expect(frame.locator('dialog.mdv:not(.pdfv)')).to_be_hidden()
             tab.evaluate(swap)

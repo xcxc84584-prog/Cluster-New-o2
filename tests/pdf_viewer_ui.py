@@ -8,7 +8,7 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1] / 'backend/dist'
 
-def fixture_pdf():
+def fixture_pdf(first_y=350, first_text="First page"):
     objects = [
         b'<< /Type /Catalog /Pages 2 0 R >>',
         b'<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>',
@@ -16,8 +16,8 @@ def fixture_pdf():
         b'<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 420] /Resources << /Font << /F1 5 0 R >> >> /Contents 7 0 R >>',
         b'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
     ]
-    for text in ('First page', 'Second page searchable'):
-        stream = f'BT /F1 15 Tf 24 350 Td ({text}) Tj ET'.encode()
+    for text, y in [(first_text, first_y), ('Second page searchable', 350)]:
+        stream = f'BT /F1 15 Tf 24 {y} Td ({text}) Tj ET'.encode()
         objects.append(b'<< /Length '+str(len(stream)).encode()+b' >>\nstream\n'+stream+b'\nendstream')
     data = b'%PDF-1.4\n'
     offsets = []
@@ -164,6 +164,36 @@ def main():
         expect(page.locator('[data-p=count]')).to_have_text('1/1')
         page.locator('[data-p=close]').click()
         expect(page.locator('.pdfv')).not_to_be_visible()
+        repair = page.evaluate('''async ([bad,fixed,joined])=>{
+          const {analyzePdf}=await import('/assets/chat/pdf-analysis.mjs');
+          const {assessPdfRepair}=await import('/assets/artifact/pdf-quality.mjs');
+          const read=async bytes=>(await analyzePdf(Uint8Array.from(bytes),{allText:true,level:'L3'})).quality;
+          const before=await read(bad),after=await read(fixed),mergedWords=await read(joined);
+          return {before:before.status,after:after.status,issues:before.issueTotals,
+            rejection:assessPdfRepair(before,after),contentRejection:assessPdfRepair(before,mergedWords),
+            sameText:before.textFingerprint===after.textFingerprint};
+        }''',[list(fixture_pdf(first_y=415)),list(fixture_pdf()),list(fixture_pdf(first_text='Firstpage'))])
+        assert repair['before']=='REVIEW_REQUIRED' and repair['issues']['TEXT_OUTSIDE_PAGE']==1, repair
+        assert repair['after']=='NO_HEURISTIC_ISSUES' and repair['sameText'] and repair['rejection'] is None, repair
+        assert repair['contentRejection']=='PDF_REPAIR_CONTENT_CHANGED', repair
+        # PDF.js creates an actual JPEG from the bounded byte-range adapter.
+        visual = page.evaluate('''async src=>{
+          const {reviewPdfPage}=await import('/assets/chat/pdf-review-page.mjs');
+          const bytes=Uint8Array.from(src);let reads=0;
+          const image=await reviewPdfPage({size:bytes.length,page:2,guard:()=>{},read:async(a,b)=>{reads++;return bytes.subarray(a,b)}});
+          return {prefix:image.slice(0,4),chars:image.length,reads};
+        }''',list(fixture_pdf()))
+        assert visual['prefix']=='/9j/' and 1000<visual['chars']<=260000 and visual['reads']>0, visual
+        bounds = page.evaluate('''async src=>{
+          const {reviewPdfPage}=await import('/assets/chat/pdf-review-page.mjs');
+          const bytes=Uint8Array.from(src);let reads=0;
+          const ctrl=new AbortController();ctrl.abort();
+          const read=async(a,b)=>{reads++;return bytes.subarray(a,b)};
+          const result=async(options)=>{try{await reviewPdfPage({size:bytes.length,page:1,guard:()=>{},read,...options});return 'UNEXPECTED_SUCCESS'}catch(e){return e.artifactCode}};
+          const cancelled=await result({signal:ctrl.signal}),badPage=await result({page:0}),badSize=await result({size:0});
+          return {cancelled,badPage,badSize,reads};
+        }''',list(fixture_pdf()))
+        assert bounds=={'cancelled':'ARTIFACT_CANCELLED','badPage':'PDF_VISION_PAGE_UNAVAILABLE','badSize':'PDF_VISION_PAGE_UNAVAILABLE','reads':0}, bounds
         # Exercise the production Typst WASM browser worker, its packaged CJK font,
         # PDF.js validation, and the actual viewer with generated searchable text.
         result=page.evaluate("""async()=>{
@@ -215,6 +245,37 @@ def main():
           return {match:part.every((v,i)=>v===bytes[1024*1024-8+i]),hash:hash===sha256,count,remaining};
         }""")
         assert streamed=={'match':True,'hash':True,'count':1,'remaining':0},streamed
+        result=page.evaluate('''async raw=>{
+          const {analyzePdf}=await import('/assets/chat/pdf-analysis.mjs');
+          const bytes=Uint8Array.from(raw);
+          const full=await analyzePdf(bytes,{retainBytes:true,allText:true,level:'L6'});
+          const timerMs=17013, schedule=window.setTimeout;
+          let deadline,partial,code,cancelled;
+          window.setTimeout=(fn,delay,...args)=>{
+            if(delay===timerMs){deadline=fn;return schedule(()=>{},80000)}
+            return schedule(fn,delay,...args);
+          };
+          try{
+            await analyzePdf(bytes,{retainBytes:true,allText:true,level:'L6',budgetMs:timerMs,
+             progress:(_,n)=>{if(n===1)deadline()}});
+          }catch(e){code=e.artifactCode;partial=e.quality}
+          finally{window.setTimeout=schedule}
+          const ctrl=new AbortController();
+          try{
+            await analyzePdf(bytes,{retainBytes:true,level:'L6',signal:ctrl.signal,
+             progress:(_,n)=>{if(n===1)ctrl.abort()}});
+          }catch(e){cancelled=e.artifactCode}
+          return {full:full.quality,partial,code,cancelled};
+        }''',list(fixture_pdf()))
+        assert result['full']['coverage']['raster']=='COMPLETE'
+        assert result['code']=='PDF_ANALYSIS_TIMEOUT'
+        assert result['partial']['completion']=='TIMED_OUT'
+        assert result['partial']['status']=='INCOMPLETE'
+        assert result['partial']['scope']['completedRasterPages']==1
+        assert result['partial']['scope']['plannedRasterPages']==2
+        assert result['partial']['coverage']['raster']=='PARTIAL'
+        assert 'textFingerprint' not in result['partial']
+        assert result['cancelled']=='ARTIFACT_CANCELLED'
         check_page_zoom(browser,f'http://127.0.0.1:{server.server_port}')
         browser.close()
 if __name__=='__main__':

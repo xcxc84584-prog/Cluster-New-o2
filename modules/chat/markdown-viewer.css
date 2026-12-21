@@ -88,3 +88,14 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 
 /* One-finger scroll remains native; zoom is local to the viewer. */
 :where(.mdv[data-local-viewer],.mdv[data-local-viewer] *){touch-action:pan-x pan-y}
+
+/* Use real layout lines so tall fractions/matrices expand the scrollable
+   document vertically rather than overlapping the next line. */
+#mdv-preview .mdv-math-flow{display:inline-flex;flex-wrap:wrap;align-items:baseline;vertical-align:baseline;column-gap:.3em;row-gap:.45em;line-height:normal;font-size:inherit;overflow:visible}
+#mdv-preview .md-math-line:has(>.mdv-math-flow){inline-size:100%;max-inline-size:100%;justify-content:center;align-items:flex-end}
+#mdv-preview .md-math-line>.mdv-math-flow{font-size:1.1em;justify-content:center}
+#mdv-preview .mdv-math-part{display:inline-block;flex:none;white-space:nowrap;line-height:normal}
+#mdv-preview .mdv-math-part>math{display:inline math;inline-size:max-content;max-inline-size:none}
+#mdv-preview .mdv-math-probe{position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;white-space:nowrap;inline-size:max-content}
+#mdv-preview .mdv-math-scaled{position:relative;overflow:hidden;vertical-align:middle}
+#mdv-preview .mdv-math-scaled>math{position:absolute;left:2px;top:2px;transform-origin:top left}

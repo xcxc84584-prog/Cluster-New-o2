@@ -16,7 +16,7 @@ $$。
 - **常數法則：**若 $f(x)=c$，則 $f'(x)=0$。
 
 $$
-""" + " + ".join([r"\frac{x^{n+1}}{n+1}"]*24) + "\n$$\n"
+""" + " + ".join([r"\frac{x^{n+1}}{n+1}"]*24) + "\n$$\n\n$$\n" + r"\begin{bmatrix}" + " & ".join([r"\frac{x^{10}}{12345}"]*10) + chr(92)*2 + " & ".join(["y"]*10) + r"\end{bmatrix}" + "\n$$\n\nInline formula $"+ " + ".join([r"\frac{m^{n+1}}{123}"]*18) +"$ remains readable.\n"
 FULL = """el=>{
  const r=el.getBoundingClientRect(),v=el.ownerDocument.defaultView.visualViewport;
  return Math.abs(r.left-(v?.offsetLeft||0))<=1 && Math.abs(r.top-(v?.offsetTop||0))<=1 &&
@@ -75,8 +75,8 @@ def main():
             assert dialog.evaluate(FULL)
             assert page.locator('#mdv-close').evaluate(
                 'e=>e.offsetWidth===44&&e.offsetHeight===44&&getComputedStyle(e).borderRadius==="9px"')
-            expect(page.locator('#mdv-preview math')).to_have_count(5)
-            expect(page.locator('#mdv-preview .md-math-block')).to_have_count(2)
+            expect(page.locator('#mdv-preview .md-math-block').first.locator('math')).to_have_count(1)
+            expect(page.locator('#mdv-preview .md-math-block')).to_have_count(3)
             expect(page.locator('#mdv-preview .md-math-punctuation')).to_have_text('。')
             expect(page.locator('#mdv-preview strong')).to_have_text('常數法則：')
             expect(page.locator('#mdv-preview .md-math-block').first.locator('mfrac')).to_have_count(1)
@@ -105,9 +105,20 @@ def main():
                 previous.right<=next.left && next.right<=footer.right &&
                 [save,mode,search,previous,next].every(x=>x.top===save.top);
             }''')
-            wide=page.locator('.md-math-block').last
-            assert wide.evaluate("e=>e.scrollWidth>e.clientWidth&&e.firstElementChild.getBoundingClientRect().left>=e.getBoundingClientRect().left-1")
-            assert wide.evaluate("e=>{e.scrollLeft=e.scrollWidth;return e.scrollLeft>0}")
+            wide=page.locator('.md-math-block').nth(1)
+            expect(wide.locator('mfrac')).to_have_count(24)
+            page.wait_for_function('''()=>{
+              const e=document.querySelectorAll('.md-math-block')[1], parts=[...e.querySelectorAll('.mdv-math-part')];
+              return new Set(parts.map(p=>Math.round(p.getBoundingClientRect().top))).size>2&&e.scrollWidth<=e.clientWidth+1;
+            }''')
+            matrix=page.locator('.md-math-block').nth(2)
+            expect(matrix.locator('.mdv-math-part mtable mtr')).to_have_count(2)
+            expect(matrix.locator('.mdv-math-part mtable mtd')).to_have_count(20)
+            assert matrix.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+            inline=page.locator('#mdv-preview > div').filter(has_text='Inline formula')
+            expect(inline.locator('.mdv-math-flow mfrac')).to_have_count(18)
+            assert inline.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+
             page.set_viewport_size({'width':1280,'height':800})
             expect(page.locator('#mdv-preview table')).to_have_count(1)
             expect(page.locator('#mdv-preview img')).to_have_count(0)

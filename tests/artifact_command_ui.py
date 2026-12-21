@@ -40,7 +40,8 @@ SETUP = """async()=>{
    note({event_type:'ARTIFACT_END',operation_id,event_id:operation_id,timestamp_utc:new Date().toISOString(),task_id:'fixture-task',actor_id:'fixture',status,error_code:error,attributes:attrs});
    return {status,error};
   }});
- window.fixture={localize:i=>panel.setLanguage(i),received:()=>received,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale]};
+ window.fixture={review:()=>{window.reviewResult=null;void core.authorizeArtifact({source:'chat',commandId:'artifact.pdf.review-page',
+  roomId:'room-a',artifactId:'art_review',page:2,revision:4},{verify:()=>true}).then(g=>{window.reviewResult=g();});},localize:i=>panel.setLanguage(i),received:()=>received,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale]};
 }"""
 
 
@@ -126,6 +127,7 @@ def main():
         assert all('artifact md '+x in exported for x in ('create','write','append','read','inspect','validate','commit','export','delete'))
         assert 'wps direct file read' in exported
         assert '## wps stream resume' in exported
+        assert '## artifact pdf review-page' in exported and 'Chat only · one-time approval' in exported
         assert '## md document patch' in exported
         assert '## md file append' in exported and 'Internal only · '+chr(96)+'wps direct file append' in exported
         row('artifact md write').locator('.wps-mode').click()
@@ -155,6 +157,12 @@ def main():
         expect(record.locator('pre')).to_contain_text('"source_channel": "web"')
         expect(record.locator('pre')).not_to_contain_text('Private test content')
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.evaluate('fixture.localize(1); fixture.review()')
+        expect(control('auth')).to_contain_text('Send only this page image to the current AI model, not the PDF.')
+        expect(control('auth')).to_contain_text('2 / 4')
+        expect(control('always')).to_be_hidden()
+        control('once').click()
+        page.wait_for_function('reviewResult === true')
         browser.close()
 
 

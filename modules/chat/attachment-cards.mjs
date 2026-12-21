@@ -20,7 +20,7 @@ function badge(file) {
 }
 const make = (tag, cls) => Object.assign(document.createElement(tag),{className:cls});
 const bytes = f => Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
-export function createAttachmentCards({language, icon, canPreview, preview, remove}) {
+export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage}) {
  const label = (i,n) => (words[language()] || words.en)[i].replace('{n}',String(n ?? ''));
  const size = n => {
   const unit = n >= 1024 ** 2 ? 'MB' : n >= 1024 ? 'KB' : 'B';
@@ -48,31 +48,31 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   name.textContent = file.name;name.title = file.name;length.textContent = size(bytes(file));info.append(name,length);return info;
  }
  const summarize = files => label(1,files.length)+' · '+size(files.reduce((n,f)=>n+bytes(f),0));
- function row(file, options, index) {
+ function row(file, options, index, inCollection=false) {
   const el = make('div','attachment-row');
-  el.append(badge(file),metadata(file));
-  if (!options.readonly) {
-   if (canPreview(file)) el.append(action('preview',4,() => preview(options.files,index)));
-   if (options.pending) el.append(action('trash',5,() => {
-    if (!remove(file)) return;
-    options.files = options.files.filter(item => item !== file);
-    if (dialog.open) {
-     if (options.files.length) renderDialog();
-     else dialog.close();
-    }
-   }));
+  const hit=make(options.readonly?'div':'button','attachment-hit');
+  if(!options.readonly){
+   hit.type='button';hit.onclick=()=>canPreview(file)?preview(options.files,index):unsupported();
+   guard.bind(hit,{canHold:()=>!!options.message,hold:()=>manage(options.message,inCollection?file:null)});
   }
+  hit.append(badge(file),metadata(file));el.append(hit);
+  if(!options.readonly&&options.pending)el.append(action('trash',5,()=>{
+   if(!remove(file))return;
+   options.files=options.files.filter(item=>item!==file);
+   if(dialog.open){if(options.files.length)renderDialog();else dialog.close()}
+  }));
   return el;
  }
  function renderDialog() {
   title.textContent = label(0);summary.textContent = summarize(active.files);
   close.setAttribute('aria-label',label(3));close.title = label(3);
-  list.replaceChildren(...active.files.map((f,i)=>row(f,active,i)));
+  const scroll=list.scrollTop;
+  list.replaceChildren(...active.files.map((f,i)=>row(f,active,i,true)));list.scrollTop=scroll;
  }
  dialog.addEventListener('close',()=>{if(owner?.isConnected)owner.focus();active=null;owner=null;});
- function render(files,{pending=false, readonly=false}={}) {
+ function render(files,{pending=false, readonly=false,message=null}={}) {
   const card = make('div','attachment-card');
-  const options = {files,pending,readonly};
+  const options = {files,pending,readonly,message};
   if (files.length === 1) { card.append(row(files[0],options,0));return card; }
   const group = make(readonly?'div':'button','attachment-group');
   const stack = make('span','attachment-stack');stack.innerHTML = icon('stack');
@@ -81,9 +81,10 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   if (!readonly) {
    const chevron = make('span','attachment-arrow');chevron.innerHTML = icon('expandFile');group.append(chevron);
    group.type = 'button';group.setAttribute('aria-haspopup','dialog');group.setAttribute('aria-label',label(2)+' · '+desc.textContent);
-   group.onclick = () => {active=options;owner=group;renderDialog();dialog.showModal();};
+   guard.bind(group,{canHold:()=>!!message,hold:()=>manage(message,null)});
+   group.onclick = () => {active=options;owner=group;renderDialog();guard.open(dialog);};
   }
   card.append(group);return card;
  }
- return {render,localize(){if(dialog.open&&active)renderDialog()},close(){if(dialog.open)dialog.close()},dispose(){dialog.remove()}};
+ return {render,update(message,files){if(!dialog.open||active?.message!==message)return;active.files=files;if(files.length)renderDialog();else dialog.close()},localize(){if(dialog.open&&active)renderDialog()},close(){if(dialog.open)dialog.close()},dispose(){dialog.remove()}};
 }

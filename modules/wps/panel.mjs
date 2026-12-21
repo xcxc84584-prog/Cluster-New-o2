@@ -1,6 +1,8 @@
-import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
+import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
+ artifactVisionPage:['頁碼／修訂','Page / revision','Page / révision','ページ／リビジョン','Página / revisión','पृष्ठ / संशोधन'],
+ artifactVisionConsent:['只將這一頁的影像傳給目前的 AI 模型，不傳整份 PDF。','Send only this page image to the current AI model, not the PDF.','Envoyer uniquement cette image au modèle IA, pas le PDF entier.','PDF 全体ではなく、このページ画像だけを現在の AI モデルに送信します。','Enviar solo la imagen de esta página al modelo de IA, no el PDF entero.','केवल इस पृष्ठ की छवि वर्तमान AI मॉडल को भेजें, पूरी PDF नहीं।'],
  artifactContent:['Markdown 內容（另行傳送，不放進命令）','Markdown content (sent separately from the command)','Contenu Markdown (envoyé hors commande)','Markdown の内容（コマンドとは別送）','Contenido Markdown (enviado aparte del comando)','Markdown सामग्री (कमांड से अलग भेजी जाती है)'],
  artifactOpenChat:['請先開啟要操作的聊天室，再回到網頁命令功能。','Open the target chat room before returning to Web commands.','Ouvrez la conversation cible avant de revenir aux commandes web.','対象のチャットルームを開いてから Web コマンドに戻ってください。','Abre la sala de chat antes de volver a los comandos web.','वेब कमांड पर लौटने से पहले लक्षित चैट कक्ष खोलें।'],
  artifactRoom:['聊天室','Chat room','Conversation','チャットルーム','Sala de chat','चैट कक्ष'],
@@ -176,6 +178,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    list.append(r);
    if(expanded&&isLeaf){
     list.append(el('code',usage(descriptor),'wps-usage'));
+    if(descriptor.chatOnly)list.append(el('small',chatOnlyLabel(locale()),'wps-usage'));
     if(descriptor.internalOnly)list.append(el('small',internalCommandLabel(locale())+' · '+policyId,'wps-usage'));
    }
    if(expanded&&!isLeaf){
@@ -187,7 +190,8 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  }
  function edit(id,policyId=id){target=policyId;draft=core.effective(policyId);$('editpath').textContent=id===policyId?id:id+' → '+policyId;$('cascade').hidden=leaf.has(id);$('save').hidden=id==='wps';renderChoices();$('editor').showModal();}
  function renderChoices(){
-  $('choices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
+  const consent=UI_COMMANDS.some(c=>c.id===target&&c.requiresConsent);
+  $('choices').replaceChildren(...(consent?['DENY','QUERY']:['DENY','QUERY','AUTO']).map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
  }
  function save(cascade){runSafe(async()=>{await core.setRule(target,draft,cascade);$('editor').close();renderTree();notice('saved');});}
  let deletable=[];
@@ -239,12 +243,13 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   const args=detail.request.args,artifact=detail.kind==='artifact-command';
   const rows=artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
    [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
+  if(detail.onceOnly)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(args.executor)rows.push(['executor',args.executor]);
   if(args.encoding)rows.push(['encoding',args.encoding]);
   if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
   $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;return [label,el('dd',v)];}));
-  $('always').hidden=!artifact&&detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
+  $('always').hidden=!!detail.onceOnly||!artifact&&detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
   return new Promise(resolve=>{
    const timer=setTimeout(()=>finish('reject'),Math.max(0,detail.deadlineMs));
    pending={resolve,timer,requestPermission:detail.requestPermission};

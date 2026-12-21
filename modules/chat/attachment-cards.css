@@ -32,3 +32,6 @@
 @media(max-width:360px){.attachment-row,.attachment-group{padding-inline:5px;gap:4px}.attachment-badge{width:28px;height:36px}}
 .attachment-image,.attachment-image:hover{display:block;padding:0;overflow:hidden;background:transparent;max-width:100%;margin:0 0 5px}
 .attachment-image img{display:block;max-width:100%;max-height:280px;width:auto;height:auto;object-fit:contain}
+
+.attachment-hit,.attachment-hit:hover{display:flex;flex:1;align-items:center;gap:inherit;min-width:0;text-align:start;color:inherit;background:transparent;border:0;padding:0;min-height:46px;touch-action:pan-y}
+button.attachment-hit:focus-visible{outline:2px solid var(--accent);outline-offset:2px}

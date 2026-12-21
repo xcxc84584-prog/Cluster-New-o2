@@ -68,9 +68,10 @@ export function authEvents(flow, outcome, stage, reason) {
 }
 
 // Server-side only: callers supply verified actor IDs and fixed operation labels.
-export function systemEnvelope(actor,event,status,{task=null,category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs'}={}){
-  return {schema_version:1,project_id:PROJECT,plugin_id:'agent',task_id:event,event_id:crypto.randomUUID(),timestamp_utc:new Date().toISOString(),actor_id:actor,
-    event_type:event,operation_id:task,chain_id:null,chain_run_id:task,trace_id:null,span_id:null,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} )}};
+export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=null,plugin='agent',category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs'}={}){
+  const eventId=crypto.randomUUID();
+  return {schema_version:1,project_id:PROJECT,plugin_id:plugin,task_id:event,event_id:eventId,timestamp_utc:new Date().toISOString(),actor_id:actor,
+    event_type:event,operation_id:trace?eventId:task,chain_id:trace?chainId:null,chain_run_id:trace||task,trace_id:trace,span_id:trace?eventId:null,parent_span_id:trace,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} )}};
 }
 export async function systemEvent(db,actor,event,status,detail={}){
   if(!db?.recordSystemEvent||!actor)return;

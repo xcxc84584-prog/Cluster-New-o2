@@ -3,7 +3,22 @@
 import {artifactDigest,artifactError} from './markdown.mjs';
 import {TEMPLATE_NODES,TEMPLATE_COMMANDS} from './registry.mjs';
 import {encode,digest} from '../stream/core.mjs';
-const fail=artifactError, maxPrompt=1_048_576,maxFile=16*1_048_576,maxTotal=64*1_048_576,maxTemplates=96,maxFiles=16;
+import {PDF_TEMPLATE_POLICY as policy} from '../core/ai-main-core.mjs';
+const fail=artifactError,{maxPrompt,maxFile,maxTotal,maxTemplates,maxFiles,chunkBytes}=policy;
+const featureCache=new Map();let cacheBytes=0;
+function featureHit(key){
+ const record=featureCache.get(key);if(!record)return null;
+ featureCache.delete(key);featureCache.set(key,record);return JSON.parse(record.value);
+}
+function featurePut(key,features){
+ const value=JSON.stringify(features);if(!value)return;
+ const bytes=new TextEncoder().encode(key+value).byteLength;if(bytes>policy.featureCacheBytes)return;
+ if(featureCache.has(key)){cacheBytes-=featureCache.get(key).bytes;featureCache.delete(key)}
+ while(featureCache.size&&(featureCache.size>=policy.featureCacheEntries||cacheBytes+bytes>policy.featureCacheBytes)){
+  const oldest=featureCache.keys().next().value;cacheBytes-=featureCache.get(oldest).bytes;featureCache.delete(oldest);
+ }
+ featureCache.set(key,{value,bytes});cacheBytes+=bytes;
+}
 const idPattern=/^tpl_[a-f0-9]{32}$/, filePattern=/^tf_[a-f0-9]{32}$/;
 const validName=s=>typeof s==='string'&&s===s.trim()&&s.length>0&&s.length<=128&&!/[\/\\\u0000-\u001f\u007f]/u.test(s);
 const newId=prefix=>prefix+crypto.randomUUID().replaceAll('-','');
@@ -26,15 +41,15 @@ const inspectMount=async(tool,file,guard)=>{
  }
  return r.result;
 };
-async function readMount(tool,file,info,offset,length,guard){
+async function readMount(tool,file,info,offset,length,guard,verifyAfter=true){
  const args=' --resource '+JSON.stringify(file.resource)+(file.relativePath?' --path '+JSON.stringify(file.relativePath):'');
  guard();let r=await tool('wps stream read'+args+' --offset '+offset+' --length '+length);guard();
  if(r?.status!=='SUCCESS')throw fail(r?.error||'PDF_TEMPLATE_MOUNT_UNAVAILABLE');
  const bytes=decode(r.result.data);if(bytes.length!==length||digest(bytes)!==r.result.sha256)throw fail('PDF_TEMPLATE_FILE_CORRUPTED');
- const latest=await inspectMount(tool,file,guard);if(!latest||latest.version!==info.version)throw fail('PDF_TEMPLATE_FILE_CHANGED');return bytes;
+ if(verifyAfter){const latest=await inspectMount(tool,file,guard);if(!latest||latest.version!==info.version||latest.bytes!==info.bytes)throw fail('PDF_TEMPLATE_FILE_CHANGED')}return bytes;
 }
 function missingFile(file){return {path:file.path,file:file.name,role:file.role}}
-export async function runTemplates(command,params,{templateStore,request,content,uploads,templateMount,guard,now,analyzeExample,progress}){
+export async function runTemplates(command,params,{templateStore,request,content,uploads,templateMount,guard,now,analyzeExample,progress,observePdf}){
  if(typeof templateStore?.run!=='function')throw fail('PDF_TEMPLATE_STORAGE_UNAVAILABLE');
  const action=command.action,mutating=['register-text','register-upload','register-mount','unregister','unregister-missing'].includes(action);
  if(mutating&&request.source!=='web')throw fail('PDF_TEMPLATE_USER_ONLY');
@@ -109,21 +124,30 @@ export async function runTemplates(command,params,{templateStore,request,content
    for(const file of files){const state=await checkFile(item,file,(action==='use'||action==='analyze')||action==='read-file'&&file.id===params['file-id']);states.push(state);missing.push(...state.missing)}
    if(missing.length)return {template:item,missing,error:'PDF_TEMPLATE_PATH_MISSING'};
    if(action==='inspect')return {template:item,missing:[]};
-   async function readBytes(file,state,offset,length){return file.source==='mount'?readMount(tool,file,state.info,offset,length,guard):state.bytes.subarray(offset,offset+length)}
+   async function readBytes(file,state,offset,length,verifyAfter=true){return file.source==='mount'?readMount(tool,file,state.info,offset,length,guard,verifyAfter):state.bytes.subarray(offset,offset+length)}
    if(action==='read-file'){
     const i=files.findIndex(f=>f.id===params['file-id']);if(i<0)throw fail('PDF_TEMPLATE_FILE_NOT_FOUND');
-    const file=files[i],state=states[i],size=state.info?.bytes??file.size,offset=Number(params.offset??0),length=Number(params.length??Math.min(65536,size-offset));
-    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<0||length>65536||offset+length>size)throw fail('ARTIFACT_INVALID_ARGUMENTS');
+    const file=files[i],state=states[i],size=state.info?.bytes??file.size,offset=Number(params.offset??0),length=Number(params.length??Math.min(chunkBytes,size-offset));
+    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(length)||offset<0||length<0||length>chunkBytes||offset+length>size)throw fail('ARTIFACT_INVALID_ARGUMENTS');
     const bytes=length?await readBytes(file,state,offset,length):new Uint8Array();
     return {template:item,file,encoding:'base64',content:encode(bytes),offset,size,next:offset+length<size?offset+length:null};
    }
    const analyses=[];
    if(typeof analyzeExample==='function')for(let i=0;i<files.length;i++){
     const file=files[i],state=states[i];if(file.role!=='example')continue;
-    const size=state.info?.bytes??file.size,parts=new Uint8Array(size);
-    for(let offset=0;offset<size;offset+=65536){guard();parts.set(await readBytes(file,state,offset,Math.min(65536,size-offset)),offset)}
-    const sha256=digest(parts);if(sha256!==(state.info?.version??file.sha256))throw fail('PDF_TEMPLATE_FILE_CHANGED');
-    try{analyses.push({fileId:file.id,name:file.name,sha256,features:await analyzeExample({bytes:parts,name:file.name,guard,signal:request.signal,progress})})}
+    const sha256=state.info?.version??file.sha256;
+    const cacheKey=request.actorId?JSON.stringify([request.actorId,sha256,policy.analyzerVersion,policy.analysisConfig,file.name.toLowerCase().split('.').at(-1)]):null;
+    const cached=cacheKey?featureHit(cacheKey):null;
+    if(cached){guard();observePdf?.('PDF_TEMPLATE_CACHE_HIT');analyses.push({fileId:file.id,name:file.name,sha256,features:cached});continue}
+    if(cacheKey)observePdf?.('PDF_TEMPLATE_CACHE_MISS');
+    let parts=state.bytes;
+    if(file.source==='mount'){
+     const size=state.info.bytes;parts=new Uint8Array(size);
+     for(let offset=0;offset<size;offset+=chunkBytes){guard();parts.set(await readBytes(file,state,offset,Math.min(chunkBytes,size-offset),false),offset)}
+     const latest=await inspectMount(tool,file,guard);
+     if(!latest||latest.version!==sha256||latest.bytes!==size||digest(parts)!==sha256)throw fail('PDF_TEMPLATE_FILE_CHANGED');
+    }
+    try{const features=await analyzeExample({bytes:parts,name:file.name,guard,signal:request.signal,progress});guard();if(cacheKey)featurePut(cacheKey,features);analyses.push({fileId:file.id,name:file.name,sha256,features})}
     catch(e){guard();analyses.push({fileId:file.id,name:file.name,sha256,error:e?.artifactCode??'PDF_EXAMPLE_ANALYSIS_FAILED'})}
    }
    if(action==='analyze')return {template:item,analyses,missing:[]};

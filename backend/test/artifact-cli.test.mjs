@@ -3,6 +3,14 @@ import test from 'node:test';
 import {CHAT_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {artifactCliRegistry,createArtifactCli,parseArtifactCommand} from '../../modules/artifact/cli.mjs';
 import {MAX_MARKDOWN_BYTES} from '../../modules/artifact/markdown.mjs';
+import {qualityReport} from '../../modules/artifact/pdf-quality.mjs';
+const pdfFixtureQuality=(text,level='REFERENCE')=>{
+ const beyond=['original','notbetter','bad layout'].includes(text);
+ const bad=text==='regression';
+ const row={page:1,width:300,height:420,textRuns:bad?0:1,outsideTextRuns:beyond?1:0,
+  raster:level==='REFERENCE'?{inkPercent:bad?0:8,edgeInkPercent:0}:undefined};
+ return {...qualityReport([row],1,row.raster?[1]:[],level),textFingerprint:text==='loss'?'other':'same'};
+};
 const mem=()=>{
  let value=null,fail=false;
  return {load:async()=>structuredClone(value),save:async next=>{if(fail){fail=false;throw Error('fixture store failure');}value=structuredClone(next);},fail:()=>{fail=true;}};
@@ -225,14 +233,24 @@ test('PDF repair rejects content loss and non-improvements; streamed binary meta
   async stage(blob,hash,guard){guard();const id=crypto.randomUUID();records.set(id,blob);return id},
   async open(meta,guard){guard();return records.get(meta.stream)}
  }};
- const {cli}=fixture({store,exportAttachment:async r=>{exported=r},renderPdf:async({text})=>({bytes,pages:1,quality:{score:text==='original'?5:text==='notbetter'?5:0,textFingerprint:text==='loss'?'other':'same'}})});
+ const {cli,events}=fixture({store,exportAttachment:async r=>{exported=r},renderPdf:async({text})=>({bytes,pages:1,quality:pdfFixtureQuality(text)})});
  const run=(command,extra={})=>cli.run({source:'web',command:'artifact pdf '+command,...extra});
  const c=await run('create --name test.pdf'),arg=' --id '+c.artifact_id;
  await run('write'+arg+' --content-ref content_inline',{content:'original'});
  const check=await run('render'+arg);assert.equal(check.quality.score,5);
+ assert.equal(check.quality.status,'REVIEW_REQUIRED');
+ assert.ok(!Object.hasOwn(check.quality,'textFingerprint'));
+ assert.equal(events.at(-1).attributes.pdf_quality_status,'REVIEW_REQUIRED');
+ assert.equal(events.at(-1).attributes.pdf_raster_pages,1);
+ assert.equal(events.at(-1).attributes.pdf_text_pages,1);
+ assert.ok(!JSON.stringify(events).includes('textFingerprint'));
+
  const candidate=arg+' --if-revision 1 --content-ref content_inline';
  assert.equal((await run('repair'+candidate,{content:'loss'})).error.code,'PDF_REPAIR_CONTENT_CHANGED');
  assert.equal((await run('repair'+candidate,{content:'notbetter'})).error.code,'PDF_REPAIR_NO_IMPROVEMENT');
+ assert.equal((await run('repair'+candidate,{content:'regression'})).error.code,'PDF_REPAIR_REGRESSION');
+ assert.equal(events.at(-1).error_code,'PDF_REPAIR_REGRESSION');
+ assert.equal(records.size,1);
  assert.equal(store.state.docs[0].draft,'original');
  assert.equal((await run('repair'+candidate,{content:'fixed'})).quality.score,0);
  assert.equal(store.state.docs[0].revision,2);
@@ -240,4 +258,146 @@ test('PDF repair rejects content loss and non-improvements; streamed binary meta
  assert.equal((await run('commit'+arg)).status,'SUCCESS');
  assert.equal((await run('export'+arg+' --target chat')).status,'SUCCESS');
  assert.ok(exported.blob instanceof Blob);assert.equal(await exported.blob.text(),new TextDecoder().decode(bytes));
+});
+
+test('a lost PDF commit acknowledgement replays the durable receipt without a second version', async()=>{
+ const memory=mem();let loseAck=false;
+ const store={load:memory.load,async save(state){
+  await memory.save(state);
+  if(loseAck){loseAck=false;throw Error('fixture: connection closed after durable commit')}
+ }};
+ const options={store,renderPdf:async()=>({bytes:new TextEncoder().encode('%PDF-1.7 test fixture bytes'),pages:1})};
+ const cli=fixture(options).cli;
+ const web=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await web('create --name Restart.pdf');
+ assert.equal((await web('write --id '+id+' --content-ref content_inline','# fixture')).status,'SUCCESS');
+ assert.equal((await web('validate --id '+id)).status,'SUCCESS');
+ const request={source:'web',command:'artifact pdf commit --id '+id,
+  taskId:'task-recovery',callId:'original-commit'};
+ loseAck=true;
+ assert.equal((await cli.run(request)).error.code,'ARTIFACT_STORAGE_FAILED');
+ const replay=await fixture(options).cli.run(request);
+ assert.equal(replay.status,'SUCCESS');assert.equal(replay.version,1);
+ assert.equal((await memory.load()).docs[0].commit.version,1);
+ assert.equal((await memory.load()).receipts.length,1);
+});
+
+test('PDF lifecycle audit aggregates allowed events without private input',async()=>{
+ const f=fixture({renderPdf:async ({observePdf})=>{
+  observePdf('PDF_COMPILE_START');observePdf('PRIVATE-TEST-CONTENT');observePdf('PDF_COMPILE_END');
+  return {bytes:new TextEncoder().encode('%PDF-1.7 structured fixture bytes'),pages:1};
+ }});
+ const run=(command,content)=>f.cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await run('create --name Fixture.pdf');
+ await run('write --id '+id+' --content-ref content_inline','# PDF');
+ assert.equal((await run('validate --id '+id)).status,'SUCCESS');
+ const end=f.events.at(-1);
+ assert.equal(end.event_type,'ARTIFACT_END');
+ assert.equal(end.attributes.pdf_events,'PDF_COMPILE_START:1,PDF_COMPILE_END:1');
+ assert.ok(!JSON.stringify(f.events).includes('PRIVATE-TEST-CONTENT'));
+});
+
+test('PDF repair reservation survives a lost acknowledgement and dispatcher restart without overwriting the committed PDF',async()=>{
+ const memory=mem();let loseAck=false,renders=0;
+ const store={load:memory.load,async save(state){await memory.save(state);if(loseAck){loseAck=false;throw Error('lost repair reservation acknowledgement')}}};
+ const options={store,renderPdf:async({text,level})=>{
+  renders++;
+  if(text==='broken')throw Object.assign(Error('compile blocked'),{artifactCode:'PDF_TYPST_COMPILE_FAILED'});
+  return {bytes:new TextEncoder().encode('%PDF-1.7 fixture '+text),pages:1,quality:pdfFixtureQuality(text,level)};
+ }};
+ const cli=fixture(options).cli;
+ const web=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await web('create --name Keep.pdf');
+ const arg=' --id '+id,write='write'+arg+' --content-ref content_inline';
+ assert.equal((await web(write,'committed')).status,'SUCCESS');
+ assert.equal((await web('validate'+arg)).status,'SUCCESS');
+ assert.equal((await web('commit'+arg)).version,1);
+ assert.equal((await web(write,'bad layout')).status,'SUCCESS');
+ assert.equal((await web('validate'+arg)).quality.score,5);
+ const before=(await memory.load()).docs[0],initialRenders=renders;
+ const request={source:'chat',profileLevel:'L3',taskId:'task-repair-durable',callId:'one',content:'broken',command:'artifact pdf repair'+arg+' --if-revision 2 --content-ref content_inline'};
+ loseAck=true;
+ assert.equal((await cli.run(request)).error.code,'ARTIFACT_STORAGE_FAILED');
+ const restarted=fixture(options).cli;
+ assert.equal((await restarted.run(request)).error.code,'PDF_REPAIR_RESULT_UNKNOWN');
+ assert.equal(renders,initialRenders);
+ assert.equal((await restarted.run({...request,callId:'two'})).error.code,'PDF_TYPST_COMPILE_FAILED');
+ assert.equal((await fixture(options).cli.run({...request,callId:'three'})).error.code,'PDF_REPAIR_LIMIT');
+ assert.equal(renders,initialRenders+1);
+ assert.deepEqual((await memory.load()).docs[0],before);
+});
+
+test('PDF UI stages report real persistence and do not announce a failed commit',async()=>{
+ const store=mem(),f=fixture({store,exportAttachment:async()=>{},renderPdf:async()=>({
+  bytes:new TextEncoder().encode('%PDF-1.7 fixture for progress'),pages:1
+ })});
+ const milestones=[];
+ const run=(command,content)=>f.cli.run({source:'web',command:'artifact pdf '+command,content,
+  progress:(phase,done,total)=>milestones.push([phase,done,total])});
+ const {artifact_id:id}=await run('create --name Progress.pdf');
+ const arg=' --id '+id;
+ await run('write'+arg+' --content-ref content_inline','# Progress');
+ await run('validate'+arg);
+ store.fail();
+ assert.equal((await run('commit'+arg)).error.code,'ARTIFACT_STORAGE_FAILED');
+ assert.ok(milestones.some(([phase])=>phase==='PDF_COMMITTING'));
+ assert.ok(!milestones.some(([phase])=>phase==='PDF_COMMITTED'));
+ await run('commit'+arg);
+ await run('export'+arg+' --target chat');
+ assert.deepEqual(milestones.filter(([phase])=>phase.startsWith('PDF_')),[
+  ['PDF_SOURCE_SAVED',undefined,undefined],['PDF_COMMITTING',undefined,undefined],
+  ['PDF_COMMITTING',undefined,undefined],['PDF_COMMITTED',undefined,undefined],
+  ['PDF_EXPORTING',undefined,undefined],['PDF_EXPORTED',undefined,undefined]
+ ]);
+});
+
+test('analysis timeout reports partial evidence but cannot replace a committed PDF',async()=>{
+ let timeout=false;
+ const {cli,store}=fixture({renderPdf:async()=>{
+  if(timeout)throw Object.assign(Error('PDF_ANALYSIS_TIMEOUT'),{artifactCode:'PDF_ANALYSIS_TIMEOUT',quality:{completion:'TIMED_OUT',coverage:{raster:'PARTIAL'}}});
+  return {bytes:new TextEncoder().encode('%PDF-1.7 fixture version one'),pages:2};
+ }});
+ const run=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await run('create --name Timeout.pdf');
+ const key=' --id '+id;
+ await run('write'+key+' --content-ref content_inline','original');
+ await run('validate'+key);
+ const prior=await run('commit'+key);
+ assert.equal(prior.version,1);
+ timeout=true;
+ await run('write'+key+' --content-ref content_inline','new version');
+ const result=await run('validate'+key);
+ assert.equal(result.error.code,'PDF_ANALYSIS_TIMEOUT');
+ assert.equal(result.quality.coverage.raster,'PARTIAL');
+ assert.equal((await run('commit'+key)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+ const current=await run('inspect'+key);
+ assert.equal(current.version,1);
+ assert.equal((await store.load()).docs[0].commit.sha256,prior.sha256);
+});
+
+test('only the current task’s staged revision can supply an approved PDF sample',async()=>{
+ const store=mem(),bytes=new TextEncoder().encode('%PDF-1.7 test visual bytes');
+ let reads=0;
+ store.binary={stage:async()=>crypto.randomUUID(),read:async(_record,s,n,guard)=>{guard();reads++;return bytes.subarray(s,s+n)}};
+ const {cli,events}=fixture({store,reviewPdfPage:async({read,page})=>{
+  assert.equal(page,1);
+  assert.deepEqual(await read(0,4),bytes.subarray(0,4));
+  return '/9j/AA==';
+ },renderPdf:async()=>({bytes,pages:1,quality:pdfFixtureQuality('fixed','L7')})});
+ const run=(cmd,extra={})=>cli.run({source:'chat',taskId:'visual-task',profileLevel:'L7',
+  command:'artifact pdf '+cmd,...extra});
+ const {artifact_id:id}=await run('create --name Example.pdf');
+ const key=' --id '+id;
+ await run('write'+key+' --content-ref content_inline',{content:'hello'});
+ await run('validate'+key);
+ const view='review-page'+key+' --if-revision 1 --page 1';
+ assert.equal((await run(view)).error.code,'PDF_VISION_UNAVAILABLE');
+ assert.equal((await run(view,{pdfVision:true,taskId:'other-task'})).error.code,'PDF_VISION_REVISION_UNAVAILABLE');
+ assert.equal((await run(view.replace('--if-revision 1','--if-revision 0'),{pdfVision:true})).error.code,'ARTIFACT_VERSION_CONFLICT');
+ assert.equal(reads,0);
+ const result=await run(view,{pdfVision:true});
+ assert.deepEqual(result.pdfReview,{artifactId:id,page:1,revision:1,jpeg:'/9j/AA=='});
+ assert.equal(reads,1);
+ assert.equal(events.at(-1).attributes.pdf_events,'PDF_REVIEW_PAGE_READY:1');
+ assert.ok(!JSON.stringify(events).includes('/9j/AA=='));
 });

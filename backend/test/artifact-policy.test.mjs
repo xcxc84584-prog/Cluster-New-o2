@@ -19,7 +19,7 @@ test('Artifact catalog uses the same policy tree while WPS syntax is not extende
  const catalog=exportCommandCatalog('zh');
  const artifacts=UI_COMMANDS.filter(c=>c.id.startsWith('artifact '));
  assert.equal(artifacts.filter(c=>c.id.startsWith("artifact md ")).length,9);
- assert.equal(artifacts.filter(c=>c.id.startsWith("artifact pdf ")&&!c.id.startsWith("artifact pdf template ")&&!c.id.startsWith("artifact pdf reference ")).length,14);
+ assert.equal(artifacts.filter(c=>c.id.startsWith("artifact pdf ")&&!c.id.startsWith("artifact pdf template ")&&!c.id.startsWith("artifact pdf reference ")).length,15);
  assert.equal(artifacts.filter(c=>c.id.startsWith("artifact pdf template ")).length,10);
  assert.equal(artifacts.every(c=>catalog.includes(c.id)&&catalog.includes(c.description.zh)),true);
  assert.match(catalog,/wps direct file read/);
@@ -69,4 +69,22 @@ test('Artifact approval cannot continue if the session expires during the approv
  await f.core.setRule('artifact md','QUERY',true);
  f.approving(()=>f.verify(false));
  await assert.rejects(f.run(),{code:'SESSION_CLOSED'});
+});
+
+test('PDF image consent cannot be remembered or replaced by a parent or leaf AUTO rule',async()=>{
+ const f=fixture(),review={commandId:'artifact.pdf.review-page',taskId:'task-a',page:2,revision:4};
+ await f.core.setRule('artifact','AUTO',true);
+ await f.core.setRule('artifact pdf review-page','AUTO');
+ assert.equal(f.core.effective('artifact pdf review-page'),'QUERY');
+ await assert.rejects(f.run({...review,source:'web'}),{code:'COMMAND_DENIED'});
+ f.decision('always');await assert.rejects(f.run(review),{code:'COMMAND_DENIED'});
+ f.decision('once');const guard=await f.run(review);
+ assert.equal(guard(),true);
+ assert.equal(f.approvals.at(-1).onceOnly,true);
+ assert.deepEqual(f.approvals.at(-1).request.args,{id:'art_a',room:'room-a',page:2,revision:4});
+ f.decision('reject');await assert.rejects(f.run(review),{code:'COMMAND_DENIED'});
+ assert.equal(f.core.state().grants.length,0);
+ await f.core.setRule('artifact pdf','DENY');
+ assert.throws(()=>guard(),{code:'POLICY_CHANGED'});
+ await assert.rejects(f.run(review),{code:'COMMAND_DENIED'});
 });
