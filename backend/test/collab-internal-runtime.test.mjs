@@ -125,3 +125,14 @@ test('500 MiB snapshot uses bounded 1 MiB slices and deduplicates repeated conte
  let total=0;for await(const bytes of workspace.read(snapshot))total+=bytes.length;
  assert.equal(total,size);
 });
+
+test('invalid delegation does not overwrite the agent context or refund uncertain usage',async()=>{
+ const store=memory();let writes=0;
+ const runtime=createCollabRuntime({store,contexts:{read:async()=>['previous'],write:async()=>{writes++}},model:async()=>({usedTokens:5,context:['invalid'],delegations:[{budget:20,capabilities:['write']}]})});
+ await runtime.init({treeId:'tree',rootId:'root',actorId:'actor',values,tokenBudget:100,capabilities:['read'],deadline:Date.now()+60000});
+ await runtime.enqueue({agentId:'root',taskId:'rootTask'});
+ await assert.rejects(runtime.runOne(),{code:'COLLAB_DELEGATION_DENIED'});
+ assert.equal(writes,0);
+ const state=await store.read();assert.equal(state.agents.length,1);assert.equal(state.tasks[0].state,'RUNNING');
+ assert.throws(()=>runtime.recover({taskId:'rootTask',fence:state.tasks[0].fence}),{code:'COLLAB_RECONCILIATION_REQUIRED'});
+});

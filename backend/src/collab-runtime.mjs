@@ -51,17 +51,19 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
    // context from another agent or arbitrary identity from the model result.
    const latest=await store.read(),current=latest.tasks.find(t=>t.id===taskId);
    if(current?.state!=='RUNNING'||current.fence!==fence||current.expiresAt<=clock()||latest.agents.find(a=>a.id===agentId)?.generation!==agent.generation)throw fail('STALE_FENCING_TOKEN');
-   await contexts.write(scope,copy(answer.context??context));
-   await change((s,a)=>{
+   const children=(answer.delegations??[]);
+   if(!Array.isArray(children)||children.length>latest.limits.maxChildAgents)throw fail('COLLAB_AGENT_LIMIT');
+   const childIds=children.map(()=>[crypto.randomUUID(),crypto.randomUUID()]);
+   const complete=(s,a)=>{
     const outcome=answer.outcome??'SUCCEEDED';
     let next=tree.releaseAttempt(s,{...a,outcome,usedTokens:answer.usedTokens});
-    const delegates=answer.delegations??[];
+    const delegates=children;
     if(!Array.isArray(delegates)||delegates.length>s.limits.maxChildAgents||outcome!=='SUCCEEDED'&&delegates.length)throw fail('COLLAB_AGENT_LIMIT');
     // The model can propose a child, but authority derives the parent from the
     // claimed task, generates IDs, and validates rights and remaining budget.
-    for(const child of delegates){
+    for(const [index,child] of delegates.entries()){
      if(next.state.tasks.length>=maxTasks)throw fail('COLLAB_TASK_COUNT_LIMIT');
-     const childId=crypto.randomUUID(),childTaskId=crypto.randomUUID();
+     const [childId,childTaskId]=childIds[index];
      next=tree.delegate(next.state,{expected:next.state.revision,parentId:agentId,childId,capabilities:child.capabilities,budget:child.budget,now:a.now});
      next=tree.createTask(next.state,{expected:next.state.revision,agentId:childId,taskId:childTaskId,now:a.now});
     }
@@ -73,7 +75,13 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
     // The entire completion, including child reservations, is one durable CAS.
     next.state.revision=s.revision+1;
     return {state:next.state,event:{type:outcome==='FAILED'?'TASK_FAILED':'TASK_SUCCEEDED',taskId}};
-   },{taskId,fence});
+   };
+   // Reject invalid delegations before touching context. Stable generated IDs
+   // keep preflight and CAS retry equivalent. A production context port must
+   // bind its update atomically to the completion CAS before activation.
+   complete(latest,{expected:latest.revision,now:clock(),taskId,fence});
+   await contexts.write(scope,copy(answer.context??context));
+   await change(complete,{taskId,fence});
    return {scope,result:answer.result,usedTokens:answer.usedTokens};
   }catch(error){
    // Unknown provider usage stays in RUNNING until explicit reconciliation.
