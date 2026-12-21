@@ -74,7 +74,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     }
     if(runtime){
      if(typeof collabApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
-     const result=await collabApi(request.action.slice(8),request.args,{signal:task.controller.signal});
+     // Local owner Factor preferences may only narrow the server's current profile.
+     const settings=request.action==='runtime.create'?factors.read():null;
+     const factorCeilings=settings?.revision>0?settings.values:undefined;
+     const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
+     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+     const result=await collabApi(request.action.slice(8),request.args,{signal,factorCeilings});
      guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false}:result;
     }
     if(factor){

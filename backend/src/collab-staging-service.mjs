@@ -49,12 +49,13 @@ export function createStagingService({store,workspace,manifests,authorize,observ
   await verify();await manifests.pin(snapshotId,manifest);
   return {snapshotId,hash:manifest.hash,size:manifest.size};
  }
- async function verifier(scope,resource,right){
+ async function verifier(scope,resource,right,policyGuard=async()=>{}){
+  await policyGuard();
   const canonical=await guard(scope,resource,right);
-  return {canonical,verify:async()=>{if(await guard(scope,resource,right)!==canonical)throw fail('COLLAB_RESOURCE_UNVERIFIED')}};
+  return {canonical,verify:async()=>{await policyGuard();if(await guard(scope,resource,right)!==canonical)throw fail('COLLAB_RESOURCE_UNVERIFIED')}};
  }
- async function attach(scope,resource){
-  const {canonical,verify}=await verifier(scope,resource,'R');
+ async function attach(scope,resource,{guard:policyGuard}={}){
+  const {canonical,verify}=await verifier(scope,resource,'R',policyGuard);
   const state=await store.read();checked(state,scope);
   const prior=entry(state,scope)?.index;
   if(prior&&index.inspect(prior,canonical)){await verify();return index.inspect(prior,canonical)}
@@ -64,10 +65,10 @@ export function createStagingService({store,workspace,manifests,authorize,observ
   const base=blob===null?null:await save(blob,crypto.randomUUID(),verify);
   return (await edit(scope,s=>index.attach(s,{expected:s.revision,resource:canonical,base}),verify)).state.entries.find(e=>e.resource===canonical);
  }
- async function stage(scope,{resource,operationId,kind,before,blob,expected}){
+ async function stage(scope,{resource,operationId,kind,before,blob,expected,guard:policyGuard}){
   if(!uuid.test(operationId||'')||!['CREATE','UPDATE','DELETE'].includes(kind)||!Number.isSafeInteger(expected)||
      (kind==='DELETE'?blob!==null:!(blob instanceof Blob)))throw fail('COLLAB_WORKSPACE_INVALID');
-  const {canonical,verify}=await verifier(scope,resource,kind==='DELETE'?'D':'W');
+  const {canonical,verify}=await verifier(scope,resource,kind==='DELETE'?'D':kind==='CREATE'?'WX':'W',policyGuard);
   const state=await store.read();checked(state,scope);
   if(!entry(state,scope)?.index.entries.some(e=>e.resource===canonical))throw fail('COLLAB_WORKSPACE_NOT_ATTACHED');
   // The operation UUID is also its immutable snapshot ID. A retry is safe;
@@ -76,17 +77,18 @@ export function createStagingService({store,workspace,manifests,authorize,observ
   const next=await edit(scope,s=>index.stage(s,{expected,operationId,resource:canonical,kind,before,after}),verify);
   return next.receipt;
  }
- async function* read(scope,resource){
-  const {canonical,verify}=await verifier(scope,resource,'R');
+ async function* read(scope,resource,{guard:policyGuard,version}={}){
+  const {canonical,verify}=await verifier(scope,resource,'R',policyGuard);
   const state=await store.read();checked(state,scope);
   const current=entry(state,scope)?.index.entries.find(e=>e.resource===canonical)?.current;
   if(!current)throw fail('COLLAB_WORKSPACE_NOT_FOUND');
+  if(version!==undefined&&current.hash!==version)throw fail('COLLAB_WORKSPACE_VERSION_CONFLICT');
   const manifest=await manifests.get(current.snapshotId);
   if(!manifest||manifest.hash!==current.hash||manifest.size!==current.size)throw fail('COLLAB_CONTENT_CORRUPT');
   yield* workspace.read(manifest,{guard:verify});
  }
- async function inspect(scope,resource){
-  const {canonical,verify}=await verifier(scope,resource,'R');
+ async function inspect(scope,resource,{guard:policyGuard}={}){
+  const {canonical,verify}=await verifier(scope,resource,'R',policyGuard);
   const state=await store.read();checked(state,scope);await verify();
   const w=entry(state,scope)?.index;
   return {revision:w?.revision??0,entry:w?index.inspect(w,canonical):null};

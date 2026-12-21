@@ -2,7 +2,7 @@
 // input, result, generation and metering commit in one CAS. No file/tool access.
 import * as tree from '../../modules/runtime/tree.mjs';
 import {DEFAULT_PROFILE,PROFILE_LEVELS} from '../../modules/core/ai-main-core.mjs';
-import {resolveProfileFactors} from '../../modules/collab/factor.mjs';
+import {resolveProfileFactors,validateFactors} from '../../modules/collab/factor.mjs';
 export const READ_ONLY_RUNTIME_ENABLED=true;
 export const READ_ONLY_CEILINGS=Object.freeze({maxAgentsPerTree:16,maxConcurrentAgents:4,treeTokenBudget:100000});
 const fail=code=>Object.assign(Error(code),{code});
@@ -23,9 +23,15 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }
   throw fail('COLLAB_STATE_CONFLICT');
  }
- async function create({prompt,budget,profileLevel=DEFAULT_PROFILE}){
+ async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings}){
   if(!PROFILE_LEVELS.includes(profileLevel))throw fail('COLLAB_INVALID_TASK');
-  const limits=resolveProfileFactors(profileLevel,READ_ONLY_CEILINGS);
+  let limits;
+  try{
+   const requested=factorCeilings===undefined?{}:validateFactors(factorCeilings);
+   const ceilings={...requested};
+   for(const [key,value] of Object.entries(READ_ONLY_CEILINGS))ceilings[key]=Math.min(ceilings[key]??value,value);
+   limits=resolveProfileFactors(profileLevel,ceilings);
+  }catch{throw fail('COLLAB_INVALID_TASK')}
   if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||budget>limits.treeTokenBudget)throw fail('COLLAB_INVALID_TASK');
   const now=clock(),rootId=crypto.randomUUID(),taskId=crypto.randomUUID();
   const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:[],deadline:now+14*60*1000,now});

@@ -18,9 +18,10 @@ export function validateFactors(values){
 // limits may only lower it; never let a preference elevate system limits.
 export function resolveProfileFactors(level,ceilings={}){
  if(!Object.hasOwn(COLLAB_PROFILE_FACTORS,level))throw fail('COLLAB_FACTOR_INVALID');
+ if(!ceilings||typeof ceilings!=='object'||Array.isArray(ceilings)||Object.keys(ceilings).some(key=>!factorKeys.includes(key)))throw fail('COLLAB_FACTOR_INVALID');
  const preset=COLLAB_PROFILE_FACTORS[level],values={};
  for(const key of factorKeys){
-  const spec=COLLAB_FACTOR[key],ceiling=ceilings[key]??spec.max;
+  const spec=COLLAB_FACTOR[key],ceiling=Object.hasOwn(ceilings,key)?ceilings[key]:spec.max;
   if(!Number.isSafeInteger(ceiling)||ceiling<spec.min)throw fail('COLLAB_FACTOR_INVALID');
   values[key]=Math.min(preset[key]??spec.max,spec.max,ceiling);
  }

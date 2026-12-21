@@ -44,3 +44,16 @@ test('bounded drain runs newly proposed children without extra user input and wi
  assert.equal(parse('wps collab runtime create --prompt hi --budget 512 --profile L0').args.profile,'L0');
  assert.equal(parse('wps collab runtime run --tree-id tree --drain yes').args.drain,'yes');
 });
+
+test('owner Factor configuration narrows actual runtime limits, never raises profile or server ceiling',async()=>{
+ const runtime=fixture(async()=>({result:'unused',usedTokens:1}));
+ const requested={...resolveProfileFactors('L7'),maxAgentsPerTree:8,maxChildAgents:2,maxConcurrentAgents:6,treeTokenBudget:30000};
+ const state=await runtime.create({prompt:'task',budget:20000,profileLevel:'L7',factorCeilings:requested});
+ assert.equal(state.limits.maxAgentsPerTree,8);
+ assert.equal(state.limits.maxChildAgents,2);
+ assert.equal(state.limits.maxConcurrentAgents,4);
+ assert.equal(state.limits.treeTokenBudget,30000);
+ const l1=fixture(async()=>({result:'unused',usedTokens:1}));
+ await assert.rejects(l1.create({prompt:'task',budget:16001,profileLevel:'L1',factorCeilings:requested}),{code:'COLLAB_INVALID_TASK'});
+ await assert.rejects(l1.create({prompt:'task',budget:2000,profileLevel:'L1',factorCeilings:{...requested,unexpected:1}}),{code:'COLLAB_INVALID_TASK'});
+});

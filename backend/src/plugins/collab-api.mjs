@@ -60,7 +60,7 @@ export async function collabRoute(request,env,db,options={}){
  try{const token=sessionToken(request);if(!token)return bad('AUTH_REQUIRED',401);hash=await digest(token);actor=await db.session(hash);if(!actor)return bad('AUTH_REQUIRED',401);if(actor.kind==='visitor')return bad('COLLAB_MEMBER_REQUIRED',403);input=await boundedBody(request)}catch{return bad('INVALID_REQUEST')}
  if(!uuid.test(actor.id||''))return bad('AUTH_REQUIRED',401);
  if(input.actorId!==actor.id)return bad('COLLAB_ACTOR_MISMATCH',403);
- const keys={status:['op'],create:['op','prompt','budget','profileLevel'],inspect:['op','treeId'],run:['op','treeId','drain'],stop:['op','treeId']};
+ const keys={status:['op'],create:['op','prompt','budget','profileLevel','factorCeilings'],inspect:['op','treeId'],run:['op','treeId','drain'],stop:['op','treeId']};
  if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>k!=='actorId'&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
  try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&providerConfigured(env)&&await db.collabReady?.()===true}catch{}
  if(input.op==='status')return json({runtimeEnabled:ready,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',mergeEnabled:false,providerConfigured:providerConfigured(env),maxParallel:4});
@@ -71,7 +71,7 @@ export async function collabRoute(request,env,db,options={}){
  try{
   const store=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId});
   const runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId,model:createChatModel({request,env,db,actorId:actor.id,...options})});
-  if(input.op==='create')return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel})},201);
+  if(input.op==='create')return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings})},201);
   if(input.op==='inspect'){const tree=await runtime.read();return tree?json({runtimeEnabled:true,tree}):bad('COLLAB_TREE_NOT_FOUND',404)}
   if(input.op==='stop')return json({runtimeEnabled:true,tree:(await runtime.stop()).state});
   // Explicit bounded drain can advance subsequent delegated tasks without

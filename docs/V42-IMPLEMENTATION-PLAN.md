@@ -39,3 +39,10 @@ Do not count unverified checkpoints as complete. Local targeted tests are not ev
 ## Increment 3
 - Registered Artifact consent commands now use the same explicit leaf AUTO migration as WPS. Old implicit AUTO or a parent AUTO does not enable page-image disclosure. The UI shows a six-language warning before saving PDF page-review AUTO. Chat-only, live session, same task/revision, image limits and DENY checks still apply; explicit AUTO is audited. QUERY remains one-time approval. This supersedes Increment 1's temporary Artifact exception.
 - The server-only remote task-cancel control has a distinct authenticated queue lifecycle; it is not yet integrated into the browser command policy tree.
+
+## Increment 4
+- An explicitly saved owner-local Factor configuration is now sent on runtime creation as a constrained preference. The API validates the complete factor schema, intersects it with the chosen profile and server caps, and freezes effective limits for the tree. Unedited defaults use the selected profile. The runtime request also receives the configured command execution timeout as an abort signal instead of waiting indefinitely after expiry.
+- This does not make device-local settings a server-wide synchronized authority; a later account-level configuration store remains necessary.
+
+## Increment 5
+- Internal task-scoped CLI gateway binds identity and signal from the trusted runtime. It lists implemented commands and routes Direct inspect/read/create/write/delete and Stream range read to the attempt's staged workspace, requiring separately injected live command policy and mount authorization. CREATE requires WX, DELETE D, UPDATE W; reads require R. Write/delete require an explicit version hash, and large reads return bounded ranges. Unimplemented commands fail closed. No native file mutation, external publication or public model tool registration is enabled.

@@ -5,7 +5,7 @@ import * as tree from '../../modules/runtime/tree.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const count=n=>Number.isSafeInteger(n)&&n>=0;
 const copy=structuredClone;
-export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,maxTasks=256}){
+export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,commandGateway,maxTasks=256}){
  if(!store?.read||!store?.commit||typeof model!=='function'||!contexts?.read||!contexts?.write)throw fail('COLLAB_RUNTIME_PORT_REQUIRED');
  const running=new Map();
  async function change(fn,args){
@@ -43,7 +43,7 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
    if(budget<=0)throw fail('COLLAB_BUDGET_EXCEEDED');
    const scope={actorId:state.actorId,treeId:state.id,agentId,taskId,fence,attempt,generation:agent.generation};
    const context=copy(await contexts.read({actorId:state.actorId,treeId:state.id,agentId,generation:agent.generation})??[]);
-   const answer=await model({scope,context,budget,capabilities:[...agent.capabilities],signal:controller.signal});
+   const answer=await model({scope,context,budget,capabilities:[...agent.capabilities],signal:controller.signal,...(commandGateway?{commands:commandGateway.bind(scope,controller.signal)}:{})});
    if(!['SUCCEEDED','FAILED',undefined].includes(answer?.outcome))throw fail('COLLAB_TASK_STATE');
    if(lost||controller.signal.aborted)throw fail('STALE_FENCING_TOKEN');
    if(!count(answer?.usedTokens)||answer.usedTokens>budget)throw fail('COLLAB_USAGE_UNKNOWN');
