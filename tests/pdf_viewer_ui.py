@@ -184,6 +184,16 @@ def main():
           return {prefix:image.slice(0,4),chars:image.length,reads};
         }''',list(fixture_pdf()))
         assert visual['prefix']=='/9j/' and 1000<visual['chars']<=260000 and visual['reads']>0, visual
+        bounds = page.evaluate('''async src=>{
+          const {reviewPdfPage}=await import('/assets/chat/pdf-review-page.mjs');
+          const bytes=Uint8Array.from(src);let reads=0;
+          const ctrl=new AbortController();ctrl.abort();
+          const read=async(a,b)=>{reads++;return bytes.subarray(a,b)};
+          const result=async(options)=>{try{await reviewPdfPage({size:bytes.length,page:1,guard:()=>{},read,...options});return 'UNEXPECTED_SUCCESS'}catch(e){return e.artifactCode}};
+          const cancelled=await result({signal:ctrl.signal}),badPage=await result({page:0}),badSize=await result({size:0});
+          return {cancelled,badPage,badSize,reads};
+        }''',list(fixture_pdf()))
+        assert bounds=={'cancelled':'ARTIFACT_CANCELLED','badPage':'PDF_VISION_PAGE_UNAVAILABLE','badSize':'PDF_VISION_PAGE_UNAVAILABLE','reads':0}, bounds
         # Exercise the production Typst WASM browser worker, its packaged CJK font,
         # PDF.js validation, and the actual viewer with generated searchable text.
         result=page.evaluate("""async()=>{

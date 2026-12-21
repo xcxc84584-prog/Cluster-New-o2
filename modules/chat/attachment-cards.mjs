@@ -53,7 +53,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   const hit=make(options.readonly?'div':'button','attachment-hit');
   if(!options.readonly){
    hit.type='button';hit.onclick=()=>canPreview(file)?preview(options.files,index):unsupported();
-   if(options.message)guard.bind(hit,{hold:()=>manage(options.message,inCollection?file:null)});
+   guard.bind(hit,{canHold:()=>!!options.message,hold:()=>manage(options.message,inCollection?file:null)});
   }
   hit.append(badge(file),metadata(file));el.append(hit);
   if(!options.readonly&&options.pending)el.append(action('trash',5,()=>{
@@ -81,7 +81,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   if (!readonly) {
    const chevron = make('span','attachment-arrow');chevron.innerHTML = icon('expandFile');group.append(chevron);
    group.type = 'button';group.setAttribute('aria-haspopup','dialog');group.setAttribute('aria-label',label(2)+' · '+desc.textContent);
-   if(message)guard.bind(group,{hold:()=>manage(message,null)});
+   guard.bind(group,{canHold:()=>!!message,hold:()=>manage(message,null)});
    group.onclick = () => {active=options;owner=group;renderDialog();guard.open(dialog);};
   }
   card.append(group);return card;

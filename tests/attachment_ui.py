@@ -83,6 +83,13 @@ def main():
                       {'name':'no-preview.svg','mimeType':'image/svg+xml','buffer':b'<svg xmlns="http://www.w3.org/2000/svg"/>'}]
             f.locator('#attachInput').set_input_files(files)
             expect(f.locator('#pending .attachment-group')).to_contain_text('4 files')
+            # A desktop drag on the draft group must not open its modal.
+            draft=f.locator('#pending .attachment-group').bounding_box()
+            page.mouse.move(draft['x']+12,draft['y']+draft['height']/2)
+            page.mouse.down()
+            page.mouse.move(draft['x']+42,draft['y']+draft['height']/2,steps=4)
+            page.mouse.up()
+            expect(f.locator('.attachment-dialog')).to_be_hidden()
             f.locator('#pending .attachment-group').tap()
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(4)
             expect(f.locator('.attachment-list button[aria-label="View"]')).to_have_count(0)
