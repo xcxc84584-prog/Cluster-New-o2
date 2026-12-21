@@ -16,10 +16,10 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 .mdv-meta{min-width:0;text-align:center}
 .mdv-meta h2{margin:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:16px}
 .mdv-meta small{display:block;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.mdv-header button,.mdv-tools button,#mdv-outline-close{
+.mdv-header button,.mdv-tools button{
  display:grid;place-items:center;box-sizing:border-box;flex:0 0 var(--mdv-control-size);
  width:var(--mdv-control-size);height:var(--mdv-control-size);min-width:var(--mdv-control-size);padding:0}
-.mdv-header button svg,.mdv-tools button svg,#mdv-outline-close svg{
+.mdv-header button svg,.mdv-tools button svg{
  display:block;width:19px;height:19px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none}
 #mdv-mode[aria-pressed=true],#mdv-toc[aria-expanded=true]{background:var(--soft);border-color:var(--ink)}
 .mdv-search{box-sizing:border-box;display:flex;align-items:center;gap:4px;flex:1 1 0;min-width:0;height:var(--mdv-control-size);border:1px solid var(--mdv-control-line);border-radius:var(--mdv-control-radius);overflow:hidden}
@@ -31,10 +31,7 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 .mdv-main{display:flex;min-width:0;min-height:0;position:relative}
 #mdv-outline{width:clamp(240px,30%,330px);flex:none;min-height:0;display:flex;flex-direction:column;
  border-inline-end:1px solid var(--line);background:var(--bg);color:var(--ink)}
-.mdv-outline-header{display:flex;flex:none;align-items:center;justify-content:space-between;gap:8px;
- padding:6px 12px;border-bottom:1px solid var(--line);background:var(--surface)}
-#mdv-outline-title{margin:0;min-width:0;overflow-wrap:anywhere;font-size:15px}
-#mdv-outline-list{min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:6px 8px 12px}
+#mdv-outline-list{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;padding:6px 8px 12px}
 .mdv-outline-group{list-style:none;margin:0;padding:0}
 .mdv-outline-row{display:grid;grid-template-columns:44px minmax(0,1fr);align-items:start;gap:3px;
  padding-inline-start:calc(var(--mdv-depth) * clamp(7px,2cqw,13px));margin-block:2px;min-width:0}

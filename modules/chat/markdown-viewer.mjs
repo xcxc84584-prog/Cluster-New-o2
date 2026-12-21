@@ -13,8 +13,8 @@ const labels = {
 const languages = ['zh','en','fr','ja','es','hi'];
 const largeNotice={zh:'大文件：僅顯示部分原始碼，請下載完整原檔。',en:'Large file: partial source preview; download the full original.',fr:'Fichier volumineux : aperçu source partiel ; téléchargez l’original complet.',ja:'大容量ファイル：ソースの一部を表示。完全な原本をダウンロードしてください。',es:'Archivo grande: vista parcial del código; descargue el original completo.',hi:'बड़ी फ़ाइल: आंशिक स्रोत पूर्वावलोकन; पूरी मूल फ़ाइल डाउनलोड करें।'};
 const outlineLabels={
- zh:['關閉目錄','展開：','收合：'],en:['Close outline','Expand: ','Collapse: '],fr:['Fermer le sommaire','Développer : ','Replier : '],
- ja:['目次を閉じる','展開：','折りたたむ：'],es:['Cerrar índice','Expandir: ','Contraer: '],hi:['विषय-सूची बंद करें','खोलें: ','समेटें: '],
+ zh:['展開：','收合：'],en:['Expand: ','Collapse: '],fr:['Développer : ','Replier : '],
+ ja:['展開：','折りたたむ：'],es:['Expandir: ','Contraer: '],hi:['खोलें: ','समेटें: '],
 };
 const icons=Object.freeze({
  toc:'M9 5h12M9 12h12M9 19h12M3 5h2M3 12h2M3 19h2',
@@ -53,7 +53,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  dialog.dataset.markdownViewerVersion='V42';
  // Static markup only. File names, diagnostics and search content never enter HTML.
  dialog.innerHTML='<div class="mdv-header"><button type="button" id="mdv-toc" aria-controls="mdv-outline"></button><div class="mdv-meta"><h2 id="mdv-title"></h2><small id="mdv-size"></small></div><div class="mdv-header-actions"><button type="button" id="mdv-download"></button><button type="button" id="mdv-close" autofocus>×</button></div></div>'
-  +'<div class="mdv-main"><nav id="mdv-outline" aria-labelledby="mdv-outline-title" hidden><div class="mdv-outline-header"><h3 id="mdv-outline-title"></h3><button type="button" id="mdv-outline-close">×</button></div><div id="mdv-outline-list"></div></nav><div id="mdv-preview"><div class="mdv-extent"><article class="markdown" id="mdv-document" data-mdv-document></article></div></div><textarea id="mdv-source" spellcheck="false" hidden></textarea><span id="mdv-status" role="status"></span></div>'
+  +'<div class="mdv-main"><nav id="mdv-outline" tabindex="-1" hidden><div id="mdv-outline-list"></div></nav><div id="mdv-preview"><div class="mdv-extent"><article class="markdown" id="mdv-document" data-mdv-document></article></div></div><textarea id="mdv-source" spellcheck="false" hidden></textarea><span id="mdv-status" role="status"></span></div>'
   +'<div class="mdv-tools"><button type="button" id="mdv-save"></button><button type="button" id="mdv-mode"></button><div class="mdv-search"><input id="mdv-query" type="search" maxlength="128" autocomplete="off"><span id="mdv-count" role="status"></span></div><button type="button" id="mdv-prev">↑</button><button type="button" id="mdv-next">↓</button></div>'
   +'<div class="mdv-confirm" id="mdv-confirm" hidden><span id="mdv-confirm-text"></span><button type="button" id="mdv-keep"></button><button type="button" id="mdv-discard"></button></div>';
  dialog.setAttribute('aria-labelledby','mdv-title');
@@ -96,7 +96,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
  function focusOutline(open,{moveFocus=false}={}){
   outline.hidden=!open;
   by('toc').setAttribute('aria-expanded',String(open));
-  if(moveFocus)(open?by('outline-close'):by('toc')).focus({preventScroll:true});
+  if(moveFocus)(open?outline:by('toc')).focus({preventScroll:true});
  }
  function setIcon(id,name){
   const b=by(id);
@@ -112,15 +112,12 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
    ['toc','toc',1],['mode',sourceMode?'preview':'source',sourceMode?2:3],['close','close',9],
    ['prev','previous',5],['next','next',6],['download','download',7],['save','save',8],
   ]){setIcon(id,name);accessible(id,label);}
-  setIcon('outline-close','close');
   by('mode').setAttribute('aria-pressed',String(sourceMode));
   button('keep',18);button('discard',17);
   by('confirm-text').textContent=t(16);
   query.placeholder=t(4);query.setAttribute('aria-label',t(4));
   source.setAttribute('aria-label',t(3));
-  by('outline-title').textContent=t(1);
-  by('outline-close').setAttribute('aria-label',outlineLabels[lang][0]);
-  by('outline-close').title=outlineLabels[lang][0];
+  outline.setAttribute('aria-label',t(1));
   by('title').textContent=file?.name||t(0);
   by('title').title=file?.name||'';
   if(file){
@@ -168,7 +165,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
      function applyBranch(){
       const open=!collapsed.has(index);
       kids.hidden=!open;toggle.setAttribute('aria-expanded',String(open));
-      toggle.setAttribute('aria-label',outlineLabels[lang][open?2:1]+title);
+      toggle.setAttribute('aria-label',outlineLabels[lang][open?1:0]+title);
      }
      toggle.onclick=()=>{if(collapsed.has(index))collapsed.delete(index);else collapsed.add(index);applyBranch();};
      applyBranch();row.append(toggle,item);li.append(row,kids);
@@ -282,7 +279,13 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   dialog.close();
  }
  by('toc').onclick=()=>{if(outline.hidden&&mode==='source')updatePreview();focusOutline(outline.hidden,{moveFocus:true});};
- by('outline-close').onclick=()=>focusOutline(false,{moveFocus:true});
+ dialog.addEventListener('click',event=>{
+  if(outline.hidden)return;
+  const path=event.composedPath();
+  if(path.includes(outline)||path.includes(by('toc')))return;
+  // Do not consume the click: search, links and toolbar controls still work.
+  focusOutline(false,{moveFocus:outline.contains(document.activeElement)});
+ },{capture:true});
  by('mode').onclick=()=>switchMode(mode==='preview'?'source':'preview');
  by('prev').onclick=()=>advance(-1);
  by('next').onclick=()=>advance(1);
