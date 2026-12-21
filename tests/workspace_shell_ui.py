@@ -20,6 +20,16 @@ LAYOUT = """() => {
 }"""
 
 
+# set_viewport_size can return before the next resize event updates the rail.
+# Assert the same width after that event, from the usable viewport rather than
+# assuming that every browser reserves zero pixels for its scrollbar.
+DEFAULT_WIDTH = """() => {
+  const w=document.documentElement.clientWidth;
+  const expected=Math.min(360,Math.max(200,w*.32+95));
+  return Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-expected)<=1;
+}"""
+
+
 def main():
     with TemporaryDirectory() as temp, sync_playwright() as p:
         key, cert = (str(Path(temp)/part) for part in ('key.pem', 'cert.pem'))
@@ -58,7 +68,7 @@ def main():
                 # Tap near the top and bottom, not just the central arrow.
                 edge.tap(position={'x':7,'y':28})
                 expect(edge).to_have_attribute('aria-expanded','true')
-                assert abs(drawer.bounding_box()['width']-min(360,max(200,width*.32+95)))<=2
+                page.wait_for_function(DEFAULT_WIDTH)
                 assert page.evaluate(LAYOUT), width
                 if width<900:
                     expect(shade).to_be_visible()
@@ -79,7 +89,8 @@ def main():
             page.mouse.move(x,y); page.mouse.down(); page.mouse.move(x+60,y)
             page.mouse.up()
             assert drawer.bounding_box()['width']==initial, 'movement before hold is not a drag'
-            page.mouse.move(x,y); page.mouse.down();page.wait_for_timeout(380)
+            page.mouse.move(x,y); page.mouse.down()
+            expect(page.locator('body')).to_have_attribute('data-sidebar-drag','')
             page.mouse.move(x+115,y,steps=4)
             assert drawer.bounding_box()['width']>initial+100
             assert page.evaluate(LAYOUT)
@@ -90,17 +101,19 @@ def main():
             expect(edge).to_have_attribute('aria-expanded','true')
             seam.click()
             page.set_viewport_size({'width':390,'height':760})
-            assert abs(drawer.bounding_box()['width']-220)<=1
+            page.wait_for_function(DEFAULT_WIDTH)
+            page.wait_for_function(LAYOUT)
             # True Chromium touch events exercise capture/cancel, not synthetic clicks.
             cdp=ctx.new_cdp_session(page)
             x=int(edge.bounding_box()['x']+6); y=int(edge.bounding_box()['y']+30)
             cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y}]})
-            page.wait_for_timeout(380)
+            expect(page.locator('body')).to_have_attribute('data-sidebar-drag','')
             cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x+45,'y':y}]})
             cdp.send('Input.dispatchTouchEvent',{'type':'touchCancel','touchPoints':[]})
-            assert abs(drawer.bounding_box()['width']-220)<=1
+            page.wait_for_function(DEFAULT_WIDTH)
+            expect(page.locator('body')).not_to_have_attribute('data-sidebar-drag','')
             cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y}]})
-            page.wait_for_timeout(380)
+            expect(page.locator('body')).to_have_attribute('data-sidebar-drag','')
             cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x+40,'y':y}]})
             cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
             mobile=drawer.bounding_box()['width']
@@ -109,7 +122,9 @@ def main():
             edge.press('Enter')
             assert abs(drawer.bounding_box()['width']-mobile)<=1
             page.set_viewport_size({'width':1280,'height':750})
-            assert abs(drawer.bounding_box()['width']-desktop)<=1
+            page.wait_for_function(
+                "expected=>Math.abs(document.getElementById('sidebar').getBoundingClientRect().width-expected)<=1",
+                arg=desktop)
             page.locator('#chatNav').click()
             expect(history).to_be_visible()
             expect(title).to_be_visible()
