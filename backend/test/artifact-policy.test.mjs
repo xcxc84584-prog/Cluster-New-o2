@@ -71,10 +71,9 @@ test('Artifact approval cannot continue if the session expires during the approv
  await assert.rejects(f.run(),{code:'SESSION_CLOSED'});
 });
 
-test('PDF image consent cannot be remembered or replaced by a parent or leaf AUTO rule',async()=>{
+test('PDF image consent defaults to QUERY; only deliberate leaf AUTO changes it',async()=>{
  const f=fixture(),review={commandId:'artifact.pdf.review-page',taskId:'task-a',page:2,revision:4};
  await f.core.setRule('artifact','AUTO',true);
- await f.core.setRule('artifact pdf review-page','AUTO');
  assert.equal(f.core.effective('artifact pdf review-page'),'QUERY');
  await assert.rejects(f.run({...review,source:'web'}),{code:'COMMAND_DENIED'});
  f.decision('always');await assert.rejects(f.run(review),{code:'COMMAND_DENIED'});
@@ -84,7 +83,17 @@ test('PDF image consent cannot be remembered or replaced by a parent or leaf AUT
  assert.deepEqual(f.approvals.at(-1).request.args,{id:'art_a',room:'room-a',page:2,revision:4});
  f.decision('reject');await assert.rejects(f.run(review),{code:'COMMAND_DENIED'});
  assert.equal(f.core.state().grants.length,0);
+ await f.core.setRule('artifact pdf review-page','AUTO');
+ assert.equal(f.mk('test-actor').effective('artifact pdf review-page'),'AUTO');
+ const count=f.approvals.length,auto=await f.run(review);assert.equal(auto(),true);
+ assert.equal(f.approvals.length,count);
+ assert.ok(f.events.some(e=>e.attributes?.decision==='auto'));
+ await assert.rejects(f.run({...review,source:'web'}),{code:'COMMAND_DENIED'});
+ f.verify(false);await assert.rejects(f.run(review),{code:'SESSION_CLOSED'});f.verify(true);
  await f.core.setRule('artifact pdf','DENY');
  assert.throws(()=>guard(),{code:'POLICY_CHANGED'});
+ assert.throws(()=>auto(),{code:'POLICY_CHANGED'});
  await assert.rejects(f.run(review),{code:'COMMAND_DENIED'});
+ await f.core.setRule('artifact','AUTO',true);
+ assert.equal(f.core.effective('artifact pdf review-page'),'QUERY');
 });

@@ -160,6 +160,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    if(s.revision!==snapshot.revision||policy.effective(spec.id,s)==='DENY'||(!once&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');
    return true;
   };
+  guard();
+  if(spec.requiresConsent&&!once&&policy.effective(spec.id,snapshot)==='AUTO'){
+   safeAudit({operation_id:id,chain_run_id:taskId||id,...(taskId?{trace_id:taskId,span_id:id,parent_span_id:taskId}:{}),plugin_id:'command-core',task_id:taskId||spec.id,
+    event_type:'COMMAND_APPROVED',category:'SECURITY',status:'SUCCESS',message:'Explicit AUTO artifact permission applied.',
+    attributes:{source:'modules/command-core/index.mjs',command:spec.id,source_channel:source,artifact_id:artifactId??null,decision:'auto'}});
+  }
   guard();return guard;
  }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
