@@ -34,3 +34,22 @@ test('L1 text inventory, L2 geometry and L3 overlap have distinct issue coverage
  assert.deepEqual(result('L2'),['TEXT_OUTSIDE_PAGE','TINY_TEXT']);
  assert.deepEqual(result('L3'),['TEXT_OVERLAP','TEXT_OUTSIDE_PAGE','TINY_TEXT']);
 });
+
+test('reports only completed raster pages and never marks timeout or sampled analysis as full',()=>{
+ const page={page:1,width:300,height:400,textRuns:4,raster:{inkPercent:5,edgeInkPercent:0}};
+ const timed=qualityReport([page],3,[1,2,3],'L6',{textPlanned:3,timedOut:true});
+ assert.equal(timed.schema,4);
+ assert.equal(timed.status,'INCOMPLETE');
+ assert.equal(timed.sampled,false);
+ assert.ok(timed.limitations.includes('RASTER_ANALYSIS_INCOMPLETE'));
+ assert.equal(timed.completion,'TIMED_OUT');
+ assert.deepEqual(timed.rasterPages,[1]);
+ assert.equal(timed.scope.plannedRasterPages,3);
+ assert.equal(timed.coverage.raster,'PARTIAL');
+ assert.equal(timed.coverage.semantic,'NOT_RUN');
+ assert.ok(timed.limitations.includes('ANALYSIS_TIMEOUT'));
+ const sampled=qualityReport([page],3,[1],'L4',{textPlanned:1});
+ assert.equal(sampled.status,'NO_ISSUES_IN_SAMPLE');
+ assert.equal(sampled.completion,'FINISHED');
+ assert.equal(sampled.coverage.text,'PARTIAL');
+});

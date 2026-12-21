@@ -215,6 +215,37 @@ def main():
           return {match:part.every((v,i)=>v===bytes[1024*1024-8+i]),hash:hash===sha256,count,remaining};
         }""")
         assert streamed=={'match':True,'hash':True,'count':1,'remaining':0},streamed
+        result=page.evaluate('''async raw=>{
+          const {analyzePdf}=await import('/assets/chat/pdf-analysis.mjs');
+          const bytes=Uint8Array.from(raw);
+          const full=await analyzePdf(bytes,{retainBytes:true,allText:true,level:'L6'});
+          const timerMs=17013, schedule=window.setTimeout;
+          let deadline,partial,code,cancelled;
+          window.setTimeout=(fn,delay,...args)=>{
+            if(delay===timerMs){deadline=fn;return schedule(()=>{},80000)}
+            return schedule(fn,delay,...args);
+          };
+          try{
+            await analyzePdf(bytes,{retainBytes:true,allText:true,level:'L6',budgetMs:timerMs,
+             progress:(_,n)=>{if(n===1)deadline()}});
+          }catch(e){code=e.artifactCode;partial=e.quality}
+          finally{window.setTimeout=schedule}
+          const ctrl=new AbortController();
+          try{
+            await analyzePdf(bytes,{retainBytes:true,level:'L6',signal:ctrl.signal,
+             progress:(_,n)=>{if(n===1)ctrl.abort()}});
+          }catch(e){cancelled=e.artifactCode}
+          return {full:full.quality,partial,code,cancelled};
+        }''',list(fixture_pdf()))
+        assert result['full']['coverage']['raster']=='COMPLETE'
+        assert result['code']=='PDF_ANALYSIS_TIMEOUT'
+        assert result['partial']['completion']=='TIMED_OUT'
+        assert result['partial']['status']=='INCOMPLETE'
+        assert result['partial']['scope']['completedRasterPages']==1
+        assert result['partial']['scope']['plannedRasterPages']==2
+        assert result['partial']['coverage']['raster']=='PARTIAL'
+        assert 'textFingerprint' not in result['partial']
+        assert result['cancelled']=='ARTIFACT_CANCELLED'
         check_page_zoom(browser,f'http://127.0.0.1:{server.server_port}')
         browser.close()
 if __name__=='__main__':

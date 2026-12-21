@@ -332,3 +332,27 @@ test('PDF UI stages report real persistence and do not announce a failed commit'
   ['PDF_EXPORTING',undefined,undefined],['PDF_EXPORTED',undefined,undefined]
  ]);
 });
+
+test('analysis timeout reports partial evidence but cannot replace a committed PDF',async()=>{
+ let timeout=false;
+ const {cli,store}=fixture({renderPdf:async()=>{
+  if(timeout)throw Object.assign(Error('PDF_ANALYSIS_TIMEOUT'),{artifactCode:'PDF_ANALYSIS_TIMEOUT',quality:{completion:'TIMED_OUT',coverage:{raster:'PARTIAL'}}});
+  return {bytes:new TextEncoder().encode('%PDF-1.7 fixture version one'),pages:2};
+ }});
+ const run=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const {artifact_id:id}=await run('create --name Timeout.pdf');
+ const key=' --id '+id;
+ await run('write'+key+' --content-ref content_inline','original');
+ await run('validate'+key);
+ const prior=await run('commit'+key);
+ assert.equal(prior.version,1);
+ timeout=true;
+ await run('write'+key+' --content-ref content_inline','new version');
+ const result=await run('validate'+key);
+ assert.equal(result.error.code,'PDF_ANALYSIS_TIMEOUT');
+ assert.equal(result.quality.coverage.raster,'PARTIAL');
+ assert.equal((await run('commit'+key)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+ const current=await run('inspect'+key);
+ assert.equal(current.version,1);
+ assert.equal((await store.load()).docs[0].commit.sha256,prior.sha256);
+});
