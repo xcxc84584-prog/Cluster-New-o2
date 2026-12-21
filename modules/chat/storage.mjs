@@ -700,7 +700,7 @@ export async function openChatStore(actor) {
      release();throw e;
     }
    },
-   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false } = {}) {
+   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false, keepActive=false } = {}) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
     const header=await readHeader(room.id);
@@ -723,11 +723,11 @@ export async function openChatStore(actor) {
       bound:{...normalizeConfig(room.bound),revision:Math.max(room.bound.revision,(previousPreference?.bound?.revision||0)+1)},
      }) : null;
      const preferenceCredential=rememberModel?await seal(preferenceCredentialId,effectiveCredential??null):null;
-     const pointer = await seal(pointerId, room.id);
+     const pointer = keepActive?null:await seal(pointerId, room.id);
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      await write(stores, s => {
       putRoom(s, entry);
-      s('actors').put(pointer, pointerId);
+      if(pointer)s('actors').put(pointer, pointerId);
       if (sealedCredential) s('actors').put(sealedCredential, credentialId);
       if (modelPreference) {s('actors').put(modelPreference, modelPreferenceId);s('actors').put(preferenceCredential,preferenceCredentialId);}
       ledger.put(s, usageEntry);

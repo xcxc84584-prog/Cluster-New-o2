@@ -68,6 +68,14 @@ def main():
             full=b.evaluate("async()=>await store.observe('alpha',{since:0})")
             assert not full.get('delta') and full['messages'][0]['text']=='checkpoint'
 
+            b.evaluate(ROOMS,['beta','draft B','test-key-B'])
+            a.evaluate("""async()=>{
+              const original=await store.read('alpha');
+              await store.save({...original,draft:'background write'},{keepActive:true});
+            }""")
+            assert b.evaluate('()=>store.active()')=='beta'
+            assert b.evaluate("()=>store.read('alpha')")['draft']=='background write'
+
             # Closing an editor releases only its room. Both keys survive independent writes.
             assert a.evaluate("""async()=>{
               const legacyAccess=await navigator.locks.request('cluster-o2-chat-writer:multi-tab-fixture',
@@ -134,7 +142,14 @@ def workspace_ui(project):
             assert origin.startswith('https://'), origin
             browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
             context = browser.new_context(ignore_https_errors=True, viewport={'width':375,'height':780})
-            context.add_init_script(FIXTURE.replace('  if(perf.quotaMode){','  perf.modelRequests=(perf.modelRequests||0)+1;\n  if(perf.quotaMode){'))
+            fixture=FIXTURE.replace('  if(perf.quotaMode){','  perf.modelRequests=(perf.modelRequests||0)+1;\n  if(perf.quotaMode){')
+            fixture=fixture.replace("     let packet='';",r'''     if(perf.toolAfterRelease){
+      const tool={index:0,id:'detached-tool',function:{name:'wps',arguments:JSON.stringify({command:'wps direct system status'})}};
+      out.enqueue(enc.encode(event({choices:[{delta:{tool_calls:[tool]},finish_reason:'tool_calls'}]})+'data: [DONE]\n\n'));
+      finish();return;
+     }
+     let packet='';''')
+            context.add_init_script(fixture)
             errors = []
             def open_chat(tab):
                 tab.on('pageerror', lambda e:errors.append(str(e)))
@@ -224,6 +239,52 @@ def workspace_ui(project):
             first.locator('#explorerToggle').click()
             expect(fa.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail')
             expect(fb.locator('.replica-stream')).to_have_count(0)
+            # A BYOK response already admitted by the provider can finish in the
+            # original room even after the writer switches to a different room.
+            fa.locator('#plus').click()
+            fa.locator('#tools button').nth(3).click()
+            fa.locator('#tools button').nth(1).click()
+            fa.locator('#modelPickerToggle').click()
+            fa.locator('#modelOptions [data-mode=luna]').click()
+            fa.locator('#key').fill('fixture-byok-no-real-key')
+            fa.locator('#bind').click()
+            expect(fa.locator('#bind')).to_be_enabled()
+            expect(fa.locator('#binding')).to_contain_text('••••')
+            fa.locator('#config [data-close=config]').first.click()
+            first.evaluate("Object.assign(streamFixture,{header:'BYOK background fixture',deltas:0,release:false})")
+            fa.locator('#msg').fill('Keep this answer in the original chat')
+            fa.locator('#send').click()
+            expect(fb.locator('.replica-stream')).to_contain_text('BYOK background fixture')
+            first.locator('#workspaceNewChat').click()
+            expect(fa.locator('#detachedTask')).to_be_visible()
+            expect(fa.locator('.msgrow')).to_have_count(0)
+            first.locator('#workspaceChatName').fill('New foreground room')
+            first.locator('#workspaceChatName').press('Enter')
+            fa.locator('#msg').fill('Different room draft')
+            first.evaluate('streamFixture.release=true')
+            expect(fb.locator('.msgrow:not(.self) .markdown').last).to_contain_text('Completed tail')
+            expect(fa.locator('#detachedTask')).to_be_hidden()
+            expect(fa.locator('.msgrow')).to_have_count(0)
+            expect(fa.locator('#msg')).to_have_value('Different room draft')
+            assert first.evaluate('streamFixture.modelRequests')==2
+            first.reload()
+            expect(first.locator('#workspaceChatName')).to_have_value('New foreground room')
+            expect(fa.locator('#msg')).to_have_value('Different room draft')
+            first.locator('#workspaceHistory').click()
+            fa.locator('.history-row').filter(has_text='Synchronized room').click()
+            expect(fa.locator('.msgrow:not(.self) .markdown').last).to_contain_text('Completed tail')
+            first.evaluate("Object.assign(streamFixture,{header:'Waiting for a tool',deltas:0,release:false,toolAfterRelease:true})")
+            fa.locator('#msg').fill('Do not execute a tool from another room')
+            fa.locator('#send').click()
+            expect(fb.locator('.replica-stream')).to_contain_text('Waiting for a tool')
+            first.locator('#workspaceNewChat').click()
+            expect(fa.locator('#detachedTask')).to_be_visible()
+            first.evaluate('streamFixture.release=true')
+            expect(fa.locator('#detachedTask')).to_be_hidden()
+            if not fb.locator('.runlog').last.locator('.runrow').is_visible():
+                fb.locator('.runhead').last.click()
+            expect(fb.locator('.runlog').last.locator('.runrow.error')).to_contain_text('CHAT_FOREGROUND_REQUIRED')
+            assert first.evaluate('streamFixture.modelRequests')==1  # one since reload, no follow-up round
             first.close()
             fb.locator('#replicaEdit').click()
             expect(fb.locator('body')).not_to_have_attribute('data-room-observer','')
