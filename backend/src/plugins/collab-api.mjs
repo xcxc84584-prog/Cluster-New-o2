@@ -65,7 +65,7 @@ export async function collabRoute(request,env,db,options={}){
  if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>!['actorId','remote'].includes(k)&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
  let remote=null,signal=request.signal;
  if(input.remote!==undefined){
-  try{remote=await verifyClaimedCollab(env,db,actor.id,input);signal=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(remote.remaining)))])}
+  try{remote=await verifyClaimedCollab(env,db,actor.id,input,hash);signal=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(remote.remaining)))])}
   catch{return bad('COLLAB_REMOTE_DENIED',403)}
  }
  try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&providerConfigured(env)&&await db.collabReady?.()===true}catch{}
@@ -75,10 +75,10 @@ export async function collabRoute(request,env,db,options={}){
  const treeId=input.op==='create'?(remote?.taskId??crypto.randomUUID()):input.treeId;
  if(!uuid.test(treeId||''))return bad('INVALID_REQUEST');
  try{
-  const baseStore=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId});
+  const baseStore=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId,...(remote?{remoteSessionId:remote.sessionId,remoteTaskId:remote.taskId}:{})});
   // Revalidate the relayed OAuth claim throughout scheduling. A remote
   // session may access only trees created by that same session.
-  const verifyRemote=async()=>{signal.throwIfAborted();try{await verifyClaimedCollab(env,db,actor.id,input)}catch{throw fail('COLLAB_REMOTE_DENIED')}};
+  const verifyRemote=async()=>{signal.throwIfAborted();try{await verifyClaimedCollab(env,db,actor.id,input,hash)}catch{throw fail('COLLAB_REMOTE_DENIED')}};
   const store=remote?{
    async read(){await verifyRemote();const s=await baseStore.read();if(s&&s.remoteSessionId!==remote.sessionId)throw fail('COLLAB_REMOTE_DENIED');return s},
    async commit(expected,state,event){await verifyRemote();if(state.remoteSessionId!==remote.sessionId)throw fail('COLLAB_REMOTE_DENIED');return baseStore.commit(expected,state,event)}

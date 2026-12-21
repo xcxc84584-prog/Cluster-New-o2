@@ -23,8 +23,19 @@ export function createRuntimeStore({query,verifiedActorId,treeId}){
 
 // The production read-only route uses only session-bound SECURITY DEFINER
 // functions; it does not receive direct table or owner-function access.
-export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,treeId,encryptionKey}){
+export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,treeId,encryptionKey,remoteSessionId,remoteTaskId}){
  if(typeof query!=='function'||!uuid.test(verifiedActorId||'')||!id.test(treeId||'')||!/^[0-9a-f]{64}$/.test(sessionHash||'')||!/^[0-9a-f]{64}$/.test(encryptionKey||''))throw fail('COLLAB_AUTHORITY_REQUIRED');
+ const remote=remoteSessionId!==undefined||remoteTaskId!==undefined;
+ if(remote&&(!uuid.test(remoteSessionId||'')||!uuid.test(remoteTaskId||'')))throw fail('COLLAB_REMOTE_DENIED');
+ // Single-statement claim/commit: hold SHARE locks across the session-tree
+ // function so queue/session revocation cannot race a separate check and CAS.
+ const claim=(actorIndex,sessionIndex,taskIndex)=>`WITH claim AS MATERIALIZED (
+  SELECT t.id FROM cluster_o2_agent.tasks t JOIN cluster_o2_agent.sessions s ON s.id=t.session_id
+  WHERE s.actor_id=$${actorIndex}::uuid AND s.id=$${sessionIndex}::uuid AND t.id=$${taskIndex}::uuid
+   AND s.owner_digest=$1 AND t.state='CLAIMED' AND t.expires_at>clock_timestamp() AND s.expires_at>clock_timestamp()
+   AND s.oauth_client IS NOT NULL AND cluster_o2_agent.owner_active(s.owner_digest,s.actor_id)
+  FOR SHARE OF s,t
+ ) `;
  const actorId=verifiedActorId.toLowerCase(),encoder=new TextEncoder(),decoder=new TextDecoder();
  const hex=s=>Uint8Array.from(s.match(/../g)||[],x=>parseInt(x,16));
  const encode=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
@@ -48,9 +59,16 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
   return s;
  }
  return Object.freeze({
-  async read(){const [row]=await query('SELECT cluster_o2_collab_runtime.read_session_tree($1,$2) AS state',[sessionHash,treeId]);return row?.state?transform(row.state,false):null},
+  async read(){
+   const fn='cluster_o2_collab_runtime.read_session_tree($1,$2)';
+   const [row]=await query(remote?claim(3,4,5)+`SELECT CASE WHEN EXISTS(SELECT 1 FROM claim) THEN ${fn} ELSE NULL END AS state, EXISTS(SELECT 1 FROM claim) AS claimed`:`SELECT ${fn} AS state`,
+    [sessionHash,treeId,...(remote?[actorId,remoteSessionId,remoteTaskId]:[])]);
+   if(remote&&(!row?.claimed||row.state&&row.state.remoteSessionId!==remoteSessionId))throw fail('COLLAB_REMOTE_DENIED');
+   return row?.state?transform(row.state,false):null
+  },
   async commit(expected,state,event,operationId=crypto.randomUUID()){
    if(state.mode!=='READ_ONLY'||state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
+   if(remote&&state.remoteSessionId!==remoteSessionId)throw fail('COLLAB_REMOTE_DENIED');
    const payload=JSON.stringify(await transform(state,true));
    if(encoder.encode(payload).length>900000)throw fail('COLLAB_SNAPSHOT_LIMIT');
    const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(JSON.stringify([expected,event.type,state]))));

@@ -24,10 +24,10 @@ async function crypt(env,session,id,kind,value,decrypt=false){
 // No remote session UUID alone is authority: require a live claimed task for
 // the authenticated actor, decrypt its original command and match the exact
 // runtime operation and parameters. This grants no mounted writer access.
-export async function verifyClaimedCollab(env,db,actorId,input){
+export async function verifyClaimedCollab(env,db,actorId,input,ownerHash){
  const remote=input.remote;
  if(!remote||Object.keys(remote).length!==2||!uuid(remote.sessionId)||!uuid(remote.taskId)||typeof db.agent?.claimedCollab!=='function')throw Error('COLLAB_REMOTE_DENIED');
- const row=await db.agent.claimedCollab(actorId,remote.sessionId,remote.taskId);
+ const row=await db.agent.claimedCollab(actorId,remote.sessionId,remote.taskId,ownerHash);
  if(!row)throw Error('COLLAB_REMOTE_DENIED');
  const parsed=parse(await crypt(env,remote.sessionId,remote.taskId,'request',row.request_cipher,true),64);
  if(parsed.mode!=='COLLAB'||parsed.action!=='runtime.'+input.op)throw Error('COLLAB_REMOTE_DENIED');

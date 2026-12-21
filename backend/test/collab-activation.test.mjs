@@ -85,7 +85,7 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   a=new Client({connectionString:connection.href});b=new Client({connectionString:connection.href});
   await Promise.all([a.connect(),b.connect()]);
   const exec=async(c,sql,args=[])=>{const r=await c.query(sql,args);return r.rows};
-  for(const p of ['001_google.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
+  for(const p of ['001_google.sql','002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
   const id=crypto.randomUUID(),other=crypto.randomUUID(),treeId=crypto.randomUUID(),h='a'+crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','').slice(0,31),j='b'+h.slice(1);
   await a.query('INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name) VALUES($1::uuid,$1::uuid::text,\'a\'),($2::uuid,$2::uuid::text,\'b\')',[id,other]);
   await a.query("INSERT INTO cluster_o2_google.sessions VALUES($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes')",[h,id,j,other]);
@@ -99,6 +99,17 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   assert.equal(await createSessionRuntimeStore({query,sessionHash:j,verifiedActorId:other,treeId,encryptionKey:'c'.repeat(64)}).read(),null);
   await assert.rejects(b.query('SELECT state FROM cluster_o2_collab_runtime.runtime_state'),/permission denied/);
   await runtime.runOne();assert.equal((await store.read()).tasks[0].result,'done');
+  const agentId=crypto.randomUUID(),clientId=crypto.randomUUID(),remoteTaskId=crypto.randomUUID();
+  await a.query("INSERT INTO cluster_o2_agent.oauth_clients(id,name,redirect_uris) VALUES($1,'fixture',ARRAY['https://example.test'])",[clientId]);
+  await a.query("INSERT INTO cluster_o2_agent.sessions(id,token_digest,owner_digest,actor_id,channel,expires_at,oauth_client) VALUES($1,$2,$3,$4,$5,now()+interval '5 minutes',$6)",[agentId,'fixture-token',h,id,crypto.randomUUID(),clientId]);
+  await a.query("INSERT INTO cluster_o2_agent.tasks(id,session_id,request_cipher,state,expires_at) VALUES($1,$2,'fixture','CLAIMED',now()+interval '1 minute')",[remoteTaskId,agentId]);
+  const remoteStore=createSessionRuntimeStore({query,sessionHash:h,verifiedActorId:id,treeId:remoteTaskId,encryptionKey:'c'.repeat(64),remoteSessionId:agentId,remoteTaskId});
+  const remoteRuntime=createReadOnlyRuntime({store:remoteStore,actorId:id,treeId:remoteTaskId,model:async()=>({usedTokens:2,result:'done'})});
+  await remoteRuntime.create({prompt:'remote private',budget:1000,remoteSessionId:agentId});
+  const remoteTree=await remoteStore.read();assert.equal(remoteTree.remoteSessionId,agentId);
+  await a.query("UPDATE cluster_o2_agent.tasks SET state='DONE' WHERE id=$1",[remoteTaskId]);
+  await assert.rejects(remoteStore.read(),{code:'COLLAB_REMOTE_DENIED'});
+  assert.equal(await remoteStore.commit(remoteTree.revision,{...remoteTree,revision:remoteTree.revision+1},{type:'TASK_CLAIMED'}),'COLLAB_REMOTE_DENIED');
   await a.query('DELETE FROM cluster_o2_google.sessions WHERE digest=$1',[h]);assert.equal(await store.read(),null);
  }finally{await Promise.allSettled([a?.end(),b?.end()]);try{if(created)await admin.query('DROP DATABASE '+fixture)}finally{await admin.end()}}
 });
