@@ -30,6 +30,7 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
  const encode=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
  // Derive a dedicated AES key, distinct from the existing OAuth and MCP uses.
  const key=crypto.subtle.digest('SHA-256',encoder.encode('cluster-o2:collab-state:v1:'+encryptionKey)).then(raw=>crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']));
+ const fingerprintKey=crypto.subtle.digest('SHA-256',encoder.encode('cluster-o2:collab-receipt:v1:'+encryptionKey)).then(raw=>crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['sign']));
  const aad=(task,field)=>encoder.encode(JSON.stringify([actorId,treeId,task.id,field]));
  async function transform(state,encrypt){
   const s=structuredClone(state);
@@ -52,7 +53,7 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
    if(state.mode!=='READ_ONLY'||state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
    const payload=JSON.stringify(await transform(state,true));
    if(encoder.encode(payload).length>900000)throw fail('COLLAB_SNAPSHOT_LIMIT');
-   const fp=digest(JSON.stringify([expected,event.type,state]));
+   const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(JSON.stringify([expected,event.type,state]))));
    const [row]=await query('SELECT cluster_o2_collab_runtime.commit_session_tree($1,$2,$3::int,$4::uuid,$5,$6::jsonb,$7) AS status',[sessionHash,treeId,expected,operationId,fp,payload,event.type]);
    if(typeof row?.status!=='string')throw fail('COLLAB_COMMIT_UNKNOWN');
    return row.status;

@@ -74,7 +74,7 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
  try{
   for(const p of ['001_google.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
   const id=crypto.randomUUID(),other=crypto.randomUUID(),treeId=crypto.randomUUID(),h='a'+crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','').slice(0,31),j='b'+h.slice(1);
-  await a.query('INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name) VALUES($1,$1::text,\'a\'),($2,$2::text,\'b\')',[id,other]);
+  await a.query('INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name) VALUES($1::uuid,$1::uuid::text,\'a\'),($2::uuid,$2::uuid::text,\'b\')',[id,other]);
   await a.query("INSERT INTO cluster_o2_google.sessions VALUES($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes')",[h,id,j,other]);
   await b.query('SET ROLE cluster_o2_google_worker');
   const query=(sql,args)=>exec(b,sql,args);

@@ -14,7 +14,7 @@ CREATE OR REPLACE FUNCTION cluster_o2_collab_runtime.commit_session_tree(
 DECLARE a uuid; old_state jsonb; now_ms bigint;
 BEGIN
  SELECT account_id INTO a FROM cluster_o2_google.sessions
- WHERE digest=session_digest AND expires_at>clock_timestamp();
+ WHERE digest=session_digest AND expires_at>clock_timestamp() FOR KEY SHARE;
  IF a IS NULL THEN RETURN 'AUTH_REQUIRED'; END IF;
  IF s->>'mode' IS DISTINCT FROM 'READ_ONLY' OR s->>'actorId' IS DISTINCT FROM a::text
  OR jsonb_typeof(s->'agents') IS DISTINCT FROM 'array'
@@ -43,6 +43,9 @@ BEGIN
   OR s->'tokenBudget' IS DISTINCT FROM old_state->'tokenBudget' OR s->'limits' IS DISTINCT FROM old_state->'limits'
   THEN RETURN 'COLLAB_INVALID_RUNTIME'; END IF;
  END IF;
+ -- Acquire the same per-tree lock before the final live-session check.
+ PERFORM pg_advisory_xact_lock(hashtextextended('o2-runtime:'||a::text||':'||t,0));
+ IF NOT EXISTS(SELECT 1 FROM cluster_o2_google.sessions WHERE digest=session_digest AND account_id=a AND expires_at>clock_timestamp()) THEN RETURN 'AUTH_REQUIRED'; END IF;
  RETURN cluster_o2_collab_runtime.commit_runtime(a,t,expected,op,fp,s,e);
 END $$;
 REVOKE ALL ON FUNCTION cluster_o2_collab_runtime.read_session_tree(text,text) FROM PUBLIC;
