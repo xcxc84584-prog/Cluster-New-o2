@@ -190,7 +190,8 @@ def build(*, pages_only=False, worker_only=False):
             shutil.copytree(ROOT/"modules"/"md",out/"assets"/"md",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"stream",out/"assets"/"stream",dirs_exist_ok=True)
             (out/"assets"/"collab").mkdir(exist_ok=True)
-            shutil.copyfile(ROOT/"modules"/"collab"/"factor.mjs",out/"assets"/"collab"/"factor.mjs")
+            for name in ("factor.mjs","native-merge.mjs"):
+                shutil.copyfile(ROOT/"modules"/"collab"/name,out/"assets"/"collab"/name)
             shutil.copytree(ROOT/"modules"/"core",out/"assets"/"core",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"artifact",out/"assets"/"artifact",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"chat",out/"assets"/"chat",dirs_exist_ok=True)
@@ -236,4 +237,5 @@ if __name__ == "__main__":
     mode.add_argument("--pages-only", action="store_true")
     mode.add_argument("--worker-only", action="store_true")
     build(**vars(parser.parse_args()))
+
 

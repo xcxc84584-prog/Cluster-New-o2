@@ -8,11 +8,11 @@ from pathlib import Path
 import threading
 from playwright.sync_api import sync_playwright
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[1]/"backend/dist"
 INIT = """async actor=>{
- const {createWps}=await import('/modules/wps/index.mjs');
- const {createCommandCore}=await import('/modules/command-core/index.mjs');
- const {digest}=await import('/modules/stream/core.mjs');
+ const {createWps}=await import('/assets/wps/index.mjs');
+ const {createCommandCore}=await import('/assets/command-core/index.mjs');
+ const {digest}=await import('/assets/stream/core.mjs');
  window.sha=digest;
  const root=await navigator.storage.getDirectory();
  // OPFS has implicit access. This fixture uses a trusted mount facade only for

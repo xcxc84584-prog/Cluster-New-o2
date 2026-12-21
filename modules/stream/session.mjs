@@ -14,7 +14,6 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
   await verify();
   const handle=await file(),get=()=>handle.getFile();
   const version=async()=>{
-   if(!strictMerge)return scan(await get(),{verify,progress});
    let hash;
    await readMountedSnapshot({handle,resolve:file,verify,conflict:'STREAM_VERSION_CONFLICT',compare:async snapshot=>{hash=await scan(snapshot,{verify,progress})}});
    return hash;
@@ -48,7 +47,7 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
   if(['status','checkpoint','open'].includes(action))return status();
   if(m.state==='COMMITTING'){
    if(action!=='commit'||args['idempotency-key']!==m.key)throw fail('UNKNOWN_OUTCOME');
-   if(await version()!==m.hash)throw fail('UNKNOWN_OUTCOME');
+   try{if(await version()!==m.hash)throw fail('UNKNOWN_OUTCOME')}catch{throw fail('UNKNOWN_OUTCOME')}
    m.state='COMMITTED';await area.save(m);if(strictMerge)await area.trimChunks(count);
   }
   if(m.state==='COMMITTED'){
@@ -97,11 +96,18 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
    // a possibly-published native operation. The scope remains account/mount/path bound.
    if(strictMerge)m.expiry=Date.now()+30*24*3600000;
    await area.save(m);
-   await verify();
-   if(strictMerge&&await version()!==m.base)throw fail('STREAM_VERSION_CONFLICT');
-   markMutation();progress('COMMITTING',m.size,m.size);await writer.close();done=true;
-   if(await version()!==m.hash)throw fail('UNKNOWN_OUTCOME');
-   m.state='COMMITTED';await area.save(m);if(strictMerge)await area.trimChunks(count);return status();
+   try{if(await version()!==m.base)throw fail('STREAM_VERSION_CONFLICT')}catch(error){
+    if(error.code==='STREAM_VERSION_CONFLICT'){m.state='TRANSFERRING';delete m.key;if(strictMerge)m.expiry=Date.now()+MERGE_STAGE_MS;await area.save(m)}
+    throw error;
+   }
+   if(m.expiry<=Date.now())throw fail('STREAM_SESSION_EXPIRED');
+   markMutation();
+   try{
+    progress('COMMITTING',m.size,m.size);await writer.close();done=true;
+    if(await version()!==m.hash)throw fail('UNKNOWN_OUTCOME');
+    m.state='COMMITTED';await area.save(m);if(strictMerge)await area.trimChunks(count);
+   }catch{throw fail('UNKNOWN_OUTCOME')}
+   return status();
   }finally{if(!done)await writer.abort().catch(()=>{})}
  }finally{area.close()}
 }
