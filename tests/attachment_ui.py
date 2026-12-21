@@ -46,7 +46,7 @@ def main():
             page.wait_for_url(origin+'/cloud/workspace')
             page.locator('#sidebarEdge').click()
             with page.expect_request('**/assets/chat/image-viewer.mjs'):
-                page.locator('#chatNav').click()
+                page.locator('#chatNav').click(); page.locator('#explorerToggle').click()
             expect(page.locator('#chatStartup')).to_be_visible()
             expect(page.locator('#chatStartup svg')).to_be_visible()
             expect(page.locator('#chatFrame')).to_be_hidden()

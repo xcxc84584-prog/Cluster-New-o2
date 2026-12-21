@@ -128,7 +128,7 @@ def main():
             page.get_by_role('link', name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
             page.locator('#sidebarEdge').click()
-            page.locator('#chatNav').click()
+            page.locator('#chatNav').click(); page.locator('#explorerToggle').click()
             frame = page.frame_locator('#chatFrame')
             expect(page.locator('#chatWorkspace')).to_have_attribute('data-chat-state', 'ready')
             history = frame.locator('#chatHistory')
@@ -215,7 +215,7 @@ def main():
             page.wait_for_function("()=>!document.querySelector('#globalToolbar').hasAttribute('data-transitioning')")
             # Leaving Chat restores the workspace chrome and the log page's normal scrolling.
             page.locator('#sidebarEdge').click()
-            page.locator('#logNav').click()
+            page.locator('#logNav').click(); page.locator('#explorerToggle').click()
             expect(page.locator('#logPage')).to_be_visible()
             assert page.locator('body').evaluate('el=>getComputedStyle(el).overflowY!=="hidden"')
             assert not errs, errs

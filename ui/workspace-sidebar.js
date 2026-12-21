@@ -1,6 +1,6 @@
 // V42 workspace chrome. The rail is one native button: pointer releases
 // implement taps; keyboard/assistive activation uses the native click.
-window.createWorkspaceSidebar=function({body,panel,edge,shade,label}){
+window.createWorkspaceSidebar=function({body,panel,edge,shade,toggle,label}){
  const wide=matchMedia('(min-width:900px)');
  const storageKey='cluster-o2:sidebar-width-ratios',holdMs=350,slop=10;
  let prefs={},width=0,gesture=null,open=false,blocked=false;
@@ -31,6 +31,8 @@ window.createWorkspaceSidebar=function({body,panel,edge,shade,label}){
   const name=label(open?'collapseNav':'expandNav');
   edge.setAttribute('aria-label',name);
   edge.title=label('resizeNav');
+  toggle.setAttribute('aria-label',name);
+  toggle.title=name;
  }
  function updateInert(){
   const overlay=open&&!wide.matches&&!blocked;
@@ -39,10 +41,11 @@ window.createWorkspaceSidebar=function({body,panel,edge,shade,label}){
   edge.inert=blocked;
  }
  function show(next){
-  if(!next&&panel.contains(document.activeElement))edge.focus({preventScroll:true});
+  if(!next&&panel.contains(document.activeElement))(toggle.closest('[inert]')?edge:toggle).focus({preventScroll:true});
   open=Boolean(next);body.toggleAttribute('data-sidebar-open',open);
   panel.classList.toggle('open',open);shade.classList.toggle('open',open);
-  edge.setAttribute('aria-expanded',String(open));localize();updateInert();
+  for(const control of [edge,toggle])control.setAttribute('aria-expanded',String(open));
+  localize();updateInert();
  }
  function finish(cancel=false){
   if(!gesture)return;
@@ -79,11 +82,22 @@ window.createWorkspaceSidebar=function({body,panel,edge,shade,label}){
   if(blocked||!['ArrowLeft','ArrowRight'].includes(e.key))return;
   e.preventDefault();show(true);setWidth(width+(e.key==='ArrowRight'?20:-20),true);
  });
- shade.addEventListener('click',()=>show(false));
+ toggle.addEventListener('click',()=>{finish(true);show(!open)});
+ function dismissOutside(){if(open&&!blocked){finish(true);show(false)}}
+ document.addEventListener('click',e=>{
+  const path=e.composedPath();
+  if(![panel,edge,toggle].some(el=>path.includes(el)))dismissOutside();
+ });
+ const observedFrames=new WeakSet();
+ function observeFrame(doc){
+  if(!doc||observedFrames.has(doc))return;
+  observedFrames.add(doc);
+  doc.addEventListener('click',dismissOutside);
+ }
  addEventListener('resize',()=>{finish(true);fit();updateInert()});
  addEventListener('blur',()=>finish(true));
  addEventListener('pagehide',()=>finish(true));
  document.addEventListener('visibilitychange',()=>{if(document.hidden)finish(true)});
  fit();show(false);
- return {show(value){finish(true);show(value)},localize,block(value){if(value)finish(true);blocked=value;updateInert()}};
+ return {show(value){finish(true);show(value)},localize,observeFrame,block(value){if(value)finish(true);blocked=value;updateInert()}};
 };

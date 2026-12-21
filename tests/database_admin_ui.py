@@ -30,7 +30,7 @@ def main():
                 expect(page.locator(control)).to_be_hidden()
             page.locator('#sidebarEdge').click()
             expect(page.locator('#logNav')).to_be_visible()
-            page.locator('#logNav').click()
+            page.locator('#logNav').click(); page.locator('#explorerToggle').click()
             page.locator('#type').select_option('Plugin')
             page.locator('#query').fill('fixture')
             expect(page.locator('#rows .entry')).to_have_count(25)
