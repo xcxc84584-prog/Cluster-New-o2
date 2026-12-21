@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {createCollabLeases} from '../src/collab-leases.mjs';
 import {createCollabAuthority} from '../src/collab-authority.mjs';
 import {COLLAB_AUTHORITY_POLICY} from '../../modules/core/ai-main-core.mjs';
 
 const migration=new URL('../../db/011_collab_authority.sql',import.meta.url);
+const leasesMigration=new URL('../../db/012_collab_leases.sql',import.meta.url);
 const id=()=>crypto.randomUUID();
 const first=()=>({treeId:'tree',rootId:'root',operationId:id(),tokenBudget:1200,lifetimeMs:60000});
 test('Collab authority is actor-bound and rejects invalid or unbounded requests before storage',async()=>{
@@ -71,6 +73,52 @@ async function exercise(writeA,writeB,admin){
  assert.deepEqual(acl,{private_schema:true,private_commit:true});
 }
 
+async function exerciseLeases(sendA,sendB,admin){
+ const actor=id(),actorB=id(),resourceId=id(),baseVersion='a'.repeat(64),change='b'.repeat(64);
+ for(const [query,owner] of [[sendA,actor],[sendB,actorB]]){
+  const authority=createCollabAuthority({query,verifiedActorId:owner});
+  await authority.create(first());
+  for(const [i,taskId] of ['one','two'].entries())await authority.enqueue({treeId:'tree',expected:i,operationId:id(),taskId});
+ }
+ const a=createCollabLeases({query:sendA,verifiedActorId:actor}),b=createCollabLeases({query:sendB,verifiedActorId:actor});
+ const other=createCollabLeases({query:sendB,verifiedActorId:actorB});
+ const firstAttempt={resourceId,treeId:'tree',taskId:'one',leaseId:id(),baseVersion};
+ const second={...firstAttempt,taskId:'two',leaseId:id()};
+ assert.equal((await a.acquire({...firstAttempt,taskId:'missing'})).status,'TASK_UNAVAILABLE');
+ const race=await Promise.all([a.acquire(firstAttempt),b.acquire(second)]);
+ assert.deepEqual(race.map(r=>r.status).sort(),['LEASE_ACQUIRED','RESOURCE_BUSY']);
+ const chosen=race[0].status==='LEASE_ACQUIRED'?firstAttempt:second;
+ const losing=chosen===firstAttempt?second:firstAttempt;
+ const old={...chosen,generation:'1',operationId:id(),observedVersion:baseVersion};
+ assert.equal((await b.acquire(chosen)).status,'LEASE_REPLAYED');
+ assert.equal((await b.acquire({...chosen,baseVersion:change})).status,'LEASE_REQUEST_CONFLICT');
+ assert.equal((await a.renew(old)).status,'LEASE_RENEWED');
+ assert.equal((await other.reserveWriteIntent(old)).status,'STALE_LEASE');
+ // Model expiry using a test-admin update, never accepting client time.
+ await admin("UPDATE cluster_o2_collab.resource_lease SET expires_at=clock_timestamp()-interval '1 second' WHERE actor_id=$1 AND resource_id=$2",[actor,resourceId]);
+ const next=await b.acquire(losing);
+ assert.equal(next.status,'LEASE_ACQUIRED');
+ assert.equal(next.generation,'2');
+ assert.equal((await a.reserveWriteIntent(old)).status,'STALE_LEASE');
+ assert.equal((await a.release(old)).status,'STALE_LEASE');
+ const active={...losing,generation:'2',operationId:id(),observedVersion:baseVersion};
+ assert.equal((await b.reserveWriteIntent({...active,observedVersion:change})).status,'RESOURCE_VERSION_CONFLICT');
+ const verdict=await Promise.all([a.reserveWriteIntent(active),b.reserveWriteIntent(active)]);
+ assert.deepEqual(verdict.map(x=>x.status).sort(),['INTENT_REPLAYED','INTENT_RESERVED']);
+ assert.equal((await a.reserveWriteIntent({...active,operationId:id()})).status,'RECONCILIATION_REQUIRED');
+ assert.equal((await a.release(active)).status,'RECONCILIATION_REQUIRED');
+ await admin("UPDATE cluster_o2_collab.resource_lease SET expires_at=clock_timestamp()-interval '1 second' WHERE actor_id=$1 AND resource_id=$2",[actor,resourceId]);
+ assert.equal((await b.acquire({...chosen,leaseId:id()})).status,'RECONCILIATION_REQUIRED');
+ assert.equal((await other.acquire(chosen)).generation,'1');
+ const clean={...firstAttempt,resourceId:id(),leaseId:id()};
+ const acquired=await a.acquire(clean);
+ assert.equal((await a.release({...clean,generation:acquired.generation})).status,'LEASE_RELEASED');
+ assert.equal((await b.acquire(clean)).status,'STALE_LEASE');
+ assert.equal((await b.acquire({...clean,leaseId:id()})).generation,'2');
+ const [count]=await admin('SELECT count(*)::int AS n FROM cluster_o2_collab.write_intent WHERE actor_id=$1 AND resource_id=$2',[actor,resourceId]);
+ assert.equal(count.n,1);
+}
+
 test('PostgreSQL Collab authority: competing connections, tenant scope, idempotency and atomic outbox',
  {skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
@@ -83,6 +131,8 @@ test('PostgreSQL Collab authority: competing connections, tenant scope, idempote
   const ddl=await readFile(migration,'utf8');
   await admin(ddl);await admin(ddl); // deployment is rerunnable
   await exercise(a,b,admin);
+  const leases=await readFile(leasesMigration,'utf8');await admin(leases);await admin(leases);
+  await exerciseLeases(a,b,admin);
  }finally{await Promise.all(clients.map(c=>c.end()));}
 });
 
@@ -97,5 +147,7 @@ test('local PostgreSQL engine smoke with the same SQL and fixture (not separate 
    return (await db.query(sql,args)).rows;
   };
   await exercise(query,query,query);
+  const leases=await readFile(leasesMigration,'utf8');await db.exec(leases);await db.exec(leases);
+  await exerciseLeases(query,query,query);
  }finally{await db.close();}
 });
