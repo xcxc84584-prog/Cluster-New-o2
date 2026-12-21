@@ -83,11 +83,11 @@ def main():
             page.evaluate('''()=>{
               const lang=document.querySelector('#lang');lang.value='1';lang.dispatchEvent(new Event('change'));
             }''')
-            page.locator('#sidebarEdge').click()
+            page.locator('#explorerToggle').click()
             page.locator('#chatNav').click(); page.locator('#explorerToggle').click()
             f = page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
-            expect(f.locator('#chatName')).to_have_value('Billing room A')
+            expect(page.locator('#workspaceChatName')).to_have_value('Billing room A')
 
             def usage():
                 if f.locator('#plus').get_attribute('aria-expanded') == 'true':

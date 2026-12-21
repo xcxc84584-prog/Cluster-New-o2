@@ -18,9 +18,9 @@ Object.assign(dict,{
 });
 Object.assign(dict,{
  collapseToolbar:['收合工具欄','Collapse toolbar','Replier la barre d’outils','ツールバーを折りたたむ','Contraer barra de herramientas','टूलबार समेटें'],
- resizeNav:['短按開合，長按拖曳調整寬度','Tap to toggle; hold and drag to resize','Cliquer pour ouvrir ou fermer ; maintenir et glisser pour redimensionner','タップで開閉、長押ししてドラッグで幅を調整','Pulsa para abrir o cerrar; mantén y arrastra para ajustar el ancho','खोलने या बंद करने के लिए टैप करें; चौड़ाई बदलने के लिए दबाकर खींचें'],
+ resizeNav:['調整側邊欄寬度','Resize Explorer','Redimensionner l’explorateur','サイドバーの幅を調整','Ajustar ancho del explorador','साइडबार की चौड़ाई बदलें'],
  chatHistory:['聊天歷史','Chat history','Historique des discussions','チャット履歴','Historial de chats','चैट इतिहास'],
- searchHistory:['搜尋聊天','Search chats','Chercher un chat','チャット検索','Buscar chats','चैट खोजें'],
+ chatName:['聊天名稱','Chat title','Titre du chat','チャット名','Nombre del chat','चैट का नाम'],
  newChat:['新對話','New chat','Nouvelle discussion','新しいチャット','Nuevo chat','नई चैट'],
  expandToolbar:['展開工具欄','Expand toolbar','Déployer la barre d’outils','ツールバーを展開','Expandir barra de herramientas','टूलबार खोलें']
 });
@@ -53,7 +53,7 @@ let adminRowsMarkup=null;
 let statusKey='loading',profileName=null,profileKey='checking';
 function showStatus(key){statusKey=key;$('loadStatus').textContent=tr(key)}
 function showProfile(){const name=profileName??tr(profileKey);$('profile').textContent=name;$('profile').title=name;}
-const sidebarUI=createWorkspaceSidebar({body:document.body,panel:$('sidebar'),edge:$('sidebarEdge'),shade:$('navShade'),toggle:$('explorerToggle'),label:tr});
+const sidebarUI=createWorkspaceSidebar({body:document.body,panel:$('sidebar'),divider:$('sidebarDivider'),toggle:$('explorerToggle'),label:tr});
 function localizeControls(){document.querySelectorAll('[data-label]').forEach(el=>{const label=tr(el.dataset.label);el.setAttribute('aria-label',label);el.title=label});document.querySelectorAll('[data-lang-choice]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.langChoice===$('lang').value)));for(const opt of $('type').options)opt.textContent=typeName(opt.value);sidebarUI.localize();showStatus(statusKey);showProfile()}
 let filters=[],filterAnd=false,filterKey=null,page=0,filtered=[],searchTimer;const local=d=>new Date(Date.parse(d)+28800000).toISOString().slice(0,19);const cats=['EC','HTTP','PERF','SECURITY'];let colors={};function rgb(h){return h.match(/\w\w/g).map(x=>parseInt(x,16))}function lum(a){return a.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((s,x,i)=>s+x*[.2126,.7152,.0722][i],0)}function contrast(a,b){let x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)}function mix(a,b,t){return a.map((x,i)=>Math.round(x*(1-t)+b[i]*t))}function css(a){return `rgb(${a.join(',')})`}function theme(){const {safe}=ClusterPalette.apply($('bg').value);colors={EC:safe(rgb($('accent').value)),HTTP:safe([60,145,230]),PERF:safe([30,170,130]),SECURITY:safe([210,150,40])};render()}
 let marks=[],marksKey;function restoreMarks(){try{marks=JSON.parse(localStorage.getItem(marksKey)||'[]').filter(m=>typeof m.q==='string'&&typeof m.type==='string'&&/^#[0-9a-f]{6}$/i.test(m.color))}catch{marks=[]}};function saveMarks(){try{if(marksKey)localStorage.setItem(marksKey,JSON.stringify(marks))}catch{}}function group(e){let i=marks.findIndex(m=>match(e,m));return i<0?'other':String(i)}function markInk(c){let b=rgb($('bg').value),f=contrast(b,[0,0,0])>contrast(b,[255,255,255])?[0,0,0]:[255,255,255];for(let i=0;i<=100;i++){let a=mix(rgb(c),f,i/100);if(contrast(a,b)>=4.5)return css(a)}return css(f)}function eventInk(e){let i=group(e);return i==='other'?'var(--muted)':markInk(marks[+i].color)}
@@ -150,25 +150,36 @@ function syncChatTheme(){
  }
 }
 // A native modal inside an iframe cannot cover or block the parent workspace chrome.
-// The frame owns history/search and room state; the toolbar only routes UI actions.
-let chatChrome=null,historyTrigger='workspaceHistory';
-const workspaceSearch=$('workspaceChatSearch');
+// The toolbar edits the title, while the frame owns the room draft and persistence.
+let chatChrome=null,titleComposing=false;
+const workspaceTitle=$('workspaceChatName');
 function syncChatToolbar(){
  const show=currentPage==='chat'&&$('chatWorkspace').dataset.chatState==='ready'&&chatChrome?.roomView;
  document.body.toggleAttribute('data-chat-toolbar',Boolean(show));
- for(const id of ['workspaceHistory','workspaceSearch','workspaceNewChat'])$(id).hidden=!show;
- workspaceSearch.placeholder=tr('searchHistory');
+ for(const id of ['workspaceHistory','workspaceChatName','workspaceNewChat'])$(id).hidden=!show;
+ if(!show)return;
+ workspaceTitle.placeholder=tr('chatName');
+ workspaceTitle.title=chatChrome.value||tr('chatName');
+ if(!titleComposing&&workspaceTitle.value!==chatChrome.value)workspaceTitle.value=chatChrome.value;
 }
 function chatToolbarAction(action,value){
  if(currentPage!=='chat'||!document.body.hasAttribute('data-chat-toolbar'))return;
  $('chatFrame').contentWindow?.clusterChatToolbarAction?.(action,value);
 }
-$('workspaceSearch').onsubmit=e=>{
- e.preventDefault();
- historyTrigger='workspaceChatSearch';
- chatToolbarAction('search',workspaceSearch.value);
+workspaceTitle.oninput=()=>chatToolbarAction('title-input',workspaceTitle.value);
+workspaceTitle.oncompositionstart=()=>{titleComposing=true};
+workspaceTitle.oncompositionend=()=>{
+ titleComposing=false;
+ chatToolbarAction('title-input',workspaceTitle.value);
+ if(document.activeElement!==workspaceTitle)chatToolbarAction('title-commit');
 };
-$('workspaceHistory').onclick=()=>{historyTrigger='workspaceHistory';chatToolbarAction('history')};
+workspaceTitle.onblur=()=>{
+ if(!titleComposing)chatToolbarAction('title-commit');
+};
+workspaceTitle.onkeydown=e=>{
+ if(e.key==='Enter'&&!titleComposing&&!e.isComposing&&e.keyCode!==229){e.preventDefault();workspaceTitle.blur();}
+};
+$('workspaceHistory').onclick=()=>chatToolbarAction('history');
 $('workspaceNewChat').onclick=()=>chatToolbarAction('new');
 $('lang').addEventListener('change',syncChatToolbar);
 let chatModalObserver;
@@ -196,7 +207,6 @@ function syncChatModal(){
 }
 function observeChatModals(doc){
  chatModalObserver?.disconnect();
- sidebarUI.observeFrame(doc);
  // Observe dialog lifecycle, not the live transcript subtree.
  chatModalObserver=new MutationObserver(syncChatModal);
  for(const dialog of doc.querySelectorAll('dialog')){
@@ -235,7 +245,7 @@ function openChat(retry=false){
     restoreHistoryFocus:()=>{
      if(epoch===chatStartupEpoch&&currentPage==='chat'&&!$('globalToolbar').inert){
       syncChatModal();
-      if(!$('workspaceHistory').hidden)$(historyTrigger).focus({preventScroll:true});
+      if(!$('workspaceHistory').hidden)$('workspaceHistory').focus({preventScroll:true});
      }
     },
     request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
@@ -289,9 +299,6 @@ function syncNavAnchor(){
 new ResizeObserver(syncNavAnchor).observe(workspaceHeader);
 function navOpen(open){sidebarUI.show(open)}
 $('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};
-document.addEventListener('keydown',e=>{
- if(e.key==='Escape'&&!document.querySelector('dialog:modal')&&!document.body.hasAttribute('data-chat-modal'))navOpen(false);
-});
 function addLogCondition(kind){
  const query=queryControl(),q=query.value.trim(),type=$('type').value;
  if(!q){$('logAddDialog').close();query.focus();return}

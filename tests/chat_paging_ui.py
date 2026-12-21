@@ -85,7 +85,7 @@ def main():
             tab.get_by_role('link',name='Google 登入').click()
             tab.wait_for_url(origin+'/cloud/workspace')
             actor=tab.evaluate(SEED)
-            tab.locator('#sidebarEdge').click();tab.locator('#chatNav').click(); tab.locator('#explorerToggle').click()
+            tab.locator('#explorerToggle').click();tab.locator('#chatNav').click(); tab.locator('#explorerToggle').click()
             frame=tab.frame_locator('#chatFrame'); body=frame.locator('body')
             rows=frame.locator('.msgrow')
             expect(body).to_have_attribute('data-ready','true',timeout=10000)

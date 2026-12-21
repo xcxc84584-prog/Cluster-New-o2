@@ -288,21 +288,11 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, d
  });
  return {
   localize,
-  async open({query} = {}) {
+  async open() {
    if (!state() || acting || history.open) return;
    if (busy()) { notice('runningChat'); return; }
    guard.open(history); acting = true; controls(); say('working');
-   try {
-    await flush();
-    if(typeof query==='string'){
-     const q=query.trim().slice(0,300);
-     tags.length=0;
-     if(q)tags.push({type:'keyword',q});
-     $('historyType').value='keyword';
-     for(const id of ['historyQuery','historyStart','historyEnd'])$(id).value='';
-    }
-    acting = false; reset();
-   }
+   try { await flush(); acting = false; reset(); }
    catch { acting = false; say('failed'); controls(); }
   }
  };

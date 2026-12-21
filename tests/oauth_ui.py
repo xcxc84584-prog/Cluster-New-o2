@@ -62,7 +62,7 @@ def main():
                 expect(page.locator("#systemTab")).to_have_text("系統日誌")
                 expect(page.locator("#profile")).to_contain_text("Browser Fixture")
                 expect(page.locator("#rows")).to_contain_text("Workspace opened.")
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#permissionNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#permissionWorkspace [data-role=mount]")).to_have_text("掛載")
@@ -70,10 +70,10 @@ def main():
                 page.reload()
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#logPage")).to_be_hidden()
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#logPage")).to_be_visible()
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 panel=page.locator("#wpsHost .wps-panel")
                 approval=page.locator(".wps-approval-host [data-id=auth]")
@@ -122,7 +122,7 @@ def main():
                         json.dumps({"choices":[{"delta":delta,"finish_reason":finish}]})+"\n\ndata: [DONE]\n\n")
 
                 page.route("**/api/v1/chat",chat_provider)
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#chatNav").click(); page.locator('#explorerToggle').click()
                 page.set_viewport_size({"width":375,"height":760})
                 chat=page.frame_locator("#chatFrame")
@@ -149,7 +149,7 @@ def main():
                     expect(page.locator("body")).to_have_attribute("data-workspace-view","chat")
                 assert chat_results==["SUCCESS","ERROR"],chat_results
                 page.unroute("**/api/v1/chat",chat_provider)
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 panel.locator(".wps-tabs [data-tab=logs]").click()
                 expect(panel.locator("[data-id=logs]")).to_contain_text("wps direct system status")
@@ -291,7 +291,7 @@ def main():
                 assert call({"command":"wps s file read --resource fake"})["error"]=="MODE_NOT_IMPLEMENTED"
                 # Leave WPS and reload: the authenticated execution channel must resume
                 # from the log page, without needing a manual navigation.
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 page.reload()
                 expect(page.locator("#logPage")).to_be_visible()
@@ -338,7 +338,7 @@ def main():
                 token1=token
                 token=token2
                 assert call({"task_id":task["task_id"]})["error"]=="TASK_NOT_FOUND"
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#permissionNav").click(); page.locator('#explorerToggle').click()
                 second=call({"command":"wps d system status"})
                 expect(approval).to_be_visible()
@@ -350,7 +350,7 @@ def main():
                 assert result["status"]=="SUCCESS"
                 expect(page.locator("body")).to_have_attribute("data-workspace-view","permissions")
                 expect(page.locator("#permissionWorkspace")).to_be_visible()
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 token=token1
                 assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
@@ -385,7 +385,7 @@ def main():
                   const d=await cmd('wps file delete --resource opfs --path ci-test.txt --confirm yes');
                   return c.status==='SUCCESS'&&w.status==='SUCCESS'&&r.result?.text==='browser bytes'&&x.result?.sha256?.length===64&&d.status==='SUCCESS';
                 }""")
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 page.locator("#systemTab").click()
                 expect(page.locator("#rows")).to_contain_text("Google sign-in completed.")
@@ -486,15 +486,15 @@ def main():
                     page.locator("#logAddCancel").click()
                     expect(page.locator("#permissionNav")).to_have_attribute("aria-label",permission_labels[index])
                     expect(page.locator("#sidebar .brand-version")).to_have_text(release)
-                    page.locator("#sidebarEdge").click()
+                    page.locator("#explorerToggle").click()
                     assert page.locator("#permissionNav .nav-copy").evaluate("e=>e.scrollWidth<=e.clientWidth")
-                    page.keyboard.press("Escape")
+                    page.locator("#explorerToggle").click()
                     expect(page).to_have_title("Cluster")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 expect(page.locator("#sidebar")).to_have_class("side open")
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
-                expect(page.locator("#sidebarEdge")).to_have_attribute("aria-expanded","false")
+                expect(page.locator("#explorerToggle")).to_have_attribute("aria-expanded","false")
                 page.locator("#refresh").click()
                 expect(page.locator("#rows")).to_contain_text("Visitor signed in.")
                 page.locator("#settingsToggle").click()
@@ -517,10 +517,10 @@ def main():
                 assert selected["selected"] not in (selected["fg"], selected["bg"])
                 expect(page.locator("#sidebar .brand-name")).to_have_css("color",selected["fg"])
                 expect(page.locator("#sidebar .brand-version")).to_have_css("color",selected["muted"])
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#permissionNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#permissionNav")).to_have_css("background-color",selected["selected"])
-                page.locator("#sidebarEdge").click()
+                page.locator("#explorerToggle").click()
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 page.locator("#settingsToggle").click()
                 page.locator("#languageOpen").click()
