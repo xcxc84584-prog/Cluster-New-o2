@@ -23,7 +23,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }
   throw fail('COLLAB_STATE_CONFLICT');
  }
- async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings}){
+ async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId}){
   if(!PROFILE_LEVELS.includes(profileLevel))throw fail('COLLAB_INVALID_TASK');
   let limits;
   try{
@@ -36,7 +36,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   const now=clock(),rootId=crypto.randomUUID(),taskId=crypto.randomUUID();
   const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:[],deadline:now+14*60*1000,now});
   const next=tree.createTask(s,{expected:0,agentId:rootId,taskId,now}).state;
-  next.mode='READ_ONLY';next.profileLevel=profileLevel;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
+  next.mode='READ_ONLY';next.profileLevel=profileLevel;if(remoteSessionId!==undefined)next.remoteSessionId=remoteSessionId;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
   const status=await store.commit(-1,next,{type:'TREE_CREATED'});
   if(status!=='COMMITTED')throw fail(status);
   return next;

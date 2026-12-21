@@ -25,7 +25,9 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    safeAudit(event('STARTED'));
    const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),merge=request.action.startsWith('merge.');
    if(merge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
-   if(runtime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
+   const remoteRuntime=runtime&&!owner&&typeof verifyRemote==='function'&&
+    /^[0-9a-f-]{36}$/i.test(agentSession||'')&&/^[0-9a-f-]{36}$/i.test(remoteTask||'')&&remoteBudgetMs!==null;
+   if(runtime&&!remoteRuntime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
    if(factor&&['factor.set','factor.reset'].includes(request.action)&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_FACTOR_OWNER_ONLY');
    const run=async()=>{
     let snapshot=policy.read();const revision=snapshot.revision;
@@ -79,7 +81,9 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      const factorCeilings=settings?.revision>0?settings.values:undefined;
      const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
      const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
-     const result=await collabApi(request.action.slice(8),request.args,{signal,factorCeilings});
+     if(remoteRuntime){await verifyRemote();await onPhase?.('RUNNING');guard();}
+     const result=await collabApi(request.action.slice(8),request.args,{signal,factorCeilings,...(remoteRuntime?{remote:{sessionId:agentSession,taskId:remoteTask}}:{})});
+     if(remoteRuntime)await verifyRemote();
      guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false}:result;
     }
     if(factor){

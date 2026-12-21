@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {agentRoute} from '../src/agent.mjs';
 import {collabRoute} from '../src/plugins/collab-api.mjs';
 import {createReadOnlyRuntime} from '../src/collab-readonly.mjs';
 import {createSessionRuntimeStore} from '../src/collab-runtime-store.mjs';
@@ -55,7 +56,7 @@ test('budget reconciliation reserves no additional rights and rejects excessive 
  const store=memory(),runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId:crypto.randomUUID(),model:async()=>({usedTokens:300,result:'x',delegations:[{prompt:'huge',budget:800},{prompt:'valid',budget:300,capabilities:['write']},{prompt:'',budget:256}]})});
  await runtime.create({prompt:'test',budget:1000});const next=await runtime.runOne();assert.equal(next.state.agents.length,2);assert.equal(next.state.agents[1].budget,300);assert.deepEqual(next.state.agents[1].capabilities,[]);assert.equal(next.state.tasks[0].rejectedDelegations,2);
 });
-test('runtime CLI is registered but only an explicit local owner with one-time approval can start a provider',async()=>{
+test('runtime CLI requires explicit local owner or verified claimed MCP execution and command approval',async()=>{
  assert.equal(parse('wps collab runtime run --tree-id '+crypto.randomUUID()).action,'runtime.run');
  const data=new Map(),storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v),removeItem:k=>data.delete(k)};
  let calls=0,approvals=0,decision='once';
@@ -109,4 +110,39 @@ test('local runtime cancel aborts the provider request without claiming durable 
   locks:{request:async(_name,_opts,fn)=>fn({})},collabApi:async(_op,_args,{signal})=>new Promise((resolve,reject)=>{signal.addEventListener('abort',()=>reject(signal.reason),{once:true});notify()})});
  const run=core.execute('wps collab runtime run --tree-id '+crypto.randomUUID(),{owner:true});
  await started;assert.equal(core.cancel(),true);assert.equal((await run).status,'CANCELLED');
+});
+
+
+test('claimed MCP collaboration is bound to original command, actor and OAuth session',async()=>{
+ const sessionId=crypto.randomUUID(),otherSession=crypto.randomUUID(),claims=new Map(),stores=new Map();
+ let currentSession=sessionId,live=true;
+ const runtimeEnv={...env,O2_FLOW_KEY:'fixture-flow'};
+ const db={session:async()=>actor,collabReady:async()=>true,collabRuntime:({treeId})=>{
+   if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId);
+  },agent:{
+   agent:async()=>({id:currentSession,actor_id:actor.id,json_mib:8}),
+   enqueue:async(session,id,request_cipher)=>{claims.set(id,{session,request_cipher});return {id,state:'QUEUED'}},
+   claimedCollab:async(a,s,id)=>live&&a===actor.id&&claims.get(id)?.session===s?{request_cipher:claims.get(id).request_cipher,expires_at:new Date(Date.now()+60000).toISOString(),session_expires_at:new Date(Date.now()+60000).toISOString(),server_now:new Date().toISOString()}:null
+  }};
+ async function submit(command){
+  const response=await agentRoute(new Request('https://cluster.test/mcp',{method:'POST',headers:{Authorization:'Bearer o2o_'+'a'.repeat(64),'Content-Type':'application/json',Accept:'application/json'},body:JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'wps',arguments:{command}}})}),runtimeEnv,db);
+  const result=JSON.parse((await response.json()).result.content[0].text);
+  assert.equal(result.status,'QUEUED');return {sessionId:currentSession,taskId:result.task_id};
+ }
+ const remote=await submit('wps collab runtime create --prompt hello --budget 1000 --profile L1');
+ const call=body=>collabRoute(req(body),runtimeEnv,db);
+ assert.equal((await call({op:'create',prompt:'spoof',budget:1000,profileLevel:'L1',remote})).status,403);
+ const created=await call({op:'create',prompt:'hello',budget:1000,profileLevel:'L1',remote});
+ assert.equal(created.status,201);const tree=(await created.json()).tree;assert.equal(tree.id,remote.taskId);
+ assert.equal(tree.remoteSessionId,sessionId);
+ const replay=await call({op:'create',prompt:'hello',budget:1000,profileLevel:'L1',remote});
+ assert.equal(replay.status,200);
+ assert.equal((await call({op:'inspect',treeId:tree.id,remote})).status,403);
+ currentSession=otherSession;
+ const foreign=await submit('wps collab runtime inspect --tree-id '+tree.id);
+ assert.equal((await call({op:'inspect',treeId:tree.id,remote:foreign})).status,403);
+ currentSession=sessionId;
+ const inspect=await submit('wps collab runtime inspect --tree-id '+tree.id);
+ assert.equal((await call({op:'inspect',treeId:tree.id,remote:inspect})).status,200);
+ live=false;assert.equal((await call({op:'inspect',treeId:tree.id,remote:inspect})).status,403);
 });

@@ -57,3 +57,18 @@ test('owner Factor configuration narrows actual runtime limits, never raises pro
  await assert.rejects(l1.create({prompt:'task',budget:16001,profileLevel:'L1',factorCeilings:requested}),{code:'COLLAB_INVALID_TASK'});
  await assert.rejects(l1.create({prompt:'task',budget:2000,profileLevel:'L1',factorCeilings:{...requested,unexpected:1}}),{code:'COLLAB_INVALID_TASK'});
 });
+
+test('claimed MCP runtime requires live verification and same command policy as owner',async()=>{
+ const {createCommandCore}=await import('../../modules/command-core/index.mjs');
+ const data=new Map(),storage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+ let calls=0,approvals=0;const agentSession=crypto.randomUUID(),remoteTask=crypto.randomUUID();
+ const core=createCommandCore({actorId:'actor',storage,engine:{execute:async()=>assert.fail('no native writes')},
+  locks:{request:async(_key,_opts,fn)=>fn({})},audit:()=>true,approve:async()=>{approvals++;return 'once'},
+  collabApi:async(_op,_args,options)=>{assert.deepEqual(options.remote,{sessionId:agentSession,taskId:remoteTask});calls++;return {runtimeEnabled:true}}});
+ const command='wps collab runtime run --tree-id '+crypto.randomUUID();
+ const context={agentSession,remoteTask,remoteBudgetMs:10000,verifyRemote:async()=>true};
+ assert.equal((await core.execute(command,{agentSession,remoteTask})).error,'COLLAB_RUNTIME_OWNER_ONLY');
+ assert.equal((await core.execute(command,context)).status,'SUCCESS');assert.equal(calls,1);assert.equal(approvals,1);
+ await core.setRule('wps collab runtime run','DENY');
+ assert.equal((await core.execute(command,context)).error,'COMMAND_DENIED');assert.equal(calls,1);
+});

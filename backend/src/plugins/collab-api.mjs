@@ -1,3 +1,4 @@
+import {verifyClaimedCollab} from '../agent.mjs';
 import {digest,sessionToken} from '../google-oauth.mjs';
 import {CHAT_POLICY,DEFAULT_PROFILE,PROFILE_VERSION} from '../../../modules/core/ai-main-core.mjs';
 import {validModelId} from '../../../modules/core/ai-profile.mjs';
@@ -61,23 +62,38 @@ export async function collabRoute(request,env,db,options={}){
  if(!uuid.test(actor.id||''))return bad('AUTH_REQUIRED',401);
  if(input.actorId!==actor.id)return bad('COLLAB_ACTOR_MISMATCH',403);
  const keys={status:['op'],create:['op','prompt','budget','profileLevel','factorCeilings'],inspect:['op','treeId'],run:['op','treeId','drain'],stop:['op','treeId']};
- if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>k!=='actorId'&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
+ if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>!['actorId','remote'].includes(k)&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
+ let remote=null,signal=request.signal;
+ if(input.remote!==undefined){
+  try{remote=await verifyClaimedCollab(env,db,actor.id,input);signal=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(remote.remaining)))])}
+  catch{return bad('COLLAB_REMOTE_DENIED',403)}
+ }
  try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&providerConfigured(env)&&await db.collabReady?.()===true}catch{}
- if(input.op==='status')return json({runtimeEnabled:ready,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',mergeEnabled:false,providerConfigured:providerConfigured(env),maxParallel:4});
+ if(input.op==='status')return json({runtimeEnabled:ready,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',mergeEnabled:false,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:ready});
  if(input.op==='run'&&input.drain!==undefined&&typeof input.drain!=='boolean')return bad('INVALID_REQUEST');
  if(!ready)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
- const treeId=input.op==='create'?crypto.randomUUID():input.treeId;
+ const treeId=input.op==='create'?(remote?.taskId??crypto.randomUUID()):input.treeId;
  if(!uuid.test(treeId||''))return bad('INVALID_REQUEST');
  try{
-  const store=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId});
+  const baseStore=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId});
+  // Revalidate the relayed OAuth claim throughout scheduling. A remote
+  // session may access only trees created by that same session.
+  const verifyRemote=async()=>{signal.throwIfAborted();try{await verifyClaimedCollab(env,db,actor.id,input)}catch{throw fail('COLLAB_REMOTE_DENIED')}};
+  const store=remote?{
+   async read(){await verifyRemote();const s=await baseStore.read();if(s&&s.remoteSessionId!==remote.sessionId)throw fail('COLLAB_REMOTE_DENIED');return s},
+   async commit(expected,state,event){await verifyRemote();if(state.remoteSessionId!==remote.sessionId)throw fail('COLLAB_REMOTE_DENIED');return baseStore.commit(expected,state,event)}
+  }:baseStore;
   const runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId,model:createChatModel({request,env,db,actorId:actor.id,...options})});
-  if(input.op==='create')return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings})},201);
+  if(input.op==='create'){
+   if(remote){const existing=await store.read();if(existing)return json({runtimeEnabled:true,tree:existing});}
+   return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,remoteSessionId:remote?.sessionId})},201);
+  }
   if(input.op==='inspect'){const tree=await runtime.read();return tree?json({runtimeEnabled:true,tree}):bad('COLLAB_TREE_NOT_FOUND',404)}
   if(input.op==='stop')return json({runtimeEnabled:true,tree:(await runtime.stop()).state});
   // Explicit bounded drain can advance subsequent delegated tasks without
   // a separate click. The default remains one wave. No tool authority.
-  const outcomes=await runtime.runBatch({signal:request.signal,drain:input.drain===true});
+  const outcomes=await runtime.runBatch({signal,drain:input.drain===true});
   const state=await runtime.read();if(!state)return bad('COLLAB_TREE_NOT_FOUND',404);
   return json({runtimeEnabled:true,tree:state,outcomes:outcomes.map(r=>r.status==='fulfilled'?{status:'COMPLETED'}:{status:'NOT_COMPLETED',code:r.reason?.code||'COLLAB_UNKNOWN_OUTCOME'})});
- }catch(e){const code=e?.code||'COLLAB_STORAGE_UNAVAILABLE';return bad(code,code==='COLLAB_TREE_NOT_FOUND'?404:code==='COLLAB_INVALID_TASK'?400:code==='COLLAB_STORAGE_UNAVAILABLE'?503:409)}
+ }catch(e){const code=e?.code||'COLLAB_STORAGE_UNAVAILABLE';return bad(code,code==='COLLAB_REMOTE_DENIED'?403:code==='COLLAB_TREE_NOT_FOUND'?404:code==='COLLAB_INVALID_TASK'?400:code==='COLLAB_STORAGE_UNAVAILABLE'?503:409)}
 }
