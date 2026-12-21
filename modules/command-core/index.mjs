@@ -1,3 +1,4 @@
+import {NATIVE_MERGE_ENABLED} from '../collab/native-merge.mjs';
 import {createFactorService} from '../collab/factor.mjs';
 import {parse,fail,UI_COMMANDS,commandFor} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
@@ -22,7 +23,8 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   try{
    const settings=policy.read().settings;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
-   const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.');
+   const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),merge=request.action.startsWith('merge.');
+   if(merge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
    if(runtime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
    if(factor&&['factor.set','factor.reset'].includes(request.action)&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_FACTOR_OWNER_ONLY');
    const run=async()=>{
@@ -30,11 +32,17 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     deadline=clock()+settings.timeoutSec*1000;
     const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(task.cancelled)throw fail('CANCELLED');if(clock()>=remoteDeadline||Date.now()>=wallDeadline)throw fail('TASK_EXPIRED');if(clock()>=deadline)throw fail('TIMEOUT');};
     check();if(verifyRemote)await verifyRemote();check();
-    const dependent=request.mode==='STREAM'||request.action.startsWith('document.')||['file.append','file.inspect'].includes(request.action);
+    const dependent=merge||request.mode==='STREAM'||request.action.startsWith('document.')||['file.append','file.inspect'].includes(request.action);
     if(dependent){
      const base=['stream.read','file.inspect','document.index','document.search'].includes(request.action)?['read']:['read','write'];
-     for(const op of base){
-      const target={...request,command:'wps direct file '+op,action:'file.'+op,mode:'DIRECT'};
+     const targets=base.map(op=>({...request,command:'wps direct file '+op,action:'file.'+op,mode:'DIRECT'}));
+     if(merge){
+      const action=request.action.slice(6);
+      for(const operation of action==='prepare'?['open','write','status']:action==='reconcile'?['status']:[action]){
+       targets.push({...request,command:'wps stream '+operation,action:'stream.'+operation,mode:'STREAM'});
+      }
+     }
+     for(const target of targets){
       if(policy.effective(target.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
       if(!policy.allowed(target,snapshot)){
        const decision=await approve({kind:'command',request:target,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
@@ -45,7 +53,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     }
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
-    const runtimeConsent=runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
+    const runtimeConsent=merge&&request.action==='merge.commit'||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
     if(runtimeConsent||!policy.allowed(request,snapshot)){
      const decision=await approve({kind:'command',onceOnly:runtimeConsent||factor&&['factor.set','factor.reset'].includes(request.action),request,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
      check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
@@ -58,10 +66,14 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
+    if(merge&&!['merge.status','merge.reconcile','merge.cancel','merge.close'].includes(request.action)){
+     if(!NATIVE_MERGE_ENABLED||typeof collabApi!=='function'||(await collabApi('status',{}, {signal:task.controller.signal})).runtimeEnabled!==true)throw fail('COLLAB_RUNTIME_UNAVAILABLE');
+     guard();
+    }
     if(runtime){
      if(typeof collabApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
      const result=await collabApi(request.action.slice(8),request.args,{signal:task.controller.signal});
-     guard();return result;
+     guard();return request.action==='runtime.status'?{...result,localMergeEnabled:NATIVE_MERGE_ENABLED&&result.runtimeEnabled===true,localMergeMode:'OWNER_APPROVED_STREAM',agentMergeEnabled:false}:result;
     }
     if(factor){
      const info=factors.execute(request.action,request.args,{guard,owner,
@@ -69,7 +81,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      audit(detail){safeAudit({...event('STARTED'),event_type:'COLLAB_FACTOR_CHANGE',category:'SECURITY',
       message:'Collab factor update prepared.',attributes:{source:'modules/collab/factor.mjs',old_values:JSON.stringify(detail.old_values),new_values:JSON.stringify(detail.new_values),old_revision:detail.old_revision,new_revision:detail.new_revision}});}});
      if(['factor.inspect','factor.list'].includes(request.action)&&owner&&typeof collabApi==='function'){
-      try{const status=await collabApi('status',{});guard();return {...info,runtimeEnabled:status.runtimeEnabled===true,runtimeMode:status.mode,mergeEnabled:false}}catch{guard()}
+      try{const status=await collabApi('status',{});guard();return {...info,runtimeEnabled:status.runtimeEnabled===true,runtimeMode:status.mode,mergeEnabled:false,localMergeEnabled:NATIVE_MERGE_ENABLED&&status.runtimeEnabled===true}}catch{guard()}
      }
      return info;
     }
