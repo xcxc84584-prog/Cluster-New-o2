@@ -1,0 +1,35 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createCommandCore} from '../../modules/command-core/index.mjs';
+import {parse,exportCommandCatalog} from '../../modules/command-core/registry.mjs';
+import {COLLAB_FACTOR} from '../../modules/core/ai-main-core.mjs';
+const store=()=>{const m=new Map;return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)}};
+const make=(storage,actorId='a',audit=()=>true,approve=async()=> 'once')=>createCommandCore({actorId,storage,engine:{execute(){throw Error('unexpected writer')}},approve,audit,locks:{request:async(_k,_o,fn)=>fn({})}});
+test('factor commands through WPS registry, local persistence and versioned atomic updates',async()=>{
+ const storage=store(),events=[],core=make(storage,'a',event=>events.push(event));
+ const run=cmd=>core.execute('wps collab factor '+cmd,{owner:true});
+ assert.equal(parse('wps c factor list').mode,'COLLAB');
+ assert.match(exportCommandCatalog('zh'),/wps collab factor set/);
+ const before=(await run('list')).result;
+ assert.deepEqual(before.values,Object.fromEntries(Object.entries(COLLAB_FACTOR).map(([k,v])=>[k,v.default])));
+ assert.equal(before.runtimeEnabled,false);
+ const since=await run('set --maxAgentDepth 5 --maxConcurrentAgents 8 --treeTokenBudget 1000000 --if-revision 0');
+ assert.equal(since.status,'SUCCESS');assert.equal(since.result.revision,1);
+ assert.equal((await run('set --leaseSeconds 12')).error,'COLLAB_FACTOR_INVALID');
+ assert.equal((await run('set --heartbeatSeconds 30')).error,'COLLAB_FACTOR_INCOMPATIBLE');
+ assert.equal((await run('set --maxAgentDepth 6 --if-revision 0')).error,'COLLAB_FACTOR_VERSION_CONFLICT');
+ assert.equal((await make(storage).execute('wps collab factor get --name maxAgentDepth')).result.value,5);
+ assert.equal((await make(storage,'other').execute('wps collab factor get --name maxAgentDepth')).result.value,3);
+ assert.equal((await run('validate --leaseSeconds 120 --heartbeatSeconds 30')).result.valid,true);
+ assert.equal((await run('reset --scope all')).result.revision,2);
+ assert.ok(events.some(e=>e.event_type==='COLLAB_FACTOR_CHANGE'));
+});
+test('factor mutations require owner, fresh approval, non-DENY and audit',async()=>{
+ const storage=store(),cmd='wps collab factor set --maxAgentDepth 5';
+ assert.equal((await make(storage).execute(cmd)).error,'COLLAB_FACTOR_OWNER_ONLY');
+ assert.equal((await make(storage).execute(cmd,{owner:true,agentSession:'remote'})).error,'COLLAB_FACTOR_OWNER_ONLY');
+ assert.equal((await make(storage,'a',()=>true,async()=> 'always').execute(cmd,{owner:true})).error,'COMMAND_DENIED');
+ const c=make(storage);await c.setRule('wps collab','DENY');assert.equal((await c.execute(cmd,{owner:true})).error,'COMMAND_DENIED');
+ const d=make(storage,'b',e=>e.event_type!=='COLLAB_FACTOR_CHANGE');assert.equal((await d.execute(cmd,{owner:true})).error,'AUDIT_UNAVAILABLE');
+ assert.equal((await d.execute('wps collab factor get --name maxAgentDepth')).result.value,3);
+});

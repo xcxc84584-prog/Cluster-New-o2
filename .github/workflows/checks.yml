@@ -28,8 +28,13 @@ jobs:
       - run: npm --prefix backend test
         env:
           O2_TEST_PG_URL: postgresql://postgres:ci-fixture-only@127.0.0.1:5432/postgres
+      - run: node backend/scripts/cp01-verify.mjs
+        env:
+          O2_CP01_TARGET_URL: postgresql://postgres:ci-fixture-only@127.0.0.1:5432/postgres
+          O2_CP01_EXPECTED_DB: postgres
+          O2_CP01_WORKER_ROLE: cluster_o2_google_worker
   chromium:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -43,48 +48,51 @@ jobs:
           node-version: '22'
       - run: python -m pip install playwright==1.62.0
       - run: python -m playwright install --with-deps chromium
-      - run: python scripts/build.py
+      - id: browser_build
+        run: python scripts/build.py
       - run: python tests/ui_smoke.py
       - run: python tests/log_ui.py
       - run: python tests/oauth_ui.py
       - run: python tests/permission_panel_browser.py
       - run: python tests/chat_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/history_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/image_viewer_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/modal_guard_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/attachment_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/chat_multitab.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/usage_global_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/chat_paging_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
+      - run: python tests/markdown_mermaid_ui.py
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/markdown_svg_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/markdown_editor_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/chat_stream_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/chat_responsive_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/artifact_command_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/pdf_worker_benchmark.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/pdf_index_storage_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/pdf_stage_resume_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/pdf_viewer_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/markdown_viewer_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/artifact_chat_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/database_admin_ui.py
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}

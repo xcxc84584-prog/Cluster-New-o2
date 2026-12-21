@@ -1,6 +1,6 @@
 import {TRANSFER_POLICY as p} from '../core/ai-main-core.mjs';
 import {resourceDomains,estimateStorageFree} from '../core/resource-policy-linker.mjs';
-import {fail,chunkRange,digest,scan,encode} from './core.mjs';
+import {fail,chunkRange,digest,scan,encode,readMountedSnapshot} from './core.mjs';
 import {staging} from './storage.mjs';
 import {sha256} from './vendor/sha256.mjs';
 const valid=x=>/^[a-f0-9]{64}$/.test(x);
@@ -12,6 +12,11 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
   await verify();
   const handle=await file(),get=()=>handle.getFile();
   const version=async()=>scan(await get(),{verify,progress});
+  const confirmMounted=expected=>readMountedSnapshot({handle,resolve:file,verify,
+   conflict:'STREAM_VERSION_CONFLICT',compare:async snapshot=>{
+    if(await scan(snapshot,{verify})!==expected)throw fail('STREAM_VERSION_CONFLICT');
+   }});
+
   let m;
   if(opening){
    const size=Number(args.size);
@@ -30,7 +35,7 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
   if(['status','checkpoint','open'].includes(action))return status();
   if(m.state==='COMMITTING'){
    if(action!=='commit'||args['idempotency-key']!==m.key)throw fail('UNKNOWN_OUTCOME');
-   if(await version()!==m.hash)throw fail('UNKNOWN_OUTCOME');
+   try{await confirmMounted(m.hash)}catch{throw fail('UNKNOWN_OUTCOME')}
    m.state='COMMITTED';await area.save(m);
   }
   if(m.state==='COMMITTED'){
@@ -73,11 +78,23 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
     progress('REASSEMBLING',Math.min((i+1)*p.chunkBytes,m.size),m.size);
    }
    if(hash.hex()!==m.hash)throw fail('STREAM_HASH_MISMATCH');
-   if(!await handle.isSameEntry(await file())||await version()!==m.base)throw fail('STREAM_VERSION_CONFLICT');
    m.state='COMMITTING';m.key=args['idempotency-key'];await area.save(m);
-   await verify();markMutation();await writer.close();done=true;
-   if(await version()!==m.hash)throw fail('UNKNOWN_OUTCOME');
-   m.state='COMMITTED';await area.save(m);return status();
+   // Re-read after the durable marker: the journal can yield while the
+   // original mounted file is changed by another application.
+   try{await confirmMounted(m.base)}catch(error){
+    if(error.code==='STREAM_VERSION_CONFLICT'){
+     m.state='TRANSFERRING';delete m.key;await area.save(m);
+    }
+    throw error;
+   }
+   if(m.expiry<=Date.now())throw fail('STREAM_SESSION_EXPIRED');
+   markMutation();
+   try{
+    await writer.close();done=true;
+    await confirmMounted(m.hash);
+    m.state='COMMITTED';await area.save(m);
+   }catch{throw fail('UNKNOWN_OUTCOME')}
+   return status();
   }finally{if(!done)await writer.abort().catch(()=>{})}
  }finally{area.close()}
 }

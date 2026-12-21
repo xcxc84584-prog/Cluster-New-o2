@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {scan,route,encode,digest,chunkRange} from '../../modules/stream/core.mjs';
+import {scan,route,encode,digest,chunkRange,readMountedSnapshot} from '../../modules/stream/core.mjs';
 import {transfer} from '../../modules/stream/session.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
 import {createWps} from '../../modules/wps/index.mjs';
@@ -18,9 +18,9 @@ test('mode boundary, byte accounting and independent reference hashes',async()=>
  assert.throws(()=>chunkRange(1,MiB),{code:'INVALID_RANGE'});
 });
 function fixture(){
- let meta,contents=new Blob(['original']),writes=0;
+ let meta,contents=new Blob(['original']),writes=0,afterJournal=()=>{};
  const blocks=new Map(),phases=[];
- const area={close(){},start(){},read:()=>structuredClone(meta),save(m,i,b){meta=structuredClone(m);if(b)blocks.set(i,b)},chunk:i=>blocks.get(i),clear(){meta=null;blocks.clear()}};
+ const area={close(){},start(){},read:()=>structuredClone(meta),save(m,i,b){meta=structuredClone(m);if(b)blocks.set(i,b);if(m.state==='COMMITTING')afterJournal()},chunk:i=>blocks.get(i),clear(){meta=null;blocks.clear()}};
  const handle={isSameEntry:async other=>other===handle,getFile:async()=>contents,createWritable:async()=>{
   const pending=[];return {write:async b=>pending.push(b),abort:async()=>{},close:async()=>{contents=new Blob(pending);writes++}};
  }};
@@ -28,7 +28,7 @@ function fixture(){
  const data=Buffer.alloc(MiB+9,78);
  const open=()=>call('open',{size:data.length,sha256:digest(data),'if-version':digest('original')});
  const put=(i,b=data.subarray(i*MiB,(i+1)*MiB))=>call('write',{index:i,offset:i*MiB,data:encode(b),sha256:digest(b)});
- return {call,open,put,blocks,phases,data,writes:()=>writes,read:()=>contents,change:()=>{contents=new Blob(['replaced'])}};
+ return {call,open,put,blocks,phases,data,writes:()=>writes,read:()=>contents,change:()=>{contents=new Blob(['replaced'])},afterMarker:fn=>{afterJournal=()=>fn(value=>{contents=new Blob([value])})}};
 }
 const key={'idempotency-key':'commit1'};
 test('out-of-order durable chunks, duplicate ACK, pause/resume and one publish',async()=>{
@@ -47,6 +47,21 @@ test('corruption, changed source and cancellation leave original untouched',asyn
  f.blocks.get(0)[0]^=1;await assert.rejects(f.call('commit',key),{code:'STREAM_CHUNK_HASH_MISMATCH'});
  f.change();await assert.rejects(f.call('commit',key),{code:'STREAM_VERSION_CONFLICT'});
  await f.call('cancel');assert.equal(f.blocks.size,0);assert.equal(f.writes(),0);
+});
+test('Stream refuses a same-size external edit made while its commit journal is being saved',async()=>{
+ const f=fixture();await f.open();await f.put(0);await f.put(1);
+ f.afterMarker(set=>set('modified')); // same byte length as the base
+ await assert.rejects(f.call('commit',key),{code:'STREAM_VERSION_CONFLICT'});
+ assert.equal(f.writes(),0);assert.equal(await f.read().text(),'modified');
+ assert.equal((await f.call('status')).state,'TRANSFERRING');
+});
+test('mounted write check requires the resolved native entry to stay the same after reading the version',async()=>{
+ const snapshot=new Blob(['same contents']);
+ const original={isSameEntry:async value=>value===original,getFile:async()=>snapshot};
+ const replacement={getFile:async()=>snapshot};
+ let current=original;
+ await assert.rejects(readMountedSnapshot({handle:original,resolve:async()=>current,verify,
+  compare:async()=>{current=replacement}}),{code:'CONFLICT'});
 });
 test('internal Markdown aliases are bounded, scoped and revision checked',async()=>{
  const cmd='md file read --resource root --path test.md';
@@ -172,6 +187,31 @@ test('automatic journal never resumes over a changed version; reconciles a lost 
  live=new Blob(['original']);
  await assert.rejects(resumeMarkdownWrite(spec),{code:'UNKNOWN_OUTCOME'});
  assert.deepEqual(written,[0,1]);
+ const entry=[...areaById.values()][0],liveReceipt=structuredClone(entry.m);
+ entry.m.expiry=0;
+ await assert.rejects(resumeMarkdownWrite(spec),{code:'UNKNOWN_OUTCOME'});
+ assert.equal(entry.m.state,'COMMITTING');
+ entry.m=liveReceipt;
  assert.equal((await resumeMarkdownWrite(spec)).replayed,true);
  assert.equal(closes,1);assert.equal(live.size,bytes.length);
+});
+
+test('Markdown write journal checks the base after recording intent, including same-size edits',async()=>{
+ const {resumeMarkdownWrite}=await import('../../modules/md/write-journal.mjs');
+ let journal=null,live=new Blob(['original']),closes=0,abort=0,change=true;
+ const blocks=new Map(),spec={scope:['fixture','mount','doc'],base:digest('original'),descriptor:['write'],
+  current:async()=>live,prepare:async()=>({blob:new Blob(['newtext']),resultBytes:7}),
+  locks:{request:async(_key,_opts,fn)=>fn({})},
+  store:async()=>({exists:()=>!!journal,start(){},close(){},read:()=>structuredClone(journal),
+   save(m,i,b){journal=structuredClone(m);if(b)blocks.set(i,b);if(change&&m.state==='COMMITTING')live=new Blob(['modified'])},
+   chunk:i=>blocks.get(i)}),
+  verify,progress,markMutation(){},
+  writer:async()=>{const output=[];return {write:b=>output.push(b),abort(){abort++},close(){closes++;live=new Blob(output)}}}
+ };
+ await assert.rejects(resumeMarkdownWrite(spec),{code:'STREAM_VERSION_CONFLICT'});
+ assert.equal(closes,0);assert.equal(abort,1);assert.equal(journal.state,'STAGING');
+ assert.equal(await live.text(),'modified');
+ change=false;live=new Blob(['original']);
+ assert.equal((await resumeMarkdownWrite(spec)).written,true);
+ assert.equal(closes,1);assert.equal(await live.text(),'newtext');
 });

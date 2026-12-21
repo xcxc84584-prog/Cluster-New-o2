@@ -5,7 +5,7 @@ import {digest,fail,scan} from '../stream/core.mjs';
 import {sha256} from '../stream/vendor/sha256.mjs';
 import {staging} from '../stream/storage.mjs';
 
-export async function resumeMarkdownWrite({scope,base,descriptor,current,prepare,writer,verify,progress,markMutation,
+export async function resumeMarkdownWrite({scope,base,descriptor,current,verifyMountedVersion,prepare,writer,verify,progress,markMutation,
  store=staging,locks=globalThis.navigator?.locks}){
  if(!locks?.request)throw fail('NOT_SUPPORTED');
  const id='md-'+digest(JSON.stringify([scope,base,descriptor]));
@@ -16,18 +16,23 @@ export async function resumeMarkdownWrite({scope,base,descriptor,current,prepare
   try{
    const enforce=async m=>{await verify();if(m.expiry<=Date.now())throw fail('STREAM_SESSION_EXPIRED');};
    let m=await area.exists()?await area.read():null;
-   if(m&&m.expiry<=Date.now()){await area.clear();m=null;}
-   const live=await current();
-   const version=await scan(live,{verify,progress});
+   if(m&&m.expiry<=Date.now()){
+    if(m.state==='COMMITTING'||m.state==='COMMITTED')throw fail('UNKNOWN_OUTCOME');
+    await area.clear();m=null;
+   }
+   const confirmVersion=verifyMountedVersion??(async expected=>{
+    if(await scan(await current(),{verify})!==expected)throw fail('STREAM_VERSION_CONFLICT');
+   });
    const receipt=(replayed=false)=>({bytes:m.resultBytes,totalBytes:m.size,written:true,mode:'STREAM',replayed});
    if(m?.state==='COMMITTING'||m?.state==='COMMITTED'){
-    if(version!==m.target)throw fail('UNKNOWN_OUTCOME');
+    try{await confirmVersion(m.target)}catch{throw fail('UNKNOWN_OUTCOME')}
     await enforce(m);
     if(m.state!=='COMMITTED'){m.state='COMMITTED';await area.save(m);}
     try{await area.trimChunks?.(m.chunks.length);}catch{/* TTL cleanup remains in place */}
     return receipt(true);
    }
-   if(version!==base)throw fail('STREAM_VERSION_CONFLICT');
+   const live=await current();
+   if(await scan(live,{verify,progress})!==base)throw fail('STREAM_VERSION_CONFLICT');
    const {blob,resultBytes}=await prepare(live);
    if(blob.size>policy.stageBytes)throw fail('STREAM_SIZE_LIMIT');
    if(!m){
@@ -62,13 +67,21 @@ export async function resumeMarkdownWrite({scope,base,descriptor,current,prepare
     }
     try{decode.decode();}catch{throw fail('UNSUPPORTED_ENCODING');}
     if(done!==m.size)throw fail('STREAM_MISSING_CHUNKS');
-    if(await scan(await current(),{verify,progress})!==base)throw fail('STREAM_VERSION_CONFLICT');
     await enforce(m);
     m.state='COMMITTING';m.target=checksum.hex();await area.save(m);
-    // If authorization changes after the journal write, leave the state
-    // ambiguous and do not retry publication blindly.
+    // Negative, verified pre-close checks can leave staged bytes reusable.
+    // Permission errors and ambiguous close results remain fail closed.
+    try{
+     await confirmVersion(base);
+    }catch(error){
+     if(error.code==='STREAM_VERSION_CONFLICT'||error.code==='CONFLICT'){
+      m.state='STAGING';delete m.target;await area.save(m);
+     }
+     throw error;
+    }
     await enforce(m);progress('COMMITTING',done,m.size);markMutation();
     closing=true;await target.close();
+    await confirmVersion(m.target);
     m.state='COMMITTED';await area.save(m);
     try{await area.trimChunks?.(m.chunks.length);}catch{/* TTL cleanup remains in place */}
     return receipt();

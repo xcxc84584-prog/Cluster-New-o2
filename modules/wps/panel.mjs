@@ -243,7 +243,8 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   const args=detail.request.args,artifact=detail.kind==='artifact-command';
   const rows=artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
    [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
-  if(detail.onceOnly)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
+  if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
+  if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(args.executor)rows.push(['executor',args.executor]);
   if(args.encoding)rows.push(['encoding',args.encoding]);
@@ -379,7 +380,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
     }
     if(result?.status==='SUCCESS'){$('payload').value='';notice('');}
     else if(result?.error?.code==='ARTIFACT_OPEN_CHAT_FIRST')notice(result.error.code);
-   }else result=await core.execute(command);
+   }else result=await core.execute(command,{owner:true});
    $('output').textContent=JSON.stringify(result,null,2);$('output').hidden=false;renderTree();
   }catch(error){notice(error?.code||(artifactRun?.signal.aborted?'CANCELLED':'ERROR'));}
   finally{artifactRun=null;$('run').disabled=false;$('cancel').hidden=true;}

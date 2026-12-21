@@ -1,3 +1,4 @@
+import {mermaidBlock} from './diagram.mjs';
 import {mathNode} from './math.mjs';
 import {svgImage,svgDataImage,SVG_LIMIT} from './svg.mjs';
 const element=(tag,text)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;return n};
@@ -121,6 +122,7 @@ export function renderMarkdown(root,source){
    while(++i<lines.length&&!closing.test(lines[i]))buf.push(lines[i]);
    const raw=buf.join('\n'),diagram=type==='svg'&&i<lines.length?svgImage(raw):null;
    if(diagram)n=diagram;
+   else if(type==='mermaid'&&i<lines.length)n=mermaidBlock(raw);
    else {
     const pre=element('pre'),code=element('code'),copy=element('button',labels[locale()]||labels.en);
     copy.type='button';copy.className='md-copy';copy.onclick=()=>navigator.clipboard?.writeText(raw);

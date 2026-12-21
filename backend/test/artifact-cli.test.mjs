@@ -306,7 +306,7 @@ test('PDF repair reservation survives a lost acknowledgement and dispatcher rest
   return {bytes:new TextEncoder().encode('%PDF-1.7 fixture '+text),pages:1,quality:pdfFixtureQuality(text,level)};
  }};
  const cli=fixture(options).cli;
- const web=(command,content)=>cli.run({source:'web',command:'artifact pdf '+command,content});
+ const web=(command,content)=>cli.run({source:'chat',taskId:'task-repair-durable',profileLevel:'L3',command:'artifact pdf '+command,content});
  const {artifact_id:id}=await web('create --name Keep.pdf');
  const arg=' --id '+id,write='write'+arg+' --content-ref content_inline';
  assert.equal((await web(write,'committed')).status,'SUCCESS');
@@ -400,4 +400,31 @@ test('only the current task’s staged revision can supply an approved PDF sampl
  assert.equal(reads,1);
  assert.equal(events.at(-1).attributes.pdf_events,'PDF_REVIEW_PAGE_READY:1');
  assert.ok(!JSON.stringify(events).includes('/9j/AA=='));
+});
+
+test('AI draft ownership survives restart, rejects other tasks and never grants legacy drafts',async()=>{
+ const store=mem(),f=fixture({store});
+ const task={source:'chat',taskId:'owner-task',profileLevel:'L3'};
+ const other={...task,taskId:'other-task'};
+ const a=await f.run('create --name draft.md',task),arg=' --id '+a.artifact_id;
+ const write='write'+arg+' --content-ref content_inline';
+ assert.equal((await f.run(write,{...other,content:'forbidden'})).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ assert.equal((await fixture({store}).run(write,{...task,content:'allowed'})).status,'SUCCESS');
+ assert.equal((await f.run('delete'+arg,other)).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ const legacy=await f.run('create --name legacy.md');
+ assert.equal((await f.run('write --id '+legacy.artifact_id+' --content-ref content_inline',{...task,content:'no'})).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ assert.equal((await f.run(write,{content:'manual'})).status,'SUCCESS');
+ assert.equal((await f.run(write,{...task,content:'old grant'})).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+});
+
+test('published Chat Artifact stays read-only to its creator after export',async()=>{
+ const f=fixture({exportAttachment:async()=>{}});
+ const task={source:'chat',taskId:'publish-task',profileLevel:'L3'};
+ const {artifact_id:id}=await f.run('create --name publish.md',task),arg=' --id '+id;
+ assert.equal((await f.run('write'+arg+' --content-ref content_inline',{...task,content:'# published'})).status,'SUCCESS');
+ assert.equal((await f.run('validate'+arg,task)).status,'SUCCESS');
+ assert.equal((await f.run('commit'+arg,task)).status,'SUCCESS');
+ assert.equal((await f.run('export'+arg+' --target chat',task)).status,'SUCCESS');
+ assert.equal((await f.run('write'+arg+' --content-ref content_inline',{...task,content:'overwrite'})).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ assert.equal((await f.run('read'+arg,task)).content,'# published');
 });

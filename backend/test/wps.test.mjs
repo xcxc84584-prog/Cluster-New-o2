@@ -185,3 +185,13 @@ test('mounted PDF CRUD uses binary stream reads, SHA versions and existing RWXD 
  assert.throws(()=>parse('pdf file read --resource root --path test.pdf'),{code:'UNKNOWN_COMMAND'});
  assert.throws(()=>parse('pdf file read --resource root --path test.txt',64,{internal:true}),{code:'INVALID_PATH'});
 });
+
+test('mounted Markdown DELETE validates content hash even when size and timestamp agree',async()=>{
+ const f=fixture({fileName:'notes.md'});
+ const base='md file delete --resource root --path notes.md --confirm yes --if-version ';
+ assert.equal((await f.core.execute(base+'0'.repeat(64))).error,'STREAM_VERSION_CONFLICT');
+ assert.equal(f.exists,true);
+ const hash=(await import('../../modules/stream/core.mjs')).digest('hello');
+ assert.equal((await f.core.execute(base+hash)).status,'SUCCESS');
+ assert.equal(f.exists,false);
+});
