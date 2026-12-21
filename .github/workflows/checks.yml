@@ -82,6 +82,7 @@ jobs:
       - run: python tests/chat_stream_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/chat_responsive_ui.py
+      - run: python tests/workspace_shell_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/artifact_command_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}

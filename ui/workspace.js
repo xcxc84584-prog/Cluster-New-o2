@@ -18,6 +18,10 @@ Object.assign(dict,{
 });
 Object.assign(dict,{
  collapseToolbar:['收合工具欄','Collapse toolbar','Replier la barre d’outils','ツールバーを折りたたむ','Contraer barra de herramientas','टूलबार समेटें'],
+ resizeNav:['短按開合，長按拖曳調整寬度','Tap to toggle; hold and drag to resize','Cliquer pour ouvrir ou fermer ; maintenir et glisser pour redimensionner','タップで開閉、長押ししてドラッグで幅を調整','Pulsa para abrir o cerrar; mantén y arrastra para ajustar el ancho','खोलने या बंद करने के लिए टैप करें; चौड़ाई बदलने के लिए दबाकर खींचें'],
+ chatHistory:['聊天歷史','Chat history','Historique des discussions','チャット履歴','Historial de chats','चैट इतिहास'],
+ chatName:['聊天室名稱','Chat title','Titre de la discussion','チャット名','Nombre del chat','चैट का नाम'],
+ newChat:['新對話','New chat','Nouvelle discussion','新しいチャット','Nuevo chat','नई चैट'],
  expandToolbar:['展開工具欄','Expand toolbar','Déployer la barre d’outils','ツールバーを展開','Expandir barra de herramientas','टूलबार खोलें']
 });
 Object.assign(dict,{
@@ -49,7 +53,8 @@ let adminRowsMarkup=null;
 let statusKey='loading',profileName=null,profileKey='checking';
 function showStatus(key){statusKey=key;$('loadStatus').textContent=tr(key)}
 function showProfile(){const name=profileName??tr(profileKey);$('profile').textContent=name;$('profile').title=name;}
-function localizeControls(){document.querySelectorAll('[data-label]').forEach(el=>{const label=tr(el.dataset.label);el.setAttribute('aria-label',label);el.title=label});document.querySelectorAll('[data-lang-choice]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.langChoice===$('lang').value)));for(const opt of $('type').options)opt.textContent=typeName(opt.value);const expanded=$('sidebar').classList.contains('open');$('navToggle').setAttribute('aria-label',tr(expanded?'collapseNav':'expandNav'));$('edge').setAttribute('aria-label',tr('resizeNav'));showStatus(statusKey);showProfile()}
+const sidebarUI=createWorkspaceSidebar({body:document.body,panel:$('sidebar'),edge:$('sidebarEdge'),shade:$('navShade'),label:tr});
+function localizeControls(){document.querySelectorAll('[data-label]').forEach(el=>{const label=tr(el.dataset.label);el.setAttribute('aria-label',label);el.title=label});document.querySelectorAll('[data-lang-choice]').forEach(el=>el.setAttribute('aria-pressed',String(el.dataset.langChoice===$('lang').value)));for(const opt of $('type').options)opt.textContent=typeName(opt.value);sidebarUI.localize();showStatus(statusKey);showProfile()}
 let filters=[],filterAnd=false,filterKey=null,page=0,filtered=[],searchTimer;const local=d=>new Date(Date.parse(d)+28800000).toISOString().slice(0,19);const cats=['EC','HTTP','PERF','SECURITY'];let colors={};function rgb(h){return h.match(/\w\w/g).map(x=>parseInt(x,16))}function lum(a){return a.map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((s,x,i)=>s+x*[.2126,.7152,.0722][i],0)}function contrast(a,b){let x=lum(a),y=lum(b);return (Math.max(x,y)+.05)/(Math.min(x,y)+.05)}function mix(a,b,t){return a.map((x,i)=>Math.round(x*(1-t)+b[i]*t))}function css(a){return `rgb(${a.join(',')})`}function theme(){const {safe}=ClusterPalette.apply($('bg').value);colors={EC:safe(rgb($('accent').value)),HTTP:safe([60,145,230]),PERF:safe([30,170,130]),SECURITY:safe([210,150,40])};render()}
 let marks=[],marksKey;function restoreMarks(){try{marks=JSON.parse(localStorage.getItem(marksKey)||'[]').filter(m=>typeof m.q==='string'&&typeof m.type==='string'&&/^#[0-9a-f]{6}$/i.test(m.color))}catch{marks=[]}};function saveMarks(){try{if(marksKey)localStorage.setItem(marksKey,JSON.stringify(marks))}catch{}}function group(e){let i=marks.findIndex(m=>match(e,m));return i<0?'other':String(i)}function markInk(c){let b=rgb($('bg').value),f=contrast(b,[0,0,0])>contrast(b,[255,255,255])?[0,0,0]:[255,255,255];for(let i=0;i<=100;i++){let a=mix(rgb(c),f,i/100);if(contrast(a,b)>=4.5)return css(a)}return css(f)}function eventInk(e){let i=group(e);return i==='other'?'var(--muted)':markInk(marks[+i].color)}
 Object.assign(dict,{register:['註冊標註','Register label','Créer un repère','ラベル登録','Registrar etiqueta','लेबल जोड़ें'],other:['未標註','Unmarked','Non marqué','未分類','Sin etiqueta','बिना लेबल']});
@@ -103,7 +108,7 @@ function switchPage(page){
  for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav']]){
   $(main).hidden=key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
- navOpen(false);syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(account)load();}
+ navOpen(false);syncChatToolbar();syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(account)load();}
 }
 async function openModule(page,e){
  e.preventDefault();if(!account)return;if(page)switchPage(page);if(permissionLoading||permissionWorkspace)return;
@@ -145,10 +150,43 @@ function syncChatTheme(){
  }
 }
 // A native modal inside an iframe cannot cover or block the parent workspace chrome.
+// The frame owns room state and persistence; the toolbar owns only the input UI.
+let chatChrome=null;
+const workspaceTitle=$('workspaceChatName');
+function syncChatToolbar(){
+ const show=currentPage==='chat'&&$('chatWorkspace').dataset.chatState==='ready'&&chatChrome?.roomView;
+ document.body.toggleAttribute('data-chat-toolbar',Boolean(show));
+ for(const id of ['workspaceHistory','workspaceChatName','workspaceNewChat'])$(id).hidden=!show;
+ if(!show)return;
+ workspaceTitle.placeholder=tr('newChat');
+ workspaceTitle.title=chatChrome.value||tr('chatName');
+ if(workspaceTitle.value!==chatChrome.value)workspaceTitle.value=chatChrome.value;
+}
+function chatToolbarAction(action,value){
+ if(currentPage!=='chat'||!document.body.hasAttribute('data-chat-toolbar'))return;
+ $('chatFrame').contentWindow?.clusterChatToolbarAction?.(action,value);
+}
+let titleComposing=false;
+workspaceTitle.oninput=()=>chatToolbarAction('title-input',workspaceTitle.value);
+workspaceTitle.oncompositionstart=()=>{titleComposing=true};
+workspaceTitle.oncompositionend=()=>{
+ titleComposing=false;
+ chatToolbarAction('title-input',workspaceTitle.value);
+ if(workspaceTitle!==document.activeElement)chatToolbarAction('title-commit');
+};
+workspaceTitle.onblur=()=>{if(!titleComposing)chatToolbarAction('title-commit')};
+workspaceTitle.onkeydown=e=>{
+ if(e.key==='Enter'&&!titleComposing&&!e.isComposing&&e.keyCode!==229){
+  e.preventDefault();workspaceTitle.blur();
+ }
+};
+$('workspaceHistory').onclick=()=>chatToolbarAction('history');
+$('workspaceNewChat').onclick=()=>chatToolbarAction('new');
+$('lang').addEventListener('change',syncChatToolbar);
 let chatModalObserver;
 let chatDocumentScroll=null;
 function syncChatModal(){
- const panel=$('chatWorkspace'),frame=$('chatFrame'),sidebar=$('sidebar');
+ const panel=$('chatWorkspace'),frame=$('chatFrame');
  const doc=currentPage==='chat'&&panel.dataset.chatState==='ready'?frame.contentDocument:null;
  const open=Boolean(doc?.querySelector('dialog:modal'));
  const full=Boolean(doc?.querySelector('dialog.mdv:modal'));
@@ -166,7 +204,7 @@ function syncChatModal(){
  }
  $('chatOuterScrim').hidden=!open||full;
  document.querySelector('body > header').inert=open;
- sidebar.inert=open||!sidebar.classList.contains('open');
+ sidebarUI.block(open);
 }
 function observeChatModals(doc){
  chatModalObserver?.disconnect();
@@ -179,6 +217,7 @@ function observeChatModals(doc){
 function setChatStartup(state){
  const frame=$('chatFrame'),panel=$('chatWorkspace'),visible=state==='ready';
  panel.dataset.chatState=state;
+ syncChatToolbar();
  if(!visible)chatModalObserver?.disconnect();
  syncChatModal();
  panel.setAttribute('aria-busy',String(state==='loading'));
@@ -192,7 +231,7 @@ function openChat(retry=false){
  const frame=$('chatFrame');if(!account)return;
  if(frame.hasAttribute('src')&&!retry){syncChatTheme();return}
  const epoch=++chatStartupEpoch;
- chatThemeStamp='';chatOldTab=false;setChatStartup('loading');clearTimeout(chatWatchdog);
+ chatThemeStamp='';chatOldTab=false;chatChrome=null;setChatStartup('loading');clearTimeout(chatWatchdog);
  chatWatchdog=setTimeout(()=>{if(epoch===chatStartupEpoch){chatStartupEpoch++;frame.onload=null;setChatStartup('error')}},25000);
  frame.onload=async()=>{
   if(epoch!==chatStartupEpoch)return;
@@ -203,6 +242,13 @@ function openChat(retry=false){
    const init=frame.contentWindow?.clusterChatInit;
    if(!init)throw Error('CHAT_MODULE_UNAVAILABLE');
    await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,
+    toolbarState:state=>{if(epoch===chatStartupEpoch){chatChrome=state;syncChatToolbar();}},
+    restoreHistoryFocus:()=>{
+     if(epoch===chatStartupEpoch&&currentPage==='chat'&&!$('globalToolbar').inert){
+      syncChatModal();
+      if(!$('workspaceHistory').hidden)$('workspaceHistory').focus({preventScroll:true});
+     }
+    },
     request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
     audit:event=>{
      const ok=collector?.addEvent(event);
@@ -252,8 +298,11 @@ function syncNavAnchor(){
  if(style.getPropertyValue('--workspace-header-end')!==next)style.setProperty('--workspace-header-end',next);
 }
 new ResizeObserver(syncNavAnchor).observe(workspaceHeader);
-function navOpen(open){if(open)syncNavAnchor();$('sidebar').classList.toggle('open',open);$('sidebar').inert=!open||document.body.hasAttribute('data-chat-modal');$('navShade').classList.toggle('open',open);$('navToggle').setAttribute('aria-expanded',String(open));$('navToggle').setAttribute('aria-label',tr(open?'collapseNav':'expandNav'));}
-$('navToggle').onclick=()=>navOpen(!$('sidebar').classList.contains('open'));$('navShade').onclick=()=>navOpen(false);$('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('.wps-approval-host dialog:modal'))navOpen(false)});navOpen(false);
+function navOpen(open){sidebarUI.show(open)}
+$('logNav').onclick=e=>{e.preventDefault();switchPage('logs')};
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!document.querySelector('dialog:modal')&&!document.body.hasAttribute('data-chat-modal'))navOpen(false);
+});
 function addLogCondition(kind){
  const query=queryControl(),q=query.value.trim(),type=$('type').value;
  if(!q){$('logAddDialog').close();query.focus();return}
@@ -276,14 +325,6 @@ for(const id of ['logToolsClose','logToolsDone'])$(id).onclick=()=>$('logToolsDi
 $('logToolsRefresh').onclick=()=>{$('logToolsDialog').close();$('refresh').click()};
 $('reset').addEventListener('click',()=>$('logToolsDialog').close());
 $('legend').onclick=e=>{let d=e.target.closest('[data-delete-mark]'),m=e.target.closest('[data-mark]');if(d){marks.splice(+d.dataset.deleteMark,1);saveMarks();render()}else if(m){let r=marks[+m.dataset.mark];$('type').value=r.type;$('query').value=r.q;$('markColor').value=r.color;page=0;render()}};
-let sideWidth=196;try{sideWidth=JSON.parse(localStorage.getItem('cluster-log-side')||'{}').width||196}catch{}
-function setSide(w,save=true){sideWidth=Math.max(140,Math.min(420,Math.floor(innerWidth*.9),Number(w)||196));document.documentElement.style.setProperty('--sidewidth',sideWidth+'px');$('edge').setAttribute('aria-valuenow',sideWidth);if(save)try{localStorage.setItem('cluster-log-side',JSON.stringify({width:sideWidth}))}catch{}}
-setSide(sideWidth,false);let drag=null;
-$('edge').onpointerdown=e=>{if(e.button!==0)return;e.preventDefault();drag={x:e.clientX,width:sideWidth};$('edge').setPointerCapture(e.pointerId);};
-$('edge').onpointermove=e=>{if(drag)setSide(drag.width+e.clientX-drag.x,false);};
-$('edge').onpointerup=$('edge').onpointercancel=()=>{drag=null;setSide(sideWidth);};
-$('edge').onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();setSide(sideWidth+(e.key==='ArrowRight'?20:-20));}};
-addEventListener('resize',()=>setSide(sideWidth,false));
 $('languageOpen').onclick=()=>{settingsOpen(false);$('languageDialog').showModal()};$('languageClose').onclick=()=>$('languageDialog').close();
 function settingsOpen(open){const menu=$('settingsMenu'),toggle=$('settingsToggle');if(!open&&menu.contains(document.activeElement))toggle.focus();menu.classList.toggle('open',open);menu.inert=!open;menu.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open))} $('settingsToggle').onclick=()=>settingsOpen(!$('settingsMenu').classList.contains('open'));document.addEventListener('click',e=>{if(!e.target.closest('.settingsWrap'))settingsOpen(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('settingsMenu').classList.contains('open')){settingsOpen(false);$('settingsToggle').focus()}});
 // UI state shares the existing workspace local configuration; it is restored before first paint.
@@ -293,7 +334,7 @@ function setToolbarCollapsed(collapsed,{persist=false}={}){
  const root=document.documentElement,generation=++toolbarTransition;
  if(persist){
   globalToolbar.dataset.transitioning='';
-  if(collapsed){settingsOpen(false);navOpen(false);toolbarToggle.focus({preventScroll:true});}
+  if(collapsed){settingsOpen(false);toolbarToggle.focus({preventScroll:true});}
  }
  root.dataset.toolbarCollapsed=String(collapsed);
  globalToolbar.inert=collapsed;

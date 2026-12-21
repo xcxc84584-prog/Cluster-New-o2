@@ -73,21 +73,21 @@ def main():
             page.get_by_role('link',name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
             actor = page.evaluate(VERSION14)
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             page.locator('#chatNav').click()
             iframe = page.frame_locator('#chatFrame')
             first_body = iframe.locator('body')
             expect(first_body).to_have_attribute('data-ready','true',timeout=10000)
             # The legacy snapshot read is required just once. Normal reload does not decrypt all rooms.
             expect(iframe.locator('#msg')).to_have_value('saved draft 0')
-            expect(iframe.locator('#chatName')).to_have_value('Room 0')
+            expect(page.locator('#workspaceChatName')).to_have_value('Room 0')
             page.reload()
             expect(first_body).to_have_attribute('data-ready','true',timeout=10000)
             expect(iframe.locator('#msg')).to_have_value('saved draft 0')
             assert first_body.evaluate("()=>historyReads.filter(([name])=>name==='rooms').length") == 1
 
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
-            iframe.locator('#historyButton').tap()
+            page.locator('#workspaceHistory').tap()
             items = iframe.locator('.history-row')
             expect(items).to_have_count(6)
             assert first_body.evaluate("()=>historyReads.filter(([name])=>name==='recent').length") == 1

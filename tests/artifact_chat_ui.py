@@ -80,7 +80,7 @@ def main():
             page.goto(origin+'/signin')
             page.get_by_role('link',name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
-            page.locator('#navToggle').click(); page.locator('#chatNav').click()
+            page.locator('#sidebarEdge').click(); page.locator('#chatNav').click()
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
@@ -150,7 +150,7 @@ def main():
             # the actual header, with the release/brand row not hidden by it.
             drawer = page.locator('#sidebar')
             shade = page.locator('#navShade')
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             expect(drawer).to_have_class(re.compile(r'\bopen\b'))
             for width, height in ((375,790),(320,600),(1366,768),(375,790)):
                 page.set_viewport_size({'width':width,'height':height})
@@ -161,11 +161,11 @@ def main():
                     const shade=document.querySelector('#navShade').getBoundingClientRect();
                     const hit=document.elementFromPoint(aside.left+18,(brand.top+brand.bottom)/2);
                     return Math.abs(aside.left)<=1&&Math.abs(aside.top-h.bottom)<=1&&
-                        Math.abs(shade.top-h.bottom)<=1&&brand.top>=aside.top-1&&
+                        (innerWidth>=900 ? shade.width===0 : Math.abs(shade.top-h.bottom)<=1&&Math.abs(shade.left-aside.right)<=1)&&brand.top>=aside.top-1&&
                         Boolean(hit?.closest('.sidebrand'));
                 }""",timeout=5000)
             expect(drawer.locator('[aria-current=page]')).to_have_attribute('id','chatNav')
-            shade.click(position={'x':350,'y':200})
+            shade.click(position={'x':25,'y':200})
             expect(drawer).not_to_have_class(re.compile(r'\bopen\b'))
             page.reload()
             expect(card).to_contain_text('Design Notes.md')

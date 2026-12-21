@@ -176,6 +176,7 @@ def build(*, pages_only=False, worker_only=False):
             version = app_version()
             workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version)).replace("{{TOOLBAR_COLLAPSE_MS}}",str(toolbar_collapse_ms()))
             (out/"workspace.html").write_text(workspace,encoding="utf-8")
+            shutil.copyfile(ROOT/"ui"/"workspace-sidebar.js",out/"assets"/"workspace-sidebar.js")
             shutil.copyfile(ROOT/"ui"/"permission-host.mjs",out/"assets"/"permission-host.mjs")
             shutil.copyfile(ROOT/"ui"/"agent-bridge.mjs",out/"assets"/"agent-bridge.mjs")
             permission = out/"assets"/"permission-registry"

@@ -26,7 +26,7 @@ def main():
             page.goto(origin+'/signin')
             page.get_by_role('link', name='Google 登入').click()
             page.wait_for_url(origin+'/cloud/workspace')
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             page.locator('#chatNav').click()
             f = page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')

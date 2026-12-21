@@ -28,7 +28,7 @@ def main():
             expect(login).to_be_hidden()
             for control in ('#deleteResults','#userTab','#chatNav','#wpsNav','#permissionNav'):
                 expect(page.locator(control)).to_be_hidden()
-            page.locator('#navToggle').click()
+            page.locator('#sidebarEdge').click()
             expect(page.locator('#logNav')).to_be_visible()
             page.locator('#logNav').click()
             page.locator('#type').select_option('Plugin')
