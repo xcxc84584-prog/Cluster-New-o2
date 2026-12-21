@@ -198,16 +198,22 @@ def main():
             f.locator('#attachmentConfirm').get_by_role('button',name='Cancel',exact=True).click()
             expect(f.locator('#selection .commit')).to_have_text('Download (3)')
             f.locator('#selection .commit').click()
-            with page.expect_download() as multi:
-                f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
-            assert multi.value.suggested_filename=='Cluster-Files.zip'
-            with ZipFile(multi.value.path()) as zipped:
-                names=zipped.namelist()
-                assert len(names)==3 and len(set(names))==3
-                assert zipped.read(md['name'])==md['buffer']
-                assert all(name.lower().endswith('.pdf') and zipped.read(name)==files[-2]['buffer']
-                           for name in names if name!=md['name'])
-                assert 'cluster-chat.json' not in names and zipped.testzip() is None
+            downloads=[]
+            record_download=downloads.append
+            page.on('download',record_download)
+            f.locator('#attachmentConfirm').get_by_role('button',name='Download',exact=True).click()
+            expect(f.locator('#attachmentConfirm')).to_be_hidden()
+            for _ in range(200):
+                if len(downloads)>=3: break
+                page.wait_for_timeout(50)
+            page.remove_listener('download',record_download)
+            names=[d.suggested_filename for d in downloads]
+            assert len(names)==3 and len(set(names))==3, names
+            assert md['name'] in names and names.count('Cluster-Files.zip')==0
+            for d in downloads:
+                expected=md['buffer'] if d.suggested_filename==md['name'] else files[-2]['buffer']
+                assert d.suggested_filename.lower().endswith(('.md','.pdf'))
+                assert Path(d.path()).read_bytes()==expected
 
             f.locator('#tools').get_by_role('button',name='Chat',exact=True).evaluate('button=>button.click()')
             f.locator('#tools').get_by_role('button',name='Back',exact=True).evaluate('button=>button.click()')
@@ -255,6 +261,7 @@ def main():
             rename=f.locator('#attachmentRename')
             page.set_viewport_size({'width':320,'height':355})
             rename.get_by_role('textbox').fill('2'*96)
+            assert rename.get_by_role('textbox').evaluate('e=>getComputedStyle(e).userSelect')=='text'
             assert rename.evaluate('''el=>{
               const d=el.getBoundingClientRect(),form=el.querySelector('form'),input=el.querySelector('input');
               const save=el.querySelector('button[type=submit]').getBoundingClientRect();
@@ -270,6 +277,19 @@ def main():
             actions.get_by_role('button',name='Delete',exact=True).click()
             confirm=f.locator('#attachmentConfirm')
             expect(confirm).to_contain_text('Portrait.JPG')
+            # Confirm labels must fit vertically even in the compact mobile viewport.
+            assert confirm.evaluate('''el=>{
+              const w=el.ownerDocument.defaultView;
+              return w.getComputedStyle(el.querySelector('p')).userSelect==='none' &&
+                [...el.querySelectorAll('.opgrid .tool')].every(b=>{
+                  const span=b.querySelector('span'), box=b.getBoundingClientRect();
+                  const range=el.ownerDocument.createRange();range.selectNodeContents(span);
+                  const label=range.getBoundingClientRect(),icon=b.querySelector('svg').getBoundingClientRect();
+                  return label.height>0 && label.top>=icon.bottom-1 && label.bottom<=box.bottom+1 &&
+                    label.left>=box.left-1 && label.right<=box.right+1 &&
+                    w.getComputedStyle(span).userSelect==='none';
+                });
+            }''')
             confirm.get_by_role('button',name='Delete',exact=True).click()
             expect(confirm).to_be_hidden()
             expect(f.locator('.attachment-list .attachment-row')).to_have_count(2)

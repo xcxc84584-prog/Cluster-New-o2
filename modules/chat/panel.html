@@ -21,18 +21,25 @@ dialog{width:min(420px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 </style>
 <style>.msgrow{display:flex;align-items:flex-end;gap:6px;margin:10px 0;min-width:0}.msgrow.self{justify-content:flex-end}.msgrow .message{margin:0;max-width:min(78%,600px);min-width:0;touch-action:pan-y}.msgrow:not(.self) .message{background:color-mix(in srgb,var(--soft) 55%,var(--bg))}.msgtime{font-size:11px;color:var(--muted);white-space:nowrap;padding-bottom:3px}.pick{flex:none;width:24px;height:24px;border-radius:50%;padding:0;margin-right:auto;align-self:center}.pick.on{background:var(--ink);color:var(--bg)}.selectbar{display:flex;gap:8px;align-items:center}.selectbar button{padding:8px}.selectbar .commit{flex:1}.selectbar .danger{background:#d93445;color:white;border-color:#d93445}.opgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}.opgrid button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;font-size:11px}.opgrid svg{width:20px;height:20px}#selection[hidden],.footer.selecting .compose,.footer.selecting .tool-shell,.footer.selecting .pending,.footer.selecting .notice{display:none}</style><style>
 /* Message actions: independent sizing from compact footer toolbar. */
+/* Popup chrome is not selectable; editable values and actual document content remain usable. */
+dialog,[role=dialog],dialog :where(*),[role=dialog] :where(*){-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+dialog :is(input,textarea,[contenteditable=true]),[role=dialog] :is(input,textarea,[contenteditable=true]){-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
+
+dialog #mdv-preview,dialog #mdv-preview :where(*){-webkit-user-select:text;user-select:text;-webkit-touch-callout:default}
 #attachmentConfirm .attachment-confirm-name{white-space:pre-line;overflow-wrap:anywhere;max-block-size:9em;overflow:auto;margin:.45em 0 .8em}
 #messageOps,#attachmentConfirm,#attachmentRename{inset-block:var(--ops-top,8px) auto;margin:0 auto;max-block-size:var(--ops-height,calc(100dvh - 16px));inline-size:min(420px,calc(100% - 24px));overflow:auto;scroll-padding-block:8px}
 #attachmentRename form,#attachmentRename label{min-inline-size:0}
 #attachmentRename .rename-input{display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto;column-gap:6px}
 #attachmentRename .rename-extension{overflow:hidden;text-overflow:ellipsis;max-inline-size:6ch;white-space:nowrap}
-#messageOps .opgrid .tool,#attachmentConfirm .opgrid .tool,#attachmentRename .opgrid .tool{min-inline-size:0;min-block-size:48px}
+#messageOps .opgrid .tool,#attachmentConfirm .opgrid .tool,#attachmentRename .opgrid .tool{min-inline-size:0;min-block-size:64px}
 #attachmentConfirm .opgrid,#attachmentRename .opgrid{grid-template-columns:1fr 1fr}#attachmentRename label{display:grid;gap:6px}#attachmentRename input{font-size:16px;min-width:0;max-width:100%}#attachmentRename p[role=status]:empty{display:none}
 dialog[open]:is([data-modal-state=OPENING],[data-modal-state=WAIT_RELEASE],[data-modal-state=PROCESSING]) *{pointer-events:none!important}
 #messageOps .opgrid{grid-template-columns:repeat(var(--op-count,5),minmax(0,1fr));align-items:stretch;overflow:visible;gap:2px}
-#messageOps .opgrid .tool{height:auto;min-height:58px;padding:6px 1px;gap:5px;line-height:1.35;justify-content:center;overflow:visible;font-size:clamp(9px,2.8vw,12px)}
-#messageOps .opgrid .tool svg{width:20px;height:20px;flex-shrink:0}
-#messageOps .opgrid .tool span{display:block;flex:none;min-height:1.35em;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
+/* All three operation surfaces share intrinsic-height buttons. Never shrink or crop label glyphs. */
+:is(#messageOps,#attachmentConfirm,#attachmentRename) .opgrid .tool{height:auto;min-height:64px;padding:8px 4px;gap:5px;line-height:1.6;justify-content:center;overflow:visible;font-size:clamp(11px,3.2vw,14px);white-space:normal;text-align:center}
+:is(#messageOps,#attachmentConfirm,#attachmentRename) .opgrid .tool svg{width:20px;height:20px;flex:none}
+:is(#messageOps,#attachmentConfirm,#attachmentRename) .opgrid .tool span{display:block;flex:none;min-height:1.6em;max-width:100%;white-space:normal;overflow-wrap:anywhere;overflow:visible;line-height:1.6}
+:is(#messageOps,#attachmentConfirm,#attachmentRename) header{min-inline-size:0;overflow-wrap:anywhere}
 </style><style>.compose{position:relative}.runlog{margin:12px 0;max-width:600px;font-size:13px}.runhead{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:6px}.runhead span:nth-child(2){flex:1}.runhead svg,.runrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.runrows{border-left:1px solid var(--line);margin-left:14px;padding-left:12px}.runrow{display:flex;align-items:center;gap:8px;padding:6px 0}.runrow div{flex:1;min-width:0}.runrow small{display:block;color:var(--muted);overflow-wrap:anywhere}.runrow.running svg{animation:toolpulse .8s ease-in-out infinite alternate}.runrow.running[data-op=SEARCH] svg{animation:scan .8s ease-in-out infinite alternate}.runrow.running[data-op=USE] svg,.runrow.running[data-op=UPDATE] svg{animation:tilt .7s ease-in-out infinite alternate}.runrow.running[data-op=DELETE] svg{animation:shrink .7s ease-in-out infinite alternate}@keyframes toolpulse{to{opacity:.4}}@keyframes scan{to{transform:translateX(4px)}}@keyframes tilt{to{transform:rotate(18deg)}}@keyframes shrink{to{transform:scale(.7);opacity:.4}}</style><style>.compose[hidden],.pending[hidden]{display:none!important}.markdown{white-space:pre-wrap;overflow-wrap:anywhere}.markdown h1,.markdown h2,.markdown h3{font-size:1.15em;margin:.45em 0}.markdown pre{white-space:pre;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}.markdown blockquote{border-left:3px solid var(--line);margin:4px 0;padding-left:8px}.markdown ul,.markdown ol{padding-left:1.5em;margin:4px 0}.mdtable{overflow-x:auto}.mdtable table{border-collapse:collapse}.mdtable td,.mdtable th{border:1px solid var(--line);padding:5px}.markdown a{color:inherit;text-decoration:underline}</style><style>[hidden]{display:none!important}.markdown pre{max-width:100%}.markdown img{max-width:100%} .markdown h4,.markdown h5,.markdown h6{margin:.5em 0}.runrow .phase progress{display:block;width:100%;height:5px;accent-color:var(--accent)}@media(prefers-reduced-motion:reduce){.runrow.running svg{animation:none!important}}.runrow.error{color:var(--error)} .stats strong{overflow-wrap:anywhere}.field span{overflow-wrap:anywhere}</style><style>.md-code{position:relative}.md-copy{display:block;margin-left:auto;padding:3px 8px;font-size:11px}.md-token{font-weight:700;color:var(--accent)}.md-string{text-decoration:underline dotted;color:var(--ink)}.md-comment{color:var(--muted);font-weight:400;font-style:italic}.md-number{font-style:italic}.markdown math{max-width:100%;overflow:auto}.markdown{min-width:0}</style><link rel="stylesheet" href="./history.css"><link rel="stylesheet" href="./markdown-viewer.css"><link rel="stylesheet" href="./pdf-viewer.css"><link rel="stylesheet" href="./attachment-cards.css"><link rel="stylesheet" href="./image-viewer.css"><style>
 /* Only the source scrolls: title and actions stay in the visible viewport. */
 #editDialog{--edit-gap:clamp(8px,2vw,16px);position:fixed;inset:auto 0;margin:0 auto;
@@ -141,7 +148,7 @@ dialog{max-height:min(85dvh,calc(100dvh - 16px));overscroll-behavior:contain}
 #profileLevel{width:100%;min-width:0;padding:0;accent-color:var(--ink);border:0;background:transparent;height:38px;cursor:pointer}
 #profileDisplay{min-width:30px;text-align:end;font-weight:600;font-variant-numeric:tabular-nums}
 </style><script type="module">
-import {buildNativeFilesZip,nativeFileNames} from "./history-zip.mjs";
+import {nativeFileNames} from "./history-zip.mjs";
 import {paintActivity} from './tool-activity.mjs';
 import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VERSION,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,isByok,validModelId,remainingMs} from "../core/ai-profile.mjs";
 import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
@@ -243,16 +250,22 @@ async function* nativeChunks(room,file){
 }
 async function downloadNative(room,files){
  if(!files.length)return;
- const read=file=>nativeChunks(room,file);
- let blob,name;
- if(files.length===1){
-  const file=files[0],parts=[];
-  for await(const bytes of read(file))parts.push(new Blob([bytes]));
-  blob=new Blob(parts,{type:fileMime(file)});[name]=nativeFileNames([file.name]);
- }else{
-  blob=await buildNativeFilesZip(files,read);name='Cluster-Files.zip';
+ const names=nativeFileNames(files.map(file=>file.name));
+ const check=()=>{if(disposed||room!==chatId)throw Error('CHAT_DOWNLOAD_CANCELLED')};
+ // Never build a ZIP for attachment selection. Read one original at a time
+ // so total selected size cannot force an aggregate allocation.
+ for(const [index,file] of files.entries()){
+  check();
+  const parts=[];
+  let size=0;
+  for await(const bytes of nativeChunks(room,file)){
+   check();size+=bytes.byteLength;
+   if(size>file.size)throw Error('CHAT_ATTACHMENT_SIZE');
+   parts.push(new Blob([bytes]));
+  }
+  if(size!==file.size)throw Error('CHAT_ATTACHMENT_SIZE');
+  check();download(new Blob(parts,{type:fileMime(file)}),names[index]);
  }
- if(!disposed&&room===chatId)download(blob,name);
 }
 async function downloadExactFile(file){return downloadNative(chatId,[file]);}
 const loadFile=async f=>typeof f.data==='string'?f:store.file(chatId,f);
@@ -838,6 +851,14 @@ const libraryWords={
  es:['¿Descargar los archivos seleccionados?','Quitar de favoritos','Se conservarán los originales del chat.'],
  hi:['चुनी गई फ़ाइलें डाउनलोड करें?','पसंदीदा से हटाएँ','चैट की मूल सामग्री सुरक्षित रहेगी।']
 };
+const multipleDownloadWords={
+ zh:'將逐一下載原生檔案；若瀏覽器詢問，請允許多檔下載。',
+ en:'Original files download individually. Allow multiple downloads if your browser asks.',
+ fr:'Les fichiers originaux sont téléchargés séparément. Autorisez les téléchargements multiples si demandé.',
+ ja:'元の形式で個別にダウンロードします。ブラウザーの複数ダウンロードを許可してください。',
+ es:'Los archivos originales se descargan por separado. Permita varias descargas si el navegador lo solicita.',
+ hi:'मूल फ़ाइलें अलग-अलग डाउनलोड होंगी। ब्राउज़र पूछे तो एकाधिक डाउनलोड की अनुमति दें।'
+};
 const operationViewport=window.frameElement?window.parent:window;
 function positionOperations(){
  const viewport=operationViewport.visualViewport;
@@ -1031,17 +1052,18 @@ function confirmSelection(deleting,label){
  const mode=selectionMode,scope=view,id=chatId,items=[...selected];
  const o=ops(),words=libraryWords[lang]||libraryWords.en;
  const inLibrary=librarySelection(),unfavorite=inLibrary&&scope==='favorites'&&deleting;
+ const files=deleting?[]:selectionFiles(items);
  confirmation.querySelector('header').textContent=deleting?(unfavorite?words[1]:o.confirm):words[0];
  const names=items.slice(0,5).map(item=>isLibraryMessage(item)?(item.text||item.files[0]?.name||'').trim().split('\n')[0].slice(0,65):item.name);
  if(items.length>5)names.push('+'+(items.length-5));
- confirmation.querySelector('p').textContent=[...(unfavorite?[words[2]]:[]),label+' ('+items.length+')',...names].join('\n');
+ confirmation.querySelector('p').textContent=[...(unfavorite?[words[2]]:[]),label+' ('+items.length+')',...names,...(files.length>1?[multipleDownloadWords[lang]||multipleDownloadWords.en]:[])].join('\n');
  const cancel=button('close',o.cancel,()=>confirmation.close(),'tool');
  const accept=button(deleting?'trash':'download',label,()=>void modalGuard.process(confirmation,async()=>{
   if(fileIO||mode!==selectionMode||scope!==view||id!==chatId)return;
   fileIO=true;
   try{
    if(deleting)await removeSelection(items,inLibrary,scope);
-   else{await flushChat();await downloadNative(id,selectionFiles(items))}
+   else{await flushChat();await downloadNative(id,files)}
    confirmation.close();endSelect();
    if(deleting&&inLibrary&&scope!=='favorites')auditAttachment('REMOVE');
   }catch{confirmation.close();setNotice(deleting?'storageError':'fileDownloadError')}
