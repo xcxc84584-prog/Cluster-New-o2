@@ -37,7 +37,7 @@ export function createMarkdownMathLayout(preview){
  const widthFor=r=>{
   if(r.block){
    const suffix=r.line.querySelector('.md-math-punctuation');
-   return metrics(r.block)-(suffix?suffix.getBoundingClientRect().width+6:0);
+   return metrics(r.block)-(suffix?suffix.offsetWidth+6:0);
   }
   const container=r.current.closest('p,li,td,th,blockquote,h1,h2,h3,h4,h5,h6');
   return Math.min(metrics(preview),container?metrics(container):Infinity);
@@ -47,11 +47,12 @@ export function createMarkdownMathLayout(preview){
   r.width=width;r.font=font;
   const probe=doc.createElement('span');probe.className='mdv-math-probe';
   probe.style.fontSize=font+'px';
+  const visualScale=preview.offsetWidth?preview.getBoundingClientRect().width/preview.offsetWidth:1;
   const whole=r.math.cloneNode(true);
   whole.removeAttribute('display');
   probe.append(whole);preview.append(probe);
   try{
-   if(whole.getBoundingClientRect().width<=width){
+   if(whole.getBoundingClientRect().width/visualScale<=width){
     if(r.current!==r.math){r.current.replaceWith(r.math);r.current=r.math}
     return;
    }
@@ -60,7 +61,7 @@ export function createMarkdownMathLayout(preview){
    for(const math of segments(r.math)){
     const part=doc.createElement('span');part.className='mdv-math-part';
     math.removeAttribute('display');part.append(math);probe.replaceChildren(part);
-    const box=math.getBoundingClientRect();
+    const rect=math.getBoundingClientRect(),box={width:rect.width/visualScale,height:rect.height/visualScale};
     if(box.width>width){
      // CSS/MathML minimum script size can prevent font-size from scaling
      // matrices linearly. Use the measured typeset box instead.

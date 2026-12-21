@@ -115,7 +115,7 @@ def main():
             expect(matrix.locator('.mdv-math-part mtable mtr')).to_have_count(2)
             expect(matrix.locator('.mdv-math-part mtable mtd')).to_have_count(20)
             assert matrix.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
-            inline=page.locator('#mdv-preview > div').filter(has_text='Inline formula')
+            inline=page.locator('#mdv-document > div').filter(has_text='Inline formula')
             expect(inline.locator('.mdv-math-flow mfrac')).to_have_count(18)
             assert inline.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
 
