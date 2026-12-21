@@ -1,4 +1,4 @@
-"""V42: one Explorer toggle, true split layout, editable toolbar title."""
+"""V42: one Explorer toggle, adaptive split and overlay layouts, editable toolbar title."""
 import os
 from pathlib import Path
 import subprocess
@@ -6,14 +6,23 @@ from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
-SPLIT = """() => {
+LAYOUT = """() => {
  const panel=document.querySelector('#sidebar'),d=document.querySelector('#sidebarDivider');
  const content=document.querySelector('body>main:not([hidden])');
  const header=document.querySelector('body>header').getBoundingClientRect();
  const b=panel.getBoundingClientRect(),m=content.getBoundingClientRect(),edge=d.getBoundingClientRect();
  const w=document.documentElement.clientWidth;
+ const overlay=document.body.hasAttribute('data-sidebar-overlay');
+ const shade=document.querySelector('#sidebarDismiss'), s=shade.getBoundingClientRect();
+ const roomOK=overlay
+   ? (m.width===w && Math.abs(m.left)<1 && Math.abs(s.top-header.bottom)<1 &&
+      getComputedStyle(shade).backgroundColor==='rgba(0, 0, 0, 0)' &&
+      getComputedStyle(shade).backdropFilter==='none' &&
+      document.elementFromPoint(w-12,header.bottom+80)===shade)
+   : (m.left>=b.right && m.width>=420 && s.width===0);
+
  return !d.hidden && Math.abs(b.top-header.bottom)<1 && Math.abs(edge.top-header.bottom)<1 &&
- Math.abs(edge.left+4-b.right)<1 && m.left>=b.right && m.width>=190 && m.right<=w+1 &&
+ Math.abs(edge.left+4-b.right)<1 && roomOK && m.right<=w+1 &&
  Math.abs(header.width-w)<1 && !content.inert && document.documentElement.scrollWidth<=innerWidth;
 }"""
 
@@ -47,31 +56,43 @@ def main():
             expect(page.locator('#sidebarEdge,#navShade,#workspaceChatSearch')).to_have_count(0)
             for item in (history,title,new):expect(item).to_be_hidden()
             assert toggle.bounding_box()['x'] < settings.bounding_box()['x']
-            for width in (320,390,768,899,900,1280,1920):
+            overlay=page.locator('body[data-sidebar-overlay]')
+            dismiss=page.locator('#sidebarDismiss')
+            for width in (320,390,768,769,899,900,1280,1920):
                 page.set_viewport_size({'width':width,'height':760})
                 toggle.tap()
                 expect(toggle).to_have_attribute('aria-expanded','true')
-                page.wait_for_function(SPLIT)
+                page.wait_for_function(LAYOUT)
                 before=panel.bounding_box()['width']
                 divider.click()
                 expect(toggle).to_have_attribute('aria-expanded','true')
                 assert panel.bounding_box()['width']==before
-                page.locator('#loadStatus').click()
-                expect(toggle).to_have_attribute('aria-expanded','true')
-                toggle.press('Enter')
+                if width<=768:
+                    expect(overlay).to_have_count(1)
+                    # This tap hits the transparent dismiss layer, not the Log action below it.
+                    click=page.locator('#add').bounding_box()
+                    page.touchscreen.tap(click['x']+click['width']/2,click['y']+click['height']/2)
+                    expect(toggle).to_have_attribute('aria-expanded','false')
+                    expect(page.locator('#logAddDialog')).to_be_hidden()
+                    expect(dismiss).to_be_hidden()
+                else:
+                    expect(overlay).to_have_count(0)
+                    page.locator('#loadStatus').click()
+                    expect(toggle).to_have_attribute('aria-expanded','true')
+                    toggle.press('Enter')
                 expect(divider).to_be_hidden()
             page.set_viewport_size({'width':1280,'height':750})
             toggle.press('Enter')
-            page.wait_for_function(SPLIT)
+            page.wait_for_function(LAYOUT)
             before=panel.bounding_box()['width']
             hit=divider.bounding_box()
             x,y=hit['x']+4,hit['y']+40
             page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+90,y,steps=3);page.mouse.up()
             desktop=panel.bounding_box()['width']
             assert desktop>=before+80
-            page.wait_for_function(SPLIT)
+            page.wait_for_function(LAYOUT)
             page.set_viewport_size({'width':390,'height':760})
-            page.wait_for_function(SPLIT)
+            page.wait_for_function(LAYOUT)
             hit=divider.bounding_box();x,y=int(hit['x']+4),int(hit['y']+50)
             before=panel.bounding_box()['width']
             cdp=ctx.new_cdp_session(page)
@@ -80,23 +101,28 @@ def main():
             cdp.send('Input.dispatchTouchEvent',{'type':'touchCancel','touchPoints':[]})
             expect(page.locator('body')).not_to_have_attribute('data-sidebar-drag','')
             assert panel.bounding_box()['width']==before
-            # Mobile content remains usable while the Explorer stays open.
+            # Navigation inside the overlay keeps Explorer open.
             page.locator('#chatNav').click()
             expect(toggle).to_have_attribute('aria-expanded','true')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
             expect(f.locator('#chatLocalBar')).to_be_hidden()
-            page.wait_for_function(SPLIT)
-            f.locator('#msg').fill('Draft while Explorer is open')
-            expect(f.locator('#msg')).to_have_value('Draft while Explorer is open')
+            page.wait_for_function(LAYOUT)
+            divider.press('Escape')
+            expect(toggle).to_be_focused()
+            expect(toggle).to_have_attribute('aria-expanded','false')
+            f.locator('#msg').fill('Draft survives layout changes')
+            toggle.tap()
+            page.wait_for_function(LAYOUT)
             for width in (320,375,740,1280):
                 page.set_viewport_size({'width':width,'height':740})
-                page.wait_for_function(SPLIT)
+                page.wait_for_function(LAYOUT)
                 controls=[c.bounding_box() for c in (toggle,history,title,new,settings)]
                 assert all(a['x']+a['width']<=b['x'] for a,b in zip(controls,controls[1:]))
                 expect(title).to_have_css('text-overflow','ellipsis')
                 assert title.evaluate('el=>Math.abs(el.getBoundingClientRect().left+el.offsetWidth/2-document.documentElement.clientWidth/2)<=1')
             assert abs(panel.bounding_box()['width']-desktop)<=1
+            expect(f.locator('#msg')).to_have_value('Draft survives layout changes')
             long_name='V42 workspace title '+('long name '*18).strip()
             title.fill(long_name);title.press('Enter')
             expect(title).to_have_value(long_name)
@@ -118,6 +144,18 @@ def main():
             page.locator('#logNav').click()
             expect(toggle).to_have_attribute('aria-expanded','true')
             for item in (history,title,new):expect(item).to_be_hidden()
+            # Resizing the Explorer itself can trigger fallback at the same viewport width.
+            page.set_viewport_size({'width':800,'height':760})
+            page.wait_for_function(LAYOUT)
+            expect(overlay).to_have_count(0)
+            divider.press('ArrowRight')
+            divider.press('ArrowRight')
+            page.wait_for_function(LAYOUT)
+            expect(overlay).to_have_count(1)
+            divider.press('ArrowLeft')
+            divider.press('ArrowLeft')
+            page.wait_for_function(LAYOUT)
+            expect(overlay).to_have_count(0)
             assert not errors,errors
             browser.close()
         finally:

@@ -634,9 +634,9 @@ export async function openChatStore(actor) {
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
     const legacy=await get('search',roomKey(id));
-    if(legacy)return unseal(context('search',id),legacy);
     const header=await readHeader(id);
     if(!header)return [];
+    if(legacy)return [text(header.customName).toLowerCase(),...(await unseal(context('search',id),legacy) || [])];
     const fields=[header.customName,header.draft,...(header.pending||[]).map(f=>f.name)];
     for await(const batch of iterate(id))for(const m of batch)fields.push(m.text,...m.files.map(f=>f.name));
     return fields.filter(Boolean).map(v=>text(v).toLowerCase());
@@ -696,6 +696,28 @@ export async function openChatStore(actor) {
      initialCredentials.delete(room.id);
      rememberEntries(entry);
     });
+   },
+   async rename(id, name) {
+    if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
+    const customName=typeof name==='string'?name.trim():'';
+    if (!customName || customName.length>300) throw fault('INVALID_CHAT_TITLE');
+    const own=claims.get(id), release=own?null:await tryLock(roomLock(id));
+    if (!own && !release) throw fault('CHAT_ROOM_BUSY');
+    try {
+     return await underMutation(async () => {
+      const k=roomKey(id), header=await readHeader(id), previous=await get('history',k);
+      if(!header || !previous) throw fault('CHAT_NOT_FOUND');
+      const body={...header,customName};
+      const [sealed,note]=await Promise.all([
+       seal(context('room',id),body),seal(context('history',id),summarize(body))
+      ]);
+      if(closed || (own && claims.get(id)!==own)) throw fault('CHAT_ROOM_NOT_OWNED');
+      // Only the encrypted header and summary change; keep history ordering and active-room pointer.
+      await write(['rooms','history'],s=>{
+       s('rooms').put(sealed,k);s('history').put({...note,order:previous.order},k);
+      });
+     });
+    } finally { release?.(); }
    },
    async remove(ids) {
     const chosen = new Set(ids), leases = [];

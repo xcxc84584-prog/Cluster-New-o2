@@ -95,6 +95,20 @@ def main():
             box = iframe.locator('#historyList')
             assert box.evaluate('el=>el.scrollHeight>el.clientHeight')
             iframe.locator('#historyClose').evaluate("async e=>Promise.all(e.closest('dialog').getAnimations().map(a=>a.finished))")
+            row = items.first
+            title_rect, date_rect = [row.locator(selector).bounding_box() for selector in ('strong','time')]
+            assert title_rect['x'] < date_rect['x']
+            assert abs(title_rect['y'] + title_rect['height']/2 - date_rect['y'] - date_rect['height']/2) <= 1
+            expect(iframe.locator('#historyHint')).to_have_text('Tap to open · Hold to manage')
+            # Rename an inactive room in place, without opening it or reading its payload.
+            payload_reads=first_body.evaluate("()=>historyReads.filter(([name])=>name==='fileBodies'||name==='messagePages').length")
+            row.press('Shift+F10')
+            iframe.locator('#historyRename').tap()
+            iframe.locator('#historyRenameInput').fill('Renamed other room')
+            iframe.locator('#historyRenameSave').tap()
+            expect(row).to_contain_text('Renamed other room')
+            expect(page.locator('#workspaceChatName')).to_have_value('Room 0')
+            assert first_body.evaluate("()=>historyReads.filter(([name])=>name==='fileBodies'||name==='messagePages').length") == payload_reads
             search_y = iframe.locator('.history-search').bounding_box()['y']
             box.evaluate('el=>el.scrollTop=el.scrollHeight')
             expect(items).to_have_count(12)
@@ -116,6 +130,9 @@ def main():
             expect(iframe.locator('#chatHistory')).to_be_visible()
 
             # A matching room not in page 1/2 is found by attachment name and message text.
+            iframe.locator('#historyQuery').fill('needle')
+            expect(items).to_have_count(1)
+            expect(items).to_contain_text('Room 0')
             for q in ('notes.bin','needle'):
                 iframe.locator('#historyQuery').fill(q)
                 iframe.locator('#historyAdd').tap()
@@ -139,6 +156,12 @@ def main():
             touch('touchEnd',[])
             expect(iframe.locator('#historyManage')).to_be_visible()
             assert abs(iframe.locator('#historyDelete').evaluate('e=>e.offsetWidth') - iframe.locator('#historyDownload').evaluate('e=>e.offsetWidth')) <= 1
+            iframe.locator('#historyRename').tap()
+            iframe.locator('#historyRenameInput').fill('Renamed active room')
+            iframe.locator('#historyRenameSave').tap()
+            expect(items.first).to_contain_text('Renamed active room')
+            expect(page.locator('#workspaceChatName')).to_have_value('Renamed active room')
+            items.first.press('Shift+F10')
             iframe.locator('#historyDownload').tap()
             expect(iframe.locator('#historyCount')).to_have_text('1 selected')
             iframe.locator('#historyCommit').tap()
@@ -229,8 +252,11 @@ def main():
                 finally { different.close(); }
             }""", actor)
             events = page.evaluate("()=>Object.keys(localStorage).filter(k=>k.startsWith('cluster-o2:user-log:')).map(k=>localStorage[k]).join('')")
-            assert 'chat.history.delete' in events and 'chat.history.download' in events
+            assert all('chat.history.'+op in events for op in ('rename','delete','download'))
             assert 'notes.bin' not in events and 'needle' not in events
+            page.reload()
+            expect(first_body).to_have_attribute('data-ready','true',timeout=10000)
+            expect(page.locator('#workspaceChatName')).to_have_value('Renamed active room')
             assert not errors, errors
             browser.close()
         finally:
