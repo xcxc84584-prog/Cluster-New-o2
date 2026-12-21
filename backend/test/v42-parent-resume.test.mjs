@@ -41,3 +41,12 @@ test('normal DAG cannot use the terminal-child exception to wait on unrelated ta
  s=claimReady(s,{expected:s.revision,now:3}).state;
  assert.throws(()=>releaseAttempt(s,{expected:s.revision,taskId:'a',fence:1,now:4,outcome:'WAITING',waitFor:['b'],waitForTerminalChildren:true}),{code:'COLLAB_DELEGATION_DENIED'});
 });
+
+test('stopped parent cannot create a child or charge completion after its fence is revoked',async()=>{
+ let started,release;
+ const ready=new Promise(r=>{started=r}),wait=new Promise(r=>{release=r});
+ const f=fixture(async()=>{started();await wait;return {usedTokens:50,result:'late',waitForChildren:true,delegations:[{prompt:'never',budget:300}]}});
+ await f.runtime.create({prompt:'root',budget:1000});const run=f.runtime.runOne();await ready;await f.runtime.stop();release();
+ await assert.rejects(run,{code:'STALE_FENCING_TOKEN'});
+ const state=await f.runtime.read();assert.equal(state.agents.length,1);assert.equal(state.tasks[0].state,'CANCELLED');assert.equal(state.agents[0].used,0);
+});

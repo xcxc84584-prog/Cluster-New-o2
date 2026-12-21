@@ -65,7 +65,8 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
    const ids=proposed.map(()=>[crypto.randomUUID(),crypto.randomUUID()]);
    return await change((s,now)=>{
     if(modelSignal.aborted)throw fail('STALE_FENCING_TOKEN');
-    const current=s.agents.find(a=>a.id===agent.id);
+    const current=s.agents.find(a=>a.id===agent.id),live=s.tasks.find(t=>t.id===task.id);
+    if(s.stopped||!current||current.state==='TERMINATED'||current.generation!==agent.generation||live?.state!=='RUNNING'||live.fence!==task.fence||now>=live.expiresAt)throw fail('STALE_FENCING_TOKEN');
     // Child reservations, measured usage and parent suspension share one CAS.
     // Reserve a continuation budget before accepting wait-and-resume proposals.
     const wantsWait=response.waitForChildren===true&&task.attempt<MAX_RESUME_ROUNDS&&!response.failed;
