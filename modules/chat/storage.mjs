@@ -31,6 +31,7 @@ const tryLock = (name, mode = 'exclusive', waitMs = 0) => new Promise((resolve, 
   await held;
  }).catch(error=>signal?.aborted&&error===signal.reason?resolve(null):reject(error));
 });
+const revision = room => Number.isSafeInteger(room?._revision)&&room._revision>=0 ? room._revision : 0;
 const fault = code => Object.assign(new Error(code), { code });
 
 export async function openChatStore(actor) {
@@ -399,9 +400,8 @@ export async function openChatStore(actor) {
    }
    return {record:await seal(payloadContext('file',id,ref),{format,size:descriptor.size,count:chunks.length,chunkBytes}),chunks};
   }
-  const page = async (id, before, limit = MESSAGE_PAGE, memoize = true) => {
+  const page = async (id, before, limit = MESSAGE_PAGE, memoize = true, target = db.transaction('messagePages').objectStore('messagePages')) => {
    const max = Math.max(1,Math.min(MESSAGE_PAGE,Number(limit)||MESSAGE_PAGE));
-   const target = db.transaction('messagePages').objectStore('messagePages');
    const records = await new Promise((resolve,reject) => {
     const rows=[], r=target.openCursor(sliceRange(id,before),'prev');
     r.onerror=()=>reject(r.error);
@@ -544,7 +544,7 @@ export async function openChatStore(actor) {
    const first=firstRemoved?rendered[0]:rendered.find(m=>m._seq===(knownFirst??0));
    const fallback=first?first.files[0]?.name||'':firstRemoved?'':prior?._firstFile||rendered[0]?.files?.[0]?.name||'';
    const firstFileSeq=first?first._seq:firstRemoved?undefined:knownFirst??(prior?._firstFile?undefined:rendered[0]?._seq);
-   const body={...metadata,pending,favoriteFiles,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
+   const body={...metadata,pending,favoriteFiles,_revision:revision(previous)+1,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
     _firstFile:fallback,_firstFileSeq:firstFileSeq};
    const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
    return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
@@ -641,6 +641,20 @@ export async function openChatStore(actor) {
     for await(const batch of iterate(id))for(const m of batch)fields.push(m.text,...m.files.map(f=>f.name));
     return fields.filter(Boolean).map(v=>text(v).toLowerCase());
    },
+   async observe(id) {
+    if(typeof id!=='string'||!id||closed)throw fault('INVALID_CHAT_ID');
+    // Pair one bounded message page with its header; never memoize or read
+    // credentials, pending bodies or attachment blobs for a reader.
+    const tx=db.transaction(['rooms','messagePages'],'readonly');
+    const [header,preview]=await Promise.all([
+     request(tx.objectStore('rooms').get(roomKey(id))).then(record=>unseal(context('room',id),record)),
+     page(id,undefined,MESSAGE_PAGE,false,tx.objectStore('messagePages')),
+    ]);
+    if(!header||!header._paged)return null;
+    const {draft,pending,run,archivedRuns,...room}=header;
+    const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,rows:r.rows||[]});
+    return {room:{...room,run:run?displayRun(run):null,archivedRuns:(archivedRuns||[]).map(displayRun)},...preview,observer:true,id};
+   },
    async claim(id, { create = false, waitMs = 0 } = {}) {
     if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
     if (claims.has(id)) throw fault('CHAT_ALREADY_CLAIMED');
@@ -669,6 +683,7 @@ export async function openChatStore(actor) {
     const entry=await prepareSplit(room,header,deleteMessages,false,keepRemovedFiles);
     return underMutation(async () => {
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
+     if(revision(await readHeader(room.id))!==revision(header))throw fault('CHAT_ROOM_REVISION_CONFLICT');
      const usageEntry = await ledger.capture(room.id, room.usage);
      let sealedCredential;
      const effectiveCredential = credential === undefined ? initialCredentials.get(room.id) : credential;
@@ -707,7 +722,7 @@ export async function openChatStore(actor) {
      return await underMutation(async () => {
       const k=roomKey(id), header=await readHeader(id), previous=await get('history',k);
       if(!header || !previous) throw fault('CHAT_NOT_FOUND');
-      const body={...header,customName};
+      const body={...header,customName,_revision:revision(header)+1};
       const [sealed,note]=await Promise.all([
        seal(context('room',id),body),seal(context('history',id),summarize(body))
       ]);

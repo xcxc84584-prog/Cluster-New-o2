@@ -163,6 +163,7 @@ function syncChatToolbar(){
  if(!show)return;
  const kind=room?'text':'search',label=room?tr('chatName'):chatChrome.label;
  if(workspaceTitle.type!==kind){titleComposing=false;workspaceTitle.type=kind}
+ workspaceTitle.readOnly=Boolean(room&&chatChrome.readonly);
  workspaceTitle.placeholder=label;
  workspaceTitle.setAttribute('aria-label',label);
  workspaceTitle.title=room?(chatChrome.value||label):label;

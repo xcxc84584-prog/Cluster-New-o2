@@ -9,6 +9,8 @@ from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
 
+from chat_stream_ui import FIXTURE
+
 ROOT = Path(__file__).resolve().parents[1]
 
 ROOMS = """
@@ -116,7 +118,7 @@ def workspace_ui(project):
             assert origin.startswith('https://'), origin
             browser = p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
             context = browser.new_context(ignore_https_errors=True, viewport={'width':375,'height':780})
-            context.route('**/api/v1/chat', lambda r:r.fulfill(json={'output':{'used':0,'limit':100000}}))
+            context.add_init_script(FIXTURE.replace('  if(perf.quotaMode){','  perf.modelRequests=(perf.modelRequests||0)+1;\n  if(perf.quotaMode){'))
             errors = []
             def open_chat(tab):
                 tab.on('pageerror', lambda e:errors.append(str(e)))
@@ -163,19 +165,50 @@ def workspace_ui(project):
             expect(first.locator('#workspaceChatName')).to_have_value('Renamed room A')
             expect(fb.locator('#msg')).to_have_value('Browser tab two draft')
 
-            # Both drafts were saved; closing one tab lets the other open it from History.
-            first.close()
+            # Enter a currently owned room in another window without a second writer.
             second.locator('#workspaceHistory').click()
             candidate=fb.locator('.history-row').filter(has_text='Renamed room A')
             expect(candidate).to_be_visible()
-            for _ in range(15):
-                if not candidate.is_visible():
-                    break
-                candidate.click()
-                if not fb.locator('#chatHistory').is_visible():
-                    break
-                second.wait_for_timeout(100)
-            expect(fb.locator('#msg')).to_have_value('Browser tab one draft')
+            candidate.click()
+            expect(fb.locator('body')).to_have_attribute('data-room-observer','')
+            expect(second.locator('#workspaceChatName')).to_have_value('Renamed room A')
+            expect(second.locator('#workspaceChatName')).to_have_js_property('readOnly',True)
+            expect(fb.locator('#send')).to_be_hidden()
+            fb.locator('#replicaEdit').click()
+            expect(fb.locator('body')).to_have_attribute('data-room-observer','')
+            expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
+
+            # Writer commits a room title and attachment, then sends text.
+            first.locator('#workspaceChatName').fill('Synchronized room')
+            first.locator('#workspaceChatName').press('Enter')
+            expect(second.locator('#workspaceChatName')).to_have_value('Synchronized room')
+            fa.locator('#attachInput').set_input_files({'name':'replica.txt','mimeType':'text/plain','buffer':b'local replica'})
+            expect(fa.locator('#pending .attachment-hit')).to_contain_text('replica.txt')
+            fa.locator('#send').click()
+            expect(fb.locator('.message-attachments .attachment-hit')).to_contain_text('replica.txt')
+            fa.locator('#msg').fill('One model request only')
+            fa.locator('#send').click()
+            expect(fb.locator('.replica-stream')).to_contain_text('# Streaming fixture')
+            expect(fb.locator('.runlog').last).to_be_visible()
+            assert first.evaluate('streamFixture.modelRequests')==1
+            assert second.evaluate('streamFixture.modelRequests||0')==0
+
+            second.reload()
+            expect(fb.locator('body')).to_have_attribute('data-room-observer','',timeout=10000)
+            expect(fb.locator('.replica-stream')).to_contain_text('# Streaming fixture')
+            first.evaluate('streamFixture.release=true')
+            expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail')
+            expect(fb.locator('.replica-stream')).to_have_count(0)
+            first.close()
+            fb.locator('#replicaEdit').click()
+            expect(fb.locator('body')).not_to_have_attribute('data-room-observer','')
+            expect(second.locator('#workspaceChatName')).to_have_js_property('readOnly',False)
+            expect(fb.locator('#send')).to_be_visible()
+            assert second.evaluate('streamFixture.modelRequests||0')==0
+            # The independently saved draft is still intact.
+            second.locator('#workspaceHistory').click()
+            fb.locator('.history-row').filter(has_text='Multi-tab room B').click()
+            expect(fb.locator('#msg')).to_have_value('Browser tab two draft')
             assert not errors, errors
             browser.close()
         finally:

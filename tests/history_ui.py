@@ -211,6 +211,9 @@ def main():
             iframe.locator('#historyAll').tap()
             expect(iframe.locator('#historyCount')).to_have_text('0 selected')
             iframe.locator('#historyAll').tap()
+            # Wait for its asynchronous IDB cursor; paging is intentionally
+            # suspended while the selection is being computed.
+            expect(iframe.locator('#historyCount')).to_have_text('9 selected')
             if items.count() < 9:
                 box.evaluate('el=>el.scrollTop=0')
                 box.evaluate('el=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{el.scrollTop=el.scrollHeight;r()})))')
