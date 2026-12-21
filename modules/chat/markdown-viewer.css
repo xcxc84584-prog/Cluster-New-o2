@@ -51,7 +51,7 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 .mdv-outline-leaf::before{content:"";background:var(--muted);opacity:.65;width:4px;height:4px;border-radius:50%}
 .mdv-outline-empty{margin:10px;color:var(--muted)}
 #mdv-preview,#mdv-source{flex:1;min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain}
-#mdv-preview{padding:clamp(12px,3%,28px) max(12px,calc((100% - 820px)/2));font-size:calc(clamp(15px,1.1vw + 9px,18px) * var(--viewer-zoom,1));line-height:1.8;overflow-wrap:anywhere}
+#mdv-preview{padding:clamp(12px,3%,28px) clamp(12px,3%,36px);font-size:calc(clamp(15px,1.1vw + 9px,18px) * var(--viewer-zoom,1));line-height:1.8;overflow-wrap:anywhere}
 #mdv-preview math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math;color:inherit}
 #mdv-preview .md-math-block{max-inline-size:100%;overflow-x:auto;overscroll-behavior-inline:contain;margin:1em 0;padding-block:.15em}
 #mdv-preview .md-math-line{display:flex;align-items:baseline;gap:.18em;inline-size:max-content;max-inline-size:none;margin-inline:auto}
@@ -99,3 +99,11 @@ dialog.mdv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto;animati
 #mdv-preview .mdv-math-probe{position:fixed;left:0;top:0;visibility:hidden;pointer-events:none;white-space:nowrap;inline-size:max-content}
 #mdv-preview .mdv-math-scaled{position:relative;overflow:hidden;vertical-align:middle}
 #mdv-preview .mdv-math-scaled>math{position:absolute;left:2px;top:2px;transform-origin:top left}
+
+/* Diagram controls work in both Chat and Markdown Viewer; contain image overflow locally. */
+.md-diagram{margin:.5em 0;min-inline-size:0;max-inline-size:100%;overflow:auto;border:1px solid var(--line, #8885);border-radius:8px;padding:6px}
+.md-diagram-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:.85em}
+.md-diagram-controls button{font:inherit;cursor:pointer;background:var(--surface,transparent);color:inherit;border:1px solid var(--line,#8885);border-radius:6px;padding:5px 8px}
+.md-diagram img{display:block;max-inline-size:100%;block-size:auto;margin:.5em auto}
+.md-diagram [hidden]{display:none!important}
+.md-diagram pre{overflow:auto;max-inline-size:100%}

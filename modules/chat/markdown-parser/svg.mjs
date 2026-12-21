@@ -1,8 +1,9 @@
 // Static Markdown diagrams only. General HTML is still plain text. Rebuild a
 // small SVG vocabulary, then render it in the browser's isolated image mode.
+import {DIAGRAM_POLICY as policy} from '../../core/ai-main-core.mjs';
 const NS='http://www.w3.org/2000/svg';
-export const SVG_LIMIT=110_000;
-const MAX_NODES=550, MAX_DEPTH=24;
+export const SVG_LIMIT=policy.svgSourceChars;
+const MAX_NODES=policy.svgNodes, MAX_DEPTH=policy.svgDepth;
 const geometry=new Set(['g','path','rect','circle','ellipse','line','polyline','polygon','text','tspan']);
 const tags=new Set([...geometry,'svg','defs','title','desc','linearGradient','radialGradient','stop','marker','clipPath']);
 const numeric=new Set(['x','y','x1','y1','x2','y2','dx','dy','cx','cy','rx','ry','r','fx','fy','fr',
@@ -85,7 +86,7 @@ export function svgImage(source,alt=''){
   const w=previous?.[2]||Math.max(1,Math.min(4096,parseFloat(cleaned.getAttribute('width'))||360));
   const h=previous?.[3]||Math.max(1,Math.min(4096,parseFloat(cleaned.getAttribute('height'))||180));
   if(!previous)cleaned.setAttribute('viewBox','0 0 '+w+' '+h);
-  const scale=Math.min(1,960/w,960/h);
+  const scale=Math.min(1,policy.svgIntrinsicSide/w,policy.svgIntrinsicSide/h);
   cleaned.setAttribute('width',String(Math.max(1,Math.round(w*scale))));
   cleaned.setAttribute('height',String(Math.max(1,Math.round(h*scale))));
   const img=document.createElement('img');

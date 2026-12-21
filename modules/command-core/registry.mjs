@@ -1,3 +1,4 @@
+import {factorKeys} from '../collab/factor.mjs';
 import {artifactCliRegistry} from '../artifact/cli.mjs';
 // Main definitions: one registry drives parsing, UI and export. No shell expansion.
 export const DEFAULTS=Object.freeze({limitMiB:8,timeoutSec:30});
@@ -50,10 +51,19 @@ const definitions=[
  ['permission.get',null,['resource'],['path']],
  ['mount.list',null,[],[]],['system.status',null,[],[]],['command.list',null,[],[]]
 ];
+const factorCommands=Object.entries({
+ list:[[],[]],get:[['name'],[]],inspect:[[],[]],
+ validate:[[],factorKeys],set:[[],[...factorKeys,'if-revision']],reset:[['scope'],['if-revision']]
+}).map(([name,[required,optional]])=>Object.freeze({
+ id:'wps collab factor '+name,action:'factor.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
+ requiresConsent:['set','reset'].includes(name),
+ required:Object.freeze(required),optional:Object.freeze(optional),
+ description:Object.freeze(['Collab factors','協作參數','Paramètres de collaboration','協調パラメータ','Parámetros de colaboración','सहयोग पैरामीटर'].map(x=>x+' · '+name))
+}));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands));
+})).concat(streamCommands,factorCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -88,7 +98,7 @@ const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
 export const fail=code=>Object.assign(new Error(code),{code});
 export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
-const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, reserved). Reserved modes return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
+const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factor configuration only). Other Collab commands return MODE_NOT_IMPLEMENTED. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
 export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
 export const chatOnlyLabel=(locale='en')=>['Chat only · one-time approval','僅限 Chat · 每次詢問','Chat uniquement · autorisation ponctuelle','チャット専用・毎回承認','Solo Chat · autorización por cada uso','केवल चैट · हर बार अनुमति'][LOCALES.indexOf(locale)]||'Chat only · one-time approval';
 const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),'','`'+usage(c)+'`','']);
@@ -112,7 +122,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  }
  if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(words[2]!=='factor'||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mode)words.splice(1,0,'direct');else words[1]=mode;
  const depth=mode==='stream'?3:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');

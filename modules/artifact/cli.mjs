@@ -175,6 +175,15 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     taskCalls.set(task,count+1);
     if(taskCalls.size>CHAT_POLICY.artifactTaskCache)taskCalls.delete(taskCalls.keys().next().value);
    }
+   // The trusted host binds taskId; it is never accepted from command arguments.
+   // Legacy or manually created drafts have no AI owner. Published content stays
+   // readable/exportable, but another task may not mutate its working copy.
+   const owned=state.docs.find(d=>d.id===route.params.id);
+   const edits= !['create','read','inspect','check','stream-read','export','review-page'].includes(route.command.action);
+   if(ctx.source==='chat'&&edits&&owned&&(!ctx.taskId||owned.ownerTask!==ctx.taskId||owned.published))
+    throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
+   if(ctx.source==='chat'&&route.command.action==='create'&&!ctx.taskId)
+    throw artifactError('ARTIFACT_INVALID_REQUEST');
    const guardedRepair=ctx.source==='chat'&&route.command.path==='artifact pdf repair';
    if(guardedRepair){
     if(!task||!key)throw artifactError('ARTIFACT_INVALID_REQUEST');
@@ -198,6 +207,11 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(pdfAction==='commit')progress('PDF_COMMITTING');
    if(pdfAction==='export')progress('PDF_EXPORTING');
    const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary});
+   if(out.dirty&&out.doc){
+    if(route.command.action==='create')out.doc.ownerTask=ctx.source==='chat'?ctx.taskId:null;
+    else if(edits&&ctx.source==='web')out.doc.ownerTask=null;
+    if(route.command.action==='export'&&!out.error)out.doc.published=true;
+   }
    const artifact=artifactMetadata(out.doc);
    answer=result(ctx.command,artifact.id,artifact,out.error);
    if(out.content!==undefined)answer.content=out.content;

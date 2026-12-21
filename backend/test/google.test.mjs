@@ -499,3 +499,18 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
 
   } finally {await client.end()}
 });
+
+test('Mermaid renderer is served by Worker with opaque sandbox and restrictive CSP',async()=>{
+ const worker=makeWorker(()=>{throw Error('static asset must not access DB')});
+ const response=await worker.fetch(get('/assets/chat/markdown-parser/diagram-frame.html'),env);
+ assert.equal(response.status,200);
+ const csp=response.headers.get('Content-Security-Policy');
+ assert.match(csp,/sandbox allow-scripts(?:;|$)/);
+ assert.doesNotMatch(csp,/allow-same-origin/);
+ assert.match(csp,/connect-src 'none'/);
+ assert.match(csp,/frame-ancestors 'self'/);
+ for(const path of ['/assets/chat/markdown-parser/diagram-frame.js','/assets/mermaid/mermaid.min.js','/assets/collab/factor.mjs']){
+  assert.equal((await worker.fetch(get(path),env)).status,200);
+ }
+ assert.equal((await worker.fetch(get('/assets/collab/ledger.mjs'),env)).status,404);
+});

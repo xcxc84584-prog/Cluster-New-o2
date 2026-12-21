@@ -66,3 +66,18 @@ export const PDF_AUDIT_POLICY=Object.freeze({
  qualityStatuses:Object.freeze(['INCOMPLETE','REVIEW_REQUIRED','STRUCTURE_ONLY','NO_ISSUES_IN_SAMPLE','NO_HEURISTIC_ISSUES','TEXT_INVENTORY_ONLY']),
  maxCounter:65535
 });
+
+// Collab factor schema: static defaults and hard safety boundaries. Account
+// preferences are not a grant; future scheduler must intersect negotiated budgets.
+export const COLLAB_FACTOR=Object.freeze({
+ maxAgentDepth:Object.freeze({default:3,min:1,max:12}),
+ maxChildAgents:Object.freeze({default:3,min:1,max:64}),
+ maxAgentsPerTree:Object.freeze({default:16,min:1,max:256}),
+ maxConcurrentAgents:Object.freeze({default:4,min:1,max:16}),
+ treeTokenBudget:Object.freeze({default:200000,min:1,max:5000000}),
+ heartbeatSeconds:Object.freeze({default:15,min:5,max:300}),
+ leaseSeconds:Object.freeze({default:60,min:15,max:1800}),
+});
+
+// Static rendering limits are intentionally finite even at INF profile.
+export const DIAGRAM_POLICY=Object.freeze({sourceChars:20000,svgChars:700000,maxQueue:24,timeoutMs:15000,cacheBytes:2*MiB,cacheEntries:16,svgSourceChars:256000,svgNodes:1600,svgDepth:32,svgIntrinsicSide:4096});

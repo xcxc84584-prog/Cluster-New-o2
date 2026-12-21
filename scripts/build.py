@@ -189,9 +189,16 @@ def build(*, pages_only=False, worker_only=False):
                     shutil.copyfile(ROOT/"modules"/plugin/name,target/name)
             shutil.copytree(ROOT/"modules"/"md",out/"assets"/"md",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"stream",out/"assets"/"stream",dirs_exist_ok=True)
+            (out/"assets"/"collab").mkdir(exist_ok=True)
+            shutil.copyfile(ROOT/"modules"/"collab"/"factor.mjs",out/"assets"/"collab"/"factor.mjs")
             shutil.copytree(ROOT/"modules"/"core",out/"assets"/"core",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"artifact",out/"assets"/"artifact",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"chat",out/"assets"/"chat",dirs_exist_ok=True)
+            mermaid = ROOT/"backend"/"node_modules"/"mermaid"
+            mermaidout = out/"assets"/"mermaid"
+            mermaidout.mkdir(exist_ok=True)
+            shutil.copyfile(mermaid/"dist"/"mermaid.min.js",mermaidout/"mermaid.min.js")
+            shutil.copyfile(mermaid/"LICENSE",mermaidout/"LICENSE")
             pdfjs = ROOT/"backend"/"node_modules"/"pdfjs-dist"
             pdfout = out/"assets"/"pdfjs"
             pdfout.mkdir(exist_ok=True)

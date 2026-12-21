@@ -1,5 +1,7 @@
 # Cluster New-o2
 
+V41 候選｜Collab V5 第一階段（[範圍與發布門檻](docs/V41-COLLAB-FOUNDATION.md)）；正式協作與合併寫入仍未開放，無 SQL migration。
+
 V39 檔案庫多選與彈窗修正（[實作與驗收](docs/V39-LIBRARY-UI.md)）。無 SQL Migration。
 
 V38 附件操作與 PDF 優化（[實作與驗收紀錄](docs/V38-ATTACHMENT-PDF.md)）。無 SQL Migration；僅本機 Chat IndexedDB 更新。

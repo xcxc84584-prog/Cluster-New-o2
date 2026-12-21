@@ -158,9 +158,9 @@ export function createWps({permissions,mounts}){
    if(action==='file.delete'){
     if(!path.length||args.confirm!=='yes')throw fail('NOT_SUPPORTED');
     const parent=await directory(path.slice(0,-1)),h=await parent.getFileHandle(path.at(-1));
-    const original=await h.getFile(),before=stamp(original);if(request.pdf)await checkVersion(original);await verify();
+    const original=await h.getFile(),before=stamp(original);if(args['if-version'])await checkVersion(original);await verify();
     const latest=await parent.getFileHandle(path.at(-1));
-    if(request.pdf)await checkVersion(await latest.getFile());
+    if(args['if-version'])await checkVersion(await latest.getFile());
     if(!await h.isSameEntry(latest)||stamp(await latest.getFile())!==before)throw fail('CONFLICT');
     await verify();context.markMutation();await parent.removeEntry(path.at(-1),{recursive:false});return {deleted:true};
    }

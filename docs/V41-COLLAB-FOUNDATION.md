@@ -1,0 +1,30 @@
+# V41 候選｜Collab V5 第一階段
+基準：V40 main `b8e1761c1774bc779cdf4b4db400c46bc3409850`，PR #57。規格來源：使用者上傳 Collab V4 PRD、V5 修正及 Factor、Markdown 碼轉圖追加需求。此為草稿 PR，不代表部署或完整 Collab 可用；不啟用新 SQL、正式 Agent 子程序或文件合併寫入。
+
+## T01 核對
+現有 Direct/Stream/Artifact 已在 Registry、Command Core、WPS、Chat Artifact Host 及 Stream Service 分離；仍有帳號級 Web Lock、Command Core busy、單 Agent Bridge claim、單 pending approval。現有 Artifact 使用加密 IndexedDB；PDF 使用分塊及驗證。掛載 MD DELETE 未驗證已要求的版本；Artifact 尚無 Task 所有權。Markdown 已包含數學與安全 SVG 白名單，未支援 Mermaid。PDF/Image Viewer 已有 ResizeObserver、縮放、記憶體限制及清理，無需重造。現有十二條規範來自《Cluster Architecture PRD v1.0》§11；依現有 V38 驗收文件逐項對照。
+
+## 開源對照（只借鑑設計，未複製源碼）
+- LangGraph pregel/main.py：blob 3bb83a09bcc68a16059c9279057b29723c19483c（MIT）；狀態與 checkpoint 分離。
+- Temporal docs/architecture/README.md：fe736fd49b7f9386601b0f9d3f61e49432473782（MIT）；持久化流程與調度分離。
+- etcd client/v3/concurrency/mutex.go：6898bbcec4144383b6370a229f266c6385ac4d22（Apache-2.0）；獨立租約與鎖定。Cluster 不引入 etcd。
+- Git merge-ort.c：1383f7b256fbf451146a11050c2935ecabf9347d（Git repository license metadata NOASSERTION）；參考三方合併的分工，不複製其實作。
+- restic internal/restic/blob.go：c19fb65927f645b4dc5b1bf72426f6b4587d645e（BSD-2-Clause）；內容引用與儲存位置分離。
+- DOMPurify src/purify.ts：9e405265d0786f1e82f17a6748d76234ae260e87（Apache-2.0 repository metadata）；輸入不直接作為 DOM。未引入新 DOMPurify 依賴。
+- TigerBeetle repo metadata（Apache-2.0）；未完成轉帳源碼審查。
+- Mermaid npm 11.17.2（MIT）固定版本及 lockfile；沿用發行版瀏覽器 bundle，不從 CDN 載入。npm audit 報告 2 項 low（含 bundle 依賴 KaTeX advisory GHSA-238p-pmpm-9mq7）；無 moderate/high/critical，仍須後續持續監測，不能視為零漏洞。
+
+## 本階段接線
+- Fix：掛載 MD DELETE 在原始與最新 handle 內容驗證 SHA；Artifact chat draft ownerTask 持久化，拒絕跨 Task 與 legacy draft 的 AI 修改；手動 Web 修改撤銷 AI owner，匯出後 AI 草稿鎖定。已提交/可匯出讀取不擴張掛載權限。
+- Factor：MainCore 七個預設和保守硬限制。WPS Registry、CLI、UI 命令樹、下載清單及 Command Core 真實接線；list/get/inspect/validate/set/reset。LocalStorage actor+device 範圍，Web Lock 序列化，revision CAS（可選 --if-revision），update audit 前置，owner local UI once consent；Chat/MCP 不可改設定。尚非全帳號跨端同步，AI Profile 及服務端配額交集要在 Scheduler 接線時完成。未驗證服務端權威前，runtimeEnabled:false。
+- Domain：`modules/runtime/tree.mjs`、`modules/collab/{clearing,ledger,resource-coordinator}.mjs` 為純狀態轉換，測試 revision CAS、DAG、委派預算、slot 釋放、fencing、未知寫入隔離、資源祖先、交割消耗及來源 lineage。這些域模型不具有任何 OS/DB 寫入資格；必須先接可信儲存 CAS + outbox + 實際 Writer 最終檢查，才能啟用其他 CLI。清算目前只接受明確因果 CREATE/UPDATE/DELETE，同資源並行、MOVE、跨交易依賴與三方合併未解決，保守拒絕。
+- Viewer：保留既有 Viewer；移除 PDF、Image 的固定桌面上限，Markdown padding 隨實際空間收縮，SVG 放寬受控節點/尺寸限制。Mermaid 使用 sandbox=allow-scripts（無 allow-same-origin）、CSP 禁止 connect/form/object、嚴格安全設定與 HTML label 關閉、禁止自訂 init/frontmatter；SVG 僅作隔離 img 使用，絕不直接插入父頁 DOM。可視區域優先、原始碼切換、有限隊列和 cache。未提供整套 SVG 匯出、精細縮放模式與所有 Mermaid 類型驗收。
+
+## 測試與正式門檻
+本 PR 只作第一階段草稿；T01/T02、T03-T06、T08-T09、T12-T14、T17-T19、T21-T23、T25-T30 依本文件列出的實際範圍部分實作，尚不得宣告全項驗收。T07/T10/T11/T15/T16/T20/T24 及未接線部分待後續。特別是 PostgreSQL 原子持久化、真實 Chat 子 Agent、Stream 隔離工作區、帳號級鎖細化、全通道 Overlay、寫入端 fencing、Journal、資源回收、服務端精確事件 outbox 皆為發布前阻擋項。禁止 merge execute 暴露及正式部署。
+
+### 本地測試結果
+- Node test：142 項，141 通過，1 跳過（未配置 PostgreSQL fixture），0 失敗。
+- Python unittest：7 通過；Worker 與 Pages 建置通過。
+- Chromium：markdown_mermaid_ui、markdown_svg_ui、markdown_viewer_ui、image_viewer_ui、pdf_viewer_ui、artifact_command_ui、artifact_chat_ui 通過（本機 Chromium npm 測試執行器；未使用正式模型或 Neon）。Chat 測試首次因測試 fixture 未列 factor asset 404，修正白名單並重新建置後通過。
+- 未做正式環境、多裝置並行、跨帳號資料庫 CAS、500 MiB Stream、完整 320–2560 寬度矩陣或全 Mermaid 圖類驗收。GitHub CI 尚待執行。

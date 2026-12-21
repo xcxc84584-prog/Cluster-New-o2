@@ -1,14 +1,15 @@
+import {createFactorService} from '../collab/factor.mjs';
 import {parse,fail,UI_COMMANDS} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
 export function createCommandCore({actorId,storage,engine,approve,audit,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
- const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine);
+ const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
  let active=true,busy=false,currentTask=null;
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
  function safeAudit(fields){if(audit(fields)===false)throw fail('AUDIT_UNAVAILABLE');}
- async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null}={}){
+ async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null,owner=false}={}){
   const id=crypto.randomUUID(),started=clock();let request,deadline=Infinity,mutating=false,permissionMs=0;
   const remoteDeadline=remoteBudgetMs==null?Infinity:started+Math.max(0,remoteBudgetMs);
   const wallDeadline=remoteBudgetMs==null?Infinity:Date.now()+Math.max(0,remoteBudgetMs);
@@ -21,6 +22,8 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
   try{
    const settings=policy.read().settings;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
+   const factor=request.mode==='COLLAB';
+   if(factor&&['factor.set','factor.reset'].includes(request.action)&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_FACTOR_OWNER_ONLY');
    const run=async()=>{
     let snapshot=policy.read();const revision=snapshot.revision;
     deadline=clock()+settings.timeoutSec*1000;
@@ -42,9 +45,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
     if(!policy.allowed(request,snapshot)){
-     const decision=await approve({kind:'command',request,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
+     const decision=await approve({kind:'command',onceOnly:factor&&['factor.set','factor.reset'].includes(request.action),request,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
      check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
      if(!['once','always'].includes(decision))throw fail('COMMAND_DENIED');
+     if(decision==='always'&&factor&&['factor.set','factor.reset'].includes(request.action))throw fail('COMMAND_DENIED');
      if(decision==='always'){snapshot=await policyLock(()=>policy.grant(request,revision));safeAudit({...event('STARTED'),event_type:'COMMAND_GRANT',category:'SECURITY',message:'Scoped command grant saved.'});}
      else approvedOnce=true;
      safeAudit({...event('STARTED'),event_type:'COMMAND_APPROVED',category:'SECURITY',message:'Command approval accepted.',attributes:{source:'modules/command-core/index.mjs',decision}});
@@ -52,6 +56,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
+    if(factor)return factors.execute(request.action,request.args,{guard,owner,
+     markMutation(){guard();mutating=true;task.mutation=true;},
+     audit(detail){safeAudit({...event('STARTED'),event_type:'COLLAB_FACTOR_CHANGE',category:'SECURITY',
+      message:'Collab factor update prepared.',attributes:{source:'modules/collab/factor.mjs',old_values:JSON.stringify(detail.old_values),new_values:JSON.stringify(detail.new_values),old_revision:detail.old_revision,new_revision:detail.new_revision}});}});
     const result=await linker.invoke(request,{actorId,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
      guard();
      if(detail.kind!=='browser'){
@@ -76,7 +84,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,locks=gl
     return result;
    };
    if(!locks?.request)throw fail('NOT_SUPPORTED');
-   const result=await locks.request('cluster-o2:wps:'+actorId,{ifAvailable:true},lock=>{if(!lock)throw fail('COMMAND_BUSY');return run();});
+   const result=await locks.request((factor?'cluster-o2:collab-factor:':'cluster-o2:wps:')+actorId,{ifAvailable:true},lock=>{if(!lock)throw fail('COMMAND_BUSY');return run();});
    safeAudit(event('SUCCESS',null,{bytes:result?.bytes??null}));
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
