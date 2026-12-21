@@ -1,3 +1,4 @@
+import {createSessionRuntimeStore} from './collab-runtime-store.mjs';
 import {databaseAdminStore} from './plugins/database-admin-store.mjs';
 import {agentStore} from './agent-store.mjs';
 import {neon} from '@neondatabase/serverless';
@@ -16,9 +17,9 @@ export function configured(env) {
       !!db.password && !!db.pathname.slice(1);
   } catch { return false; }
 }
-export const storeFor = env => makeStore(neon(env.O2_DATABASE_URL));
+export const storeFor = env => makeStore(neon(env.O2_DATABASE_URL),env.O2_FLOW_KEY);
 
-export function makeStore(sql) {
+export function makeStore(sql,runtimeKey) {
   const query = (text, values = []) => sql.query(text,values,{fetchOptions:{signal:AbortSignal.timeout(6000)}});
   const compactAvailable=async()=> (await query("SELECT to_regprocedure('cluster_o2_log.append_auth_events(jsonb,uuid)') IS NOT NULL AS enabled"))[0]?.enabled;
   let systemDictionaryReady=false;
@@ -31,6 +32,12 @@ export function makeStore(sql) {
     return query("INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) SELECT (raw->>'event_id')::uuid,(raw->>'timestamp_utc')::timestamptz,raw FROM jsonb_array_elements($1::jsonb) AS payload(raw)",[JSON.stringify(events)]);};
   const recordSystemEvent=event=>recordSystemEvents([event]);
   return {
+    async collabReady(){
+      if(!/^[0-9a-f]{64}$/.test(runtimeKey||''))return false;
+      const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.read_session_tree(text,text)'),'EXECUTE'),false) AND COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.commit_session_tree(text,text,integer,uuid,text,jsonb,text)'),'EXECUTE'),false) AS ready");
+      return r?.ready===true;
+    },
+    collabRuntime:spec=>createSessionRuntimeStore({query,...spec,encryptionKey:runtimeKey}),
     admin:databaseAdminStore(query),
     agent:agentStore(query,recordSystemEvents),
     recordSystemEvent,recordSystemEvents,
@@ -113,3 +120,4 @@ export function makeStore(sql) {
     }
   };
 }
+

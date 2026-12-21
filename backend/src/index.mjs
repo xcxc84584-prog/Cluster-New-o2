@@ -1,5 +1,6 @@
 import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
+import {collabRoute} from './plugins/collab-api.mjs';
 import {systemEvent} from './log-contract.mjs';
 import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
 import {agentRoute} from './agent.mjs';
@@ -71,6 +72,7 @@ export function makeWorker(createStore = storeFor, exchange) {
       if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb());
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
       if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
+      if(path==='/api/v1/collab')return collabRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());
       if(path===ROUTES.guest || path===ROUTES.logs) {
         if(request.method!=='POST') return error(405,'METHOD_NOT_ALLOWED');
@@ -109,4 +111,5 @@ export function makeWorker(createStore = storeFor, exchange) {
   };
 }
 export default makeWorker();
+
 

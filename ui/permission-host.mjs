@@ -21,7 +21,15 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId,audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
-       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event)});
+       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),
+       collabApi:async(op,args)=>{
+        const body={op,actorId:account.id};
+        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget)}
+        else if(op!=='status')body.treeId=args['tree-id'];
+        const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(op==='run'?360000:10000)});
+        const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
+        return data;
+       }});
      agent=createAgentBridge(account,core,onEvent);
      wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,removeLogs:collector.remove,executeArtifact,language});
    }
@@ -29,4 +37,5 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    return Object.freeze({api:bridge.invoke,authorizeArtifact(context,verify){if(!core)throw Error("ARTIFACT_UNAVAILABLE");return core.authorizeArtifact(context,{verify,signal:context.signal});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
+
 
