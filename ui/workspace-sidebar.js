@@ -1,6 +1,8 @@
 // The toolbar is the only Explorer disclosure. The straight divider only resizes.
-window.createWorkspaceSidebar=function({body,panel,divider,toggle,label}){
+window.createWorkspaceSidebar=function({body,panel,divider,dismiss,toggle,label}){
  const wide=matchMedia('(min-width:900px)');
+ // Keep the main surface usable rather than shrinking it to a narrow column.
+ const minContentWidth=420,gutter=8;
  const storageKey='cluster-o2:sidebar-width-ratios';
  let prefs={},width=0,gesture=null,open=false,blocked=false;
  try{
@@ -13,13 +15,14 @@ window.createWorkspaceSidebar=function({body,panel,divider,toggle,label}){
  const mode=()=>wide.matches?'desktop':'mobile';
  const available=()=>document.documentElement.clientWidth;
  function bounds(w){
-  const max=Math.max(0,wide.matches?Math.min(w*.65,w-420):Math.min(w*.42,w-200));
-  return {min:Math.floor(Math.min(max,wide.matches?200:108)),max:Math.floor(max)};
+  const max=Math.max(0,Math.min(w*(wide.matches ? .65 : .72),w-64));
+  return {min:Math.floor(Math.min(max,wide.matches?200:160)),max:Math.floor(max)};
  }
  function setWidth(value,remember=false){
   const w=available(),{min,max}=bounds(w);
   width=Math.max(Math.min(min,max),Math.min(max,Math.round(value)));
   body.style.setProperty('--sidebar-width',width+'px');
+  body.toggleAttribute('data-sidebar-overlay',w-width-gutter<minContentWidth);
   divider.setAttribute('aria-valuemin',min);
   divider.setAttribute('aria-valuemax',max);
   divider.setAttribute('aria-valuenow',width);
@@ -77,6 +80,12 @@ window.createWorkspaceSidebar=function({body,panel,divider,toggle,label}){
  divider.addEventListener('keydown',e=>{
   if(blocked||!open||!['ArrowLeft','ArrowRight'].includes(e.key))return;
   e.preventDefault();setWidth(width+(e.key==='ArrowRight'?20:-20),true);
+ });
+ dismiss.addEventListener('click',()=>{if(!blocked){finish(true);show(false)}});
+ for(const target of [panel,divider,toggle])target.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&open&&!blocked&&body.hasAttribute('data-sidebar-overlay')){
+   e.preventDefault();finish(true);show(false);toggle.focus({preventScroll:true});
+  }
  });
  toggle.addEventListener('click',()=>{if(!blocked){finish(true);show(!open)}});
  addEventListener('resize',()=>{finish(true);fit()});

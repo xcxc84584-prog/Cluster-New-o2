@@ -159,8 +159,11 @@ def main():
                     const brand=document.querySelector('#sidebar .sidebrand').getBoundingClientRect();
                     const chat=document.querySelector('#chatFrame').getBoundingClientRect();
                     const hit=document.elementFromPoint(aside.left+18,(brand.top+brand.bottom)/2);
+                    const narrow=innerWidth<600;
+                    const overlay=document.body.hasAttribute('data-sidebar-overlay');
+                    const layoutOK=narrow ? overlay&&Math.abs(chat.left)<=1 : !overlay&&chat.left>=aside.right-1;
                     return Math.abs(aside.left)<=1&&Math.abs(aside.top-h.bottom)<=1&&
-                        chat.left>=aside.right-1&&Math.abs(chat.right-innerWidth)<=1&&brand.top>=aside.top-1&&
+                        layoutOK&&Math.abs(chat.right-innerWidth)<=1&&brand.top>=aside.top-1&&
                         Boolean(hit?.closest('.sidebrand'));
                 }""",timeout=5000)
             expect(drawer.locator('[aria-current=page]')).to_have_attribute('id','chatNav')
