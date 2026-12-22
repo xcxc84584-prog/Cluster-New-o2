@@ -176,7 +176,8 @@ def main():
             expect(note.locator('.note-card')).to_have_count(1)
             expect(note.locator('.note-card .note-name')).to_have_text('UI smoke note')
             # Three equal action buttons remain a single row across locales and widths.
-            if toggle.get_attribute("aria-expanded")=="true":
+            sidebar_was_open=toggle.get_attribute("aria-expanded")=="true"
+            if sidebar_was_open:
                 toggle.click()
                 expect(toggle).to_have_attribute("aria-expanded","false")
             for width in (320,390,768,1280):
@@ -220,6 +221,9 @@ def main():
             edit.locator('.pp-save button').click()
             expect(edit).to_have_count(0)
             page.set_viewport_size({'width':1280,'height':760})
+            if sidebar_was_open:
+                toggle.click()
+                expect(toggle).to_have_attribute('aria-expanded','true')
             # A canceled create must not persist a project.
             note.locator('.note-head button[data-action=create-note]').click()
             expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
