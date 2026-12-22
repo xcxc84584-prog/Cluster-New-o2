@@ -516,15 +516,20 @@ function loadThumbnail(file,side,valid=()=>true){
  const room=chatId,target=store,ref=file._file;
  const alive=()=>valid()&&room===chatId&&target===store&&!disposed;
  const key=ref?JSON.stringify([room,ref,side]):file;
- return thumbnails.load(key,async()=>{
+ const produce=async()=>{
+  if(!alive())return null;
   if(ref&&target){const cached=await target.thumbnailRead(room,ref,side).catch(()=>null);if(cached)return cached;}
   if(!alive())return null;
   const full=typeof file.data==='string'?file:await target.file(room,file);
   if(!alive()||!isViewableImage(full))return null;
   const blob=await resizeThumbnail(full,side);
-  if(blob&&ref&&alive())await target.thumbnailWrite(room,ref,side,blob).catch(()=>{});
+  if(blob&&ref&&target&&alive())await target.thumbnailWrite(room,ref,side,blob).catch(()=>{});
   return blob;
- },alive);
+ };
+ // Another tab may already be generating this immutable derived image.
+ // Recheck the encrypted cache after acquiring the per-image lock. It never
+ // acquires a room writer lease or interrupts agent execution.
+ return thumbnails.load(key,()=>ref&&target?navigator.locks.request('cluster-o2-thumbnail:'+JSON.stringify([host.actor,room,ref,side]),produce):produce(),alive,side===lp.previewSide);
 }
 const thumbnailObserver = new IntersectionObserver(entries=>{
  for(const entry of entries){
