@@ -83,7 +83,7 @@ export function anchorZoom(base,next,from,to=from) {
  const scale=limit(next,1,8), ratio=scale/base.scale;
  return {scale,x:to.x-(from.x-base.x)*ratio,y:to.y-(from.y-base.y)*ratio};
 }
-export function createImageViewer({language,download,load=async file=>file}) {
+export function createImageViewer({language,download,load=async file=>file,preview=null}) {
  const dialog=document.createElement('dialog');
  dialog.className='civ';
  dialog.innerHTML=`<div class="civ-panel"><div class="civ-header"><button type="button" data-civ="close" autofocus></button><div class="civ-title"><strong></strong><small></small></div><button type="button" data-civ="download"></button></div><div class="civ-stage"><div class="civ-image"></div><p class="civ-state" role="status"></p></div><div class="civ-footer"><p class="civ-hint"></p><div class="civ-controls"><button type="button" data-civ="minus"></button><output>100%</output><button type="button" data-civ="plus"></button><button type="button" data-civ="fit"></button></div></div></div>`;
@@ -93,15 +93,16 @@ export function createImageViewer({language,download,load=async file=>file}) {
  const buttons=Object.fromEntries([...dialog.querySelectorAll('[data-civ]')].map(b=>[b.dataset.civ,b]));
  for (const [name,b] of Object.entries(buttons)) b.innerHTML='<svg aria-hidden="true" viewBox="0 0 24 24"><path d="'+glyph[name]+'"/></svg>';
  let entries=[],index=0,img=null,objectURL='',blob=null,state='',generation=0,trigger=null;
- let pose={scale:1,x:0,y:0},gesture=null,didPinch=false;
+ let pose={scale:1,x:0,y:0},gesture=null,didPinch=false,previewActive=false,originalPromise=null,promoting=false,previewSize=null;
  const points=new Map();
  const t=k=>(words[language()]||words.en)[keys.indexOf(k)];
  const current=()=>entries[index];
  const valid=()=>img?.naturalWidth&&img?.naturalHeight;
  function boxSize() {
   if (!valid()) return [0,0];
-  const fit=Math.min(stage.clientWidth/img.naturalWidth,stage.clientHeight/img.naturalHeight,1);
-  return [img.naturalWidth*fit,img.naturalHeight*fit];
+  const [width,height]=previewSize||[img.naturalWidth,img.naturalHeight];
+  const fit=Math.min(stage.clientWidth/width,stage.clientHeight/height,1);
+  return [width*fit,height*fit];
  }
  function bounded(next) {
   const [w,h]=boxSize(), maxX=Math.max(0,(w*next.scale-stage.clientWidth)/2), maxY=Math.max(0,(h*next.scale-stage.clientHeight)/2);
@@ -118,7 +119,8 @@ export function createImageViewer({language,download,load=async file=>file}) {
   $('.civ-hint').textContent=valid()?t(pose.scale>1?'pan':'browse'):'';
   buttons.minus.disabled=buttons.fit.disabled=!valid()||pose.scale<=1;
   buttons.plus.disabled=!valid()||pose.scale>=8;
-  buttons.download.disabled=!blob||state!=='';
+  buttons.download.disabled=(!blob&&!previewActive)||state!=='';
+  if(previewActive&&pose.scale>1&&!promoting)void promoteOriginal();
  }
  function localize() {
   dialog.setAttribute('aria-label',t('title'));
@@ -129,12 +131,42 @@ export function createImageViewer({language,download,load=async file=>file}) {
  const resize=new ResizeObserver(()=>{if(dialog.open)paint()});resize.observe(stage);
  function clearImage() {
   generation++;
-  img=null;blob=null;holder.replaceChildren();
+  img=null;blob=null;previewActive=false;previewSize=null;originalPromise=null;promoting=false;holder.replaceChildren();
   if(objectURL){URL.revokeObjectURL(objectURL);objectURL='';}
  }
  function cancelGesture() {
   for(const id of points.keys())if(stage.hasPointerCapture(id))stage.releasePointerCapture(id);
   points.clear();gesture=null;didPinch=false;
+ }
+ async function original(token,entry){
+  if(token!==generation||!dialog.open)throw Error('IMAGE_VIEW_CHANGED');
+  if(blob)return blob;
+  if(!originalPromise)originalPromise=(async()=>{
+   const file=await load(entry.file);
+   if(!dialog.open||token!==generation)throw Error('IMAGE_VIEW_CHANGED');
+   const checked=entry.checked||inspect(file);if(!checked)throw Error('INVALID_IMAGE');
+   return blob=asBlob(file,checked);
+  })().catch(error=>{if(token===generation)originalPromise=null;throw error;});
+  return originalPromise;
+ }
+ async function install(value,token,entry,isPreview=false){
+  const url=URL.createObjectURL(value),next=new Image();
+  next.alt=entry.file.name;next.draggable=false;
+  try{
+   await new Promise((ok,no)=>{next.onload=ok;next.onerror=no;next.src=url;});
+   if(token!==generation||!dialog.open){URL.revokeObjectURL(url);return false;}
+   if(objectURL)URL.revokeObjectURL(objectURL);
+   objectURL=url;img=next;previewActive=isPreview;
+   if(isPreview)previewSize=[next.naturalWidth,next.naturalHeight];
+   next.dataset.ready='';holder.replaceChildren(next);state='';localize();return true;
+  }catch(e){URL.revokeObjectURL(url);throw e;}
+ }
+ async function promoteOriginal(){
+  if(!previewActive||promoting)return;
+  const token=generation,entry=current();promoting=true;
+  try{const value=await original(token,entry);if(token===generation&&previewActive)await install(value,token,entry);}
+  catch{if(token===generation)status.textContent=t('failed');}
+  finally{if(token===generation)promoting=false;}
  }
  function show() {
   clearImage(); cancelGesture(); pose={scale:1,x:0,y:0}; state='loading';
@@ -143,16 +175,15 @@ export function createImageViewer({language,download,load=async file=>file}) {
   $('small').textContent=(index+1)+' / '+entries.length+' · '+((entry.checked?.mime||entry.file.type)==='image/png'||/\.png$/i.test(entry.file.name)?'PNG':'JPG');
   localize();
   requestAnimationFrame(async()=>{
-   if(!dialog.open||token!==generation)return;
+   const alive=()=>dialog.open&&token===generation;
+   if(!alive())return;
    try {
-    const file=await load(entry.file);
-    if(!dialog.open||token!==generation)return;
-    const checked=entry.checked||inspect(file);if(!checked)throw Error('INVALID_IMAGE');
-    blob=asBlob(file,checked); objectURL=URL.createObjectURL(blob);
-    const next=new Image();img=next;next.alt=entry.file.name;next.draggable=false;
-    next.onload=()=>{if(token!==generation)return;next.dataset.ready='';state='';localize()};
-    next.onerror=()=>{if(token!==generation)return;clearImage();state='failed';localize()};
-    holder.append(next);next.src=objectURL;
+    if(preview){
+     const value=await preview(entry.file,alive).catch(()=>null);
+     if(!alive())return;
+     if(value&&await install(value,token,entry,true))return;
+    }
+    const value=await original(token,entry);if(alive())await install(value,token,entry);
    } catch {if(token===generation){clearImage();state='failed';localize();}}
   });
  }
@@ -165,7 +196,7 @@ export function createImageViewer({language,download,load=async file=>file}) {
   pose=anchorZoom(pose,scale,p);paint();
  }
  const actions={close:()=>dialog.close(),minus:()=>zoom(pose.scale/1.35),
-  plus:()=>zoom(pose.scale*1.35),fit:()=>zoom(1),download:()=>{if(blob&&!state)download(blob,current().file.name)}};
+  plus:()=>zoom(pose.scale*1.35),fit:()=>zoom(1),download:()=>{if(state||(!blob&&!previewActive))return;const token=generation,entry=current();void original(token,entry).then(value=>{if(token===generation&&dialog.open)download(value,entry.file.name);}).catch(()=>{if(token===generation)status.textContent=t('failed');});}};
  for(const [key,b] of Object.entries(buttons))b.onclick=actions[key];
  function relative(e) {
   const r=stage.getBoundingClientRect();
