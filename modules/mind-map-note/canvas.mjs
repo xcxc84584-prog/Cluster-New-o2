@@ -1,0 +1,139 @@
+import {createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
+import {attachmentBadge,attachmentMetadata} from '../chat/attachment-cards.mjs';
+const labels={
+ chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
+ attachment:['附件','Attachment','Pièce jointe','添付','Adjunto','अटैचमेंट'],
+ permission:['權限','Permissions','Droits','権限','Permisos','अनुमतियाँ'],
+ manage:['節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन'],
+ multi:['多選','Multi-select','Sélection multiple','複数選択','Selección múltiple','बहु चयन'],
+ clear:['取消選取','Clear selection','Désélectionner','選択解除','Deseleccionar','चयन हटाएँ'],
+ add:['建立節點','Create node','Créer un nœud','ノード作成','Crear nodo','नोड बनाएँ'],
+ open:['開啟','Open','Ouvrir','開く','Abrir','खोलें'],
+ rename:['重新命名','Rename','Renommer','名前変更','Renombrar','नाम बदलें'],
+ delete:['刪除','Delete','Supprimer','削除','Eliminar','हटाएँ'],
+ confirm:['確認刪除選取節點？','Delete selected nodes?','Supprimer les nœuds sélectionnés ?','選択ノードを削除しますか？','¿Eliminar los nodos seleccionados?','चुने नोड हटाएँ?'],
+ connect:['連線','Connect','Connecter','接続','Conectar','जोड़ें'],
+ disconnect:['解除連線','Disconnect','Déconnecter','接続解除','Desconectar','अलग करें'],
+ move:['移動','Move','Déplacer','移動','Mover','स्थान बदलें'],
+ name:['節點名稱','Node name','Nom du nœud','ノード名','Nombre del nodo','नोड नाम'],
+ close:['關閉','Close','Fermer','閉じる','Cerrar','बंद करें'],
+ dense:['節點密集，請放大或移動畫布','Zoom or pan to see more nodes','Zoomez ou déplacez la vue','拡大または移動','Amplía o desplaza la vista','और नोड देखने के लिए ज़ूम करें'],
+ conflict:['資料已變更，請重試','Data changed; retry','Données modifiées ; réessayez','データ変更、再試行','Datos modificados; reintenta','डेटा बदला है; पुनः प्रयास करें'],
+ unavailable:['無法開啟資源','Resource unavailable','Ressource indisponible','リソース利用不可','Recurso no disponible','संसाधन उपलब्ध नहीं'],
+};
+const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
+const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
+export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,pickAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,audit,onError}){
+ let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
+ const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
+ let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
+ const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
+ const root=make('div','mm-root'),tools=make('div','mm-tools'),view=make('div','mm-view'),layer=make('div','mm-layer'),side=make('aside','mm-side'),status=make('span','mm-status');
+ const edges=document.createElementNS('http://www.w3.org/2000/svg','svg');edges.classList.add('mm-edge');edges.setAttribute('aria-hidden','true');layer.append(edges);view.append(layer);view.tabIndex=0;
+ root.append(tools,view,side);root.setAttribute('aria-busy','false');host.append(root);side.hidden=true;
+ const style=document.createElement('link');style.rel='stylesheet';style.href='/assets/mind-map-note/canvas.css';root.prepend(style);const attachmentStyle=document.createElement('link');attachmentStyle.rel='stylesheet';attachmentStyle.href='/assets/chat/attachment-cards.css';root.prepend(attachmentStyle);
+ const channelName='cluster-o2:mindmap:'+JSON.stringify([actor,note]);let channel;try{channel=new BroadcastChannel(channelName)}catch{}
+ const graph=createGraphStore(db,actor,note,{onCommit:r=>{try{channel?.postMessage({revision:r});audit?.(r)}catch{}}});
+ const t=k=>labels[k]?.[lang]||labels[k]?.[1]||k;
+
+ function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
+ function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
+ const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':'unavailable');onError?.(code)};
+ function transform(){layer.style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;view.style.backgroundSize=20*v.k+'px '+20*v.k+'px';view.style.backgroundPosition=`${v.x}px ${v.y}px`}
+ function rect(){return view.getBoundingClientRect()}
+ function world(x,y){const r=rect();return {x:(x-r.left-v.x)/v.k,y:(y-r.top-v.y)/v.k}}
+ function zoom(k,cx,cy,anchor=world(cx,cy)){const r=rect();v.k=Math.max(P.minZoom,Math.min(P.maxZoom,k));v.x=cx-r.left-anchor.x*v.k;v.y=cy-r.top-anchor.y*v.k;transform();schedule()}
+ function schedule(){if(!active||raf||drag?.kind==='nodes')return;raf=requestAnimationFrame(()=>{raf=0;void refresh()})}
+ const cards=new Map(),titleCache=new Map();let lastEdges=[];
+ function paintEdges(){const lines=[];for(const e of lastEdges){const a=loaded.get(e.from),b=loaded.get(e.to);if(a&&b)lines.push(`M${a.x+P.width/2} ${a.y+P.height/2} L${b.x+P.width/2} ${b.y+P.height/2}`)}const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',lines.join(' '));path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2');edges.replaceChildren(path)}
+ function paint(rows,links){
+  loaded=new Map(rows.map(n=>[n.id,n]));lastEdges=links;
+  for(const [id,b] of cards)if(!loaded.has(id)){b.remove();cards.delete(id)}
+  for(const n of rows){
+   let b=cards.get(n.id);if(!b){b=make('button','mm-node');b.type='button';b.dataset.node=n.id;cards.set(n.id,b);layer.append(b)}
+   b.style.left=n.x+'px';b.style.top=n.y+'px';b.setAttribute('aria-pressed',String(selected.has(n.id)));b.title=n.name;
+   if(b.dataset.name!==n.name||!b.firstChild){b.dataset.name=n.name;b.replaceChildren();if(n.type==='attachment'){b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},['zh','en','fr','ja','es','hi'][lang]||'en'))}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
+   if(selected.has(n.id))selected.set(n.id,n);
+  }paintEdges()
+ }
+ async function refresh(){
+  if(!active||pending||drag?.kind==='nodes')return;
+  if(refreshInFlight){refreshAgain=true;return}
+  const serial=++epoch,r=rect();if(!r.width||!r.height)return;refreshInFlight=true;
+  try{const result=await graph.viewport({left:(-v.x-P.overscan)/v.k,top:(-v.y-P.overscan)/v.k,right:(r.width-v.x+P.overscan)/v.k,bottom:(r.height-v.y+P.overscan)/v.k});
+   if(!active||serial!==epoch||drag?.kind==='nodes')return;if(rev!==result.revision&&selected.size){for(const id of [...selected.keys()]){try{const r=await graph.read(id);if(r.revision!==result.revision){schedule();return}selected.set(id,r.node)}catch{selected.delete(id)}}}if(rev!==result.revision)titleCache.clear();rev=result.revision;
+   const missing=result.nodes.filter(n=>n.type==='chat'&&!titleCache.has(n.chatId));
+   if(resolveTitles&&missing.length){const titles=await resolveTitles(missing).catch(()=>missing);for(const n of titles){titleCache.set(n.chatId,n.name);if(titleCache.size>P.cache)titleCache.delete(titleCache.keys().next().value)}}
+   const rows=result.nodes.map(n=>{if(!titleCache.has(n.chatId))return n;const name=titleCache.get(n.chatId);titleCache.delete(n.chatId);titleCache.set(n.chatId,name);return {...n,name}});if(!active||serial!==epoch||drag?.kind==='nodes')return;paint(rows,result.edges);
+   root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
+   status.textContent=result.more?t('dense'):result.nodes.length+' / '+result.count;
+  }catch(e){if(active&&serial===epoch)report(e.code)}finally{refreshInFlight=false;if(refreshAgain){refreshAgain=false;schedule()}}
+ }
+ async function execute(ops,expected=rev){
+  if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
+  try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops));return true}
+  catch(e){report(e.code);return false}
+  finally{pending=false;if(active){await refresh();drawSide();root.setAttribute('aria-busy','false')}}
+ }
+ function select(n,append){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;side.hidden=false;for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
+ function clearSelection(){selected.clear();confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
+ function drawTools(){tools.replaceChildren();button(tools,'＋ '+t('chat'),()=>{side.hidden=false;drawSide('chat')});button(tools,'＋ '+t('attachment'),()=>{side.hidden=false;drawSide('attachment')});const m=button(tools,t('multi'),()=>{multi=!multi;drawTools()});m.setAttribute('aria-pressed',String(multi));button(tools,'−',()=>{const r=rect();zoom(v.k/1.2,r.left+r.width/2,r.top+r.height/2)});button(tools,'＋',()=>{const r=rect();zoom(v.k*1.2,r.left+r.width/2,r.top+r.height/2)});button(tools,'☰',()=>{side.hidden=!side.hidden;drawSide()},t('manage'));tools.append(status)}
+ function drawSide(mode){
+  side.replaceChildren();const h=make('h3','',t('manage')+' · '+selected.size);side.append(h);button(side,'× '+t('close'),()=>{side.hidden=true});
+  if(mode){
+   const name=make('input');name.placeholder=t('name');name.maxLength=120;side.append(name);
+   button(side,'＋ '+t('add'),async()=>{
+    const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2);
+    const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value||t(mode),x:pos.x-P.width/2,y:pos.y-P.height/2};
+    if(mode==='attachment'){try{const ref=await pickAttachment?.();if(!ref)return;n.ref=ref.ref;n.file=ref.file;n.name=name.value||ref.file.name}catch{report();return}}
+    if(await execute([n])){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
+   });return;
+  }
+  const rows=[...selected.values()],one=rows.length===1?rows[0]:null;
+  if(one){
+   if(one.type==='attachment'&&editAttachmentPermission)button(side,'⚙ '+t('permission'),()=>void editAttachmentPermission(one).catch(()=>report()));
+   button(side,'↗ '+t('open'),async()=>{try{const n=(await graph.read(one.id)).node;if(n.type==='chat')await openChat?.(n);else await openAttachment?.(n)}catch{report()}});
+   const name=make('input');name.value=one.name;name.maxLength=120;side.append(name);
+   button(side,'✎ '+t('rename'),async()=>{const next=name.value.trim();if(!next)return;try{if(one.type==='chat'&&renameChat)await renameChat(one,next);if(await execute([{op:'rename',id:one.id,name:next}])){const row=await graph.read(one.id);if(active)select(row.node,false)}}catch{report()}});
+   button(side,'↔ '+t('connect'),()=>{linkStart=one.id;multi=true;drawTools();status.textContent=t('connect')});
+  }
+  if(rows.length===2){for(const op of ['connect','disconnect'])button(side,'↔ '+t(op),()=>execute([{op,id:linkStart||rows[0].id,to:rows.find(n=>n.id!==(linkStart||rows[0].id)).id}]))}
+  if(rows.length){
+   const move=make('div');for(const [label,dx,dy] of [['←',-30,0],['→',30,0],['↑',0,-30],['↓',0,30]])button(move,label,()=>execute(rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy}))),t('move')+' '+label);side.append(move);
+   button(side,'− '+(confirm?t('confirm'):t('delete')),async()=>{if(!confirm){confirm=true;drawSide();return}if(await execute(rows.map(n=>({op:'delete',id:n.id}))))clearSelection()});
+   button(side,'× '+t('clear'),clearSelection)
+  }
+ }
+ view.addEventListener('pointerdown',e=>{
+  if(e.pointerType==='mouse'&&(e.button!==0||pending))return;view.setPointerCapture(e.pointerId);points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(points.size===2){if(drag?.kind==='nodes')paint([...loaded.values()],lastEdges);drag=null;const [a,b]=[...points.values()];pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),k:v.k,anchor:world((a.x+b.x)/2,(a.y+b.y)/2)};return}
+  if(points.size>2)return;
+  const n=pending?null:loaded.get(e.target.closest('[data-node]')?.dataset.node);
+  drag={kind:n?'nodes':'pan',node:n,x:e.clientX,y:e.clientY,vx:v.x,vy:v.y,moved:false,rev,append:multi||e.ctrlKey||e.shiftKey,rows:n?(selected.has(n.id)?[...selected.values()]:[n]):[]};
+ });
+ view.addEventListener('pointermove',e=>{
+  if(!points.has(e.pointerId))return;points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pinch&&points.size>=2){const [a,b]=[...points.values()];zoom(pinch.k*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,pinch.distance),(a.x+b.x)/2,(a.y+b.y)/2,pinch.anchor);return}
+  if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<7)return;drag.moved=true;
+  if(drag.kind==='pan'){v.x=drag.vx+dx;v.y=drag.vy+dy;transform();schedule()}
+  else for(const n of drag.rows){const el=cards.get(n.id);if(el){el.style.left=n.x+dx/v.k+'px';el.style.top=n.y+dy/v.k+'px'}}
+ });
+ async function end(e,cancel=false){
+  if(!points.has(e.pointerId))return;points.delete(e.pointerId);
+  if(pinch){if(!points.size){pinch=null;save();schedule()}return}
+  const d=drag;drag=null;if(!d)return;
+  if(cancel){transform();paint([...loaded.values()],lastEdges);schedule();return}
+  if(d.kind==='nodes'){
+   if(d.moved){const dx=(e.clientX-d.x)/v.k,dy=(e.clientY-d.y)/v.k;await execute(d.rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy})),d.rev)}
+   else select(d.node,d.append);
+  }else if(!d.moved)clearSelection();save();schedule()
+ }
+ view.addEventListener('pointerup',e=>void end(e));view.addEventListener('pointercancel',e=>void end(e,true));view.addEventListener('lostpointercapture',e=>void end(e,true));
+ view.addEventListener('dblclick',e=>{const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);if(n)void Promise.resolve(n.type==='chat'?openChat?.(n):openAttachment?.(n)).catch(()=>report())});
+ view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
+ const resize=new ResizeObserver(schedule);resize.observe(view);
+ const invalidateTitles=()=>{titleCache.clear();onGraphChange?.();if(!drag&&!pending)schedule()};if(channel)channel.onmessage=invalidateTitles;window.addEventListener('focus',invalidateTitles);
+ drawTools();drawSide();transform();void refresh();
+ for(const id of (Array.isArray(saved.selected)?saved.selected:[]).slice(0,P.batch))void graph.read(id).then(r=>{if(active){selected.set(id,r.node);drawSide();schedule()}}).catch(()=>{});
+ return {root,setLanguage(i){lang=i;drawTools();drawSide()},dispose(){if(!active)return;save();active=false;epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
+}

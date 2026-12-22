@@ -43,6 +43,37 @@ const modeIcons=[
  ['M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z','M9 8a3 3 0 1 1 4.6 2.6c-1 .6-1.6 1.2-1.6 2.4M12 17h.01'],
  ['M13 2 4.5 13H11l-1 9 9.5-12H13l1-8Z'],
 ];
+// Shared RWXD editor renderer used by mounted files and note resources.
+function policyIcon(paths){
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('width','20');svg.setAttribute('height','20');svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','1.7');
+ for(const d of paths){const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',d);svg.append(p)}return svg
+}
+function policyCards(cards,draft,t,draw){
+ cards.replaceChildren();
+ OPERATIONS.forEach((op,i)=>{
+  const m=modes.indexOf(draft[op]),key=['read','write','execute','delete'][i],desc=t(key)+' · '+t(['deny','ask','auto'][m]);
+  const b=document.createElement('button'),code=document.createElement('strong'),caption=document.createElement('span');
+  b.type='button';b.dataset.mode=m;b.setAttribute('aria-label',desc);code.textContent=op+draft[op];caption.className='pp-mode-caption';caption.textContent=desc;
+  b.onclick=()=>{draft[op]=modes[(m+1)%3];draw();cards.children[i]?.focus()};b.append(policyIcon(modeIcons[m]),code,caption);cards.append(b)
+ });
+}
+export function permissionSlidersIcon(){return policyIcon(['M4 6h16M4 12h16M4 18h16','M8 3v6M16 9v6M10 15v6'])}
+export async function showPermissionEditor({title,policy,language=0,save,guard,confirmCount=null}){
+ const t=k=>words[k]?.[language]||words[k]?.[1]||k,draft={...policy};
+ const d=document.createElement('dialog');d.className='permission-panel pp-note-editor';d.style.width='min(92vw,460px)';
+ const header=document.createElement('div');header.className='pp-line';const h=document.createElement('b');h.textContent=t('edit');const close=document.createElement('button');close.textContent='×';close.setAttribute('aria-label',t('close'));header.append(h,close);
+ const name=document.createElement('p');name.textContent=title+(confirmCount===null?'':' ('+confirmCount+')');const hex=document.createElement('div');hex.className='pp-hex';const cards=document.createElement('div');cards.className='pp-cards';const status=document.createElement('p');status.setAttribute('role','status');
+ const button=document.createElement('button');button.textContent=t('save');const bar=document.createElement('div');bar.className='pp-save';bar.append(button);d.append(header,name,hex,cards,status,bar);document.body.append(d);
+ const css=document.createElement('link');css.rel='stylesheet';css.href='/assets/permission-registry/panel.css';d.prepend(css);
+ let busy=false;function draw(){hex.textContent=encodeHex(draft);policyCards(cards,draft,t,draw)}draw();
+ return new Promise(resolve=>{
+  let finished=false;const finish=value=>{if(finished)return;finished=true;if(d.open)d.close();d.remove();resolve(value)};
+  close.onclick=()=>{if(!busy)finish(false)};d.addEventListener('close',()=>finish(false));d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
+  button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;close.disabled=true;for(const c of cards.children)c.disabled=true;
+   try{await save({...draft});finish(true)}catch{status.textContent=t('error');busy=false;button.disabled=false;close.disabled=false;draw()}};
+  if(guard)guard.open(d);else d.showModal()
+ });
+}
 export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null,audit=()=>{}}){
  let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[],autoProgress=null;const autoAttempted=new Set();const expanded=new Set(),descendants=new Map(),nodes=new Map();
  let saved={};try{if(viewKey)saved=JSON.parse(localStorage.getItem(viewKey)||'{}')||{};}catch{}
@@ -209,15 +240,7 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
    const next=(Math.min(...OPERATIONS.map(op=>modes.indexOf(draft[op])))+1)%3;
    $('cycle').textContent=['DENY','QUERY','AUTO'][next];$('cycle').setAttribute('aria-label',t(['deny','ask','auto'][next]));
    $('cycle').onclick=()=>{OPERATIONS.forEach(op=>draft[op]=modes[next]);drawEdit();};
-   $('cards').replaceChildren();
-   OPERATIONS.forEach((op,i)=>{
-     const m=modes.indexOf(draft[op]),key=['read','write','execute','delete'][i],desc=t(key)+' · '+t(['deny','ask','auto'][m]);
-     const b=btn('',()=>{draft[op]=modes[(m+1)%3];drawEdit();$('cards').children[i].focus();});
-     const code=document.createElement('strong'), caption=document.createElement('span');
-     code.textContent=op+draft[op];caption.className='pp-mode-caption';caption.textContent=desc;
-     b.type='button';b.dataset.mode=m;b.setAttribute('aria-label',desc);
-     b.append(actionIcon(modeIcons[m]),code,caption);$('cards').append(b);
-   });
+   policyCards($('cards'),draft,t,drawEdit);
  }
  async function save(cascade){await run(async()=>{if(editing.ids){
    const current=new Set((await mounts.list()).map(r=>r.id));

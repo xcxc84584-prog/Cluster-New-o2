@@ -24,7 +24,7 @@ export function createWps({permissions,mounts,mergeStore}){
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
    if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
-   if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.internalOnly||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
+   if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
      ...(c.id.startsWith('wps collab merge ')||['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
      ...(c.id.startsWith('wps collab remote-')?{mcpClaimOnly:true,requiresConsent:true}:{}),
      ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{}),

@@ -190,7 +190,7 @@ import {artifactDigest} from "../artifact/markdown.mjs";
 import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,markdownText} from "./artifact-host.mjs";
 import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,virtualRange} from './loading.mjs';
-import {openChatStore} from "./storage.mjs";
+import {isMindMapRoom,openChatStore} from "./storage.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={menu:'M4 6h16M4 12h16M4 18h16',plus:'M12 5v14M5 12h14',close:'M6 6l12 12M18 6 6 18',send:'m4 4 17 8-17 8 4-8z M8 12h13',back:'M20 12H4m6-6-6 6 6 6',agent:'M12 2l2.8 7.2L22 12l-7.2 2.8L12 22l-2.8-7.2L2 12l7.2-2.8z M19 2v4m-2-2h4',usage:'M3 20h18M5 17v-5m5 5V9m5 8v-7m5 7V3M3 9l6-5 5 3 7-5',file:'M3 6h7l2 3h9v11H3z',chat:'M3 4h18v13H9l-6 4z M7 8h10M7 12h6',attach:'m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2M6 15l9-9',enter:'M3 12h17m-6-6 6 6-6 6',newline:'M20 4v10H4m5-5-5 5 5 5',image:'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1',doc:'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8m-8 4h8',favorite:'M6 3h12v18l-6-4-6 4z',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',upload:'M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5',model:'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5'};
@@ -693,6 +693,7 @@ function imageTile(file,onOpen,className=''){
 }
 paths.newChat='M11 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6 M9 15l1-4 8-8 3 3-8 8z M18 9v6 M15 12h6';
 let customName='',titleDraft=null;
+let mindMapNormalRoom=null,mindMapFrameContext=false;const mindMapScroll=new Map(),mapTitleSent=new Map();
 const libraryQueries={images:'',docs:'',favorites:''};
 function matchesLibrary(value){return String(value||'').toLowerCase().includes((libraryQueries[view]||'').toLowerCase())}
 function syncChatName(){
@@ -712,12 +713,12 @@ function syncChatName(){
  const fileName=first?first.files[0]?.name||'':roomState?._firstFile||'';
  const value=titleDraft?.roomId===chatId?titleDraft.value:customName||text||fileName;
  if(e.value!==value)e.value=value;
- host?.toolbarState?.({view,value:String(value??''),readonly:roomObserver||yieldingRoom});
+ host?.toolbarState?.({view,value:String(value??''),readonly:roomObserver||yieldingRoom,roomId:chatId,mindMap:isMindMapRoom(roomState)});
 }
 const roomTitle=$('chatName');
 function commitChatTitle(){
  if(roomObserver||view!=='chat'||titleDraft?.roomId!==chatId)return;
- const next=titleDraft.value.trim().slice(0,300),previous=customName;
+ const next=titleDraft.value.trim().slice(0,isMindMapRoom(roomState)?120:300),previous=customName;
  titleDraft=null;customName=next;syncChatName();
  if(next!==previous)saveChat();
 }
@@ -1006,6 +1007,7 @@ function saveChat(options){
   }
   roomReplica?.notify(c.id);
   if(!disposed&&c.id===chatId)rememberTabRoom(c.id);
+  if(isMindMapRoom(c)&&c.customName&&mapTitleSent.get(c.id)!==c.customName){mapTitleSent.set(c.id,c.customName);if(mapTitleSent.size>64)mapTitleSent.delete(mapTitleSent.keys().next().value);host?.mindMapTitle?.(c.id,c.customName,c._mindMap)}
  }).catch(()=>{storageFailed=true;if(!disposed){setNotice('storageError');renderReplicaComposer();}});
  return saving;
 }
@@ -1021,11 +1023,11 @@ async function flushChat(){
  await saving;
  if(!ready||storageFailed)throw Object.assign(Error('STORAGE_ERROR'),{code:'STORAGE_ERROR'});
 }
-async function reserveChat(id,waitMs=0,allowObserver=false){
+async function reserveChat(id,waitMs=0,allowObserver=false,mapNode=null){
  artifactContext=null;
  const nextId=id||crypto.randomUUID();
  if(id&&detachedRuns.has(id))return allowObserver?store.observe(id):null;
- const claim=await store.claim(nextId,{create:!id,waitMs});
+ const claim=await store.claim(nextId,{create:!id,waitMs,allowMapCreate:mapNode?{note:mapNode.note,node:mapNode.id}:null});
  return claim?{id:nextId,...claim}:id&&allowObserver?await store.observe(id):null;
 }
 const replicaWords={
@@ -1125,12 +1127,12 @@ function restoreChat(c,reservation){
  secrets.clear();
  if(reservation.credential)secrets.set(reservation.id,reservation.credential);
  delete usageLedger[chatId];delete runs[chatId];delete archivedRuns[chatId];
- roomState=c;favoriteFiles=c?.favoriteFiles||[];
+ roomState=c||(reservation.mapScope?{_mindMap:reservation.mapScope}:null);favoriteFiles=c?.favoriteFiles||[];
  chatId=reservation.id;
  roomObserver=Boolean(reservation.observer);replicaMessage=0;appliedRevision=c?._revision??-1;
  roomReplica?.watch(roomObserver?chatId:null);renderReplicaComposer();
  if(roomObserver)auditReplica('CHAT_ROOM_OBSERVER_OPEN','SUCCESS');
- rememberTabRoom(c?chatId:'');
+ if(!isMindMapRoom(roomState))rememberTabRoom(c?chatId:'');
  pagingEpoch++;loadingOlder=libraryLoading=false;olderCursor=reservation.older;
  nextMessageSeq=c?._nextSeq||0;
  messages=reservation.messages||[];bound=normalizeConfig((c ? c.bound : reservation.modelPreference)||{profileLevel:PROFILE_LEVELS.at(-1)});
@@ -1141,15 +1143,15 @@ function restoreChat(c,reservation){
  clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=c?._libraryRevision??null;thumbnails.clear();chatScroll=null;chatWindowEnd=null;view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
  syncChatName();menu='main';renderPending();renderMessages();renderMenu(true);renderBinding();setNotice();bottom();
 }
-async function switchChat(id){
+async function switchChat(id,mapNode=null){
  if(!ready||navigationBusy()){setNotice('runningChat');return false}
- if(id===chatId)return true;
+ if(id===chatId)return !mapNode||roomState?._mindMap?.note===mapNode.note&&roomState?._mindMap?.node===mapNode.id;
  switching=true;$('send').disabled=true;
  let next;
  const old=chatId;
  try{
   commitChatTitle();
-  next=await reserveChat(id,0,true);
+  next=await reserveChat(id,0,true,mapNode);
   if(!next)throw Object.assign(Error('CHAT_ROOM_BUSY'),{code:'CHAT_ROOM_BUSY'});
   if(!ready)return false;
   saveChat();await flushChat();
@@ -1159,7 +1161,10 @@ async function switchChat(id){
   saveChat();const oldWrites=saving;
   const retaining=canDetachRun(attachedRun);
   if(retaining)detachForeground(attachedRun);
-  restoreChat(next.room,next);next=null;
+  mindMapScroll.set(old,$('workspace').scrollTop);if(mindMapScroll.size>64)mindMapScroll.delete(mindMapScroll.keys().next().value);
+  const creating=!next.room&&mapNode;restoreChat(next.room,next);next=null;
+  if(creating){customName=mapNode.name;syncChatName();saveChat();await flushChat();}
+  if(mindMapScroll.has(chatId))$('workspace').scrollTop=mindMapScroll.get(chatId);
   renderDetached();updateRuntimeVisibility();renderSendState();
   if(!retaining&&chatId!==old&&!detachedRuns.has(old))
    await oldWrites.finally(()=>{store.release(old);roomReplica?.notify(old);});
@@ -1167,7 +1172,7 @@ async function switchChat(id){
  }catch(e){if(e.code==='CHAT_ROOM_BUSY'&&id)throw e;setNotice('storageError');return false}
  finally{if(next&&!next.observer)store.release(next.id);switching=false;$('send').disabled=false;renderReplicaComposer();}
 }
-$('newChat').onclick=()=>void switchChat(null);$('historyButton').onclick=()=>action('chatHistory');
+$('newChat').onclick=()=>{if(!isMindMapRoom(roomState))void switchChat(null)};$('historyButton').onclick=()=>{if(!isMindMapRoom(roomState))action('chatHistory')};
 
 const secrets=new Map(), usageLedger=Object.create(null),runs=Object.create(null),archivedRuns=Object.create(null);
 let host=null,store=null,ready=false,disposed=false,saving=Promise.resolve(),storageFailed=false,tabRoomKey;
@@ -1179,6 +1184,7 @@ document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState==='hidden'&&ready&&!disposed)streamSave.flush();
 });
 function rememberTabRoom(id){
+ if(isMindMapRoom(roomState))return;
  try{if(tabRoomKey)sessionStorage.setItem(tabRoomKey,id)}catch{}
 }
 function tabRoom(){
@@ -2034,6 +2040,9 @@ async function saveMarkdownAttachment(file,value){
 window.clusterArtifactWeb=async function(options){
  if(!ready||disposed||roomObserver||hasWork()||storageFailed)return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
  const remote=options.remote;
+ // Note-owned chat content has a separate RWXD gateway. Do not let the
+ // legacy external artifact catalog discover or bypass that scope.
+ if(remote&&isMindMapRoom(roomState))return artifactError('MINDMAP_ARTIFACT_SCOPE_REQUIRED');
  if(remote&&![remote.sessionId,remote.taskId].every(v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v||'')))return artifactError('ARTIFACT_INVALID_REQUEST');
  if(options.discover)return remote?{status:'SUCCESS',roomId:chatId}:artifactError('ARTIFACT_INVALID_REQUEST');
  if(remote&&(remote.roomId!==chatId||options.uploads))return artifactError('ARTIFACT_ROOM_UNAVAILABLE');
@@ -2052,6 +2061,31 @@ window.clusterArtifactWeb=async function(options){
   return result;
  }catch(e){return artifactError(e.code||'ARTIFACT_UNAVAILABLE');}
  finally{fileIO=false;}
+};
+window.clusterMindMapRename=async function(node,name){
+ if(!ready||disposed||typeof node.chatId!=='string'||hasWork()||detachedRuns.has(node.chatId))return false;
+ if(await store.mapTitle(node.chatId,{note:node.note,node:node.id})===null)return true;
+ await flushChat();await store.rename(node.chatId,name);
+ if(chatId===node.chatId){customName=name;titleDraft=null;syncChatName()}roomReplica?.notify(node.chatId);return true;
+};
+window.clusterMindMapRoom=async function(node){
+ if(!ready||disposed)return false;
+ if(node){
+  if(typeof node.chatId!=='string'||typeof node.note!=='string'||typeof node.id!=='string'||typeof node.name!=='string'||!node.name.trim()||node.name.length>120)return false;
+  if(!mindMapFrameContext){mindMapNormalRoom=chatId;mindMapFrameContext=true;}
+  const ok=await switchChat(node.chatId,node);if(!ok&&!isMindMapRoom(roomState))mindMapFrameContext=false;return ok;
+ }
+ if(!mindMapFrameContext)return true;
+ const ok=await switchChat(mindMapNormalRoom);if(ok)mindMapFrameContext=false;return ok;
+};
+window.clusterMindMapClosePreview=()=>{imageViewer.close();pdfViewer.close();markdownViewer.close()};
+window.clusterMindMapPreview=async function(ref){
+ if(!ready||disposed||navigationBusy())return false;
+ if(!mindMapFrameContext){mindMapNormalRoom=chatId;mindMapFrameContext=true;}
+ if(chatId!==ref.roomId&&!await switchChat(ref.roomId))return false;
+ const file=await store.attachmentDescriptor(ref.roomId,ref.seq,ref.fileId);
+ if(!canPreview(file)){setNotice('attachmentUnsupported');return false;}
+ preview([file],0);return true;
 };
 window.clusterChatInit=async function(init){
  if(host)return;host=init;

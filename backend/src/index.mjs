@@ -16,7 +16,7 @@ const STATIC = new Set([...['panel.html','room-replica.mjs','local-task-runtime.
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs'].map(n=>'/assets/core/'+n),...['registry.mjs','cli.mjs','markdown.mjs','pdf.mjs','pdf-worker.mjs','pdf-compose.mjs','pdf-quality.mjs','templates.mjs','references.mjs'].map(name=>'/assets/artifact/'+name),
-  ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name),'/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs']);
+  ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name),'/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs']);
 const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
   'X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};
 const json = (body,status=200,more={}) => Response.json(body,{status,headers:{...headers,...more}});

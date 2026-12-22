@@ -71,7 +71,7 @@ def main():
                 expect(page.locator(control)).to_be_hidden()
             expect(note.locator('.note-head h2')).to_have_text('我的筆記')
             expect(note.locator('.note-empty')).to_be_visible()
-            expect(note.locator('.note-head button')).to_have_text('建立筆記')
+            expect(note.locator('.note-head button[data-action=create-note]')).to_have_text('建立筆記')
             assert any('/assets/mind-map-note/index.mjs' in url for url in requests)
             for width in (320,390,768,900,1280):
                 page.set_viewport_size({'width':width,'height':760})
@@ -110,7 +110,7 @@ def main():
             page.wait_for_function("() => new Promise(resolve => { const r=indexedDB.open('cluster-o2-mind-map-note');r.onsuccess=()=>{r.result.close();resolve(true)};r.onerror=()=>resolve(false) })")
             # Create a project from the embedded Notes panel, not the global toolbar.
             page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
-            note.locator('.note-head button').click()
+            note.locator('.note-head button[data-action=create-note]').click()
             expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
             expect(note.locator('.note-warning summary')).to_have_text('資料遺失風險')
             expect(note.locator('.note-warning')).to_have_css('border-top-width','0px')
@@ -176,13 +176,13 @@ def main():
             expect(note.locator('.note-card')).to_have_count(1)
             expect(note.locator('.note-card .note-name')).to_have_text('UI smoke note')
             # A canceled create must not persist a project.
-            note.locator('.note-head button').click()
+            note.locator('.note-head button[data-action=create-note]').click()
             expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
             note.locator('.note-dialog input').fill('Discarded note')
             note.locator('.note-dialog button[type=button]').click()
             expect(note.locator('.note-card')).to_have_count(1)
             # Project names must be rendered as text, never interpreted as HTML.
-            note.locator('.note-head button').click()
+            note.locator('.note-head button[data-action=create-note]').click()
             note.locator('.note-dialog input').fill('<img src=x onerror=alert(1)>')
             note.locator('.note-dialog button[type=submit]').click()
             expect(note.locator('.note-editor-head strong')).to_have_text('<img src=x onerror=alert(1)>')
@@ -200,9 +200,9 @@ def main():
             expect(second.locator('#notesWorkspace')).to_have_attribute('data-note-mounted','true')
             expect(second.locator('#notesWorkspace .note-card')).to_have_count(2,timeout=10000)
             other=second.locator('#notesWorkspace')
-            other.locator('.note-head button').click()
+            other.locator('.note-head button[data-action=create-note]').click()
             other.locator('.note-dialog input').fill('From another tab')
-            note.locator('.note-head button').click()
+            note.locator('.note-head button[data-action=create-note]').click()
             note.locator('.note-dialog input').fill('From first tab')
             # Real IDB writes must preserve both independent drafts.
             # Repeat submit and cancel during a pending write cannot duplicate or fake rollback.
@@ -224,7 +224,7 @@ def main():
                 expect(view.locator('.note-card').filter(has_text='From another tab')).to_have_count(1)
             # Navigate immediately after starting another save: a committed
             # record must still notify its peer after the view is disposed.
-            other.locator('.note-head button').click()
+            other.locator('.note-head button[data-action=create-note]').click()
             other.locator('.note-dialog input').fill('Committed during navigation')
             second.evaluate("()=>{document.querySelector('#notesWorkspace form').requestSubmit();document.querySelector('#logNav').onclick(new Event('click'))}")
             expect(other).to_be_hidden()
@@ -301,7 +301,7 @@ def main():
             nav.evaluate('e=>e.click()')
             expect(note.locator('.note-empty')).to_be_visible()
             expect(note.locator('.note-card')).to_have_count(0)
-            note.locator('.note-head button').click()
+            note.locator('.note-head button[data-action=create-note]').click()
             note.locator('.note-dialog input').fill('Visitor only')
             note.locator('.note-dialog button[type=submit]').click()
             expect(note.locator('.note-editor-head strong')).to_have_text('Visitor only')

@@ -140,7 +140,7 @@ def main():
             peer_note=peer.locator('#notesWorkspace')
             expect(peer_note.locator('.note-card').first).to_be_visible()
             before=page.evaluate('noteReadStats')
-            peer_note.locator('.note-head button').click()
+            peer_note.locator('.note-head button[data-action=create-note]').click()
             peer_note.locator('.note-dialog input').fill('新增差量專案')
             peer_note.locator('.note-dialog button[type=submit]').click()
             expect(peer_note.locator('.note-editor-head strong')).to_have_text('新增差量專案')

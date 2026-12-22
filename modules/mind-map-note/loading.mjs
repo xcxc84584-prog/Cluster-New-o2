@@ -2,7 +2,9 @@
 // All project mutations and postings commit atomically in one IndexedDB transaction.
 import {NOTE_LOADING_POLICY as NOTE_LOADING} from '../core/ai-main-core.mjs';
 export {NOTE_LOADING};
+import {upgradeGraph,GRAPH_STORES,removeGraphMetadata} from './graph.mjs';
 const DB='cluster-o2-mind-map-note',PROJECTS='projects',POSTINGS='note-terms',STATE='note-index-state',GRAMS='grams';
+const NOTE_TRASH='note-trash';
 const ORDER='live-order',STORES=[PROJECTS,POSTINGS,STATE];
 export const normalizeNoteQuery=value=>String(value??'').trim().normalize('NFKC').toLowerCase();
 export function noteGrams(value){
@@ -19,13 +21,15 @@ const prefixCursor=(prefix,anchor,direction)=>direction==='prev'
  :IDBKeyRange.bound(anchor?[...prefix,...anchor]:prefix,[...prefix,[]],!!anchor,true);
 const waitTurn=(delay=0)=>new Promise(resolve=>setTimeout(resolve,delay));
 export function openDb(){return new Promise((resolve,reject)=>{
- let blocked=false;const req=indexedDB.open(DB,3);
+ let blocked=false;const req=indexedDB.open(DB,5);
  req.onupgradeneeded=()=>{
   const db=req.result,store=db.objectStoreNames.contains(PROJECTS)?req.transaction.objectStore(PROJECTS):db.createObjectStore(PROJECTS,{keyPath:'key'});
   if(!store.indexNames.contains('account'))store.createIndex('account','accountId');
   // Tombstones have no createdAt, so this index contains only live projects.
   if(!store.indexNames.contains(ORDER))store.createIndex(ORDER,['accountId','createdAt','id']);
   if(!db.objectStoreNames.contains(POSTINGS))db.createObjectStore(POSTINGS,{keyPath:'key'}).createIndex(GRAMS,'terms',{multiEntry:true});
+  upgradeGraph(db,req.transaction);
+  if(!db.objectStoreNames.contains(NOTE_TRASH))db.createObjectStore(NOTE_TRASH,{keyPath:['accountId','id']});
   if(!db.objectStoreNames.contains(STATE))db.createObjectStore(STATE);
   if(db.objectStoreNames.contains('note-postings')){
    // V2 prerelease derived postings are rebuildable; preserve projects and
@@ -61,14 +65,14 @@ export function createProject(db,row){
  return transaction(db,STORES,'readwrite',(tx,set)=>{
  tx.objectStore(PROJECTS).add(row);addPostings(tx.objectStore(POSTINGS),row);advanceRevision(tx,row.accountId,set);
 })}
-export function manageProject(db,account,target,name){return transaction(db,STORES,'readwrite',(tx,set)=>{
+export function manageProject(db,account,target,name){return transaction(db,name===null?[...STORES,NOTE_TRASH]:STORES,'readwrite',(tx,set)=>{
  const projects=tx.objectStore(PROJECTS),postings=tx.objectStore(POSTINGS),key=projectKey(account,target.id),req=projects.get(key);
  req.onsuccess=()=>{
   const row=req.result;
   if(!row||row.deletedAt||row.accountId!==account||row.id!==target.id||row.name!==target.name||(row.revision||0)!==(target.revision||0)){set(false);return}
   removePostings(postings,row);
   // Tombstones remain minimal and never enter the live order or search index.
-  if(name===null)projects.put({key,accountId:account,id:row.id,deletedAt:Date.now()});
+  if(name===null){const deletedAt=Date.now();tx.objectStore(NOTE_TRASH).put({...row,deletedAt});projects.put({key,accountId:account,id:row.id,deletedAt});}
   else{const next={...row,name,revision:(row.revision||0)+1};projects.put(next);addPostings(postings,next)}
   advanceRevision(tx,account,set);
  };
@@ -204,3 +208,48 @@ export async function loadPage(db,account,{plan=null,anchor=null,direction='prev
  return {rows,more,scanned,anchor};
 }
 export {orderKey,waitTurn};
+
+export function recycleNotesPage(db,account,after=null,limit=NOTE_LOADING.page){
+ limit=Math.min(NOTE_LOADING.page,Math.max(1,Number.isSafeInteger(limit)?limit:NOTE_LOADING.page));
+ return transaction(db,[NOTE_TRASH],'readonly',(tx,set)=>{
+  const range=IDBKeyRange.bound(after?[account,after]:[account],[account,[]],!!after,true);
+  const req=tx.objectStore(NOTE_TRASH).getAll(range,limit+1);
+  req.onsuccess=()=>{const rows=req.result.slice(0,limit);set({rows,next:req.result.length>limit?rows.at(-1).id:null})};
+ });
+}
+export function restoreRecycledNote(db,account,id,deletedAt){
+ return transaction(db,[...STORES,NOTE_TRASH],'readwrite',(tx,set)=>{
+  const trash=tx.objectStore(NOTE_TRASH),projects=tx.objectStore(PROJECTS),req=trash.get([account,id]);
+  req.onsuccess=()=>{const row=req.result;if(!row||row.deletedAt!==deletedAt){set(false);return}
+   const get=projects.get(projectKey(account,id));get.onsuccess=()=>{if(get.result?.deletedAt!==deletedAt||get.result.accountId!==account){set(false);return}
+    const {deletedAt:ignored,...rest}=row,restored={...rest,revision:(row.revision||0)+1};
+    projects.put(restored);addPostings(tx.objectStore(POSTINGS),restored);trash.delete([account,id]);advanceRevision(tx,account,set);
+   };
+  };
+ });
+}
+export function purgeRecycledNote(db,account,id,deletedAt){
+ return transaction(db,[...STORES,NOTE_TRASH,...GRAPH_STORES],'readwrite',(tx,set)=>{
+  const trash=tx.objectStore(NOTE_TRASH),req=trash.get([account,id]);
+  req.onsuccess=()=>{if(req.result?.deletedAt!==deletedAt){set(false);return}
+   const get=tx.objectStore(PROJECTS).get(projectKey(account,id));get.onsuccess=()=>{if(get.result?.deletedAt!==deletedAt||get.result.accountId!==account){set(false);return}
+    removeGraphMetadata(tx,account,id);trash.delete([account,id]);advanceRevision(tx,account,set);
+   };
+  };
+ });
+}
+
+export function recycledNote(db,account,id){return transaction(db,[NOTE_TRASH],'readonly',(tx,set)=>{
+ const req=tx.objectStore(NOTE_TRASH).get([account,id]);req.onsuccess=()=>set(req.result||null);
+})}
+export function recoverOriginalNote(db,account,id,name){
+ if(typeof id!=='string'||!/^[a-zA-Z0-9_-]{1,128}$/.test(id)||typeof name!=='string'||!name.trim()||name.length>120)throw new Error('INVALID_NOTE');
+ return transaction(db,[...STORES,NOTE_TRASH],'readwrite',(tx,set)=>{
+  const projects=tx.objectStore(PROJECTS),key=projectKey(account,id),r=projects.get(key);
+  r.onsuccess=()=>{if(r.result&&!r.result.deletedAt){set(false);return}
+   const backup=tx.objectStore(NOTE_TRASH).get([account,id]);backup.onsuccess=()=>{if(backup.result){set(false);return}
+    const row={key,accountId:account,id,name:name.trim(),createdAt:Date.now(),revision:0};projects.put(row);addPostings(tx.objectStore(POSTINGS),row);advanceRevision(tx,account,set);
+   };
+  };
+ });
+}

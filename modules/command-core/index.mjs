@@ -6,7 +6,7 @@ import {parseArtifactCommand,mcpArtifactCatalog} from '../artifact/cli.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
-export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
+export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,mindMapApi,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
  const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
  let active=true;const activeTasks=new Map();
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
@@ -18,7 +18,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   const timing=()=>({permission_wait_ms:Math.round(permissionMs),execution_ms:Math.max(0,Math.round(clock()-started-permissionMs))});
   const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
-   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,...(remoteTiming||{}),...timing(),...extra}});
+   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:request?.engine||'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,...(remoteTiming||{}),...timing(),...extra}});
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   try{
@@ -28,6 +28,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    const claimedRemote=!owner&&typeof verifyRemote==='function'&&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentSession||'')&&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(remoteTask||'')&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;
+   if(request.engine==='MindMap'&&['mindmap.permission.set','mindmap.permission.unify'].includes(request.action)&&(!owner||agentSession||remoteTask))throw fail('MINDMAP_OWNER_ONLY');
    const remoteArtifact=request.action.startsWith('remoteArtifact.');
    if(remoteArtifact&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
    const remoteMerge=merge&&/^wps collab remote-(?:merge|create|delete) /.test(request.command);
@@ -79,6 +80,15 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
+    if(request.engine==='MindMap'){
+     if(typeof mindMapApi!=='function')throw fail('MINDMAP_UNAVAILABLE');
+     if(agentSession&&!claimedRemote)throw fail('MINDMAP_SESSION_REQUIRED');
+     const verify=async()=>{guard();if(verifyRemote)await verifyRemote();guard()};
+     const result=await mindMapApi(request,{owner,guard,verify,approve:async(operation,resource)=>{
+      await verify();const decision=await approve({kind:'resource',onceOnly:true,request:{...request,args:{resource}},operation,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});await verify();return decision==='once';
+     },signal:task.controller.signal,markMutation(){mutating=true;task.mutation=true}});
+     if(!mutating)await verify();return result;
+    }
     if(merge&&!remoteMerge&&!['merge.status','merge.reconcile','merge.cancel','merge.close'].includes(request.action)){
      if(!NATIVE_MERGE_ENABLED||typeof collabApi!=='function'||(await collabApi('status',{}, {signal:task.controller.signal})).runtimeEnabled!==true)throw fail('COLLAB_RUNTIME_UNAVAILABLE');
      guard();
