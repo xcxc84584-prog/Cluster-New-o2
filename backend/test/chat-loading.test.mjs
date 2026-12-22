@@ -29,3 +29,13 @@ test('clearing room invalidates in-flight thumbnails and releases queued work',a
  assert.equal(await active,null);
  assert.equal(await (await loader.load('a',()=> 'new')).text(),'new');
 });
+
+test('interactive viewer jobs take priority over queued gallery work',async()=>{
+ let unblock;const order=[];
+ const loader=createThumbnailLoader({concurrency:1,resize:async value=>new Blob([value])});
+ const active=loader.load('active',()=>new Promise(r=>{unblock=r;}));
+ const gallery=loader.load('gallery',()=>{order.push('gallery');return 'g';});
+ const preview=loader.load('preview',()=>{order.push('preview');return 'p';},()=>true,true);
+ await Promise.resolve();unblock('a');await Promise.all([active,gallery,preview]);
+ assert.deepEqual(order,['preview','gallery']);
+});
