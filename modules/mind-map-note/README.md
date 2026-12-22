@@ -16,8 +16,9 @@ owned by the workspace; the plugin never creates or replaces a toolbar.
   authenticated account kind and ID. Same-origin, same-account tabs receive
   BroadcastChannel notifications and reread committed IndexedDB data; a
   storage-event fallback also notifies tabs. No cross-device synchronization.
-  Legacy localStorage project lists are imported transactionally and removed
-  after successful migration. The UI does not imply server persistence.
+  Legacy localStorage project lists are imported transactionally, deduplicated
+  by ID, and removed only after complete, unchanged migration. Conflicting or
+  malformed legacy records remain available for recovery. The UI does not imply server persistence.
 - Idempotent `attachMindMapNote(host,{accountId,language})` and `dispose()`;
   lazy loading and page epoch guards remain in `ui/workspace.js`.
 
@@ -32,13 +33,17 @@ rendered with textContent (not injected as HTML). Storage errors do not report
 creation success. Switching away disposes the plugin DOM; reopening reads
 the current account's local list. Logout uses the existing workspace lifecycle.
 Browser storage is device-local and may be cleared by the browser. The create
-  dialog shows a six-language warning that data can be lost and that future
-  built-in storage/export features are not yet available.
+dialog shows the six-language data-loss warning in a collapsed disclosure.
+The committed data remains local; storage/export features are outside V2 scope.
+The create dialog blocks repeated submissions and cancellation while a write is
+pending; committed writes notify other tabs even if the view is disposed.
+A resumed/focused tab rereads its own committed records.
 
 ## Verification
 `tests/mind_map_note_ui.py` exercises the authenticated browser fixture,
 Explorer geometry, palette, six languages, global toolbar, create/open/back,
-responsive widths, reload and Chat iframe preservation. Run with the existing
+responsive widths, reload, concurrent same-device writes, account isolation,
+legacy migration, and Chat iframe preservation. Run with the existing
 Chromium CI suite; do not merge until required checks are green.
 
 ## Future integration boundary

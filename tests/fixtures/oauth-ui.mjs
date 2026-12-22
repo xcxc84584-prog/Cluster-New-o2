@@ -10,6 +10,8 @@ const sessions=new Map();
 const devices=new Map();
 const events=[];
 const adminFixture=process.argv[4]==='database';
+// Notes regression needs the same Google identity across logout/re-login.
+const noteAccounts=process.argv[4]==='notes'?new Map():null;
 const adminSessions=new Set();
 if(adminFixture)for(let i=0;i<62;i++){
  const id=crypto.randomUUID(),timestamp=new Date(Date.now()-i*1000-10000).toISOString();
@@ -32,7 +34,8 @@ const store={
    },recordSystemEvent:async e=>events.push(e)}:{}),
   agent:memoryAgent(sessions),
   ready:async()=>true,
-  signIn:async({id,name,tokenHash,audit,previous})=>{
+  signIn:async({id,subject,name,tokenHash,audit,previous})=>{
+    if(noteAccounts){id=noteAccounts.get(subject)||id;noteAccounts.set(subject,id)}
     if (previous) sessions.delete(previous);
     sessions.set(tokenHash,{id,name});
     events.push(...audit.events.map(e=>({...e,actor_id:id})));

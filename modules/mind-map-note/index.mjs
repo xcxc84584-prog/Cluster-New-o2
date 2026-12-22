@@ -19,10 +19,10 @@ const book=icon('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 3v
 // IndexedDB uses independent keyed inserts, so concurrent tabs cannot overwrite an entire list.
 const DB_NAME='cluster-o2-mind-map-note',STORE='projects';
 function openDb(){return new Promise((resolve,reject)=>{
- const req=indexedDB.open(DB_NAME,1);
+ let blocked=false;const req=indexedDB.open(DB_NAME,1);
  req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains(STORE)){const store=db.createObjectStore(STORE,{keyPath:'key'});store.createIndex('account','accountId',{unique:false})}};
- req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
- req.onblocked=()=>reject(new Error('Database upgrade blocked'));
+ req.onsuccess=()=>{if(blocked)req.result.close();else resolve(req.result)};req.onerror=()=>reject(req.error);
+ req.onblocked=()=>{blocked=true;reject(new Error('Database upgrade blocked'))};
 })}
 function transaction(db,mode,fn){return new Promise((resolve,reject)=>{
  const tx=db.transaction(STORE,mode),store=tx.objectStore(STORE);let result;
@@ -33,15 +33,22 @@ async function readProjects(db,accountId){return transaction(db,'readonly',(stor
  const req=store.index('account').getAll(accountId);req.onsuccess=()=>set(req.result);
 })}
 async function migrateLegacy(db,accountId,legacyKey){
- let legacy;try{legacy=JSON.parse(localStorage.getItem(legacyKey)||'[]')}catch{return}
+ let legacy,raw;try{raw=localStorage.getItem(legacyKey);legacy=JSON.parse(raw||'[]')}catch{return}
  if(!Array.isArray(legacy)||!legacy.length)return;
+ const seen=new Map();let complete=true,changed=false;
  await transaction(db,'readwrite',store=>{
-  for(const item of legacy){if(!item||typeof item.id!=='string'||typeof item.name!=='string'||!item.id||!item.name)continue;
+  for(const item of legacy){
+   if(!item||typeof item.id!=='string'||typeof item.name!=='string'||!item.id||!item.name){complete=false;continue}
+   if(seen.has(item.id)){if(seen.get(item.id)!==item.name)complete=false;continue}seen.set(item.id,item.name);
    const key=accountId+'|'+item.id;const req=store.get(key);
-   req.onsuccess=()=>{if(!req.result)store.add({key,accountId,id:item.id,name:item.name.slice(0,120),createdAt:0})};
+   req.onsuccess=()=>{
+    if(!req.result){store.add({key,accountId,id:item.id,name:item.name.slice(0,120),createdAt:0});changed=true}
+    else if(req.result.name!==item.name.slice(0,120))complete=false;
+   };
   }
  });
- try{localStorage.removeItem(legacyKey)}catch{}
+ if(complete)try{if(localStorage.getItem(legacyKey)===raw)localStorage.removeItem(legacyKey)}catch{}
+ return changed;
 }
 function installStyle(host){
  const style=document.createElement('style');style.textContent=`
@@ -61,13 +68,14 @@ function installStyle(host){
  #notesWorkspace .note-editor-blank{min-height:60dvh}
  #notesWorkspace .note-dialog{border:1px solid var(--border);border-radius:16px;background:var(--panel);color:var(--fg);width:min(420px,calc(100vw - 28px));padding:20px}
  #notesWorkspace .note-dialog::backdrop{background:#0007}
- #notesWorkspace .note-dialog form{display:grid;gap:14px}
- #notesWorkspace .note-dialog input{width:100%;min-height:44px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--fg);padding:10px}
+ #notesWorkspace .note-dialog form{display:grid;gap:14px;min-width:0}
+ #notesWorkspace .note-dialog menu .note-btn{flex:1;min-width:0;overflow-wrap:anywhere}
+ #notesWorkspace .note-btn:disabled{cursor:default;opacity:.65}
+ #notesWorkspace .note-dialog input{box-sizing:border-box;min-width:0;width:100%;min-height:44px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--fg);padding:10px}
  #notesWorkspace .note-warning{border:1px solid var(--border);border-radius:9px;padding:10px 12px;color:var(--fg)}
  #notesWorkspace .note-warning summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;font-size:13px;font-weight:600}
  #notesWorkspace .note-warning summary::-webkit-details-marker{display:none}
- #notesWorkspace .note-warning summary::after{content:'⌄';margin-left:auto;transition:transform .15s}
- #notesWorkspace .note-warning[open] summary::after{transform:rotate(180deg)}
+ #notesWorkspace .note-warning summary::after{content:none}
  #notesWorkspace .note-warning p{font-size:13px;line-height:1.6;color:var(--muted);margin:10px 0 0}
  #notesWorkspace .note-warning-error{color:var(--fg);border-left:3px solid var(--accent);padding:8px 10px;margin:0;font-size:13px}
  #notesWorkspace .note-warning svg{flex:none;width:17px;height:17px}
@@ -79,45 +87,61 @@ function installStyle(host){
 }
 export function attachMindMapNote(host,{accountId,language=0}={}){
  if(!host||host.localName!=='main')throw new TypeError('Invalid note workspace host');
- const existing=instances.get(host);if(existing)return existing;
  if(typeof accountId!=='string'||!accountId)throw new TypeError('Missing account scope');
+ const existing=instances.get(host);if(existing?.accountId===accountId)return existing.instance;
+ existing?.instance.dispose();
  const legacyKey='cluster-o2:mind-map-notes:v1:'+accountId;
- let lang=Number(language)||0,active=null,disposed=false,db=null,channel=null,notes=[],ready=false,writing=false,refreshSeq=0;
+ let lang=Number(language)||0,active=null,disposed=false,db=null,channel=null,notes=[],ready=false,initialized=false,writing=false,refreshSeq=0,refreshPending=false;
  const notifyKey='cluster-o2:mind-map-note:changed:'+accountId;
  async function refresh(){
-  if(disposed||!db)return;
+  if(disposed||!db||!initialized)return;
   const seq=++refreshSeq;
-  try{const rows=await readProjects(db,accountId);if(disposed||seq!==refreshSeq)return;
+  try{const rows=await readProjects(db,accountId);if(disposed||!initialized||seq!==refreshSeq)return;
    notes=rows.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)||b.id.localeCompare(a.id));
    if(active)active=notes.find(note=>note.id===active.id)||null;
-   error.hidden=true;render();
-  }catch{if(seq===refreshSeq)showError()}
+   ready=true;error.hidden=true;render();
+  }catch{if(!disposed&&seq===refreshSeq){ready=false;showError();render()}}
  }
- function broadcast(){channel?.postMessage({type:'changed'});try{localStorage.setItem(notifyKey,String(Date.now())+Math.random())}catch{}}
- function onStorage(e){if(e.key===notifyKey)void refresh()}
+ function broadcast(){
+  // A committed IDB write can complete after navigation disposed the plugin.
+  // Still notify other tabs without touching the disposed view.
+  let sender=channel;
+  try{if(!sender)sender=new BroadcastChannel('cluster-o2:mind-map-note:'+accountId);sender.postMessage({type:'changed'})}catch{}finally{if(sender&&sender!==channel)sender.close()}
+  try{localStorage.setItem(notifyKey,String(Date.now())+Math.random())}catch{}
+ }
+ function scheduleRefresh(){
+  if(disposed||!initialized||refreshPending)return;
+  refreshPending=true;queueMicrotask(()=>{refreshPending=false;void refresh()});
+ }
+ function onStorage(e){if(e.key===notifyKey)scheduleRefresh()}
+ function onVisibility(){if(!document.hidden)scheduleRefresh()}
  function showError(){if(disposed)return;error.textContent=tr('error',lang);error.hidden=false}
- try{channel=new BroadcastChannel('cluster-o2:mind-map-note:'+accountId);channel.onmessage=e=>{if(e.data?.type==='changed')void refresh()}}catch{}
- addEventListener('storage',onStorage);
+ try{channel=new BroadcastChannel('cluster-o2:mind-map-note:'+accountId);channel.onmessage=e=>{if(e.data?.type==='changed')scheduleRefresh()}}catch{}
+ addEventListener('storage',onStorage);addEventListener('focus',scheduleRefresh);
+ document.addEventListener('visibilitychange',onVisibility);
  void (async()=>{try{db=await openDb();if(disposed){db.close();db=null;return}
-  await migrateLegacy(db,accountId,legacyKey);if(disposed)return;ready=true;await refresh();
- }catch{ready=false;showError()}})();
+  db.onversionchange=()=>{db?.close();db=null;initialized=false;ready=false;refreshSeq++;if(!disposed){showError();render()}};
+  const imported=await migrateLegacy(db,accountId,legacyKey);if(imported)broadcast();if(disposed||!db)return;initialized=true;await refresh();
+ }catch{if(!disposed){ready=false;showError();render()}}})();
  const style=installStyle(host);
  const shell=document.createElement('div');shell.className='note-shell';host.append(shell);host.dataset.noteMounted='true';
  const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
  const btn=(label,svg,fn)=>{const b=make('button','note-btn');b.type='button';b.innerHTML=svg;const s=make('span','',label);b.append(s);b.addEventListener('click',fn);return b};
  const dialog=make('dialog','note-dialog');dialog.setAttribute('aria-modal','true');const form=make('form');form.method='dialog';
- const heading=make('h2');const input=make('input');input.type='text';input.required=true;input.maxLength=120;
+ const heading=make('h2');heading.id='note-create-heading';dialog.setAttribute('aria-labelledby',heading.id);const input=make('input');input.type='text';input.required=true;input.maxLength=120;
  const warning=make('details','note-warning');const warningSummary=make('summary');
  const warningIcon=icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v6"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/>');
  warningSummary.innerHTML=warningIcon;const warningLabel=make('span');warningSummary.append(warningLabel);
  const warningBody=make('p');warning.append(warningSummary,warningBody);
  const dialogError=make('p','note-warning-error');dialogError.setAttribute('role','alert');dialogError.hidden=true;
- const menu=make('menu');const cancel=make('button','note-btn');cancel.type='button';cancel.addEventListener('click',()=>dialog.close());
+ const menu=make('menu');const cancel=make('button','note-btn');cancel.type='button';cancel.addEventListener('click',()=>{if(!writing)dialog.close()});
+ dialog.addEventListener('cancel',e=>{if(writing)e.preventDefault()});
  const submit=make('button','note-btn');submit.type='submit';menu.append(cancel,submit);form.append(heading,input,warning,dialogError,menu);dialog.append(form);host.append(dialog);
  const error=make('p');error.setAttribute('role','alert');error.hidden=true;host.append(error);
- function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warningLabel.textContent=tr('warningTitle',lang);warningBody.textContent=tr('warning',lang);if(!dialogError.hidden)dialogError.textContent=tr('error',lang);render()}
+ function localize(){if(!error.hidden)error.textContent=tr('error',lang);heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warningLabel.textContent=tr('warningTitle',lang);warningBody.textContent=tr('warning',lang);if(!dialogError.hidden)dialogError.textContent=tr('error',lang);render()}
  function render(){
   if(disposed)return;
+  shell.setAttribute('aria-busy',String(!ready&&error.hidden));
   shell.replaceChildren();
   if(active){
    const editor=make('div','note-editor');const head=make('div','note-editor-head');
@@ -126,7 +150,7 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
   }
   const head=make('div','note-head');const create=btn(tr('create',lang),plus,()=>{input.value='';warning.open=false;dialogError.hidden=true;dialog.showModal();input.focus()});create.disabled=!ready;head.append(make('h2','',tr('title',lang)),create);
   shell.append(head);
-  if(!notes.length){shell.append(make('p','note-empty',tr('empty',lang)));return}
+  if(!notes.length){if(ready)shell.append(make('p','note-empty',tr('empty',lang)));return}
   const grid=make('div','note-grid');for(const note of notes){
    const card=make('button','note-card');card.type='button';card.innerHTML=book;
    card.append(make('span','',note.name));card.addEventListener('click',()=>{active=note;render()});grid.append(card);
@@ -134,15 +158,15 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
  }
  form.addEventListener('submit',async e=>{
   e.preventDefault();const name=input.value.trim();if(!name||!ready||writing||disposed)return;
-  writing=true;submit.disabled=true;
+  writing=true;submit.disabled=true;cancel.disabled=true;input.readOnly=true;dialog.setAttribute('aria-busy','true');
   const note={id:crypto.randomUUID(),name,createdAt:Date.now(),accountId};
   note.key=accountId+'|'+note.id;
   try{
    await transaction(db,'readwrite',store=>{store.add(note)});
-   if(disposed)return;
-   active=note;dialog.close();dialogError.hidden=true;error.hidden=true;broadcast();await refresh();
-  }catch{dialogError.textContent=tr('error',lang);dialogError.hidden=false;showError()}finally{writing=false;submit.disabled=false}
+   broadcast();if(disposed)return;
+   active=note;dialog.close();dialogError.hidden=true;error.hidden=true;await refresh();
+  }catch{if(!disposed){dialogError.textContent=tr('error',lang);dialogError.hidden=false;showError()}}finally{writing=false;submit.disabled=false;cancel.disabled=false;input.readOnly=false;dialog.removeAttribute('aria-busy')}
  });
- const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;disposed=true;if(dialog.open)dialog.close();removeEventListener('storage',onStorage);channel?.close();db?.close();shell.remove();dialog.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
- instances.set(host,instance);localize();return instance;
+ const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;disposed=true;if(dialog.open)dialog.close();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
+ instances.set(host,{accountId,instance});localize();return instance;
 }

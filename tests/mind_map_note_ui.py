@@ -1,4 +1,4 @@
-"""Mind Map Note V1 through the authenticated Worker workspace (Chromium fixture)."""
+"""Mind Map Note V2 through the authenticated Worker workspace (Chromium fixture)."""
 import os
 from pathlib import Path
 import subprocess
@@ -18,7 +18,7 @@ def main():
         subprocess.run(['openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-x509',
                         '-days', '1', '-subj', '/CN=127.0.0.1', '-keyout', key,
                         '-out', cert], check=True, capture_output=True)
-        server = subprocess.Popen(['node', str(ROOT/'tests/fixtures/oauth-ui.mjs'), key, cert],
+        server = subprocess.Popen(['node', str(ROOT/'tests/fixtures/oauth-ui.mjs'), key, cert, 'notes'],
                                   stdout=subprocess.PIPE, text=True)
         try:
             origin = server.stdout.readline().strip()
@@ -113,6 +113,9 @@ def main():
             note.locator('.note-head button').click()
             expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
             expect(note.locator('.note-warning summary')).to_have_text('資料遺失風險')
+            assert note.locator('.note-warning summary svg').count()==1
+            assert note.locator('.note-warning summary').evaluate("e=>getComputedStyle(e,'::after').content") in ('none','normal')
+            expect(note.locator('.note-dialog')).to_have_accessible_name('建立筆記')
             note.locator('.note-warning summary').click()
             expect(note.locator('.note-warning')).to_have_attribute('open', '')
             expect(note.locator('.note-warning p')).to_contain_text('資料僅儲存於此裝置的瀏覽器')
@@ -153,10 +156,37 @@ def main():
             expect(second.locator('#notesNav')).to_have_attribute('aria-current','page')
             expect(second.locator('#notesWorkspace')).to_have_attribute('data-note-mounted','true')
             expect(second.locator('#notesWorkspace .note-card')).to_have_count(2,timeout=10000)
-            second.locator('#notesWorkspace .note-head button').click()
-            second.locator('#notesWorkspace .note-dialog input').fill('From another tab')
-            second.locator('#notesWorkspace .note-dialog button[type=submit]').click()
-            expect(note.locator('.note-card')).to_have_count(3,timeout=10000)
+            other=second.locator('#notesWorkspace')
+            other.locator('.note-head button').click()
+            other.locator('.note-dialog input').fill('From another tab')
+            note.locator('.note-head button').click()
+            note.locator('.note-dialog input').fill('From first tab')
+            # Real IDB writes must preserve both independent drafts.
+            # Repeat submit and cancel during a pending write cannot duplicate or fake rollback.
+            assert note.locator('.note-dialog form').evaluate('''f=>{
+                f.requestSubmit();f.requestSubmit();
+                const d=f.closest('dialog');
+                const event=new Event('cancel',{cancelable:true});
+                d.dispatchEvent(event);
+                return f.querySelector('input').readOnly&&f.querySelector('button[type=button]').disabled&&event.defaultPrevented;
+            }''')
+            other.locator('.note-dialog button[type=submit]').click()
+            expect(note.locator('.note-editor-head strong')).to_have_text('From first tab')
+            expect(other.locator('.note-editor-head strong')).to_have_text('From another tab')
+            note.locator('.note-editor-head button').click()
+            other.locator('.note-editor-head button').click()
+            for view in (note,other):
+                expect(view.locator('.note-card')).to_have_count(4)
+                expect(view.locator('.note-card').filter(has_text='From first tab')).to_have_count(1)
+                expect(view.locator('.note-card').filter(has_text='From another tab')).to_have_count(1)
+            # Navigate immediately after starting another save: a committed
+            # record must still notify its peer after the view is disposed.
+            other.locator('.note-head button').click()
+            other.locator('.note-dialog input').fill('Committed during navigation')
+            second.evaluate("()=>{document.querySelector('#notesWorkspace form').requestSubmit();document.querySelector('#logNav').onclick(new Event('click'))}")
+            expect(other).to_be_hidden()
+            expect(note.locator('.note-card').filter(has_text='Committed during navigation')).to_have_count(1)
+            expect(note.locator('.note-card')).to_have_count(5)
             second.close()
             # Restore original viewport; keep the same room and live frame when switching back.
             page.set_viewport_size({'width':390,'height':760})
@@ -177,7 +207,7 @@ def main():
             expect(note).to_be_visible()
             expect(nav).to_have_attribute('aria-current','page')
             expect(note.locator('.note-head')).to_be_visible()
-            expect(note.locator('.note-card')).to_have_count(3)
+            expect(note.locator('.note-card')).to_have_count(5)
             toolbar=page.locator('#toolbarToggle')
             toolbar.click()
             expect(toolbar).to_have_attribute('aria-expanded','false')
@@ -192,6 +222,57 @@ def main():
             expect(page.locator('#logPage')).to_be_visible()
             expect(note).to_be_hidden()
             expect(note).not_to_have_attribute('data-note-mounted','true')
+            # Legacy duplicate IDs must not abort transactional migration.
+            legacy_key=page.evaluate('''async()=>{
+                const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cluster-o2-mind-map-note',1);
+                    r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
+                const rows=await new Promise((resolve,reject)=>{const r=db.transaction('projects').objectStore('projects').getAll();
+                    r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();
+                const key='cluster-o2:mind-map-notes:v1:'+rows[0].accountId;
+                const item={id:'legacy-note-id',name:'Migrated note'};
+                localStorage.setItem(key,JSON.stringify([item,item]));
+                return key;
+            }''')
+            nav.evaluate('e=>e.click()')
+            expect(note.locator('.note-card').filter(has_text='Migrated note')).to_have_count(1)
+            expect(note.locator('.note-card')).to_have_count(6)
+            assert page.evaluate('k=>localStorage.getItem(k)',legacy_key) is None
+            page.reload()
+            expect(note.locator('.note-card')).to_have_count(6)
+            # Actual authenticated visitor flow in the same browser profile.
+            page.locator('#settingsToggle').click()
+            page.locator('#logout').click()
+            page.wait_for_url(origin+'/signin')
+            page.locator('a[href="#guest"]').click()
+            page.locator('#guest .primaryAction').click()
+            page.wait_for_url(origin+'/cloud/workspace')
+            expect(page.locator('#profile')).to_contain_text('visitor(1)')
+            nav.evaluate('e=>e.click()')
+            expect(note.locator('.note-empty')).to_be_visible()
+            expect(note.locator('.note-card')).to_have_count(0)
+            note.locator('.note-head button').click()
+            note.locator('.note-dialog input').fill('Visitor only')
+            note.locator('.note-dialog button[type=submit]').click()
+            expect(note.locator('.note-editor-head strong')).to_have_text('Visitor only')
+            page.locator('#settingsToggle').click()
+            page.locator('#logout').click()
+            page.wait_for_url(origin+'/signin')
+            page.get_by_role('link',name='Google 登入').click()
+            page.wait_for_url(origin+'/cloud/workspace')
+            expect(note.locator('.note-card')).to_have_count(6)
+            expect(note.locator('.note-card').filter(has_text='Visitor only')).to_have_count(0)
+            # A separate browser profile acts as a distinct local storage
+            # boundary even with exactly the same authenticated Google account.
+            fresh=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':760})
+            fresh_page=fresh.new_page()
+            fresh_page.goto(origin+'/signin')
+            fresh_page.get_by_role('link',name='Google 登入').click()
+            fresh_page.wait_for_url(origin+'/cloud/workspace')
+            fresh_page.locator('#notesNav').evaluate('e=>e.click()')
+            expect(fresh_page.locator('#notesWorkspace .note-empty')).to_be_visible()
+            expect(fresh_page.locator('#notesWorkspace .note-card')).to_have_count(0)
+            expect(note.locator('.note-card')).to_have_count(6)
+            fresh.close()
             assert not errors, errors
             browser.close()
         finally:
