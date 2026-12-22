@@ -111,7 +111,12 @@ def main():
             # Create a project from the embedded Notes panel, not the global toolbar.
             page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
             note.locator('.note-head button').click()
-            expect(note.locator('.note-warning')).to_contain_text('資料僅儲存於此裝置的瀏覽器')
+            expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
+            expect(note.locator('.note-warning summary')).to_have_text('資料遺失風險')
+            note.locator('.note-warning summary').click()
+            expect(note.locator('.note-warning')).to_have_attribute('open', '')
+            expect(note.locator('.note-warning p')).to_contain_text('資料僅儲存於此裝置的瀏覽器')
+            expect(note.locator('.note-warning p')).not_to_contain_text('後續版本')
             note.locator('.note-dialog input').fill('UI smoke note')
             note.locator('.note-dialog button[type=submit]').click()
             expect(note.locator('.note-editor-head strong')).to_have_text('UI smoke note')
