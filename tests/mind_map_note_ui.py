@@ -69,7 +69,9 @@ def main():
             expect(page.locator('#logPage')).to_be_hidden()
             for control in ('#workspaceHistory','#workspaceChatName','#workspaceNewChat'):
                 expect(page.locator(control)).to_be_hidden()
-            assert note.evaluate('e=>e.childElementCount===0&&e.textContent===""')
+            expect(note.locator('.note-head h2')).to_have_text('我的筆記')
+            expect(note.locator('.note-empty')).to_be_visible()
+            expect(note.locator('.note-head button')).to_have_text('建立筆記')
             assert any('/assets/mind-map-note/index.mjs' in url for url in requests)
             for width in (320,390,768,900,1280):
                 page.set_viewport_size({'width':width,'height':760})
@@ -87,7 +89,7 @@ def main():
                       getComputedStyle(a).stroke===getComputedStyle(byId('notesNav')).color];
                 }''')
                 assert all(geometry),(width,geometry)
-                assert note.evaluate('e=>e.getBoundingClientRect().height>300&&e.childElementCount===0')
+                assert note.evaluate('e=>e.getBoundingClientRect().height>300')
                 header=page.locator('body>header')
                 expect(header).to_have_css('position','sticky')
                 assert abs(header.bounding_box()['y'])<1
@@ -95,7 +97,7 @@ def main():
                 page.evaluate('''i=>{const e=document.querySelector('#lang'); e.value=i;
                   e.dispatchEvent(new Event('change',{bubbles:true}));}''',str(index))
                 expect(nav).to_have_text(label)
-                assert note.evaluate('e=>e.childElementCount===0')
+                expect(note.locator('.note-head h2')).to_have_text(('我的筆記','My notes','Mes notes','マイノート','Mis notas','मेरे नोट्स')[index])
             for color in ('#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#7856b0'):
                 vars = page.evaluate('''color=>{
                   const e=document.querySelector('#bg');e.value=color;e.dispatchEvent(new Event('input',{bubbles:true}));
@@ -104,6 +106,17 @@ def main():
                 expect(nav).to_have_css('background-color',vars['selected'])
                 expect(note).to_have_css('background-color',vars['bg'])
                 expect(nav.locator('svg')).to_have_css('stroke',vars['selected-fg'])
+            # Create a project from the embedded Notes panel, not the global toolbar.
+            page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+            note.locator('.note-head button').click()
+            note.locator('.note-dialog input').fill('UI smoke note')
+            note.locator('.note-dialog button[type=submit]').click()
+            expect(note.locator('.note-editor-head strong')).to_have_text('UI smoke note')
+            expect(note.locator('.note-editor-blank')).to_be_visible()
+            expect(page.locator('#globalToolbar')).to_be_visible()
+            note.locator('.note-editor-head button').click()
+            expect(note.locator('.note-card')).to_have_count(1)
+            expect(note.locator('.note-card')).to_have_text('UI smoke note')
             # Restore original viewport; keep the same room and live frame when switching back.
             page.set_viewport_size({'width':390,'height':760})
             page.locator('#chatNav').tap()
@@ -122,7 +135,7 @@ def main():
             expect(note).to_have_attribute('data-note-mounted','true',timeout=10000)
             expect(note).to_be_visible()
             expect(nav).to_have_attribute('aria-current','page')
-            assert note.evaluate('e=>e.childElementCount===0&&e.textContent===""')
+            expect(note.locator('.note-head')).to_be_visible()
             toolbar=page.locator('#toolbarToggle')
             toolbar.click()
             expect(toolbar).to_have_attribute('aria-expanded','false')
