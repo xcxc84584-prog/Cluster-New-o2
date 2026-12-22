@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {ByteLRU,createThumbnailLoader} from '../../modules/chat/loading.mjs';
+test('thumbnail cache is bounded by bytes and entries and touches recent keys',()=>{
+ const cache=new ByteLRU(8,2);
+ cache.set('a',1,4);cache.set('b',2,4);assert.equal(cache.get('a'),1);
+ cache.set('c',3,4);assert.equal(cache.get('b'),undefined);
+ assert.equal(cache.get('a'),1);assert.equal(cache.get('c'),3);assert.equal(cache.size,8);
+ cache.set('too-big',4,9);assert.equal(cache.get('too-big'),undefined);
+ cache.clear();assert.equal(cache.size,0);
+});
+test('thumbnail scheduler deduplicates active jobs and avoids disconnected queued work',async()=>{
+ const gates=[];let loads=0,alive=true;
+ const loader=createThumbnailLoader({concurrency:1,resize:async value=>new Blob([value])});
+ const one=loader.load('a',()=>{loads++;return new Promise(r=>gates.push(r));});
+ const duplicate=loader.load('a',()=>{throw Error('duplicate');});
+ const discarded=loader.load('b',()=>{throw Error('stale');},()=>alive);
+ alive=false;await Promise.resolve();assert.equal(loads,1);gates[0]('a');
+ assert.equal(await (await one).text(),'a');assert.equal(await duplicate,await one);
+ assert.equal(await discarded,null);
+ assert.equal(await (await loader.load('a',()=>{throw Error('cache miss');})).text(),'a');
+});
+test('clearing room invalidates in-flight thumbnails and releases queued work',async()=>{
+ let release;
+ const loader=createThumbnailLoader({concurrency:1,resize:async value=>new Blob([value])});
+ const active=loader.load('a',()=>new Promise(r=>{release=r;}));
+ const queued=loader.load('b',()=>{throw Error('stale');});
+ await Promise.resolve();loader.clear();assert.equal(await queued,null);release('old');
+ assert.equal(await active,null);
+ assert.equal(await (await loader.load('a',()=> 'new')).text(),'new');
+});
