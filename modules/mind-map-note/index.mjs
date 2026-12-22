@@ -8,7 +8,8 @@ const labels={
  back:['返回筆記','Back to notes','Retour aux notes','ノートに戻る','Volver a notas','नोट्स पर वापस'],
  empty:['尚未建立筆記','No notes yet','Aucune note','ノートはまだありません','Aún no hay notas','अभी कोई नोट नहीं'],
  error:['無法儲存筆記，請檢查瀏覽器儲存空間。','Unable to save note. Check browser storage.','Enregistrement impossible.','保存できません。','No se pudo guardar.','नोट सहेजा नहीं जा सका।'],
- warning:['資料僅儲存於此裝置的瀏覽器，可能存在資料遺失風險。若需要確保資料的完整性與可用性，請使用內建相關功能儲存至所需空間（此功能將於後續版本提供）。','Notes are stored only in this device’s browser and may be lost. To ensure integrity and availability, use the built-in storage features to save to your chosen location (coming in a future version).','Les notes sont stockées uniquement dans ce navigateur et peuvent être perdues. Pour garantir leur intégrité et leur disponibilité, utilisez les fonctions intégrées pour les enregistrer à l’emplacement souhaité (disponibles ultérieurement).','ノートはこの端末のブラウザーにのみ保存され、失われる可能性があります。完全性と可用性を確保するには、今後追加される内蔵機能で希望する場所に保存してください。','Las notas solo se guardan en el navegador de este dispositivo y podrían perderse. Para garantizar su integridad y disponibilidad, utilice las funciones integradas para guardarlas donde desee (disponibles próximamente).','नोट केवल इस डिवाइस के ब्राउज़र में सहेजे जाते हैं और खो सकते हैं। डेटा की अखंडता और उपलब्धता के लिए आगामी अंतर्निहित सुविधा से अपनी पसंद के स्थान पर सहेजें।']
+ warningTitle:['資料遺失風險','Data loss risk','Risque de perte de données','データ消失のリスク','Riesgo de pérdida de datos','डेटा खोने का जोखिम'],
+ warning:['資料僅儲存於此裝置的瀏覽器，可能存在資料遺失風險。若需要確保資料的完整性與可用性，請使用內建相關功能儲存至所需空間。','Notes are stored only in this device’s browser and may be lost. To ensure integrity and availability, use the built-in features to save them to your chosen location.','Les notes sont stockées uniquement dans le navigateur de cet appareil et peuvent être perdues. Pour garantir leur intégrité et leur disponibilité, utilisez les fonctions intégrées pour les enregistrer à l’emplacement souhaité.','ノートはこの端末のブラウザーにのみ保存され、失われる可能性があります。完全性と可用性を確保するには、内蔵機能を使用して希望する場所に保存してください。','Las notas solo se guardan en el navegador de este dispositivo y podrían perderse. Para garantizar su integridad y disponibilidad, utilice las funciones integradas para guardarlas donde desee.','नोट केवल इस डिवाइस के ब्राउज़र में सहेजे जाते हैं और खो सकते हैं। डेटा की अखंडता और उपलब्धता के लिए अंतर्निहित सुविधाओं का उपयोग करके अपनी पसंद के स्थान पर सहेजें।']
 };
 const tr=(key,lang)=>labels[key]?.[Math.max(0,Math.min(5,Number(lang)||0))]||key;
 const icon=(path)=>'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+path+'</svg>';
@@ -62,7 +63,14 @@ function installStyle(host){
  #notesWorkspace .note-dialog::backdrop{background:#0007}
  #notesWorkspace .note-dialog form{display:grid;gap:14px}
  #notesWorkspace .note-dialog input{width:100%;min-height:44px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--fg);padding:10px}
- #notesWorkspace .note-warning{font-size:13px;line-height:1.55;color:var(--muted);margin:0} 
+ #notesWorkspace .note-warning{border:1px solid var(--border);border-radius:9px;padding:10px 12px;color:var(--fg)}
+ #notesWorkspace .note-warning summary{display:flex;align-items:center;gap:8px;cursor:pointer;list-style:none;font-size:13px;font-weight:600}
+ #notesWorkspace .note-warning summary::-webkit-details-marker{display:none}
+ #notesWorkspace .note-warning summary::after{content:'⌄';margin-left:auto;transition:transform .15s}
+ #notesWorkspace .note-warning[open] summary::after{transform:rotate(180deg)}
+ #notesWorkspace .note-warning p{font-size:13px;line-height:1.6;color:var(--muted);margin:10px 0 0}
+ #notesWorkspace .note-warning svg{flex:none;width:17px;height:17px}
+ #notesWorkspace .note-warning summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
  #notesWorkspace .note-dialog menu{display:flex;justify-content:flex-end;gap:8px;margin:0;padding:0}
  #notesWorkspace :is(button,input):focus-visible{outline:2px solid var(--fg);outline-offset:2px}
  @media(max-width:480px){#notesWorkspace .note-head{align-items:flex-start}#notesWorkspace .note-btn{min-height:44px}}
@@ -95,11 +103,14 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
  const btn=(label,svg,fn)=>{const b=make('button','note-btn');b.type='button';b.innerHTML=svg;const s=make('span','',label);b.append(s);b.addEventListener('click',fn);return b};
  const dialog=make('dialog','note-dialog');dialog.setAttribute('aria-modal','true');const form=make('form');form.method='dialog';
  const heading=make('h2');const input=make('input');input.type='text';input.required=true;input.maxLength=120;
- const warning=make('p','note-warning');warning.setAttribute('role','note');
+ const warning=make('details','note-warning');const warningSummary=make('summary');
+ const warningIcon=icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v6"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/>');
+ warningSummary.innerHTML=warningIcon;const warningLabel=make('span');warningSummary.append(warningLabel);
+ const warningBody=make('p');warning.append(warningSummary,warningBody);
  const menu=make('menu');const cancel=make('button','note-btn');cancel.type='button';cancel.addEventListener('click',()=>dialog.close());
  const submit=make('button','note-btn');submit.type='submit';menu.append(cancel,submit);form.append(heading,input,warning,menu);dialog.append(form);host.append(dialog);
  const error=make('p');error.setAttribute('role','alert');error.hidden=true;host.append(error);
- function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warning.textContent=tr('warning',lang);render()}
+ function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warningLabel.textContent=tr('warningTitle',lang);warningBody.textContent=tr('warning',lang);render()}
  function render(){
   if(disposed)return;
   shell.replaceChildren();
@@ -108,7 +119,7 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
    head.append(btn(tr('back',lang),arrow,()=>{active=null;render()}),make('strong','',active.name));
    const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);return;
   }
-  const head=make('div','note-head');const create=btn(tr('create',lang),plus,()=>{input.value='';dialog.showModal();input.focus()});create.disabled=!ready;head.append(make('h2','',tr('title',lang)),create);
+  const head=make('div','note-head');const create=btn(tr('create',lang),plus,()=>{input.value='';warning.open=false;dialog.showModal();input.focus()});create.disabled=!ready;head.append(make('h2','',tr('title',lang)),create);
   shell.append(head);
   if(!notes.length){shell.append(make('p','note-empty',tr('empty',lang)));return}
   const grid=make('div','note-grid');for(const note of notes){
