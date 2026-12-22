@@ -56,7 +56,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
     if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId||lease.catalog!==(context.mcpCatalog??null))throw denied();
     const live=()=>{if(remoteArtifacts.get(context.taskId)!==lease||lease.signal.aborted)throw denied();lease.guard();};
     const combinedVerify=async()=>{live();await lease.verify();await verify();live();};
-    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verify,onProgress,signal){if(!core)throw Error("WPS_UNAVAILABLE");return core.executeChat(command,{verify,onProgress,signal});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 

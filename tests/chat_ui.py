@@ -27,10 +27,14 @@ def main():
                 stream_requests.append(body)
                 assert body['tools'] is True
                 if len(stream_requests)==1:
-                    events=[{'choices':[{'delta':{'tool_calls':[{'index':0,'id':'fixture-call','function':{'name':'wps','arguments':json.dumps({'command':'wps direct system status'})}}]},'finish_reason':'tool_calls'}]},{'usage':{'prompt_tokens':8,'completion_tokens':2},'choices':[]}]
+                    calls=[{'index':i,'id':f'fixture-call-{i}','function':{'name':'wps','arguments':json.dumps({'command':command})}}
+                        for i,command in enumerate(('wps direct system status','wps collab runtime status'))]
+                    events=[{'choices':[{'delta':{'tool_calls':calls},'finish_reason':'tool_calls'}]},{'usage':{'prompt_tokens':8,'completion_tokens':2},'choices':[]}]
                 elif len(stream_requests)==2:
-                    assert body['messages'][-1]['role']=='tool'
-                    assert 'SUCCESS' in body['messages'][-1]['content']
+                    assert [m['role'] for m in body['messages'][-2:]]==['tool','tool']
+                    assert all('SUCCESS' in m['content'] for m in body['messages'][-2:])
+                    assert 'runtimeEnabled' in body['messages'][-1]['content']
+                    assert 'agentMergeEnabled' in body['messages'][-1]['content']
                     events=[{'choices':[{'delta':{'content':'# Answer\n**Safe** $x^2$\n<script>alert(1)</script>'},'finish_reason':'stop'}]},{'usage':{'prompt_tokens':12,'completion_tokens':4,'prompt_tokens_details':{'cached_tokens':2}},'choices':[]}]
                 else:
                     route.fulfill(status=200,content_type='text/event-stream',body='data: '+json.dumps({'choices':[{'delta':{'content':'Partial recovery fixture'}}]})+'\n\n');return
@@ -123,7 +127,7 @@ def main():
             expect(f.locator('.msgrow:not(.self) math')).to_have_count(1)
             expect(f.locator('.msgrow:not(.self) script')).to_have_count(0)
             expect(f.locator('.runhead')).to_contain_text('Completed')
-            f.locator('.runhead').click();expect(f.locator('.runrow')).to_contain_text('USE')
+            f.locator('.runhead').click();expect(f.locator('.runrow')).to_have_count(2);expect(f.locator('.runrow').first).to_contain_text('USE')
             assert len(stream_requests)==2
             expect(page.locator('#workspaceChatName')).to_have_value('Manual title')
             # View switching preserves title and draft; history tags are AND intersections.

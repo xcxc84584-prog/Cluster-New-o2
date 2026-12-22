@@ -284,10 +284,17 @@ function openChat(retry=false){
      return permissionWorkspace.authorizeArtifact(detail,verify);
     },
     tool:async(command,signal,onProgress)=>{
-     const actor=account.id;
-     const verify=async()=>{signal.throwIfAborted();const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});signal.throwIfAborted();};
+     const actor=account?.id,kind=account?.kind;
+     const verify=async()=>{
+      const closed=()=>Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
+      signal.throwIfAborted();
+      if(!actor||epoch!==chatStartupEpoch||account?.id!==actor||account?.kind!==kind)throw closed();
+      const current=await api('auth/session');
+      if(current.id!==actor||current.kind!==kind||epoch!==chatStartupEpoch||account?.id!==actor||account?.kind!==kind)throw closed();
+      signal.throwIfAborted();
+     };
      await verify();if(!permissionWorkspace)await openModule(null,{preventDefault(){}});if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
-     return permissionWorkspace.executeChatWps(command,verify,onProgress);
+     return permissionWorkspace.executeChatWps(command,verify,onProgress,signal);
     }});
    if(epoch!==chatStartupEpoch)return;
    const chatData=frame.contentDocument?.body?.dataset;
