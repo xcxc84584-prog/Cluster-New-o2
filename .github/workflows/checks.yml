@@ -88,6 +88,8 @@ jobs:
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/mind_map_note_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
+      - run: python tests/note_loading_ui.py
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/artifact_command_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/pdf_worker_benchmark.py

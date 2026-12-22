@@ -51,3 +51,34 @@ Chromium CI suite; do not merge until required checks are green.
 A later release may add a document model and editor behind this plugin, with
 an explicitly authorized persistence adapter. Do not bypass the existing
 workspace account/permission boundary.
+
+
+## Note Loading Engine V1
+The project list reads metadata through the IndexedDB V2 `live-order` compound
+index `[accountId, createdAt, id]`; deleted rows are not indexed. A page contains
+20 projects (one key lookahead). A 100-record sliding cache and 76px virtual rows
+render only the viewport and six overscan rows per edge, and page in either
+direction with a keyset cursor. Search and list have independent cursor windows
+and scroll anchors; returning to a note/list preserves the anchor. Session
+storage holds only the account-local tab's reading positions, not note contents.
+
+The local word index stores key-only unigram/bigram postings ordered by account,
+gram, creation time and ID. Search normalizes NFKC + case, selects a rare
+representative gram, intersects another when present and verifies the literal
+substring. It scans at most 128 postings per transaction, yields between slices,
+and returns at most 20 results. Search debounce/generation fences reject stale
+queries; partial backfill progress is displayed instead of false complete results.
+
+V2 backfill runs in resumable 64-record transactions with per-account checkpoints.
+The old store and IDs remain; mutations and postings update atomically alongside
+a committed revision. A contiguous cross-tab event carries only the changed ID
+and revision; gaps or in-flight conflicts reload only bounded visible cursor
+windows. Existing tombstones prevent restored legacy records. Neither account
+data nor the local text index is uploaded. No Neon migration is required.
+MainCore owns NOTE_LOADING_POLICY. Future editor content remains separate from
+this metadata-only list.
+
+`tests/note_loading_ui.py` seeds 10,000 legacy metadata rows in real Chromium,
+forbids project getAll, measures cursor reads and DOM count, verifies backward
+paging/cache cap, full database searches, anchor recovery and persisted migration
+checkpoints. Timings are local synthetic fixture measurements, not real device FPS.
