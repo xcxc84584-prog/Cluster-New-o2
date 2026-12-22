@@ -7,13 +7,41 @@ const labels={
  cancel:['取消','Cancel','Annuler','キャンセル','Cancelar','रद्द करें'],
  back:['返回筆記','Back to notes','Retour aux notes','ノートに戻る','Volver a notas','नोट्स पर वापस'],
  empty:['尚未建立筆記','No notes yet','Aucune note','ノートはまだありません','Aún no hay notas','अभी कोई नोट नहीं'],
- error:['無法儲存筆記，請檢查瀏覽器儲存空間。','Unable to save note. Check browser storage.','Enregistrement impossible.','保存できません。','No se pudo guardar.','नोट सहेजा नहीं जा सका।']
+ error:['無法儲存筆記，請檢查瀏覽器儲存空間。','Unable to save note. Check browser storage.','Enregistrement impossible.','保存できません。','No se pudo guardar.','नोट सहेजा नहीं जा सका।'],
+ warning:['資料僅儲存於此裝置的瀏覽器，可能存在資料遺失風險。若需要確保資料的完整性與可用性，請使用內建相關功能儲存至所需空間（此功能將於後續版本提供）。','Notes are stored only in this device’s browser and may be lost. To ensure integrity and availability, use the built-in storage features to save to your chosen location (coming in a future version).','Les notes sont stockées uniquement dans ce navigateur et peuvent être perdues. Pour garantir leur intégrité et leur disponibilité, utilisez les fonctions intégrées pour les enregistrer à l’emplacement souhaité (disponibles ultérieurement).','ノートはこの端末のブラウザーにのみ保存され、失われる可能性があります。完全性と可用性を確保するには、今後追加される内蔵機能で希望する場所に保存してください。','Las notas solo se guardan en el navegador de este dispositivo y podrían perderse. Para garantizar su integridad y disponibilidad, utilice las funciones integradas para guardarlas donde desee (disponibles próximamente).','नोट केवल इस डिवाइस के ब्राउज़र में सहेजे जाते हैं और खो सकते हैं। डेटा की अखंडता और उपलब्धता के लिए आगामी अंतर्निहित सुविधा से अपनी पसंद के स्थान पर सहेजें।']
 };
 const tr=(key,lang)=>labels[key]?.[Math.max(0,Math.min(5,Number(lang)||0))]||key;
 const icon=(path)=>'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+path+'</svg>';
 const plus=icon('<path d="M12 5v14M5 12h14"/>');
 const arrow=icon('<path d="m15 18-6-6 6-6"/>');
 const book=icon('<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 3v18M12 9h5M12 13h5"/>');
+// IndexedDB uses independent keyed inserts, so concurrent tabs cannot overwrite an entire list.
+const DB_NAME='cluster-o2-mind-map-note',STORE='projects';
+function openDb(){return new Promise((resolve,reject)=>{
+ const req=indexedDB.open(DB_NAME,1);
+ req.onupgradeneeded=()=>{const db=req.result;if(!db.objectStoreNames.contains(STORE)){const store=db.createObjectStore(STORE,{keyPath:'key'});store.createIndex('account','accountId',{unique:false})}};
+ req.onsuccess=()=>resolve(req.result);req.onerror=()=>reject(req.error);
+ req.onblocked=()=>reject(new Error('Database upgrade blocked'));
+})}
+function transaction(db,mode,fn){return new Promise((resolve,reject)=>{
+ const tx=db.transaction(STORE,mode),store=tx.objectStore(STORE);let result;
+ tx.oncomplete=()=>resolve(result);tx.onerror=()=>reject(tx.error);tx.onabort=()=>reject(tx.error);
+ try{fn(store,value=>{result=value})}catch(e){tx.abort();reject(e)}
+})}
+async function readProjects(db,accountId){return transaction(db,'readonly',(store,set)=>{
+ const req=store.index('account').getAll(accountId);req.onsuccess=()=>set(req.result);
+})}
+async function migrateLegacy(db,accountId,legacyKey){
+ let legacy;try{legacy=JSON.parse(localStorage.getItem(legacyKey)||'[]')}catch{return}
+ if(!Array.isArray(legacy)||!legacy.length)return;
+ await transaction(db,'readwrite',store=>{
+  for(const item of legacy){if(!item||typeof item.id!=='string'||typeof item.name!=='string'||!item.id||!item.name)continue;
+   const key=accountId+'|'+item.id;const req=store.get(key);
+   req.onsuccess=()=>{if(!req.result)store.add({key,accountId,id:item.id,name:item.name.slice(0,120),createdAt:0})};
+  }
+ });
+ try{localStorage.removeItem(legacyKey)}catch{}
+}
 function installStyle(host){
  const style=document.createElement('style');style.textContent=`
  #notesWorkspace{width:auto!important;max-width:none!important;min-height:calc(100dvh - var(--workspace-header-end,66px));padding:clamp(14px,3vw,32px)!important;background:var(--bg);color:var(--fg)}
@@ -34,6 +62,7 @@ function installStyle(host){
  #notesWorkspace .note-dialog::backdrop{background:#0007}
  #notesWorkspace .note-dialog form{display:grid;gap:14px}
  #notesWorkspace .note-dialog input{width:100%;min-height:44px;border:1px solid var(--border);border-radius:9px;background:var(--bg);color:var(--fg);padding:10px}
+ #notesWorkspace .note-warning{font-size:13px;line-height:1.55;color:var(--muted);margin:0} 
  #notesWorkspace .note-dialog menu{display:flex;justify-content:flex-end;gap:8px;margin:0;padding:0}
  #notesWorkspace :is(button,input):focus-visible{outline:2px solid var(--fg);outline-offset:2px}
  @media(max-width:480px){#notesWorkspace .note-head{align-items:flex-start}#notesWorkspace .note-btn{min-height:44px}}
@@ -43,27 +72,43 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
  if(!host||host.localName!=='main')throw new TypeError('Invalid note workspace host');
  const existing=instances.get(host);if(existing)return existing;
  if(typeof accountId!=='string'||!accountId)throw new TypeError('Missing account scope');
- const key='cluster-o2:mind-map-notes:v1:'+accountId;
- let lang=Number(language)||0,active=null,disposed=false;
- let notes=[];try{const saved=JSON.parse(localStorage.getItem(key)||'[]');if(Array.isArray(saved))notes=saved.filter(x=>x&&typeof x.id==='string'&&typeof x.name==='string').slice(0,1000)}catch{}
+ const legacyKey='cluster-o2:mind-map-notes:v1:'+accountId;
+ let lang=Number(language)||0,active=null,disposed=false,db=null,channel=null,notes=[],ready=false,writing=false;
+ const notifyKey='cluster-o2:mind-map-note:changed:'+accountId;
+ async function refresh(){
+  if(disposed||!db)return;
+  try{const rows=await readProjects(db,accountId);if(disposed)return;
+   notes=rows.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)||b.id.localeCompare(a.id));render();
+  }catch{showError()}
+ }
+ function broadcast(){channel?.postMessage({type:'changed'});try{localStorage.setItem(notifyKey,String(Date.now())+Math.random())}catch{}}
+ function onStorage(e){if(e.key===notifyKey)void refresh()}
+ function showError(){if(disposed)return;error.textContent=tr('error',lang);error.hidden=false}
+ try{channel=new BroadcastChannel('cluster-o2:mind-map-note:'+accountId);channel.onmessage=e=>{if(e.data?.type==='changed')void refresh()}}catch{}
+ addEventListener('storage',onStorage);
+ void (async()=>{try{db=await openDb();if(disposed){db.close();db=null;return}
+  await migrateLegacy(db,accountId,legacyKey);if(disposed)return;ready=true;await refresh();
+ }catch{ready=false;showError()}})();
  const style=installStyle(host);
  const shell=document.createElement('div');shell.className='note-shell';host.append(shell);host.dataset.noteMounted='true';
  const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
  const btn=(label,svg,fn)=>{const b=make('button','note-btn');b.type='button';b.innerHTML=svg;const s=make('span','',label);b.append(s);b.addEventListener('click',fn);return b};
  const dialog=make('dialog','note-dialog');dialog.setAttribute('aria-modal','true');const form=make('form');form.method='dialog';
  const heading=make('h2');const input=make('input');input.type='text';input.required=true;input.maxLength=120;
+ const warning=make('p','note-warning');warning.setAttribute('role','note');
  const menu=make('menu');const cancel=make('button','note-btn');cancel.type='button';cancel.addEventListener('click',()=>dialog.close());
- const submit=make('button','note-btn');submit.type='submit';menu.append(cancel,submit);form.append(heading,input,menu);dialog.append(form);host.append(dialog);
+ const submit=make('button','note-btn');submit.type='submit';menu.append(cancel,submit);form.append(heading,input,warning,menu);dialog.append(form);host.append(dialog);
  const error=make('p');error.setAttribute('role','alert');error.hidden=true;host.append(error);
- function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);render()}
+ function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warning.textContent=tr('warning',lang);render()}
  function render(){
-  shell.replaceChildren();error.hidden=true;
+  if(disposed)return;
+  shell.replaceChildren();
   if(active){
    const editor=make('div','note-editor');const head=make('div','note-editor-head');
    head.append(btn(tr('back',lang),arrow,()=>{active=null;render()}),make('strong','',active.name));
    const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);return;
   }
-  const head=make('div','note-head');head.append(make('h2','',tr('title',lang)),btn(tr('create',lang),plus,()=>{input.value='';dialog.showModal();input.focus()}));
+  const head=make('div','note-head');head.append(make('h2','',tr('title',lang)),btn(tr('create',lang),plus,()=>{if(!ready){showError();return}input.value='';dialog.showModal();input.focus()}));
   shell.append(head);
   if(!notes.length){shell.append(make('p','note-empty',tr('empty',lang)));return}
   const grid=make('div','note-grid');for(const note of notes){
@@ -71,12 +116,17 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
    card.append(make('span','',note.name));card.addEventListener('click',()=>{active=note;render()});grid.append(card);
   }shell.append(grid);
  }
- form.addEventListener('submit',e=>{
-  e.preventDefault();const name=input.value.trim();if(!name)return;
-  const note={id:globalThis.crypto?.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(36).slice(2),name};
-  const next=[note,...notes];try{localStorage.setItem(key,JSON.stringify(next))}catch{error.textContent=tr('error',lang);error.hidden=false;dialog.close();return}
-  notes=next;active=note;dialog.close();render();
+ form.addEventListener('submit',async e=>{
+  e.preventDefault();const name=input.value.trim();if(!name||!ready||writing||disposed)return;
+  writing=true;submit.disabled=true;
+  const note={id:crypto.randomUUID(),name,createdAt:Date.now(),accountId};
+  note.key=accountId+'|'+note.id;
+  try{
+   await transaction(db,'readwrite',store=>{store.add(note)});
+   if(disposed)return;
+   active=note;dialog.close();await refresh();broadcast();
+  }catch{showError()}finally{writing=false;submit.disabled=false}
  });
- const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;disposed=true;if(dialog.open)dialog.close();shell.remove();dialog.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
+ const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;disposed=true;if(dialog.open)dialog.close();removeEventListener('storage',onStorage);channel?.close();db?.close();shell.remove();dialog.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
  instances.set(host,instance);localize();return instance;
 }
