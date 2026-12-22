@@ -819,7 +819,7 @@ function restoreChat(c,reservation){
 async function switchChat(id){
  if(!ready||navigationBusy()){setNotice('runningChat');return false}
  if(id===chatId)return true;
- switching=true;
+ switching=true;$('send').disabled=true;
  let next;
  const old=chatId;
  try{
@@ -840,7 +840,7 @@ async function switchChat(id){
    await oldWrites.finally(()=>{store.release(old);roomReplica?.notify(old);});
   return true;
  }catch(e){if(e.code==='CHAT_ROOM_BUSY'&&id)throw e;setNotice('storageError');return false}
- finally{if(next&&!next.observer)store.release(next.id);switching=false;renderReplicaBanner();}
+ finally{if(next&&!next.observer)store.release(next.id);switching=false;$('send').disabled=false;renderReplicaBanner();}
 }
 $('newChat').onclick=()=>void switchChat(null);$('historyButton').onclick=()=>action('chatHistory');
 

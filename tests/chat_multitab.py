@@ -344,13 +344,20 @@ def workspace_ui(project):
             expect(fb.locator('.msgrow:not(.self) .markdown')).not_to_contain_text('Parallel A')
             # Explicit background continuation must reuse the original task and
             # run the next provider round only after the normal tool gateway.
+            # The previous History selection may still be releasing its old
+            # room lock after the result has painted. Wait for composer readiness.
+            expect(fb.locator('#send')).to_be_enabled()
             second.locator('#workspaceNewChat').click()
+            expect(second.locator('#workspaceChatName')).to_have_value('')
+            expect(fb.locator('#send')).to_be_enabled()
+            expect(fb.locator('#binding')).to_contain_text('••••')
             second.locator('#workspaceChatName').fill('Background tool origin')
             second.locator('#workspaceChatName').press('Enter')
             second.evaluate("Object.assign(streamFixture,{header:'Background tool round',deltas:360,release:false,toolAfterRelease:true})")
             baseline=second.evaluate('streamFixture.modelRequests')
             fb.locator('#msg').fill('Continue tools in the original room')
             fb.locator('#send').click()
+            second.wait_for_function('(n)=>streamFixture.modelRequests===n+1',arg=baseline,timeout=15000)
             expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Background tool round')
             second.locator('#workspaceNewChat').click()
             fb.locator('[data-background-continue]').click()
