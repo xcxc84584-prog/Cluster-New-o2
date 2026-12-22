@@ -141,7 +141,7 @@ async function openNotes(){
  try{
   const [{attachMindMapNote},interaction]=await Promise.all([import('/assets/mind-map-note/index.mjs'),workspaceModalGuard]);
   if(epoch===noteEpoch&&currentPage==='notes'&&account&&!adminMode)
-   noteWorkspace=attachMindMapNote($('notesWorkspace'),{accountId:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,interaction,onEditorChange:noteEditorChanged,mapHost:{getChats:mapChatStore,auditRecycle:event=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.recycle',event_type:event,category:'EC',status:'SUCCESS',message:'MindMap recycle operation committed.',attributes:{source:'modules/mind-map-note/recycle.mjs'}}),openChat:openMapChat,openAttachment:openMapAttachment,pickAttachment:pickMapAttachment,renameChat:renameMapChat,resolveTitles:resolveMapTitles,ensureChat:async n=>(await mapChatStore()).ensureMapRoom(n),verifyAttachment:async n=>(await mapChatStore()).attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId),onGraphChange:()=>void checkMapRoute(),audit:revision=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.graph',event_type:'MINDMAP_GRAPH_COMMIT',category:'EC',status:'SUCCESS',message:'MindMap graph committed.',attributes:{revision,source:'modules/mind-map-note/canvas.mjs'}})}});
+   noteWorkspace=attachMindMapNote($('notesWorkspace'),{accountId:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,interaction,onEditorChange:noteEditorChanged,mapHost:{getChats:mapChatStore,auditRecycle:event=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.recycle',event_type:event,category:'EC',status:'SUCCESS',message:'MindMap recycle operation committed.',attributes:{source:'modules/mind-map-note/recycle.mjs'}}),openChat:openMapChat,openAttachment:openMapAttachment,downloadAttachment:downloadMapAttachment,renameChat:renameMapChat,resolveTitles:resolveMapTitles,ensureChat:async n=>(await mapChatStore()).ensureMapRoom(n),verifyAttachment:verifyMapAttachment,onGraphChange:()=>void checkMapRoute(),audit:revision=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.graph',event_type:'MINDMAP_GRAPH_COMMIT',category:'EC',status:'SUCCESS',message:'MindMap graph committed.',attributes:{revision,source:'modules/mind-map-note/canvas.mjs'}})}});
    if(epoch===noteEpoch&&currentPage==='notes'&&!noteChat)void restoreMapRoute();
  }catch{
   if(epoch===noteEpoch&&currentPage==='notes')collector?.add('NOTE_INIT_FAILED','Mind Map Note initialization failed.');
@@ -205,7 +205,7 @@ async function resumeMapChat(){
  if(!noteChat||noteChatBusy)return;const saved=noteChat;noteChatBusy=true;
  try{saved.node=await currentMapNode(saved.node);const frame=await waitMapFrame();if(currentPage!=='notes'||noteChat!==saved)return;
   if(saved.type==='chat'&&!await frame.clusterMindMapRoom(saved.node))throw Error('CHAT_BUSY');
-  if(saved.type==='attachment'&&!await frame.clusterMindMapPreview(saved.node.ref))throw Error('CHAT_ATTACHMENT_MISSING');
+  if(saved.type==='attachment'&&!await frame.clusterMindMapPreview(saved.node))throw Error('CHAT_ATTACHMENT_MISSING');
   noteChatSuspended=false;
   if(!history.state?.clusterMindMapChat)history.pushState({...history.state,[noteHistoryKey]:true,clusterMindMapChat:true},'');mapSurface();
  }catch{noteChat=null;saveMapRoute();mapSurface()}finally{noteChatBusy=false}
@@ -217,24 +217,37 @@ async function returnFromMapChat(useHistory=true){
  const wasAttachment=noteChat.type==='attachment';noteChat=null;noteChatSuspended=false;noteAttachmentOpened=false;if(wasAttachment)$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();saveMapRoute();mapSurface();if(useHistory&&history.state?.clusterMindMapChat)history.back();
 }
 $('workspaceMapBack').onclick=()=>void returnFromMapChat();
-async function pickMapAttachment(){
- const store=await mapChatStore(),dialog=document.createElement('dialog');dialog.className='log-pop';dialog.style.maxWidth='min(92vw,440px)';
- const list=document.createElement('div');list.style.cssText='max-height:55dvh;overflow:auto;display:grid;gap:6px';
- const close=document.createElement('button');close.textContent=tr('close');dialog.append(close,list);document.body.append(dialog);
- let finish,done=false;const result=new Promise(r=>finish=r);const complete=value=>{if(done)return;done=true;dialog.close();dialog.remove();finish(value)};
- close.onclick=()=>complete(null);dialog.addEventListener('close',()=>complete(null));
- const button=(label,action)=>{const b=document.createElement('button');b.type='button';b.textContent=label;b.onclick=()=>{b.disabled=true;void action().catch(()=>complete(null))};list.append(b);return b};
- const more=action=>{const b=button(tr('next'),async()=>{b.remove();await action()});return b};
- async function rooms(after){const rows=await store.summaries(after,6);for(const room of rows)button(room.title||room.id,async()=>{list.replaceChildren();await messages(room.id,undefined)});if(rows.length===6)more(()=>rooms(rows.at(-1).cursor))}
- async function messages(room,before){const page=await store.page(room,before,20,false);for(const m of page.messages)for(const f of m.files||[])if(f._file)button(f.name,async()=>complete({ref:{roomId:room,seq:m._seq,fileId:f._file},file:{name:f.name,size:f.size,type:f.type}}));if(page.older!==null)more(()=>messages(room,page.older))}
- await rooms();dialog.showModal();return result;
+async function withMapGraph(node,fn){
+ const actor=mapActor(),[{openDb},{createGraphStore}]=await Promise.all([import('/assets/mind-map-note/loading.mjs'),import('/assets/mind-map-note/graph.mjs')]);
+ const db=await openDb();
+ try{if(!account||mapActor()!==actor)throw Error('SESSION_CLOSED');return await fn(createGraphStore(db,actor,node.note),actor)}finally{db.close()}
+}
+async function verifyMapAttachment(node){
+ const current=await currentMapNode(node);if(current.type!=='attachment')throw Error('MINDMAP_ATTACHMENT_MISSING');
+ if(current.ownedFile)return withMapGraph(current,g=>g.ownedDescriptor(current.id));
+ return (await mapChatStore()).attachmentDescriptor(current.ref.roomId,current.ref.seq,current.ref.fileId);
+}
+async function downloadMapAttachment(node){
+ const current=await currentMapNode(node),actor=mapActor(),store=await mapChatStore();
+ let blob,name;
+ if(current.ownedFile){
+  const data=await withMapGraph(current,g=>g.ownedChunks(current.id,store.mindMapFileCodec(current.note,current.id,current.fileVersion)));
+  name=data.node.file.name;blob=new Blob(data.parts,{type:data.node.file.type||'application/octet-stream'});
+ }else{
+  const f=await store.attachmentDescriptor(current.ref.roomId,current.ref.seq,current.ref.fileId);name=f.name;
+  if(f._chunked)blob=await store.markdownBlob(current.ref.roomId,f);else{const x=await store.file(current.ref.roomId,f),raw=atob(x.data.split(',')[1]);blob=new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:f.type})}
+ }
+ if(!account||mapActor()!==actor||currentPage!=='notes')throw Error('SESSION_CLOSED');
+ const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function openMapAttachment(node){
- if(currentPage!=='notes'||noteChatBusy)return;noteChatBusy=true;
+ if(currentPage!=='notes'||noteChatBusy)return;noteChatBusy=true;let pushed=false;
  try{const frame=await waitMapFrame();if(currentPage!=='notes')return;
-  noteChat={type:'attachment',node};noteChatSuspended=false;saveMapRoute();if(!history.state?.clusterMindMapChat)history.pushState({...history.state,clusterMindMapChat:true},'');mapSurface();
-  if(!await frame.clusterMindMapPreview(node.ref))throw Error('CHAT_ATTACHMENT_MISSING');
- }catch(e){noteChat=null;saveMapRoute();mapSurface();throw e}finally{noteChatBusy=false}
+  node=await currentMapNode(node);if(currentPage!=='notes')return;
+  noteChat={type:'attachment',node};noteChatSuspended=false;saveMapRoute();
+  if(!history.state?.clusterMindMapChat){history.pushState({...history.state,clusterMindMapChat:true},'');pushed=true}mapSurface();
+  if(!await frame.clusterMindMapPreview(node))throw Error('MINDMAP_ATTACHMENT_MISSING');
+ }catch(e){noteChat=null;noteChatSuspended=false;noteAttachmentOpened=false;saveMapRoute();mapSurface();if(pushed&&history.state?.clusterMindMapChat)history.replaceState({...history.state,clusterMindMapChat:false},'');throw e}finally{noteChatBusy=false}
 }
 function switchPage(page){
  if(adminMode&&page!=='logs'||page==='notes'&&!account)return;

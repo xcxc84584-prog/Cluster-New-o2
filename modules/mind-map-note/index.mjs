@@ -397,7 +397,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    head.append(make('strong','',active.name));
    const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);
    if(mapCanvasId!==active.id){mapCanvas?.dispose();mapCanvas=attachMapCanvas(blank,{db,actor:accountId,note:active.id,language:lang,...mapHost,editAttachmentPermission:async n=>{
-    await mapHost.verifyAttachment?.(n);const registry=await notePermissions();const resource=attachmentResource(n.ref),policy=await registry.get(resource);
+    await mapHost.verifyAttachment?.(n);const registry=await notePermissions();const resource=attachmentResource(n),policy=await registry.get(resource);
     await showPermissionEditor({title:n.file.name,policy,language:lang,guard:interaction,save:p=>navigator.locks.request('cluster-o2:mindmap-policy:'+accountId,async()=>{if(disposed)throw Error('SESSION_CLOSED');await mapHost.verifyAttachment?.(n);await registry.set(resource,p)})})
    }});mapCanvasId=active.id}
    else if(mapCanvas){blank.append(mapCanvas.root);mapCanvas.setLanguage(lang)}

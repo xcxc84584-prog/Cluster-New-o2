@@ -1,11 +1,11 @@
-// Graph storage shares the Note DB upgrade and account scope. No file bytes,
-// chat messages, or credentials enter this store. Edges are directed but not
+// Graph metadata shares the Note DB upgrade and account scope. Owned file
+// chunks live in a separate encrypted store, not in viewport records. Edges are directed but not
 // restricted to a single parent or tree.
-import {MINDMAP_POLICY as P} from '../core/ai-main-core.mjs';
+import {MINDMAP_POLICY as P,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 export const GRAPH_POLICY=P;
-const N='map-nodes',E='map-edges',S='map-revisions',T='map-trash-nodes',A='map-trash-edges',PROJECT='projects';
-export const GRAPH_STORES=Object.freeze([N,E,S,T,A]);
-export function removeGraphMetadata(tx,actor,note){const p=[actor,note],r=IDBKeyRange.bound(p,[...p,[]],false,true);tx.objectStore(N).delete(r);tx.objectStore(E).delete(r);tx.objectStore(T).delete(r);tx.objectStore(A).delete(r);tx.objectStore(S).delete(p)}
+const N='map-nodes',E='map-edges',S='map-revisions',T='map-trash-nodes',A='map-trash-edges',PROJECT='projects',F='map-file-data';
+export const GRAPH_STORES=Object.freeze([N,E,S,T,A,F]);
+export function removeGraphMetadata(tx,actor,note){const p=[actor,note],r=IDBKeyRange.bound(p,[...p,[]],false,true);tx.objectStore(N).delete(r);tx.objectStore(E).delete(r);tx.objectStore(T).delete(r);tx.objectStore(A).delete(r);tx.objectStore(S).delete(p);tx.objectStore(F).delete(r)}
 const fault=code=>Object.assign(Error(code),{code});
 const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id);
 const coordinate=n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=P.maxCoordinate;
@@ -21,10 +21,27 @@ export function upgradeGraph(db,tx){
   s.createIndex('incoming',['actor','note','to','from']);
  }
  if(!db.objectStoreNames.contains(S))db.createObjectStore(S,{keyPath:['actor','note']});
+ if(!db.objectStoreNames.contains(F))db.createObjectStore(F);
  if(!db.objectStoreNames.contains(T))db.createObjectStore(T,{keyPath:['actor','note','id']});
  if(!db.objectStoreNames.contains(A)){const s=db.createObjectStore(A,{keyPath:['actor','note','from','to']});s.createIndex('incoming',['actor','note','to','from']);}
  for(const name of [N,T]){const s=tx.objectStore(name);if(!s.indexNames.contains('chat-ref'))s.createIndex('chat-ref',['actor','chatId']);if(!s.indexNames.contains('attachment-ref'))s.createIndex('attachment-ref',['actor','ref.roomId']);}
 
+}
+const fileChunkBytes=STORAGE_POLICY.markdownAttachmentChunkBytes;
+export async function prepareOwnedAttachment(file,codec){
+ if(!(file instanceof Blob)||!Number.isSafeInteger(file.size)||file.size<0||file.size>STORAGE_POLICY.attachmentUploadBytes)throw fault('ATTACHMENT_LIMIT');
+ const name=typeof file.name==='string'?file.name:'';
+ if(!name||name.length>255||/[\x00-\x1f\x7f/\\]/.test(name))throw fault('INVALID_NAME');
+ const meta={name,size:file.size,type:String(file.type||'').slice(0,100)},chunks=[];
+ for(let offset=0;offset<file.size;offset+=fileChunkBytes)chunks.push(await codec.seal(chunks.length,new Uint8Array(await file.slice(offset,offset+fileChunkBytes).arrayBuffer())));
+ return {meta,chunks};
+}
+function validateUpload(upload){
+ const meta=upload?.meta,parts=upload?.chunks;
+ if(!meta||!Number.isSafeInteger(meta.size)||meta.size<0||meta.size>STORAGE_POLICY.attachmentUploadBytes||
+    typeof meta.name!=='string'||!meta.name||meta.name.length>255||typeof meta.type!=='string'||meta.type.length>100||
+    !Array.isArray(parts)||parts.length!==Math.ceil(meta.size/fileChunkBytes))throw fault('INVALID_ATTACHMENT_UPLOAD');
+ for(const [i,record] of parts.entries())if(!(record?.iv instanceof Uint8Array)||record.iv.length!==12||!(record.data instanceof ArrayBuffer)||record.data.byteLength!==Math.min(fileChunkBytes,meta.size-i*fileChunkBytes)+16)throw fault('INVALID_ATTACHMENT_UPLOAD');
 }
 const cleanName=v=>{if(typeof v!=='string'||!v.trim()||v.trim().length>120)throw fault('INVALID_NAME');return v.trim()};
 export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
@@ -39,7 +56,7 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    if(!project||project.accountId!==actor||project.deletedAt)throw fault('NOTE_NOT_FOUND');
    const ss=tx.objectStore(S),state=await req(ss.get(prefix))||{actor,note,revision:0,count:0};
    if(mode==='readwrite'&&(!Number.isSafeInteger(expected)||expected!==state.revision))throw fault('VERSION_CONFLICT');
-   const result=await fn(tx.objectStore(N),tx.objectStore(E),state,tx.objectStore(T),tx.objectStore(A));
+   const result=await fn(tx.objectStore(N),tx.objectStore(E),state,tx.objectStore(T),tx.objectStore(A),tx.objectStore(F));
    if(mode==='readwrite'){state.revision++;ss.put(state)}
    await done;
    if(mode==='readwrite')try{onCommit(state.revision)}catch{}
@@ -54,6 +71,34 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
  return Object.freeze({
   info:()=>transact('readonly',async()=>({note})),
   read:id=>transact('readonly',async ns=>({node:await fetchNode(ns,id)})),
+  ownedDescriptor:id=>transact('readonly',async(ns,es,state,trash,archived,files)=>{
+   const n=await fetchNode(ns,id);
+   if(!n.ownedFile||!n.file||await req(files.count(range(key(id))))!==Math.ceil(n.file.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING');
+   return {node:n};
+  }),
+  ownedChunks:async(id,codec,begin=0,end=null)=>{
+   const {node}=await transact('readonly',async(ns,es,state,trash,archived,files)=>{
+    const n=await fetchNode(ns,id);if(!n.ownedFile||!n.file||await req(files.count(range(key(id))))!==Math.ceil(n.file.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING');return {node:n}
+   });
+   end=end??node.file.size;
+   if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||begin>end||end>node.file.size)throw fault('INVALID_RANGE');
+   const result=[];
+   for(let i=Math.floor(begin/fileChunkBytes);i<Math.ceil(end/fileChunkBytes);i++){
+    const at=i*fileChunkBytes,record=await req(db.transaction(F,'readonly').objectStore(F).get([...key(id),i])),bytes=record?await codec.open(i,record):null;
+    if(!bytes||bytes.length!==Math.min(fileChunkBytes,node.file.size-at))throw fault('MINDMAP_ATTACHMENT_MISSING');
+    result.push(bytes.subarray(Math.max(0,begin-at),Math.min(bytes.length,end-at)));
+   }
+   // Detect concurrent removal/replacement before delivering a file or range.
+   const current=await transact('readonly',async ns=>({node:await fetchNode(ns,id)}));
+   if(current.node.file.size!==node.file.size||current.node.file.name!==node.file.name||current.node.fileVersion!==node.fileVersion)throw fault('VERSION_CONFLICT');
+   return {node,parts:result};
+  },
+  replaceOwned:(expected,id,version,upload)=>transact('readwrite',async(ns,es,state,trash,archived,files)=>{
+   const n=await fetchNode(ns,id);if(!n.ownedFile||n.fileVersion!==version||upload.meta.name!==n.file.name)throw fault('VERSION_CONFLICT');
+   validateUpload(upload);
+   await req(files.delete(range(key(id))));for(const [i,record] of upload.chunks.entries())await req(files.add(record,[...key(id),i]));
+   n.file={...upload.meta};n.fileVersion++;await req(ns.put(n));return {node:n};
+  },expected),
   list:({after=null,limit=P.page}={})=>transact('readonly',async ns=>{
    const {rows,more}=await slice(ns,range(prefix,after?[checkedId(after)]:null),clip(limit,P.page));
    return {nodes:rows,next:more?rows.at(-1).id:null}
@@ -96,13 +141,13 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    }
    return {node:row,restoredEdges,pendingEdges};
   },expected),
-  purgeTrash:(expected,id,deletedAt)=>transact('readwrite',async(ns,es,state,trash,archived)=>{
+  purgeTrash:(expected,id,deletedAt)=>transact('readwrite',async(ns,es,state,trash,archived,files)=>{
    const k=key(checkedId(id)),entry=await req(trash.get(k));if(!entry||entry.deletedAt!==deletedAt)throw fault('VERSION_CONFLICT');
    // Incoming index may have historical edges from several deletion cycles.
    // Delete by cursor rather than truncating to the live degree limit.
    await req(archived.delete(range(key(id))));
    await new Promise((resolve,reject)=>{const r=archived.index('incoming').openCursor(range(key(id)));r.onerror=()=>reject(r.error);r.onsuccess=()=>{const c=r.result;if(!c)return resolve();c.delete();c.continue()}});
-   await req(trash.delete(k));return {purged:id};
+   if(entry.ownedFile)await req(files.delete(range(k)));await req(trash.delete(k));return {purged:id};
   },expected),
   repairDangling:(expected,from,to)=>transact('readwrite',async(ns,es)=>{
    const k=edgeKey(checkedId(from),checkedId(to));if(!await req(es.getKey(k)))throw fault('VERSION_CONFLICT');
@@ -116,9 +161,9 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    const row={actor,note,id,type:'chat',name:cleanName((room.title||'Recovered chat').slice(0,120)),chatId:room.id,x:0,y:0,cx:0,cy:0};
    await req(ns.add(row));state.count++;return {node:row};
   },expected),
-  mutate:(expected,operations,guard=()=>{})=>{
+  mutate:(expected,operations,guard=()=>{},uploads=new Map())=>{
    if(!Array.isArray(operations)||!operations.length||operations.length>P.batch)throw fault('BATCH_LIMIT');
-   return transact('readwrite',async(ns,es,state,trash,archived)=>{
+   return transact('readwrite',async(ns,es,state,trash,archived,files)=>{
     const changed=[];
     const put=async row=>{row.cx=Math.floor(row.x/P.tile);row.cy=Math.floor(row.y/P.tile);await req(ns.put(row));changed.push(row.id)};
     for(const op of operations){
@@ -129,8 +174,11 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
       if(!['chat','attachment'].includes(op.type)||!coordinate(op.x)||!coordinate(op.y))throw fault('INVALID_NODE');
       const row={actor,note,id,type:op.type,name:cleanName(op.name),x:op.x,y:op.y};
       if(op.type==='chat')row.chatId=crypto.randomUUID();
-      else{if(!op.ref||typeof op.ref.roomId!=='string'||!op.ref.roomId||typeof op.ref.fileId!=='string'||!op.ref.fileId||!Number.isSafeInteger(op.ref.seq)||op.ref.seq<0)throw fault('INVALID_ATTACHMENT_REFERENCE');
-       row.ref={roomId:op.ref.roomId,fileId:op.ref.fileId,seq:op.ref.seq};row.file={name:cleanName(op.file?.name),size:Math.max(0,Number(op.file?.size)||0),type:String(op.file?.type||'').slice(0,100)};}
+      else if(uploads.has(id)){
+       const upload=uploads.get(id);validateUpload(upload);
+       row.ownedFile=true;row.file={...upload.meta};row.fileVersion=1;
+       for(const [i,record] of upload.chunks.entries())await req(files.add(record,[...key(id),i]));
+      }else throw fault('ATTACHMENT_UPLOAD_REQUIRED');
       await put(row);state.count++;
      }else{
       const row=await fetchNode(ns,id);
@@ -138,7 +186,7 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
        await req(trash.add({...row,deletedAt:Date.now()}));
        for(const e of await edgesFor(es,id)){await req(archived.put(e));await req(es.delete(edgeKey(e.from,e.to)))}
        await req(ns.delete(key(id)));state.count--;changed.push(id);
-      }else if(op.op==='rename'){row.name=cleanName(op.name);await put(row)}
+      }else if(op.op==='rename'){row.name=cleanName(op.name);if(row.ownedFile){const ext=/\.[^.]+$/.exec(row.file.name)?.[0]||'';const next=row.name;if(/[\x00-\x1f\x7f/\\]/.test(next))throw fault('INVALID_NAME');row.file={...row.file,name:ext&&!next.toLowerCase().endsWith(ext.toLowerCase())?next+ext:next};row.name=row.file.name.slice(0,120)}await put(row)}
       else if(op.op==='move'){if(!coordinate(op.x)||!coordinate(op.y))throw fault('INVALID_COORDINATE');row.x=op.x;row.y=op.y;await put(row)}
       else if(op.op==='connect'||op.op==='disconnect'){
        const to=checkedId(op.to);if(to===id)throw fault('INVALID_EDGE');await fetchNode(ns,to);

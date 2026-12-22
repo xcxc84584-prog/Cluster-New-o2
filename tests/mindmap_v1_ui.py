@@ -93,19 +93,24 @@ def main():
 
             canvas.get_by_role('button',name='× 取消選取').click()
             canvas.get_by_role('button',name='多選').click()
-            # Attachment picker traverses room/message metadata without reading the body.
+            # The file chooser uploads an independent Note-owned artifact.
             canvas.get_by_role('button',name='＋ 附件').click()
-            canvas.get_by_role('button',name='＋ 建立節點').click()
-            pick=page.locator('dialog.log-pop:modal')
-            pick.get_by_role('button',name='Paging fixture').click()
-            pick.get_by_role('button',name='下一頁').click()
-            pick.get_by_role('button',name='下一頁').last.click()
-            pick.get_by_role('button',name='old note.md').click()
+            with page.expect_file_chooser() as chooser:
+                canvas.get_by_role('button',name='＋ 上傳文件').click()
+            chooser.value.set_files({'name':'owned.md','mimeType':'text/markdown','buffer':b'# Uploaded note'})
             expect(canvas.locator('.mm-node')).to_have_count(3)
             expect(canvas.locator('.mm-node .attachment-badge')).to_have_text('MD')
             canvas.get_by_role('button',name='↗ 開啟').click()
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_be_visible(timeout=10000)
-            expect(chat.locator('dialog.mdv:not(.pdfv)')).to_contain_text('Saved note')
+            expect(chat.locator('dialog.mdv:not(.pdfv)')).to_contain_text('Uploaded note')
+            chat.locator('#mdv-mode').click()
+            expect(chat.locator('#mdv-source')).to_have_value('# Uploaded note')
+            chat.locator('#mdv-source').fill('# Uploaded note\n\nEdited')
+            chat.locator('#mdv-save').click()
+            expect(chat.locator('#mdv-status')).to_have_text('已儲存')
+            expect(chat.locator('#mdv-save')).to_be_disabled()
+            chat.locator('#mdv-mode').click()
+            expect(chat.locator('#mdv-document')).to_contain_text('Edited')
             page.go_back(wait_until='commit')
             expect(canvas).to_be_visible()
             # Actual CommandCore read of the existing encrypted Chat and
@@ -127,18 +132,70 @@ def main():
                  if(result.status!=='SUCCESS'||!result.result.messages.some(m=>m.text.includes('MindMap fixture reply')))throw Error(JSON.stringify(result));
                  const command='MindMap attachment read --note '+note+' --id '+file.id;
                  const denied=await core.execute(command);if(denied.error!=='RWXD_DENIED')throw Error(JSON.stringify(denied));
-                 await registry.set(attachmentResource(file.ref),p);
-                 const allowed=await core.execute(command+' --offset 0 --length 5');if(allowed.status!=='SUCCESS'||atob(allowed.result.data)!=='# Sav'||allowed.result.next!==5)throw Error(JSON.stringify(allowed));return true;
+                 if(!file.ownedFile||file.fileVersion!==2||file.ref||file.chatId)throw Error('Upload must not reference a chat');
+                 await registry.set(attachmentResource(file),p);
+                 const allowed=await core.execute(command+' --offset 0 --length 5');if(allowed.status!=='SUCCESS'||atob(allowed.result.data)!=='# Upl'||allowed.result.next!==5)throw Error(JSON.stringify(allowed));
+                 const encrypted=await new Promise((ok,no)=>{const q=db.transaction('map-file-data').objectStore('map-file-data').get([actor,note,file.id,0]);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
+                 if(!encrypted?.iv||!(encrypted.data instanceof ArrayBuffer)||new TextDecoder().decode(encrypted.data).includes('Uploaded note'))throw Error('Unencrypted file');
+                 return true;
                 }finally{core.dispose()}
               }finally{registry.dispose();ps.close();db.close()}
             }''',actor)
             assert cli_reads
-            # Delete only graph reference; encrypted original remains available.
+            # Native download uses the uploaded file, not any Chat record.
+            with page.expect_download() as dl:
+                canvas.get_by_role('button',name='↓ 下載').click()
+            assert dl.value.suggested_filename=='owned.md' and Path(dl.value.path()).read_bytes()==b'# Uploaded note\n\nEdited'
+            # Soft delete preserves the uploaded bytes in recycle; Chat originals stay intact.
             canvas.get_by_role('button',name='− 刪除').click()
             canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
             expect(canvas.locator('.mm-node')).to_have_count(2)
             has_file=page.evaluate('''async actor=>{const {openChatStore}=await import('/assets/chat/storage.mjs');const s=await openChatStore(actor);try{let cursor;do{const p=await s.page('paging-fixture',cursor,20,false);for(const m of p.messages)for(const f of m.files)if(f.name==='old note.md')return (await s.file('paging-fixture',f)).data.includes(btoa('# Saved note'));cursor=p.older}while(cursor!==null);return false}finally{s.close()}}''',actor)
             assert has_file
+            # Node-owned data survives soft delete and restore, and only a
+            # permanent recycle purge removes its own ciphertext.
+            final_revision=page.evaluate('''async actor=>{
+              const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs');
+              const {openChatStore}=await import('/assets/chat/storage.mjs');
+              const db=await L.openDb(),store=await openChatStore(actor),note=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId;
+              try{
+                const trashed=(await G.recycleNodesPage(db,actor)).rows.find(n=>n.note===note&&n.ownedFile),g=G.createGraphStore(db,actor,note);
+                if(!trashed)throw Error('missing uploaded node in trash');
+                const count=()=>new Promise((ok,no)=>{const r=db.transaction('map-file-data').objectStore('map-file-data').count(IDBKeyRange.bound([actor,note,trashed.id],[actor,note,trashed.id,[]],true,true));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+                if(await count()!==1)throw Error('soft deletion removed data');
+                await g.restoreTrash((await g.info()).revision,trashed.id,trashed.deletedAt);
+                const restored=await g.ownedChunks(trashed.id,store.mindMapFileCodec(note,trashed.id,trashed.fileVersion));
+                if(await new Blob(restored.parts).text()!=='# Uploaded note\\n\\nEdited')throw Error('restore content mismatch');
+                await g.mutate((await g.info()).revision,[{op:'delete',id:trashed.id}]);
+                const entry=(await G.recycleNodesPage(db,actor)).rows.find(n=>n.id===trashed.id);
+                await g.purgeTrash((await g.info()).revision,entry.id,entry.deletedAt);
+                if(await count()!==0)throw Error('purged ciphertext remains');
+                const revision=(await g.info()).revision,c=new BroadcastChannel('cluster-o2:mindmap:'+JSON.stringify([actor,note]));c.postMessage({revision});c.close();return revision;
+              }finally{db.close();store.close()}
+            }''',actor)
+            expect(canvas).to_have_attribute('data-revision',str(final_revision))
+            # The same existing image and PDF viewers accept direct uploads.
+            import base64
+            from pdf_viewer_ui import fixture_pdf
+            png=base64.b64decode(page.evaluate('''()=>{const c=document.createElement('canvas');c.width=c.height=32;c.getContext('2d').fillRect(0,0,32,32);return c.toDataURL().split(',')[1]}'''))
+            for filename,mime,content,selector in (
+              ('owned.png','image/png',png,'.civ-image img[data-ready]'),
+              ('owned.pdf','application/pdf',fixture_pdf(),'.pdfv-sheet canvas')):
+                canvas.get_by_role('button',name='＋ 附件').click()
+                with page.expect_file_chooser() as chooser:
+                    canvas.get_by_role('button',name='＋ 上傳文件').click()
+                chooser.value.set_files({'name':filename,'mimeType':mime,'buffer':content})
+                expect(canvas.locator('.mm-node')).to_have_count(3)
+                canvas.get_by_role('button',name='↗ 開啟').click()
+                expect(chat.locator(selector).first).to_be_visible(timeout=15000)
+                page.go_back(wait_until='commit')
+                expect(canvas).to_be_visible()
+                with page.expect_download() as dl:
+                    canvas.get_by_role('button',name='↓ 下載').click()
+                assert dl.value.suggested_filename==filename and Path(dl.value.path()).read_bytes()==content
+                canvas.get_by_role('button',name='− 刪除').click()
+                canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
+                expect(canvas.locator('.mm-node')).to_have_count(2)
             # Batch delete from the right manager, with explicit confirmation.
             canvas.get_by_role('button',name='多選').click()
             a=canvas.locator('.mm-node').filter(has_text='Node A updated')

@@ -21,7 +21,7 @@ const prefixCursor=(prefix,anchor,direction)=>direction==='prev'
  :IDBKeyRange.bound(anchor?[...prefix,...anchor]:prefix,[...prefix,[]],!!anchor,true);
 const waitTurn=(delay=0)=>new Promise(resolve=>setTimeout(resolve,delay));
 export function openDb(){return new Promise((resolve,reject)=>{
- let blocked=false;const req=indexedDB.open(DB,5);
+ let blocked=false;const req=indexedDB.open(DB,6);
  req.onupgradeneeded=()=>{
   const db=req.result,store=db.objectStoreNames.contains(PROJECTS)?req.transaction.objectStore(PROJECTS):db.createObjectStore(PROJECTS,{keyPath:'key'});
   if(!store.indexNames.contains('account'))store.createIndex('account','accountId');

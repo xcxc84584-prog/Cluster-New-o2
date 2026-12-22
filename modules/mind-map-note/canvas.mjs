@@ -1,4 +1,4 @@
-import {createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
+import {prepareOwnedAttachment,createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
 import {attachmentBadge,attachmentMetadata} from '../chat/attachment-cards.mjs';
 const labels={
  chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
@@ -7,6 +7,8 @@ const labels={
  manage:['節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन'],
  multi:['多選','Multi-select','Sélection multiple','複数選択','Selección múltiple','बहु चयन'],
  clear:['取消選取','Clear selection','Désélectionner','選択解除','Deseleccionar','चयन हटाएँ'],
+ upload:['上傳文件','Upload file','Importer un fichier','ファイルをアップロード','Subir archivo','फ़ाइल अपलोड करें'],
+ download:['下載','Download','Télécharger','ダウンロード','Descargar','डाउनलोड'],
  add:['建立節點','Create node','Créer un nœud','ノード作成','Crear nodo','नोड बनाएँ'],
  open:['開啟','Open','Ouvrir','開く','Abrir','खोलें'],
  rename:['重新命名','Rename','Renommer','名前変更','Renombrar','नाम बदलें'],
@@ -19,11 +21,12 @@ const labels={
  close:['關閉','Close','Fermer','閉じる','Cerrar','बंद करें'],
  dense:['節點密集，請放大或移動畫布','Zoom or pan to see more nodes','Zoomez ou déplacez la vue','拡大または移動','Amplía o desplaza la vista','और नोड देखने के लिए ज़ूम करें'],
  conflict:['資料已變更，請重試','Data changed; retry','Données modifiées ; réessayez','データ変更、再試行','Datos modificados; reintenta','डेटा बदला है; पुनः प्रयास करें'],
+ limit:['檔案大小超過上限','File exceeds upload limit','Fichier trop volumineux','ファイルサイズ上限を超えました','El archivo excede el límite','फ़ाइल अपलोड सीमा से अधिक है'],
  unavailable:['無法開啟資源','Resource unavailable','Ressource indisponible','リソース利用不可','Recurso no disponible','संसाधन उपलब्ध नहीं'],
 };
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,pickAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,audit,onError}){
+export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,audit,onError}){
  let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
@@ -38,7 +41,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
 
  function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
  function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
- const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':'unavailable');onError?.(code)};
+ const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':code==='ATTACHMENT_LIMIT'?'limit':'unavailable');onError?.(code)};
  function transform(){layer.style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;view.style.backgroundSize=20*v.k+'px '+20*v.k+'px';view.style.backgroundPosition=`${v.x}px ${v.y}px`}
  function rect(){return view.getBoundingClientRect()}
  function world(x,y){const r=rect();return {x:(x-r.left-v.x)/v.k,y:(y-r.top-v.y)/v.k}}
@@ -52,7 +55,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   for(const n of rows){
    let b=cards.get(n.id);if(!b){b=make('button','mm-node');b.type='button';b.dataset.node=n.id;cards.set(n.id,b);layer.append(b)}
    b.style.left=n.x+'px';b.style.top=n.y+'px';b.setAttribute('aria-pressed',String(selected.has(n.id)));b.title=n.name;
-   if(b.dataset.name!==n.name||!b.firstChild){b.dataset.name=n.name;b.replaceChildren();if(n.type==='attachment'){b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},['zh','en','fr','ja','es','hi'][lang]||'en'))}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
+   const signature=JSON.stringify([n.name,n.file?.size,lang]);if(b.dataset.name!==signature||!b.firstChild){b.dataset.name=signature;b.replaceChildren();if(n.type==='attachment'){b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},['zh','en','fr','ja','es','hi'][lang]||'en'))}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
    if(selected.has(n.id))selected.set(n.id,n);
   }paintEdges()
  }
@@ -65,13 +68,13 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    const missing=result.nodes.filter(n=>n.type==='chat'&&!titleCache.has(n.chatId));
    if(resolveTitles&&missing.length){const titles=await resolveTitles(missing).catch(()=>missing);for(const n of titles){titleCache.set(n.chatId,n.name);if(titleCache.size>P.cache)titleCache.delete(titleCache.keys().next().value)}}
    const rows=result.nodes.map(n=>{if(!titleCache.has(n.chatId))return n;const name=titleCache.get(n.chatId);titleCache.delete(n.chatId);titleCache.set(n.chatId,name);return {...n,name}});if(!active||serial!==epoch||drag?.kind==='nodes')return;paint(rows,result.edges);
-   root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
+   root.dataset.revision=String(result.revision);root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
    status.textContent=result.more?t('dense'):result.nodes.length+' / '+result.count;
   }catch(e){if(active&&serial===epoch)report(e.code)}finally{refreshInFlight=false;if(refreshAgain){refreshAgain=false;schedule()}}
  }
- async function execute(ops,expected=rev){
+ async function execute(ops,expected=rev,uploads=new Map()){
   if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
-  try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops));return true}
+  try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));return true}
   catch(e){report(e.code);return false}
   finally{pending=false;if(active){await refresh();drawSide();root.setAttribute('aria-busy','false')}}
  }
@@ -82,15 +85,25 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   side.replaceChildren();const h=make('h3','',t('manage')+' · '+selected.size);side.append(h);button(side,'× '+t('close'),()=>{side.hidden=true});
   if(mode){
    const name=make('input');name.placeholder=t('name');name.maxLength=120;side.append(name);
-   button(side,'＋ '+t('add'),async()=>{
-    const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2);
+   const input=mode==='attachment'?make('input'):null;
+   if(input){input.type='file';input.className='mm-file-input';input.setAttribute('aria-label',t('upload'));side.append(input)}
+   const add=button(side,'＋ '+t(input?'upload':'add'),async()=>{
+    if(pending||add.disabled)return;
+    const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2),expected=rev;
     const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value||t(mode),x:pos.x-P.width/2,y:pos.y-P.height/2};
-    if(mode==='attachment'){try{const ref=await pickAttachment?.();if(!ref)return;n.ref=ref.ref;n.file=ref.file;n.name=name.value||ref.file.name}catch{report();return}}
-    if(await execute([n])){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
-   });return;
+    const uploads=new Map();
+    if(input){
+     const file=input.files?.[0];if(!file){input.click();return}
+     add.disabled=true;input.disabled=true;
+     try{const store=await getChats();const upload=await prepareOwnedAttachment(file,store.mindMapFileCodec(note,n.id));if(!active)return;n.name=name.value.trim()||file.name.slice(0,120);uploads.set(n.id,upload)}
+     catch(e){report(e.code);return}finally{add.disabled=false;input.disabled=false}
+    }
+    if(await execute([n],expected,uploads)){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
+   });if(input){input.hidden=true;input.onchange=()=>{if(input.files?.length)add.click()}}return;
   }
   const rows=[...selected.values()],one=rows.length===1?rows[0]:null;
   if(one){
+   if(one.type==='attachment'&&downloadAttachment)button(side,'↓ '+t('download'),()=>void downloadAttachment(one).catch(()=>report()));
    if(one.type==='attachment'&&editAttachmentPermission)button(side,'⚙ '+t('permission'),()=>void editAttachmentPermission(one).catch(()=>report()));
    button(side,'↗ '+t('open'),async()=>{try{const n=(await graph.read(one.id)).node;if(n.type==='chat')await openChat?.(n);else await openAttachment?.(n)}catch{report()}});
    const name=make('input');name.value=one.name;name.maxLength=120;side.append(name);

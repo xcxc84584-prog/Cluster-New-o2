@@ -53,6 +53,7 @@ def main():
               async function rejected(fn,code){try{await fn();throw Error('should reject '+code)}catch(e){assert(e.code===code||e.message===code,'expected '+code+' got '+(e.code||e.message))}}
               const create=async id=>L.createProject(db,{key:actor+'|'+id,accountId:actor,id,name:id,createdAt:Date.now(),revision:0});
               const add=async(g,id,name=id)=>{const state=await g.info();await g.mutate(state.revision,[{op:'create',id,type:'chat',name,x:10,y:20}]);return (await g.read(id)).node};
+              const seedLegacy=async(note,id,ref,file)=>new Promise((ok,no)=>{const tx=db.transaction(['map-nodes','map-revisions'],'readwrite'),state=tx.objectStore('map-revisions'),q=state.get([actor,note]);tx.oncomplete=ok;tx.onabort=no;tx.onerror=no;q.onsuccess=()=>{const r=q.result||{actor,note,revision:0,count:0};r.revision++;r.count++;state.put(r);tx.objectStore('map-nodes').add({actor,note,id,type:'attachment',name:file.name,x:0,y:0,cx:0,cy:0,ref,file})}});
               const collect=async kind=>{let cursor=null,rows=[];for(let i=0;i<100;i++){const p=await service.list(kind,cursor);rows.push(...p.rows);if(p.next===null)return rows;cursor=p.next}throw Error('unbounded cursor')};
               const by=(rows,id)=>rows.find(n=>n.id===id);
               const writeRoom=async(node,fields)=>{const c=await chats.claim(node.chatId,{waitMs:1500});assert(!!c,'room lock');try{await chats.save({...c.room,messages:c.messages||[],...fields},{keepActive:true})}finally{chats.release(node.chatId)}};
@@ -71,6 +72,21 @@ def main():
                 assert((await chats.mapRoomStatus(a.chatId)).hasDraft,'draft retained');
                 await rejected(()=>service.purgeNode(ta),'VERSION_CONFLICT');
                 out.restoreEdges=true;
+                // Independent uploaded binary: bounded chunk ranges, actor AAD,
+                // transaction rollback, recycle and permanent note purge.
+                await create('owned-files');const gf=G.createGraphStore(db,actor,'owned-files'),source=new Uint8Array(400000);for(let i=0;i<source.length;i++)source[i]=i%251;
+                const upload=await G.prepareOwnedAttachment(new File([source],'independent.bin'),chats.mindMapFileCodec('owned-files','file'));
+                const op={op:'create',type:'attachment',id:'file',name:'independent.bin',x:0,y:0};
+                await rejected(()=>gf.mutate(1,[op],()=>{},new Map([['file',upload]])),'VERSION_CONFLICT');
+                await rejected(()=>gf.read('file'),'NODE_NOT_FOUND');
+                await rejected(()=>gf.mutate(0,[{...op,ref:{roomId:'other',seq:0,fileId:'other'}}]),'ATTACHMENT_UPLOAD_REQUIRED');
+                await gf.mutate(0,[op],()=>{},new Map([['file',upload]]));
+                const span=await gf.ownedChunks('file',chats.mindMapFileCodec('owned-files','file'),393208,393224);
+                assert(span.parts.length===2&&span.parts.flatMap(x=>[...x]).every((b,i)=>b===source[393208+i]),'chunk boundary range');
+                const foreign=await openChatStore('other-account');try{let denied=false;try{await foreign.mindMapFileCodec('owned-files','file').open(0,upload.chunks[0])}catch{denied=true}assert(denied,'actor AAD/key isolation')}finally{foreign.close()}
+                let owned=await L.readProject(db,actor,'owned-files');await L.manageProject(db,actor,owned,null);await service.purgeNote(by(await collect('notes'),'owned-files'));
+                const fileCount=await new Promise((ok,no)=>{const r=db.transaction('map-file-data').objectStore('map-file-data').count(IDBKeyRange.bound([actor,'owned-files'],[actor,'owned-files',[]],true,true));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+                assert(fileCount===0,'note permanent purge reclaimed only its own data');out.ownedFiles=true;
                 // Delete a note, restore its graph and preserve original name / room.
                 let project=await L.readProject(db,actor,'recycle-a');await L.manageProject(db,actor,project,null);
                 const saved=by(await collect('notes'),'recycle-a');assert(saved&&saved.name==='recycle-a','note trash');
@@ -81,7 +97,7 @@ def main():
                 const orphan=by(await collect('rooms'),a.chatId);assert(orphan.hasDraft,'orphan inventory retains draft');
                 // A second live or recycled attachment reference blocks room deletion.
                 await create('recycle-b');const gb=G.createGraphStore(db,actor,'recycle-b');
-                v=await gb.info();await gb.mutate(v.revision,[{op:'create',id:'reference',type:'attachment',name:'existing ref',x:0,y:0,ref:{roomId:a.chatId,seq:0,fileId:'reference-fixture'},file:{name:'ref.md',size:1}}]);
+                await seedLegacy('recycle-b','reference',{roomId:a.chatId,seq:0,fileId:'reference-fixture'},{name:'ref.md',size:1});
                 await rejected(()=>service.purgeRoom(orphan),'ROOM_REFERENCED_OR_CHANGED');
                 v=await gb.info();await gb.mutate(v.revision,[{op:'delete',id:'reference'}]);await rejected(()=>service.purgeRoom(orphan),'ROOM_REFERENCED_OR_CHANGED');
                 await service.purgeNode(by(await collect('nodes'),'reference'));
@@ -100,7 +116,7 @@ def main():
                 await service.purgeRoom(final);assert(await chats.mapRoomStatus(a.chatId)===null,'actual room removed');out.safeRoomPurge=true;
                 // Dangling edge, missing attachment and orphaned graph metadata are
                 // fixture-injected corruption, not simulated repairs.
-                v=await gb.info();await gb.mutate(v.revision,[{op:'create',id:'broken',type:'attachment',name:'missing',x:0,y:0,ref:{roomId:'paging-fixture',seq:0,fileId:'missing'},file:{name:'missing.md',size:1}}]);
+                await seedLegacy('recycle-b','broken',{roomId:'paging-fixture',seq:0,fileId:'missing'},{name:'missing.md',size:1});
                 const broken=by(await collect('broken'),'broken');assert(broken.issue==='CHAT_ATTACHMENT_MISSING','broken attachment classified');
                 await service.recycleBroken(broken);assert(by(await collect('nodes'),'broken'),'broken reference safely recycled');
                 await add(gb,'edge-source');await new Promise((ok,no)=>{const tx=db.transaction('map-edges','readwrite');tx.oncomplete=ok;tx.onabort=no;tx.objectStore('map-edges').put({actor,note:'recycle-b',from:'edge-source',to:'missing-node'})});

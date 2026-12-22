@@ -740,6 +740,14 @@ export async function openChatStore(actor) {
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
    active, read, summaries, close,
+   // Independent Note attachments use the existing non-exportable actor key,
+   // with a distinct authenticated namespace. No room or message is created.
+   mindMapFileCodec(note,node,version=1){
+    if(closed||!validMapScope({note,node})||!Number.isSafeInteger(version)||version<1)throw fault('INVALID_ATTACHMENT_REFERENCE');
+    const aad=i=>JSON.stringify(['mindmap-upload.v1',actor,note,node,version,i]);
+    const check=i=>{if(closed||!Number.isSafeInteger(i)||i<0)throw fault('INVALID_ATTACHMENT_REFERENCE')};
+    return Object.freeze({seal:async(i,bytes)=>{check(i);return sealBytes(aad(i),bytes)},open:async(i,record)=>{check(i);return unsealBytes(aad(i),record)}});
+   },
    // Recycle inventory decrypts only room headers in bounded actor pages.
    // General rooms are never returned, nor are drafts/credentials/messages.
    async mapRoomStatus(id){
