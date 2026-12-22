@@ -82,13 +82,16 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
  const existing=instances.get(host);if(existing)return existing;
  if(typeof accountId!=='string'||!accountId)throw new TypeError('Missing account scope');
  const legacyKey='cluster-o2:mind-map-notes:v1:'+accountId;
- let lang=Number(language)||0,active=null,disposed=false,db=null,channel=null,notes=[],ready=false,writing=false;
+ let lang=Number(language)||0,active=null,disposed=false,db=null,channel=null,notes=[],ready=false,writing=false,refreshSeq=0;
  const notifyKey='cluster-o2:mind-map-note:changed:'+accountId;
  async function refresh(){
   if(disposed||!db)return;
-  try{const rows=await readProjects(db,accountId);if(disposed)return;
-   notes=rows.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)||b.id.localeCompare(a.id));render();
-  }catch{showError()}
+  const seq=++refreshSeq;
+  try{const rows=await readProjects(db,accountId);if(disposed||seq!==refreshSeq)return;
+   notes=rows.sort((a,b)=>(b.createdAt||0)-(a.createdAt||0)||b.id.localeCompare(a.id));
+   if(active)active=notes.find(note=>note.id===active.id)||null;
+   error.hidden=true;render();
+  }catch{if(seq===refreshSeq)showError()}
  }
  function broadcast(){channel?.postMessage({type:'changed'});try{localStorage.setItem(notifyKey,String(Date.now())+Math.random())}catch{}}
  function onStorage(e){if(e.key===notifyKey)void refresh()}
@@ -137,7 +140,7 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
   try{
    await transaction(db,'readwrite',store=>{store.add(note)});
    if(disposed)return;
-   active=note;dialog.close();broadcast();await refresh();
+   active=note;dialog.close();dialogError.hidden=true;error.hidden=true;broadcast();await refresh();
   }catch{dialogError.textContent=tr('error',lang);dialogError.hidden=false;showError()}finally{writing=false;submit.disabled=false}
  });
  const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;disposed=true;if(dialog.open)dialog.close();removeEventListener('storage',onStorage);channel?.close();db?.close();shell.remove();dialog.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
