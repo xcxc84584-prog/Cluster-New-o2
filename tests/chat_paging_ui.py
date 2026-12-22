@@ -105,6 +105,23 @@ def main():
               db.close();return result.data.byteLength;
             }""",actor)
             assert cipher_length < 10000, cipher_length
+            # Library search must not populate the transcript or read attachment bytes.
+            # Remove the derived index to exercise the paged V6 -> V7 backfill.
+            tab.evaluate("""async () => {
+              const req=indexedDB.open('cluster-o2-chat-v1');
+              const db=await new Promise((ok,no)=>{req.onsuccess=()=>ok(req.result);req.onerror=no});
+              const tx=db.transaction(['libraryIndex','libraryProgress'],'readwrite');
+              tx.objectStore('libraryIndex').clear();tx.objectStore('libraryProgress').clear();
+              await new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=no});db.close();
+            }""")
+            if frame.locator('#plus').get_attribute('aria-expanded')=='false':
+                frame.locator('#plus').click()
+            frame.locator('#tools').get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            frame.locator('#tools').get_by_role('button',name='文件庫',exact=True).evaluate('b=>b.click()')
+            expect(frame.locator('#workspace .attachment-hit')).to_have_count(2)
+            assert body.evaluate('()=>pageReads.files') == 0
+            frame.locator('#tools').get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            expect(rows).to_have_count(20)
 
             frame.locator('#msg').fill('changed with earlier messages unloaded')
             workspace=frame.locator('#workspace')
