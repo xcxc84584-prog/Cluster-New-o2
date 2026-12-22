@@ -27,11 +27,11 @@ export function createThumbnailLoader({concurrency=2,bytes=32*1024*1024,entries=
   }
  }
  return {
-  load(key,load,alive=()=>true){
+  load(key,load,alive=()=>true,priority=false){
    const cached=cache.get(key);if(cached)return Promise.resolve(cached);
-   const existing=pending.get(key);if(existing){existing.alive.push(alive);return existing.promise;}
+   const existing=pending.get(key);if(existing){existing.alive.push(alive);const pos=queue.indexOf(existing);if(priority&&pos>0){queue.splice(pos,1);queue.unshift(existing);}return existing.promise;}
    let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});
-   const job={key,load,alive:[alive],epoch,promise,resolve,reject};pending.set(key,job);queue.push(job);pump();return promise;
+   const job={key,load,alive:[alive],epoch,promise,resolve,reject};pending.set(key,job);if(priority)queue.unshift(job);else queue.push(job);pump();return promise;
   },
   clear(){epoch++;cache.clear();pending.clear();for(const job of queue.splice(0))job.resolve(null);}
  };
