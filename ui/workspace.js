@@ -111,7 +111,7 @@ async function openNotes(){
  try{
   const {attachMindMapNote}=await import('/assets/mind-map-note/index.mjs');
   if(epoch===noteEpoch&&currentPage==='notes'&&account&&!adminMode)
-   noteWorkspace=attachMindMapNote($('notesWorkspace'));
+   noteWorkspace=attachMindMapNote($('notesWorkspace'),{accountId:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value});
  }catch{
   if(epoch===noteEpoch&&currentPage==='notes')collector?.add('NOTE_INIT_FAILED','Mind Map Note initialization failed.');
  }
@@ -325,6 +325,7 @@ $('notesNav').onclick=e=>{e.preventDefault();if(account)switchPage('notes')};
 $('lang').addEventListener('change',syncChatTheme);$('bg').addEventListener('input',syncChatTheme);new MutationObserver(syncChatTheme).observe(document.documentElement,{attributes:true,attributeFilter:['style']});addEventListener('resize',syncChatTheme);
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
+$('lang').addEventListener('change',()=>noteWorkspace?.setLanguage(+$('lang').value));
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 const workspaceHeader=document.querySelector('body > header');
 function syncNavAnchor(){
