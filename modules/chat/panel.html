@@ -856,7 +856,10 @@ function applyRoomReplica(snapshot){
  if(Number.isSafeInteger(revision)&&revision===appliedRevision&&replicaMessage!==3)return;
  appliedRevision=revision;
  const w=$('workspace'),top=w.scrollTop,tail=followsTail(w);
- pagingEpoch++;loadingOlder=false;libraryLoading=false;
+ pagingEpoch++;loadingOlder=false;
+ const libraryChanged=!snapshot.delta||snapshot.removed?.length>0||snapshot.messages.some(m=>
+  m.files.length||m.favorite||libraryRows.some(row=>row._seq===m._seq))||
+  (view==='favorites'&&JSON.stringify(favoriteFiles)!==JSON.stringify(snapshot.room.favoriteFiles||[]));
  roomState=snapshot.room;customName=roomState.customName||'';
  if(snapshot.delta){
   const minimum=olderCursor===null?-Infinity:(messages[0]?._seq??olderCursor);
@@ -870,7 +873,7 @@ function applyRoomReplica(snapshot){
  log=roomState.run;archivedRuns[chatId]=roomState.archivedRuns||[];
  if(!sameRun)collapsed=log?.state!==0;
  if(replicaMessage!==2)replicaMessage=0;
- syncChatName();renderReplicaBanner();if(view!=='chat'){resetLibrary();void loadLibrary();}else{renderMessages();w.scrollTop=tail?w.scrollHeight:top;}
+ syncChatName();renderReplicaBanner();if(view!=='chat'){if(libraryChanged){resetLibrary();void loadLibrary();}}else{renderMessages();w.scrollTop=tail?w.scrollHeight:top;}
 }
 $('replicaEdit').onclick=async()=>{
  if(!ready||!roomObserver||hasWork()||replicaMessage===3)return;
@@ -1744,6 +1747,7 @@ function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush){
    }
    if(at>=0)msg.files.splice(at,1,next);else msg.files.push(next);
    target.updated=next;target.attach();await persist(target.original?{libraryEdits:[msg]}:undefined);await flush();
+   if(room===chatId&&view!=='chat'&&!fileIO&&!selectionMode){resetLibrary();void loadLibrary();}
   },
  });
 }
