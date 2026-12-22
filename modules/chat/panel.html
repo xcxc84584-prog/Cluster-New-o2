@@ -177,7 +177,7 @@ import {isViewableImage,createImageViewer} from "./image-viewer.mjs";
 import {createMarkdownViewer} from "./markdown-viewer.mjs";
 import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
-import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY} from "../core/ai-main-core.mjs";
+import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,markdownText} from "./artifact-host.mjs";
 import {createThumbnailLoader,resizeThumbnail} from './loading.mjs';
 import {openChatStore} from "./storage.mjs";
@@ -339,7 +339,7 @@ async function downloadNative(room,files){
 }
 async function downloadExactFile(file){return downloadNative(chatId,[file]);}
 const loadFile=async f=>typeof f.data==='string'?f:store.file(chatId,f);
-const imageViewer=createImageViewer({language:()=>lang,download,load:loadFile});
+const imageViewer=createImageViewer({language:()=>lang,download,load:loadFile,preview:async(file,alive)=>loadThumbnail(file,CHAT_LOADING_POLICY.previewSide,alive)});
 const previewable=new WeakMap();
 function canPreviewImage(file){
  if(!previewable.has(file))previewable.set(file,file._file && !file.data ? file._viewable===true : isViewableImage(file));
@@ -510,16 +510,30 @@ function finishStreamPaint(state){
  finally{if(state===streamPaint)streamPaint=null;}
 }
 const thumbnailUrls=new Set(),thumbnailFiles=new WeakMap();
-const thumbnails=createThumbnailLoader({concurrency:(navigator.deviceMemory||4)<=4?1:2,resize:file=>resizeThumbnail(file,file.thumbnailSide)});
+const lowMemory=(navigator.deviceMemory||4)<=4,lp=CHAT_LOADING_POLICY;
+const thumbnails=createThumbnailLoader({concurrency:lowMemory?lp.thumbnailWorkersLow:lp.thumbnailWorkersHigh,bytes:lp.thumbnailMemoryBytes,entries:lp.thumbnailMemoryEntries,resize:blob=>blob});
+function loadThumbnail(file,side,valid=()=>true){
+ const room=chatId,target=store,ref=file._file;
+ const alive=()=>valid()&&room===chatId&&target===store&&!disposed;
+ const key=ref?JSON.stringify([room,ref,side]):file;
+ return thumbnails.load(key,async()=>{
+  if(ref&&target){const cached=await target.thumbnailRead(room,ref,side).catch(()=>null);if(cached)return cached;}
+  if(!alive())return null;
+  const full=typeof file.data==='string'?file:await target.file(room,file);
+  if(!alive()||!isViewableImage(full))return null;
+  const blob=await resizeThumbnail(full,side);
+  if(blob&&ref&&alive())await target.thumbnailWrite(room,ref,side,blob).catch(()=>{});
+  return blob;
+ },alive);
+}
 const thumbnailObserver = new IntersectionObserver(entries=>{
  for(const entry of entries){
   if(!entry.isIntersecting)continue;
   const img=entry.target;thumbnailObserver.unobserve(img);
   const f=thumbnailFiles.get(img),room=chatId,target=store;if(!f)continue;
   const alive=()=>img.isConnected&&room===chatId&&target===store&&!disposed;
-  const ref=f._file||f;
-  const side=view==='images'?256:512;const key=typeof ref==='string'?JSON.stringify([room,ref,side]):ref;
-  void thumbnails.load(key,async()=>{const full=typeof f.data==='string'?f:await target.file(room,f);return isViewableImage(full)?{...full,thumbnailSide:side}:null;},alive).then(blob=>{
+  const side=view==='images'?CHAT_LOADING_POLICY.thumbnailSide:CHAT_LOADING_POLICY.inlineSide;
+  void loadThumbnail(f,side,alive).then(blob=>{
    if(!alive()||!blob)return;
    const url=URL.createObjectURL(blob);thumbnailUrls.add(url);img.src=url;
   }).catch(()=>{});
@@ -592,9 +606,9 @@ $('chatHistory').addEventListener('close',()=>queueMicrotask(()=>host?.restoreHi
 let roomState=null,favoriteFiles=[],switching=false,fileIO=false;
 let olderCursor=null,nextMessageSeq=0,loadingOlder=false,pagingEpoch=0,libraryLoading=false;
 let libraryRows=[],libraryCursor=undefined,libraryStart=undefined,libraryBack=[],libraryEpoch=0,librarySearchTimer=0,chatScroll=null,librarySelectAll=false,libraryOffset=0,libraryHeld=new Map();
-const libraryLimit=(navigator.deviceMemory||4)<=4?30:60;
+const libraryLimit=lowMemory?lp.libraryRowsLow:lp.libraryRowsHigh;
 let chatWindowEnd=null;
-const chatWindowLimit=(navigator.deviceMemory||4)<=4?80:120;
+const chatWindowLimit=lowMemory?lp.chatRowsLow:lp.chatRowsHigh;
 const chatWindowStop=()=>Math.min(messages.length,chatWindowEnd??messages.length);
 const chatWindowStart=()=>Math.max(0,chatWindowStop()-chatWindowLimit);
 let chatId=crypto.randomUUID?.()||String(Date.now());
