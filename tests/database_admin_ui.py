@@ -26,7 +26,7 @@ def main():
             page.locator('#databasePassword').fill('fixture-database-admin-password')
             page.locator('#databaseLoginSubmit').click()
             expect(login).to_be_hidden()
-            for control in ('#deleteResults','#userTab','#chatNav','#wpsNav','#permissionNav'):
+            for control in ('#deleteResults','#userTab','#chatNav','#notesNav','#wpsNav','#permissionNav'):
                 expect(page.locator(control)).to_be_hidden()
             page.locator('#explorerToggle').click()
             expect(page.locator('#logNav')).to_be_visible()

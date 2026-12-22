@@ -46,6 +46,8 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/command-core/index.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/wps/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/wps").exists())
+        self.assertTrue((root/"backend/dist/assets/mind-map-note/index.mjs").is_file())
+        self.assertFalse((root/"pages-dist/assets/mind-map-note").exists())
 
     def test_pdfjs_and_fonts_are_required_worker_assets(self):
         builder.build(worker_only=True)

@@ -10,6 +10,8 @@ const sessions=new Map();
 const devices=new Map();
 const events=[];
 const adminFixture=process.argv[4]==='database';
+// Notes regression needs the same Google identity across logout/re-login.
+const noteAccounts=process.argv[4]==='notes'?new Map():null;
 const adminSessions=new Set();
 if(adminFixture)for(let i=0;i<62;i++){
  const id=crypto.randomUUID(),timestamp=new Date(Date.now()-i*1000-10000).toISOString();
@@ -32,7 +34,8 @@ const store={
    },recordSystemEvent:async e=>events.push(e)}:{}),
   agent:memoryAgent(sessions),
   ready:async()=>true,
-  signIn:async({id,name,tokenHash,audit,previous})=>{
+  signIn:async({id,subject,name,tokenHash,audit,previous})=>{
+    if(noteAccounts){id=noteAccounts.get(subject)||id;noteAccounts.set(subject,id)}
     if (previous) sessions.delete(previous);
     sessions.set(tokenHash,{id,name});
     events.push(...audit.events.map(e=>({...e,actor_id:id})));
@@ -57,7 +60,7 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
 });
-const assets=new Set(['/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs'].map(n=>'/assets/core/'+n),...['registry.mjs','cli.mjs','markdown.mjs','pdf.mjs','pdf-worker.mjs','pdf-compose.mjs','pdf-quality.mjs','templates.mjs','references.mjs'].map(n=>'/assets/artifact/'+n),...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
+const assets=new Set(['/assets/mind-map-note/index.mjs','/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs'].map(n=>'/assets/core/'+n),...['registry.mjs','cli.mjs','markdown.mjs','pdf.mjs','pdf-worker.mjs','pdf-compose.mjs','pdf-quality.mjs','templates.mjs','references.mjs'].map(n=>'/assets/artifact/'+n),...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
    ...(adminFixture?{DATABASE_PASSWORD:'fixture-database-admin-password'}:{}),
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),

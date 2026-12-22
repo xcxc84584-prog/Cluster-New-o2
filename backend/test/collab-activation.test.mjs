@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {withAuditFixtureLock} from './audit-fixture.mjs';
 import {agentRoute} from '../src/agent.mjs';
 import {collabRoute} from '../src/plugins/collab-api.mjs';
 import {createReadOnlyRuntime} from '../src/collab-readonly.mjs';
@@ -85,7 +86,14 @@ test('PostgreSQL session-bound runtime rejects cross-account access, logout and 
   a=new Client({connectionString:connection.href});b=new Client({connectionString:connection.href});
   await Promise.all([a.connect(),b.connect()]);
   const exec=async(c,sql,args=[])=>{const r=await c.query(sql,args);return r.rows};
-  for(const p of ['001_google.sql','002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
+  // Roles are cluster-global, but advisory locks belong to a database. Use
+  // the shared admin connection for the same bootstrap lock as Google/authority,
+  // even though the actual migration runs in this isolated test database.
+  await withAuditFixtureLock(sql=>admin.query(sql),async()=>{
+   const sql=await readFile(new URL('../../db/001_google.sql',import.meta.url),'utf8');
+   try{await a.query(sql);await a.query(sql)}catch(error){await a.query('ROLLBACK');throw error}
+  });
+  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','018_collab_readonly_access.sql']){const sql=await readFile(new URL('../../db/'+p,import.meta.url),'utf8');await a.query(sql);await a.query(sql)}
   const id=crypto.randomUUID(),other=crypto.randomUUID(),treeId=crypto.randomUUID(),h='a'+crypto.randomUUID().replaceAll('-','')+crypto.randomUUID().replaceAll('-','').slice(0,31),j='b'+h.slice(1);
   await a.query('INSERT INTO cluster_o2_google.accounts(id,google_sub,display_name) VALUES($1::uuid,$1::uuid::text,\'a\'),($2::uuid,$2::uuid::text,\'b\')',[id,other]);
   await a.query("INSERT INTO cluster_o2_google.sessions VALUES($1,$2,now()+interval '10 minutes'),($3,$4,now()+interval '10 minutes')",[h,id,j,other]);
