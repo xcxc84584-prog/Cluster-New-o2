@@ -49,3 +49,5 @@
 #historyStatus{color:var(--muted);font-size:12px;flex:none;margin:5px 0 0}
 #historyStatus:empty{display:none}
 @media(max-height:465px){#chatHistory{padding:9px 12px}#chatHistory header{margin-bottom:6px;padding-bottom:3px}#chatHistory .history-search{margin-bottom:4px}#historyBatch{margin-top:5px;padding-top:4px}.history-batchhead{margin-bottom:2px}}
+
+.history-task-status{display:block;font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.history-task-status[hidden]{display:none}

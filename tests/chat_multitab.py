@@ -144,6 +144,7 @@ def workspace_ui(project):
             context = browser.new_context(ignore_https_errors=True, viewport={'width':375,'height':780})
             fixture=FIXTURE.replace('  if(perf.quotaMode){','  perf.modelRequests=(perf.modelRequests||0)+1;\n  if(perf.quotaMode){')
             fixture=fixture.replace("     let packet='';",r'''     if(perf.toolAfterRelease){
+      perf.toolAfterRelease=false;
       const tool={index:0,id:'detached-tool',function:{name:'wps',arguments:JSON.stringify({command:'wps direct system status'})}};
       out.enqueue(enc.encode(event({choices:[{delta:{tool_calls:[tool]},finish_reason:'tool_calls'}]})+'data: [DONE]\n\n'));
       finish();return;
@@ -304,6 +305,67 @@ def workspace_ui(project):
             second.locator('#workspaceHistory').click()
             fb.locator('.history-row').filter(has_text='Multi-tab room B').click()
             expect(fb.locator('#msg')).to_have_value('Browser tab two draft')
+            # Two BYOK rooms in the same document can execute simultaneously.
+            # Cancellation of one detached task must not abort, repaint, or
+            # write into the other room. The third foreground draft is isolated.
+            second.locator('#workspaceNewChat').click()
+            expect(fb.locator('#binding')).to_contain_text('••••')
+            second.locator('#workspaceChatName').fill('Parallel task A')
+            second.locator('#workspaceChatName').press('Enter')
+            second.evaluate("Object.assign(streamFixture,{header:'Parallel A',deltas:0,release:false,toolAfterRelease:false})")
+            baseline=second.evaluate('streamFixture.modelRequests||0')
+            fb.locator('#msg').fill('Parallel request A')
+            fb.locator('#send').click()
+            expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Parallel A')
+            second.locator('#workspaceNewChat').click()
+            expect(fb.locator('#detachedTask')).to_be_visible()
+            second.locator('#workspaceChatName').fill('Parallel task B')
+            second.locator('#workspaceChatName').press('Enter')
+            second.evaluate("streamFixture.header='Parallel B'")
+            fb.locator('#msg').fill('Parallel request B')
+            fb.locator('#send').click()
+            expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Parallel B')
+            assert second.evaluate('streamFixture.modelRequests')==baseline+2
+            second.locator('#workspaceNewChat').click()
+            expect(fb.locator('#backgroundTasks [data-background-cancel]')).to_have_count(2)
+            fb.locator('#msg').fill('Independent foreground draft')
+            fb.locator('#backgroundTasks [data-background-cancel]').filter(has_text='Parallel task A').click()
+            expect(fb.locator('#backgroundTasks [data-background-cancel]')).to_have_count(0)
+            expect(fb.locator('#detachedTask')).to_be_visible()
+            second.evaluate('streamFixture.release=true')
+            expect(fb.locator('#detachedTask')).to_be_hidden(timeout=15000)
+            expect(fb.locator('#msg')).to_have_value('Independent foreground draft')
+            expect(fb.locator('.msgrow')).to_have_count(0)
+            second.locator('#workspaceHistory').click()
+            expect(fb.locator('.history-row').filter(has_text='Parallel task A')).to_have_attribute('data-task-status','STOPPED')
+            expect(fb.locator('.history-row').filter(has_text='Parallel task B')).to_have_attribute('data-task-status','COMPLETED')
+            fb.locator('.history-row').filter(has_text='Parallel task B').click()
+            expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail')
+            expect(fb.locator('.msgrow:not(.self) .markdown')).not_to_contain_text('Parallel A')
+            # Explicit background continuation must reuse the original task and
+            # run the next provider round only after the normal tool gateway.
+            second.locator('#workspaceNewChat').click()
+            second.locator('#workspaceChatName').fill('Background tool origin')
+            second.locator('#workspaceChatName').press('Enter')
+            second.evaluate("Object.assign(streamFixture,{header:'Background tool round',deltas:360,release:false,toolAfterRelease:true})")
+            baseline=second.evaluate('streamFixture.modelRequests')
+            fb.locator('#msg').fill('Continue tools in the original room')
+            fb.locator('#send').click()
+            expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Background tool round')
+            second.locator('#workspaceNewChat').click()
+            fb.locator('[data-background-continue]').click()
+            expect(fb.locator('[data-background-continue]')).to_have_count(0)
+            fb.locator('#msg').fill('Do not modify this draft')
+            second.evaluate('streamFixture.release=true')
+            expect(fb.locator('#detachedTask')).to_be_hidden(timeout=30000)
+            assert second.evaluate('streamFixture.modelRequests')==baseline+2
+            expect(fb.locator('#msg')).to_have_value('Do not modify this draft')
+            second.locator('#workspaceHistory').click()
+            expect(fb.locator('.history-row').filter(has_text='Background tool origin')).to_have_attribute('data-task-status','COMPLETED')
+            fb.locator('.history-row').filter(has_text='Background tool origin').click()
+            expect(fb.locator('.msgrow:not(.self) .markdown')).to_contain_text('Completed tail')
+            fb.locator('.runhead').last.click()
+            expect(fb.locator('.runrow')).to_have_count(1)
             assert not errors, errors
             browser.close()
         finally:
