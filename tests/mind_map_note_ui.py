@@ -175,6 +175,51 @@ def main():
             note.locator('.note-search').fill('')
             expect(note.locator('.note-card')).to_have_count(1)
             expect(note.locator('.note-card .note-name')).to_have_text('UI smoke note')
+            # Three equal action buttons remain a single row across locales and widths.
+            if toggle.get_attribute("aria-expanded")=="true":
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-expanded","false")
+            for width in (320,390,768,1280):
+                page.set_viewport_size({'width':width,'height':760})
+                for lang in range(6):
+                    page.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
+                    actions=note.locator('.note-head-actions')
+                    expect(actions.locator('button')).to_have_count(3)
+                    assert actions.evaluate('''e=>{
+                      const r=e.getBoundingClientRect(),bs=[...e.children],a=bs.map(b=>b.getBoundingClientRect());
+                      return a.every((x,i)=>Math.abs(x.top-a[0].top)<1&&Math.abs(x.width-a[0].width)<1&&
+                        Math.abs(x.height-a[0].height)<1&&x.left>=r.left-.5&&x.right<=r.right+.5&&
+                        (i===0||x.left>=a[i-1].right)&&bs[i].scrollWidth<=bs[i].clientWidth+1)
+                    }'''),(width,lang)
+                    note.locator('.note-permission').click()
+                    edit=page.locator('dialog.pp-note-editor')
+                    expect(edit.locator('.pp-note-name')).to_have_text('UI smoke note')
+                    expect(edit.locator('.pp-note-header button')).to_have_count(0)
+                    expect(edit.locator('.pp-hex')).to_be_visible()
+                    assert edit.locator('.pp-note-header').evaluate('''e=>{
+                      const a=[...e.children].map(n=>n.getBoundingClientRect()),r=e.getBoundingClientRect();
+                      return a.length===3&&a.every((x,i)=>x.left>=r.left-.5&&x.right<=r.right+.5&&
+                        Math.abs((x.top+x.bottom)/2-(a[0].top+a[0].bottom)/2)<1&&
+                        (i===0||x.left>=a[i-1].right)&&x.width>0)
+                    }'''),(width,lang)
+                    expect(edit.locator('.pp-cards button')).to_have_count(4)
+                    edit.locator('.pp-save button').click()
+                    expect(edit).to_have_count(0)
+            page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+            page.set_viewport_size({'width':390,'height':760})
+            note.locator('.note-permission').click()
+            edit=page.locator('dialog.pp-note-editor')
+            expect(edit.locator('.pp-hex')).to_have_text('00')
+            edit.locator('.pp-cards button').first.click()
+            code=edit.locator('.pp-hex').inner_text()
+            assert code!='00'
+            edit.locator('.pp-save button').click()
+            expect(edit).to_have_count(0)
+            note.locator('.note-permission').click()
+            expect(edit.locator('.pp-hex')).to_have_text(code)
+            edit.locator('.pp-save button').click()
+            expect(edit).to_have_count(0)
+            page.set_viewport_size({'width':1280,'height':760})
             # A canceled create must not persist a project.
             note.locator('.note-head button[data-action=create-note]').click()
             expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
