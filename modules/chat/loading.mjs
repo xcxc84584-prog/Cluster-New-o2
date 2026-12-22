@@ -1,0 +1,55 @@
+// Derived data only. Never erase attachment bodies or agent checkpoints.
+export class ByteLRU{
+ constructor(bytes,entries){this.bytes=bytes;this.entries=entries;this.size=0;this.items=new Map();}
+ get(key){const entry=this.items.get(key);if(!entry)return;this.items.delete(key);this.items.set(key,entry);return entry.value;}
+ set(key,value,size){
+  if(!Number.isFinite(size)||size<0||size>this.bytes)return;
+  const prior=this.items.get(key);if(prior){this.size-=prior.size;this.items.delete(key);}
+  this.items.set(key,{value,size});this.size+=size;
+  while(this.size>this.bytes||this.items.size>this.entries){
+   const oldest=this.items.keys().next().value;this.size-=this.items.get(oldest).size;this.items.delete(oldest);
+  }
+ }
+ clear(){this.items.clear();this.size=0;}
+}
+export function createThumbnailLoader({concurrency=2,bytes=32*1024*1024,entries=256,resize}){
+ const cache=new ByteLRU(bytes,entries),pending=new Map(),queue=[];
+ let active=0,epoch=0;
+ function pump(){
+  while(active<concurrency&&queue.length){
+   const job=queue.shift();
+   if(job.epoch!==epoch||!job.alive.some(fn=>fn())){pending.delete(job.key);job.resolve(null);continue;}
+   active++;
+   Promise.resolve().then(job.load).then(resize).then(blob=>{
+    if(job.epoch===epoch&&blob)cache.set(job.key,blob,blob.size);
+    job.resolve(job.epoch===epoch?blob:null);
+   },job.reject).finally(()=>{if(pending.get(job.key)===job)pending.delete(job.key);active--;pump();});
+  }
+ }
+ return {
+  load(key,load,alive=()=>true){
+   const cached=cache.get(key);if(cached)return Promise.resolve(cached);
+   const existing=pending.get(key);if(existing){existing.alive.push(alive);return existing.promise;}
+   let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b;});
+   const job={key,load,alive:[alive],epoch,promise,resolve,reject};pending.set(key,job);queue.push(job);pump();return promise;
+  },
+  clear(){epoch++;cache.clear();pending.clear();for(const job of queue.splice(0))job.resolve(null);}
+ };
+}
+export async function resizeThumbnail(file,side=256){
+ const data=file?.data;if(typeof data!=='string')return null;
+ const comma=data.indexOf(',');if(comma<0||!/^data:(?:image\/(?:png|jpeg)|application\/octet-stream);base64,/i.test(data))return null;
+ const raw=atob(data.slice(comma+1)),bytes=new Uint8Array(raw.length);
+ for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
+ const mime=data.slice(5,data.indexOf(';'));
+ const blob=new Blob([bytes],{type:mime==='application/octet-stream'?(/\.png$/i.test(file.name)?'image/png':'image/jpeg'):mime});
+ const bitmap=await createImageBitmap(blob);
+ try{
+  const ratio=Math.min(1,side/Math.max(bitmap.width,bitmap.height));
+  const width=Math.max(1,Math.round(bitmap.width*ratio)),height=Math.max(1,Math.round(bitmap.height*ratio));
+  const canvas=typeof OffscreenCanvas==='function'?new OffscreenCanvas(width,height):Object.assign(document.createElement('canvas'),{width,height});
+  const ctx=canvas.getContext('2d');if(!ctx)return null;ctx.drawImage(bitmap,0,0,width,height);
+  return canvas.convertToBlob?await canvas.convertToBlob({type:'image/webp',quality:.8}):
+   await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.8));
+ }finally{bitmap.close();}
+}
