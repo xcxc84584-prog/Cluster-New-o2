@@ -61,16 +61,22 @@ export function permissionSlidersIcon(){return policyIcon(['M4 6h16M4 12h16M4 18
 export async function showPermissionEditor({title,policy,language=0,save,guard,confirmCount=null}){
  const t=k=>words[k]?.[language]||words[k]?.[1]||k,draft={...policy};
  const d=document.createElement('dialog');d.className='permission-panel pp-note-editor';d.style.width='min(92vw,460px)';
- const header=document.createElement('div');header.className='pp-line';const h=document.createElement('b');h.textContent=t('edit');const close=document.createElement('button');close.textContent='×';close.setAttribute('aria-label',t('close'));header.append(h,close);
- const name=document.createElement('p');name.textContent=title+(confirmCount===null?'':' ('+confirmCount+')');const hex=document.createElement('div');hex.className='pp-hex';const cards=document.createElement('div');cards.className='pp-cards';const status=document.createElement('p');status.setAttribute('role','status');
- const button=document.createElement('button');button.textContent=t('save');const bar=document.createElement('div');bar.className='pp-save';bar.append(button);d.append(header,name,hex,cards,status,bar);document.body.append(d);
+ const header=document.createElement('div');header.className='pp-note-header';
+ const h=document.createElement('b');h.className='pp-note-heading';h.textContent=t('edit');h.title=t('edit');
+ const resource=document.createElement('div');resource.className='pp-note-resource';
+ const name=document.createElement('span');name.className='pp-note-name';name.textContent=title;name.title=title;resource.append(name);
+ if(confirmCount!==null){const count=document.createElement('span');count.className='pp-note-count';count.textContent='('+confirmCount+')';resource.append(count)}
+ const hex=document.createElement('div');hex.className='pp-hex';header.append(h,resource,hex);
+ const cards=document.createElement('div');cards.className='pp-cards';const status=document.createElement('p');status.className='pp-note-status';status.setAttribute('role','status');
+ d.setAttribute('aria-label',t('edit')+' · '+title+(confirmCount===null?'':' ('+confirmCount+')'));
+ const button=document.createElement('button');button.textContent=t('save');const bar=document.createElement('div');bar.className='pp-save';bar.append(button);d.append(header,cards,status,bar);document.body.append(d);
  const css=document.createElement('link');css.rel='stylesheet';css.href='/assets/permission-registry/panel.css';d.prepend(css);
  let busy=false;function draw(){hex.textContent=encodeHex(draft);policyCards(cards,draft,t,draw)}draw();
  return new Promise(resolve=>{
   let finished=false;const finish=value=>{if(finished)return;finished=true;if(d.open)d.close();d.remove();resolve(value)};
-  close.onclick=()=>{if(!busy)finish(false)};d.addEventListener('close',()=>finish(false));d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
-  button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;close.disabled=true;for(const c of cards.children)c.disabled=true;
-   try{await save({...draft});finish(true)}catch{status.textContent=t('error');busy=false;button.disabled=false;close.disabled=false;draw()}};
+  d.addEventListener('close',()=>finish(false));d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
+  button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;for(const c of cards.children)c.disabled=true;
+   try{await save({...draft});finish(true)}catch{status.textContent=t('error');busy=false;button.disabled=false;draw()}};
   if(guard)guard.open(d);else d.showModal()
  });
 }
