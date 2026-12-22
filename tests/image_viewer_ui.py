@@ -92,6 +92,33 @@ def main():
         page.keyboard.press('Escape')
         expect(page.locator('.civ')).to_be_hidden()
         expect(page.locator('#show')).to_be_focused()
+        # A derived preview does not trigger original loading until zoom or
+        # download; zoom promotion preserves exact native download bytes.
+        page.evaluate("""async()=>{
+          viewer.dispose();
+          const {createImageViewer}=await import('/modules/chat/image-viewer.mjs');
+          const c=document.createElement('canvas');c.width=c.height=1400;
+          c.getContext('2d').fillRect(0,0,1400,1400);
+          const data=c.toDataURL('image/png'),raw=atob(data.split(',')[1]);
+          const f={name:'original.png',type:'image/png',data,size:raw.length};
+          const thumb=document.createElement('canvas');thumb.width=thumb.height=256;
+          const previewBlob=await new Promise(ok=>thumb.toBlob(ok));
+          window.previewLoads=0;window.originalLoads=0;window.downloadedBytes=0;
+          window.originalSize=f.size;
+          window.viewer=createImageViewer({language:()=> 'en',
+            preview:async()=>{previewLoads++;return previewBlob;},
+            load:async()=>{originalLoads++;return f;},
+            download:b=>{downloadedBytes=b.size;}});
+          document.querySelector('#show').onclick=()=>viewer.open([f],0);
+        }""")
+        page.locator('#show').click()
+        expect(page.locator('.civ-image img[data-ready]')).to_be_visible()
+        assert page.evaluate('()=>[previewLoads,originalLoads]') == [1,0]
+        page.locator('[data-civ=plus]').click()
+        page.wait_for_function("()=>document.querySelector('.civ-image img').naturalWidth===1400")
+        assert page.evaluate('()=>originalLoads') == 1
+        page.locator('[data-civ=download]').click()
+        page.wait_for_function('()=>downloadedBytes===originalSize')
         browser.close()
 
 
