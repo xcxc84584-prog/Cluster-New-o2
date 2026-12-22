@@ -22,7 +22,7 @@ def main():
             note=page.locator('#notesWorkspace');expect(note.locator('.note-head')).to_be_visible()
             note.locator('[data-action=create-note]').click();note.locator('.note-dialog input').fill('Recycle test UI');note.locator('.note-dialog button[type=submit]').click()
             expect(note.locator('.mm-root')).to_be_visible()
-            note.locator('.mm-tools').get_by_role('button',name='＋ 聊天室').click();note.locator('.mm-side input').fill('Restore node');note.get_by_role('button',name='＋ 建立節點').click()
+            page.locator('#workspaceMapToggle').click();note.locator('.mm-side').get_by_role('button',name='＋ 聊天室').click();note.locator('.mm-side input').fill('Restore node');note.get_by_role('button',name='＋ 建立節點').click()
             expect(note.locator('.mm-node')).to_have_count(1)
             note.get_by_role('button',name='− 刪除').click();note.get_by_role('button',name='− 確認刪除選取節點？').click()
             expect(note.locator('.mm-node')).to_have_count(0)
