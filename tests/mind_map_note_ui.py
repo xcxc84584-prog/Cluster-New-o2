@@ -107,7 +107,7 @@ def main():
                 expect(note).to_have_css('background-color',vars['bg'])
                 expect(nav.locator('svg')).to_have_css('stroke',vars['selected-fg'])
             # Wait for IndexedDB initialization before opening the creation dialog.
-            page.wait_for_function("() => new Promise(resolve => { const r=indexedDB.open('cluster-o2-mind-map-note',2);r.onsuccess=()=>{r.result.close();resolve(true)};r.onerror=()=>resolve(false) })")
+            page.wait_for_function("() => new Promise(resolve => { const r=indexedDB.open('cluster-o2-mind-map-note');r.onsuccess=()=>{r.result.close();resolve(true)};r.onerror=()=>resolve(false) })")
             # Create a project from the embedded Notes panel, not the global toolbar.
             page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
             note.locator('.note-head button').click()
@@ -226,7 +226,7 @@ def main():
             expect(note).not_to_have_attribute('data-note-mounted','true')
             # Legacy duplicate IDs must not abort transactional migration.
             legacy_key=page.evaluate('''async()=>{
-                const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cluster-o2-mind-map-note',2);
+                const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('cluster-o2-mind-map-note');
                     r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
                 const rows=await new Promise((resolve,reject)=>{const r=db.transaction('projects').objectStore('projects').getAll();
                     r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});db.close();

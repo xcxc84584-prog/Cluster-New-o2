@@ -54,7 +54,7 @@ workspace account/permission boundary.
 
 
 ## Note Loading Engine V1
-The project list reads metadata through the IndexedDB V2 `live-order` compound
+The project list reads metadata through the IndexedDB V3 `live-order` compound
 index `[accountId, createdAt, id]`; deleted rows are not indexed. A page contains
 20 projects (one key lookahead). A 100-record sliding cache and 76px virtual rows
 render only the viewport and six overscan rows per edge, and page in either
@@ -62,14 +62,20 @@ direction with a keyset cursor. Search and list have independent cursor windows
 and scroll anchors; returning to a note/list preserves the anchor. Session
 storage holds only the account-local tab's reading positions, not note contents.
 
-The local word index stores key-only unigram/bigram postings ordered by account,
-gram, creation time and ID. Search normalizes NFKC + case, selects a rare
+The local word index maintains compound unigram/bigram posting keys in a native
+multi-entry index, ordered by account, gram, creation time and ID. One derived
+record write per project replaces individual JavaScript posting writes. Search normalizes NFKC + case, selects a rare
 representative gram, intersects another when present and verifies the literal
 substring. It scans at most 128 postings per transaction, yields between slices,
 and returns at most 20 results. Search debounce/generation fences reject stale
-queries; partial backfill progress is displayed instead of false complete results.
+queries; while a backfill runs, the indexed older prefix and unindexed newer suffix are
+searched in disjoint bounded ranges with exact matching. The foreground search
+pauses backfill to avoid competing for database transactions and need not wait
+for the entire index. Background progress remains visible; no partial result
+set is mislabeled as complete.
 
-V2 backfill runs in resumable 64-record transactions with per-account checkpoints.
+V3 backfill runs in resumable 64-record transactions with per-account checkpoints. V2 prerelease
+derived postings may be rebuilt; no project metadata or tombstones are removed.
 The old store and IDs remain; mutations and postings update atomically alongside
 a committed revision. A contiguous cross-tab event carries only the changed ID
 and revision; gaps or in-flight conflicts reload only bounded visible cursor

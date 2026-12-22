@@ -172,15 +172,15 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
   building=true;
   try{
    while(!disposed&&db&&(!document.hidden||current.key)){
+    if(current.key&&current.busy){await waitTurn(25);continue}
     const state=await migrateIndexBatch(db,accountId);if(disposed)return;
-    indexProcessed=state.processed||0;if(state.done){indexReady=true;if(current.key&&!active)void ensureView();return}
+    indexProcessed=state.processed||0;if(state.done){indexReady=true;if(current.key&&!active)renderRows();return}
     if(current.key&&!active)renderRows();await waitTurn();
    }
   }catch{if(!disposed){showError();renderRows()}}finally{building=false}
  }
  async function ensureView(){
   const view=current;if(disposed||active||!ready||!db||view.busy||!view.dirty)return;
-  if(view.key&&!indexReady){renderRows();void buildIndex();return}
   view.busy=true;view.failed=false;const seq=++view.serial,anchor=capture(view);
   const cancelled=()=>disposed||view.serial!==seq||view!==current||!!active||!db;
   renderRows();
@@ -203,7 +203,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
    view.rows=rows;view.before=moreBefore;view.after=moreAfter;view.scroll=scroll;view.loaded=true;view.dirty=false;view.restore=null;
    paintKey='';renderRows(true);
   }catch{if(!cancelled()){view.failed=true;showError()}}
-  finally{if(view.serial===seq){view.busy=false;if(!cancelled()){renderRows();maybeLoad()}}}
+  finally{if(view.serial===seq){view.busy=false;if(!cancelled()){renderRows();maybeLoad();if(view.key&&!indexReady)void buildIndex()}}}
  }
  async function extendView(direction){
   const view=current;if(disposed||active||!db||view.busy||view.dirty||!view.rows.length)return;
@@ -211,6 +211,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
   view.busy=true;const seq=++view.serial,anchor=orderKey(earlier?view.rows[0]:view.rows.at(-1));
   const cancelled=()=>disposed||view.serial!==seq||view!==current||!!active||!db;
   try{
+   if(view.plan?.incomplete){view.plan=await makeSearchPlan(db,accountId,view.key);if(cancelled())return}
    const page=await loadPage(db,accountId,{plan:view.plan,anchor,direction,cancelled});if(cancelled())return;
    const known=new Set(view.rows.map(row=>row.id)),added=page.rows.filter(row=>!known.has(row.id));
    if(earlier){view.before=page.more;view.rows.unshift(...added.reverse());view.scroll+=added.length*policy.rowHeight;
@@ -218,7 +219,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
    else{view.after=page.more;view.rows.push(...added);if(view.rows.length>policy.cache){const drop=view.rows.length-policy.cache;view.rows.splice(0,drop);view.scroll=Math.max(0,view.scroll-drop*policy.rowHeight);view.before=true}}
    paintKey='';renderRows(true);
   }catch{if(!cancelled()){view.failed=true;showError()}}
-  finally{if(view.serial===seq){view.busy=false;if(!cancelled()){renderRows();maybeLoad()}}}
+  finally{if(view.serial===seq){view.busy=false;if(!cancelled()){renderRows();maybeLoad();if(view.key&&!indexReady)void buildIndex()}}}
  }
  function maybeLoad(){
   if(disposed||active||!ready||!current.loaded||current.busy||current.dirty||current.failed||!grid.isConnected||grid.hidden)return;
@@ -305,8 +306,8 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
   const view=current,rows=view.rows;
   grid.hidden=!rows.length;empty.hidden=!ready||!view.loaded||view.dirty||!!rows.length||view.failed;
   empty.textContent=tr(view.key?'noMatch':'empty',lang);
-  status.hidden=!ready||view.failed||(!view.busy&&!view.dirty);
-  status.textContent=tr(view.key&&!indexReady?'indexing':'loading',lang)+(view.key&&!indexReady&&indexProcessed?' '+indexProcessed.toLocaleString():'' );
+  status.hidden=!ready||view.failed||(!view.busy&&!view.dirty&&(!view.key||indexReady));
+  status.textContent=view.busy||view.dirty?tr('loading',lang):tr('indexing',lang)+(indexProcessed?' '+indexProcessed.toLocaleString():'');
   const scroll=restoreScroll?view.scroll:grid.scrollTop;
   const start=Math.max(0,Math.floor(scroll/policy.rowHeight)-policy.overscan),
    end=Math.min(rows.length,Math.max(start+1,Math.ceil((scroll+(grid.clientHeight||600))/policy.rowHeight)+policy.overscan));

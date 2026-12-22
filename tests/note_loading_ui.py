@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+from time import monotonic
 from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
@@ -33,16 +34,16 @@ SEED = """async()=>{
 }"""
 
 SPY = """()=>{
- const stats=window.noteReadStats={all:0,order:0,posting:0,project:0,migration:0,maxDom:0};
- const idxAll=IDBIndex.prototype.getAll,storeAll=IDBObjectStore.prototype.getAll,idxCursor=IDBIndex.prototype.openCursor,keyCursor=IDBObjectStore.prototype.openKeyCursor,get=IDBObjectStore.prototype.get;
+ const stats=window.noteReadStats={all:0,order:0,posting:0,project:0,migration:0,maxDom:0,maxReadSlice:0,maxMigrationSlice:0};const slices=new WeakMap();
+ const idxAll=IDBIndex.prototype.getAll,storeAll=IDBObjectStore.prototype.getAll,idxCursor=IDBIndex.prototype.openCursor,keyCursor=IDBIndex.prototype.openKeyCursor,get=IDBObjectStore.prototype.get;
  IDBIndex.prototype.getAll=function(...args){if(this.objectStore.name==='projects'){stats.all++;throw Error('full note read prohibited')}return idxAll.apply(this,args)};
  IDBObjectStore.prototype.getAll=function(...args){if(this.name==='projects'){stats.all++;throw Error('full note read prohibited')}return storeAll.apply(this,args)};
  IDBIndex.prototype.openCursor=function(...args){
   const req=idxCursor.apply(this,args),mode=this.objectStore.transaction.mode;
-  if(this.name==='live-order')req.addEventListener('success',()=>{if(req.result)stats[mode==='readonly'?'order':'migration']++});
+  if(this.name==='live-order'){const tx=this.objectStore.transaction;req.addEventListener('success',()=>{if(req.result){stats[mode==='readonly'?'order':'migration']++;const n=(slices.get(tx)||0)+1;slices.set(tx,n);const key=mode==='readonly'?'maxReadSlice':'maxMigrationSlice';stats[key]=Math.max(stats[key],n)}})}
   return req;
  };
- IDBObjectStore.prototype.openKeyCursor=function(...args){const req=keyCursor.apply(this,args);if(this.name==='note-postings')req.addEventListener('success',()=>{if(req.result)stats.posting++});return req};
+ IDBIndex.prototype.openKeyCursor=function(...args){const req=keyCursor.apply(this,args);if(this.name==='grams')req.addEventListener('success',()=>{if(req.result)stats.posting++});return req};
  IDBObjectStore.prototype.get=function(...args){if(this.name==='projects'&&this.transaction.mode==='readonly')stats.project++;return get.apply(this,args)};
  new MutationObserver(()=>{stats.maxDom=Math.max(stats.maxDom,document.querySelectorAll('.note-card').length)}).observe(document.documentElement,{childList:true,subtree:true});
 }"""
@@ -88,19 +89,33 @@ def main():
             # Search for the oldest note, far beyond the loaded list window.
             started=page.evaluate('performance.now()')
             search.fill('罕見紫色')
-            expect(note.locator('.note-card .note-name')).to_have_text('罕見紫色星球',timeout=120000)
+            expect(note.locator('.note-card .note-name')).to_have_text('罕見紫色星球',timeout=45000)
             expect(grid).to_have_attribute('data-loaded','1')
             rare=page.evaluate('({ms:Math.round(performance.now()-'+str(started)+'),...noteReadStats})')
-            assert rare['all']==0 and rare['posting']<=3 and rare['project']<=3,rare
+            print('cold',rare,flush=True)
+            assert rare['all']==0 and rare['posting']<=3 and rare['project']<=3 and rare['maxReadSlice']<=129,rare
+            # Wait for the explicitly reported backfill to finish before
+            # measuring warm-index work. The cold search above must not wait.
+            backfill_start=monotonic()
+            deadline=backfill_start+240  # Background migration is not the foreground search deadline.
+            while True:
+                actual_state=page.evaluate('''async actor=>{const {openDb,readIndexState}=await import('/assets/mind-map-note/loading.mjs');const db=await openDb();try{return await readIndexState(db,actor)}finally{db.close()}}''',fixture['actor'])
+                if actual_state['done']:break
+                assert monotonic()<deadline,actual_state
+                page.wait_for_timeout(250)
+            backfill_wait_ms=round((monotonic()-backfill_start)*1000)
+            print('state',actual_state,'background wait ms',backfill_wait_ms,flush=True)
             # Very broad query has 9,999 matches, yet reads only a result page.
             started=page.evaluate('performance.now()');before=page.evaluate('noteReadStats.posting')
             search.fill('共同')
             expect(grid).to_have_attribute('data-loaded','20')
             expect(note.locator('.note-card .note-name').first).to_have_text('共同筆記 n09999')
             broad=page.evaluate('({ms:Math.round(performance.now()-'+str(started)+'),...noteReadStats})')
-            assert broad['posting']-before<=21,broad
+            print('broad',broad,grid.get_attribute('data-more'),grid.evaluate('e=>[e.scrollHeight,e.clientHeight,e.scrollTop]'),flush=True)
+            assert 20<=broad['posting']-before<=21,broad
             before=page.evaluate('noteReadStats.posting')
             grid.evaluate('e=>e.scrollTop=e.scrollHeight')
+            print('scroll',grid.evaluate('e=>[e.scrollHeight,e.clientHeight,e.scrollTop]'),flush=True)
             page.wait_for_function('n=>noteReadStats.posting>=n+20',arg=before)
             expect(grid).to_have_attribute('data-loaded','40')
             # Query invalidation and zero-result state, including one-character matching.
@@ -143,7 +158,7 @@ def main():
             expect(grid).to_have_attribute('data-loaded','0')
             peer.close()
             stats=page.evaluate('noteReadStats')
-            assert stats['all']==0 and stats['maxDom']<=40,stats
+            assert stats['all']==0 and stats['maxDom']<=40 and stats['maxReadSlice']<=129 and stats['maxMigrationSlice']<=65,stats
             # Prove a persisted backfill checkpoint using a separate test account.
             checkpoint=page.evaluate('''async()=>{
                 const {openDb,migrateIndexBatch,readIndexState,makeSearchPlan,loadPage}=await import('/assets/mind-map-note/loading.mjs');
@@ -154,13 +169,51 @@ def main():
                 });
                 const first=await migrateIndexBatch(db,actor);db.close();db=await openDb();
                 const persisted=await readIndexState(db,actor);
+                // A cold query crosses disjoint indexed/unindexed halves in
+                // both directions; a warm query must use only postings.
+                const coldPlan=await makeSearchPlan(db,actor,'檢查點筆記');
+                const coldA=await loadPage(db,actor,{plan:coldPlan});
+                const coldB=await loadPage(db,actor,{plan:coldPlan,anchor:[110,'r110']});
+                const coldCross=await loadPage(db,actor,{plan:coldPlan,anchor:[70,'r70']});
+                const coldReverse=await loadPage(db,actor,{plan:coldPlan,anchor:[60,'r60'],direction:'next'});
+                const coldRarePlan=await makeSearchPlan(db,actor,'檢查點筆記 129');
+                const coldRare=await loadPage(db,actor,{plan:coldRarePlan});
                 const second=await migrateIndexBatch(db,actor),third=await migrateIndexBatch(db,actor);
                 const plan=await makeSearchPlan(db,actor,'檢查點筆記 129'),result=await loadPage(db,actor,{plan});db.close();
-                return {first:first.processed,persisted:persisted.processed,second:second.processed,third:third.processed,done:third.done,result:result.rows.map(r=>r.id)};
+                return {first:first.processed,persisted:persisted.processed,second:second.processed,third:third.processed,done:third.done,result:result.rows.map(r=>r.id),cold: coldPlan.incomplete&&coldA.rows.length===20&&coldA.rows[0].id==='r129'&&coldB.rows[0].id==='r109'&&coldCross.rows.length===20&&coldCross.rows[0].id==='r69'&&coldCross.rows.at(-1).id==='r50'&&coldReverse.rows.length===20&&coldReverse.rows[0].id==='r61'&&coldReverse.rows.at(-1).id==='r80'&&coldRare.rows[0].id==='r129'};
             }''')
-            assert checkpoint=={'first':64,'persisted':64,'second':128,'third':130,'done':True,'result':['r129']},checkpoint
+            assert checkpoint=={'first':64,'persisted':64,'second':128,'third':130,'done':True,'result':['r129'],'cold':True},checkpoint
+            # A V2 preview database has a derived postings store and checkpoint.
+            # V3 upgrades that index only, preserving project metadata/tombstones.
+            fresh=browser.new_context(ignore_https_errors=True)
+            upgrade=fresh.new_page();upgrade.goto(origin+'/signin')
+            upgrade_result=upgrade.evaluate('''async()=>{
+                const actor='v2-preview-migration',db=await new Promise((resolve,reject)=>{
+                    const r=indexedDB.open('cluster-o2-mind-map-note',2);
+                    r.onupgradeneeded=()=>{
+                        const p=r.result.createObjectStore('projects',{keyPath:'key'});p.createIndex('account','accountId');
+                        p.createIndex('live-order',['accountId','createdAt','id']);
+                        r.result.createObjectStore('note-postings');r.result.createObjectStore('note-index-state')
+                    };r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
+                });
+                await new Promise((resolve,reject)=>{
+                    const tx=db.transaction(['projects','note-postings','note-index-state'],'readwrite'),p=tx.objectStore('projects');
+                    tx.oncomplete=resolve;tx.onabort=reject;
+                    p.add({key:actor+'|keep',id:'keep',accountId:actor,name:'保留預覽筆記',createdAt:1,revision:3});
+                    p.add({key:actor+'|gone',id:'gone',accountId:actor,deletedAt:2});
+                    tx.objectStore('note-postings').put(1,[actor,'1:保',1,'keep']);
+                    tx.objectStore('note-index-state').put({revision:7,done:true,processed:1,anchor:[1,'keep']},actor)
+                });db.close();
+                const {openDb,readIndexState,migrateIndexBatch,readProject,makeSearchPlan,loadPage}=await import('/assets/mind-map-note/loading.mjs');
+                const next=await openDb(),initial=await readIndexState(next,actor),old=await readProject(next,actor,'keep');
+                const removed=await readProject(next,actor,'gone'),complete=await migrateIndexBatch(next,actor),plan=await makeSearchPlan(next,actor,'預覽'),result=await loadPage(next,actor,{plan});
+                const oldStore=next.objectStoreNames.contains('note-postings');next.close();
+                return {versionReset:!initial.done,revision:initial.revision,kept:old?.name,projectRevision:old?.revision,removed:removed===null,complete:complete.done,results:result.rows.map(x=>x.id),oldStore};
+            }''')
+            assert upgrade_result=={'versionReset':True,'revision':7,'kept':'保留預覽筆記','projectRevision':3,'removed':True,'complete':True,'results':['keep'],'oldStore':False},upgrade_result
+            fresh.close()
             assert not errors,errors
-            print(json.dumps({'seedMs':fixture['seedMs'],'firstPage':first,'rareSearchAfterMigration':rare,'broadSearch':broad,'warmRareSearch':warm,'final':stats,'deltaReads':{'order':delta['order']-before['order'],'project':delta['project']-before['project']},'checkpoint':checkpoint},ensure_ascii=False))
+            print(json.dumps({'seedMs':fixture['seedMs'],'firstPage':first,'coldHybridSearch':rare,'backgroundWaitMs':backfill_wait_ms,'broadSearch':broad,'warmRareSearch':warm,'final':stats,'deltaReads':{'order':delta['order']-before['order'],'project':delta['project']-before['project']},'checkpoint':checkpoint,'previewUpgrade':upgrade_result},ensure_ascii=False))
             browser.close()
         finally:
             server.terminate();server.wait(timeout=10)
