@@ -5,7 +5,7 @@ import {isMarkdownFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 import {scan,digest} from '../stream/core.mjs';
 import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
-import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY} from '../core/ai-main-core.mjs';
+import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -16,8 +16,8 @@ const committed = t => new Promise((resolve, reject) => {
  t.oncomplete = resolve;
  t.onabort = () => reject(t.error || Error('CHAT_TRANSACTION_ABORTED'));
 });
-const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams', 'libraryIndex', 'libraryProgress'];
-export const MESSAGE_PAGE = 20;
+const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams', 'libraryIndex', 'libraryProgress', 'thumbnailCache'];
+export const MESSAGE_PAGE = CHAT_LOADING_POLICY.pageMessages;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
 // Hold locks only for the current room; unrelated rooms and tabs can coexist.
@@ -52,7 +52,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 7);
+  const r = indexedDB.open('cluster-o2-chat-v1', 8);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -69,6 +69,7 @@ export async function openChatStore(actor) {
    if(ev.oldVersion<4)r.result.createObjectStore('fileChunks');
    if(ev.oldVersion<6)r.result.createObjectStore('documentIndex');
    if(ev.oldVersion<7){r.result.createObjectStore('libraryIndex');r.result.createObjectStore('libraryProgress');}
+   if(ev.oldVersion<8)r.result.createObjectStore('thumbnailCache');
    if(ev.oldVersion<5){r.result.createObjectStore('artifactChunks');r.result.createObjectStore('artifactStreams');}
   };
   db = await new Promise((resolve, reject) => {
@@ -79,6 +80,7 @@ export async function openChatStore(actor) {
   db.onversionchange = close;
   const keyId = actor + ':key', legacyId = actor + ':data', pointerId = actor + ':current', credentialId = actor + ':credentials';
   const get = (store, id) => request(db.transaction(store).objectStore(store).get(id));
+  const exists = (store,id) => request(db.transaction(store).objectStore(store).getKey(id)).then(key=>key!==undefined);
   const write = (names, apply) => {
    const tx = db.transaction(names, 'readwrite');
    const done = committed(tx);
@@ -163,6 +165,40 @@ export async function openChatStore(actor) {
       await write(['documentIndex'],s=>{const store=s('documentIndex');for(const key of obsolete)store.delete(key);store.put(record,id);store.put(catalog,meta)});
      });
     }
+   });
+  }
+  const thumbnailCatalog=JSON.stringify(['thumbnail-catalog-v1',actor]);
+  const thumbKey=(id,ref,side)=>[actor,id,ref,side];
+  const thumbContext=(id,ref,side)=>JSON.stringify(['thumbnail-v1',actor,id,ref,side]);
+  function thumbValid(id,ref,side){
+   return typeof id==='string'&&typeof ref==='string'&&ref.length<=128&&
+    [CHAT_LOADING_POLICY.thumbnailSide,CHAT_LOADING_POLICY.inlineSide,CHAT_LOADING_POLICY.previewSide].includes(side);
+  }
+  async function thumbnailRead(id,ref,side){
+   if(closed||!thumbValid(id,ref,side))return null;
+   const bytes=await unsealBytes(thumbContext(id,ref,side),await get('thumbnailCache',thumbKey(id,ref,side)));
+   if(!bytes||bytes.length<2||bytes.length>CHAT_LOADING_POLICY.thumbnailMaxBytes+1||![1,2].includes(bytes[0]))return null;
+   return new Blob([bytes.subarray(1)],{type:bytes[0]===1?'image/png':'image/webp'});
+  }
+  async function thumbnailWrite(id,ref,side,blob){
+   if(closed||!thumbValid(id,ref,side)||!(blob instanceof Blob)||!['image/png','image/webp'].includes(blob.type)||blob.size>CHAT_LOADING_POLICY.thumbnailMaxBytes)return;
+   const key=thumbKey(id,ref,side),bytes=new Uint8Array(blob.size+1);
+   bytes[0]=blob.type==='image/png'?1:2;bytes.set(new Uint8Array(await blob.arrayBuffer()),1);
+   const rec=await sealBytes(thumbContext(id,ref,side),bytes),size=rec.data.byteLength+rec.iv.byteLength;
+   await underMutation(async()=>{
+    // A late image decoder cannot repopulate data for a deleted room/file.
+    if(closed||!(await exists('rooms',roomKey(id)))||!(await exists('fileBodies',fileKey(id,ref))))return;
+    const catalog=await unseal(thumbnailCatalog,await get('actors',thumbnailCatalog))||[];
+    const entries=catalog.filter(([k])=>JSON.stringify(k)!==JSON.stringify(key));
+    let total=entries.reduce((sum,[,n])=>sum+n,size),remove=[];
+    while(entries.length&&(total>CHAT_LOADING_POLICY.thumbnailDiskBytes||entries.length>=CHAT_LOADING_POLICY.thumbnailDiskEntries)){
+     const row=entries.shift();total-=row[1];remove.push(row[0]);
+    }
+    const next=await seal(thumbnailCatalog,[...entries,[key,size]]);
+    await write(['actors','thumbnailCache'],s=>{
+     for(const k of remove)s('thumbnailCache').delete(k);
+     s('thumbnailCache').put(rec,key);s('actors').put(next,thumbnailCatalog);
+    });
    });
   }
   function artifactStore(id) {
@@ -620,7 +656,7 @@ export async function openChatStore(actor) {
     for(const [i,block] of item.chunks.entries())s('fileChunks').put(block,chunkKey(id,ref,i));
    }
    for(const ref of entry.fileDeletes){
-    s('fileBodies').delete(fileKey(id,ref));s('fileChunks').delete(chunkRange(id,ref));
+    s('fileBodies').delete(fileKey(id,ref));s('fileChunks').delete(chunkRange(id,ref));s('thumbnailCache').delete(chunkRange(id,ref));
    }
   };
   const rememberEntries=entry=>{
@@ -691,7 +727,7 @@ export async function openChatStore(actor) {
     if(closed||typeof id!=='string'||!id)throw fault('INVALID_CHAT_ID');
     const value=await get('history',roomKey(id));
     return value?unseal(context('history',id),value):null;
-   }, page, libraryPage, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
+   }, page, libraryPage, thumbnailRead, thumbnailWrite, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async matchesTerms(id,query,alive=()=>true) {
@@ -848,7 +884,7 @@ export async function openChatStore(actor) {
        for(const id of chosen){
         s('actors').delete(artifactKey(id));
         for(const name of ['rooms','history','search','libraryProgress'])s(name).delete(roomKey(id));
-        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams','libraryIndex'])s(name).delete(sliceRange(id));
+        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams','libraryIndex','thumbnailCache'])s(name).delete(sliceRange(id));
        }
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);
