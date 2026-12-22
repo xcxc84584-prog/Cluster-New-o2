@@ -3,11 +3,13 @@ import {showPermissionEditor,permissionSlidersIcon} from '../permission-registry
 import {createPermissionRegistry,encodeHex} from '../permission-registry/index.mjs';
 import {openPermissionStorage} from '../permission-registry/storage.mjs';
 import {listNoteIds,noteResource,attachmentResource} from './cli.mjs';
+import {openRecycleManager} from './recycle-ui.mjs';
 import {attachMapCanvas} from './canvas.mjs';
 import {observeActionGrid} from '../chat/modal-interaction.mjs';
 import {NOTE_LOADING as policy,openDb,readIndexState,readProject,createProject,manageProject,migrateLegacy,migrateIndexBatch,makeSearchPlan,normalizeNoteQuery,loadPage,orderKey,waitTurn} from './loading.mjs';
 const instances=new WeakMap();
 const labels={
+ recycle:['回收站','Recycle bin','Corbeille','ごみ箱','Papelera','रीसायकल बिन'],
  permission:['權限','Permissions','Droits','権限','Permisos','अनुमतियाँ'],
  unify:['權限統一','Unify permissions','Unifier les droits','権限統一','Unificar permisos','अनुमतियाँ एक करें'],
  intro:['選擇專案以進入心智圖編輯區','Select a project to open the mind map editor','Sélectionnez un projet pour ouvrir l’éditeur','プロジェクトを選択してマインドマップを開く','Selecciona un proyecto para abrir el editor','संपादक खोलने के लिए प्रोजेक्ट चुनें'],
@@ -58,6 +60,18 @@ function installStyle(host){
  #notesWorkspace .note-permission{position:absolute;right:8px;top:17px;width:42px;height:42px;border:0;background:transparent;color:var(--fg);display:grid;place-items:center;padding:0}
  #notesWorkspace .note-permission[data-policy]::after{content:attr(data-policy);font-size:9px;color:var(--muted);line-height:1}
  #notesWorkspace .note-permission svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}
+ #notesWorkspace .note-recycle{width:min(720px,calc(100vw - 24px));max-height:85dvh;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--bg);color:var(--fg);overflow:auto}
+ #notesWorkspace .note-recycle::backdrop{background:transparent;backdrop-filter:blur(4px)}
+ #notesWorkspace .note-recycle header,#notesWorkspace .note-recycle footer,#notesWorkspace .note-recycle nav,#notesWorkspace .note-recycle-row>div{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+ #notesWorkspace .note-recycle header{justify-content:space-between;position:static}
+ #notesWorkspace .note-recycle nav{margin:10px 0}
+ #notesWorkspace .note-recycle button{font:inherit;color:var(--fg);background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:7px 10px;min-height:40px;overflow-wrap:anywhere}
+ #notesWorkspace .note-recycle button[aria-pressed=true]{background:var(--selected);color:var(--selected-fg)}
+ #notesWorkspace .note-recycle button:disabled{opacity:.5}
+ #notesWorkspace .note-recycle-list{max-height:48dvh;overflow:auto;border-block:1px solid var(--border)}
+ #notesWorkspace .note-recycle-row{display:grid;gap:8px;padding:10px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+ #notesWorkspace .note-recycle-row small{color:var(--muted)}
+ #notesWorkspace .note-recycle footer{margin-top:10px;justify-content:space-between}
  #notesWorkspace .note-head-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;max-width:min(50vw,260px)}
  #notesWorkspace .note-card{border-bottom:1px solid var(--border)}
  #notesWorkspace .note-spacer{flex:none;pointer-events:none;border:0}
@@ -110,7 +124,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
  const existing=instances.get(host);if(existing?.accountId===accountId)return existing.instance;
  existing?.instance.dispose();
  const legacyKey='cluster-o2:mind-map-notes:v1:'+accountId;
- let mapCanvas=null,mapCanvasId=null,permissionStore=null,permissionRegistry=null,permissionOpening=null;
+ let recycleManager=null,mapCanvas=null,mapCanvasId=null,permissionStore=null,permissionRegistry=null,permissionOpening=null;
  async function notePermissions(){
   if(permissionRegistry)return permissionRegistry;
   if(!permissionOpening)permissionOpening=openPermissionStorage().then(s=>{if(disposed){s.close();throw Error('SESSION_CLOSED')}permissionStore=s;return permissionRegistry=createPermissionRegistry({store:s,actorId:accountId})}).catch(e=>{permissionOpening=null;throw e});
@@ -392,12 +406,12 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   mapCanvas?.dispose();mapCanvas=null;mapCanvasId=null;
   const head=make('div','note-head'),copy=make('div');
   copy.append(make('h2','',tr('title',lang)),make('p','note-intro',tr('intro',lang)));
-  const create=btn(tr('create',lang),plus,()=>openEditorDialog());create.dataset.action='create-note';create.disabled=!ready;const tools=make('div','note-head-actions');tools.append(create);const unify=btn(tr('unify',lang),'',()=>void editNotePermissions());unify.disabled=!ready;unify.prepend(permissionSlidersIcon());tools.append(unify);head.append(copy,tools);
+  const create=btn(tr('create',lang),plus,()=>openEditorDialog());create.dataset.action='create-note';create.disabled=!ready;const tools=make('div','note-head-actions');tools.append(create);const unify=btn(tr('unify',lang),'',()=>void editNotePermissions());unify.disabled=!ready;unify.prepend(permissionSlidersIcon());tools.append(unify);const recycle=btn(tr('recycle',lang),trash,()=>openRecycle());recycle.dataset.action='recycle';recycle.disabled=!ready;tools.append(recycle);head.append(copy,tools);
   search.value=query;search.disabled=!ready;shell.append(head,search,grid,empty,status);paintKey='';renderRows(true);
   if(searchFocused){search.focus({preventScroll:true});try{search.setSelectionRange(start,end)}catch{}}
  }
  async function applyManagement(target,name){
-  const changed=await manageProject(db,accountId,target,name);
+  const changed=await navigator.locks.request('cluster-o2:mindmap-policy:'+accountId,()=>manageProject(db,accountId,target,name));
   if(!changed){await refresh(true);return false}
   broadcast(target.id,changed);return changed;
  }
@@ -423,7 +437,12 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    if(disposed)return;confirm.close();error.hidden=true;await refresh(true);
   }catch{reportDialogError(deleteError,'error')}finally{writing=false;deleteSubmit.disabled=false;deleteCancel.disabled=false;confirm.removeAttribute('aria-busy')}
  }
+ function openRecycle(){
+  if(disposed||!ready||!db||recycleManager||typeof mapHost.getChats!=='function')return;
+  recycleManager=openRecycleManager(host,{db,actor:accountId,language:lang,interaction,getChats:mapHost.getChats,alive:()=>!disposed&&!!db,
+   onNoteChanged:(id,revision)=>{broadcast(id,revision);void refresh(true)},audit:mapHost.auditRecycle,onClose:()=>{recycleManager=null}});
+ }
  function returnToList(){if(disposed||(!active&&!resumeId))return;active=null;resumeId=null;savePosition();render();void ensureView()}
- const instance={returnToList,setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;savePosition();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
+ const instance={returnToList,setLanguage(value){lang=Number(value)||0;localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
  instances.set(host,{accountId,instance});localize();return instance;
 }

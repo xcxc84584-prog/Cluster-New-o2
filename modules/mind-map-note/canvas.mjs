@@ -30,7 +30,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
  const root=make('div','mm-root'),tools=make('div','mm-tools'),view=make('div','mm-view'),layer=make('div','mm-layer'),side=make('aside','mm-side'),status=make('span','mm-status');
  const edges=document.createElementNS('http://www.w3.org/2000/svg','svg');edges.classList.add('mm-edge');edges.setAttribute('aria-hidden','true');layer.append(edges);view.append(layer);view.tabIndex=0;
- root.append(tools,view,side);host.append(root);side.hidden=true;
+ root.append(tools,view,side);root.setAttribute('aria-busy','false');host.append(root);side.hidden=true;
  const style=document.createElement('link');style.rel='stylesheet';style.href='/assets/mind-map-note/canvas.css';root.prepend(style);const attachmentStyle=document.createElement('link');attachmentStyle.rel='stylesheet';attachmentStyle.href='/assets/chat/attachment-cards.css';root.prepend(attachmentStyle);
  const channelName='cluster-o2:mindmap:'+JSON.stringify([actor,note]);let channel;try{channel=new BroadcastChannel(channelName)}catch{}
  const graph=createGraphStore(db,actor,note,{onCommit:r=>{try{channel?.postMessage({revision:r});audit?.(r)}catch{}}});
@@ -70,10 +70,10 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   }catch(e){if(active&&serial===epoch)report(e.code)}finally{refreshInFlight=false;if(refreshAgain){refreshAgain=false;schedule()}}
  }
  async function execute(ops,expected=rev){
-  if(!active||pending)return false;pending=true;epoch++;
+  if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
   try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops));return true}
   catch(e){report(e.code);return false}
-  finally{pending=false;if(active){await refresh();drawSide()}}
+  finally{pending=false;if(active){await refresh();drawSide();root.setAttribute('aria-busy','false')}}
  }
  function select(n,append){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;side.hidden=false;for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
  function clearSelection(){selected.clear();confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
@@ -105,10 +105,10 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   }
  }
  view.addEventListener('pointerdown',e=>{
-  if(e.button!==0||pending)return;view.setPointerCapture(e.pointerId);points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(e.pointerType==='mouse'&&(e.button!==0||pending))return;view.setPointerCapture(e.pointerId);points.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(points.size===2){if(drag?.kind==='nodes')paint([...loaded.values()],lastEdges);drag=null;const [a,b]=[...points.values()];pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),k:v.k,anchor:world((a.x+b.x)/2,(a.y+b.y)/2)};return}
   if(points.size>2)return;
-  const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);
+  const n=pending?null:loaded.get(e.target.closest('[data-node]')?.dataset.node);
   drag={kind:n?'nodes':'pan',node:n,x:e.clientX,y:e.clientY,vx:v.x,vy:v.y,moved:false,rev,append:multi||e.ctrlKey||e.shiftKey,rows:n?(selected.has(n.id)?[...selected.values()]:[n]):[]};
  });
  view.addEventListener('pointermove',e=>{
@@ -128,7 +128,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    else select(d.node,d.append);
   }else if(!d.moved)clearSelection();save();schedule()
  }
- view.addEventListener('pointerup',e=>void end(e));view.addEventListener('pointercancel',e=>void end(e,true));
+ view.addEventListener('pointerup',e=>void end(e));view.addEventListener('pointercancel',e=>void end(e,true));view.addEventListener('lostpointercapture',e=>void end(e,true));
  view.addEventListener('dblclick',e=>{const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);if(n)void Promise.resolve(n.type==='chat'?openChat?.(n):openAttachment?.(n)).catch(()=>report())});
  view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
  const resize=new ResizeObserver(schedule);resize.observe(view);

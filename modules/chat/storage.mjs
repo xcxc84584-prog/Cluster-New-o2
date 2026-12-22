@@ -740,6 +740,28 @@ export async function openChatStore(actor) {
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
    active, read, summaries, close,
+   // Recycle inventory decrypts only room headers in bounded actor pages.
+   // General rooms are never returned, nor are drafts/credentials/messages.
+   async mapRoomStatus(id){
+    const h=await readHeader(id);if(!isMindMapRoom(h))return null;
+    const protectedTask=[h.run,...(h.archivedRuns||[])].some(r=>r&&(r.state===0||r.state!==1&&r.checkpoint&&r.checkpoint.status!=='CANCELLED'));
+    return {id,scope:{...h._mindMap},title:summarize(h).title||id,revision:revision(h),hasDraft:!!h.draft,hasPending:!!h.pending?.length,protectedTask};
+   },
+   async mapRoomPage(after=null,limit=20){
+    if(closed||after!==null&&(typeof after!=='string'||!after))throw fault('INVALID_CURSOR');
+    const cap=Math.min(20,Math.max(1,Number.isSafeInteger(limit)?limit:20)),range=IDBKeyRange.bound(after?[actor,after]:[actor],[actor,[]],!!after,true);
+    const keys=await request(db.transaction('rooms').objectStore('rooms').getAllKeys(range,cap+1));
+    const rooms=[];for(const [owner,id] of keys.slice(0,cap)){if(owner!==actor)throw fault('CHAT_SCOPE_MISMATCH');if(await exists('history',roomKey(id)))continue;const row=await this.mapRoomStatus(id);if(row)rooms.push(row)}
+    return {rooms,next:keys.length>cap?keys[cap-1][1]:null,scanned:Math.min(cap,keys.length)};
+   },
+   async purgeMapRoom(id,scope,expected,verify){
+    if(typeof verify!=='function'||!validMapScope(scope)||!Number.isSafeInteger(expected))throw fault('INVALID_REQUEST');
+    return this.remove([id],{requireUnclaimed:true,validate:async (id,h)=>{
+     if(!isMindMapRoom(h)||h._mindMap.note!==scope.note||h._mindMap.node!==scope.node||revision(h)!==expected)throw fault('CHAT_SCOPE_CHANGED');
+     const protectedTask=[h.run,...(h.archivedRuns||[])].some(r=>r&&(r.state===0||r.state!==1&&r.checkpoint&&r.checkpoint.status!=='CANCELLED'));
+     if(protectedTask)throw fault('CHAT_TASK_PROTECTED');await verify();
+    }});
+   },
    async mapTitle(id,scope){const header=await readHeader(id);if(!header)return null;if(!isMindMapRoom(header)||scope&&(header._mindMap.note!==scope.note||header._mindMap.node!==scope.node))throw fault('CHAT_SCOPE_MISMATCH');return header.customName||summarize(header).title},
    async ensureMapRoom(node){
     const scope={note:node.note,node:node.id};if(!validMapScope(scope)||!/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(node.chatId))throw fault('INVALID_CHAT_ID');
@@ -892,18 +914,19 @@ export async function openChatStore(actor) {
      });
     } finally { release?.(); }
    },
-   async remove(ids) {
+   async remove(ids,{requireUnclaimed=false,validate=null}={}) {
     const chosen = new Set(ids), leases = [];
     try {
      for (const id of chosen) {
       if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
-      if (claims.has(id)) continue;
+      if (claims.has(id)){if(requireUnclaimed)throw fault('CHAT_ROOM_BUSY');continue;}
       const release = await tryLock(roomLock(id));
       if (!release) throw fault('CHAT_ROOM_BUSY');
       leases.push(release);
      }
      await underMutation(async () => {
       if (closed) throw fault('CHAT_STORE_CLOSED');
+      if(validate)for(const id of chosen)await validate(id,await readHeader(id));
       const [current, values] = await Promise.all([active(), readCredentials()]);
       for (const id of chosen) values.delete(id);
       const retainedUsage=[];

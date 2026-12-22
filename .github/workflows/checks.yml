@@ -88,6 +88,7 @@ jobs:
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/mind_map_note_ui.py
       - run: python tests/mindmap_v1_ui.py
+      - run: python tests/mindmap_recycle_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/note_loading_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}

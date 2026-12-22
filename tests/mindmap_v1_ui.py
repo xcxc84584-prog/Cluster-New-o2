@@ -217,12 +217,14 @@ def main():
                 box=target.bounding_box();x=box['x']+box['width']/2;y=box['y']+box['height']/2
                 start=time.monotonic();page.mouse.move(x,y);page.mouse.down();page.mouse.move(x+24,y+12,steps=4);page.mouse.up()
                 drag_ms=round((time.monotonic()-start)*1000)
+                expect(canvas).to_have_attribute('aria-busy','false')
                 if count==100:
                     # A browser touch simulation checks pinch anchoring; it is not physical-device evidence.
                     view=canvas.locator('.mm-view').bounding_box()
                     cdp=context.new_cdp_session(page);x=view['x']+40;y=view['y']+80
                     cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y,'id':1},{'x':x+40,'y':y,'id':2}]})
-                    cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x-10,'y':y,'id':1},{'x':x+50,'y':y,'id':2}]})
+                    for delta in (6,12,18):
+                        cdp.send('Input.dispatchTouchEvent',{'type':'touchMove','touchPoints':[{'x':x-delta,'y':y,'id':1},{'x':x+40+delta,'y':y,'id':2}]})
                     cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
                     page.wait_for_function(r'()=>parseFloat(document.querySelector(".mm-layer").style.transform.match(/scale\(([^)]+)/)[1])>1.2')
                 rendering.append({'count':count,'domNodes':visible,'initialUiMs':first,'zoomInputToTransformMs':zoom,'dragInputMs':drag_ms,'heapBytes':page.evaluate('performance.memory?.usedJSHeapSize??null')})

@@ -3,15 +3,15 @@
 // restricted to a single parent or tree.
 import {MINDMAP_POLICY as P} from '../core/ai-main-core.mjs';
 export const GRAPH_POLICY=P;
-const N='map-nodes',E='map-edges',S='map-revisions',PROJECT='projects';
-export const GRAPH_STORES=Object.freeze([N,E,S]);
-export function removeGraphMetadata(tx,actor,note){const p=[actor,note],r=IDBKeyRange.bound(p,[...p,[]],false,true);tx.objectStore(N).delete(r);tx.objectStore(E).delete(r);tx.objectStore(S).delete(p)}
+const N='map-nodes',E='map-edges',S='map-revisions',T='map-trash-nodes',A='map-trash-edges',PROJECT='projects';
+export const GRAPH_STORES=Object.freeze([N,E,S,T,A]);
+export function removeGraphMetadata(tx,actor,note){const p=[actor,note],r=IDBKeyRange.bound(p,[...p,[]],false,true);tx.objectStore(N).delete(r);tx.objectStore(E).delete(r);tx.objectStore(T).delete(r);tx.objectStore(A).delete(r);tx.objectStore(S).delete(p)}
 const fault=code=>Object.assign(Error(code),{code});
 const validId=id=>typeof id==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(id);
 const coordinate=n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=P.maxCoordinate;
 const req=r=>new Promise((resolve,reject)=>{r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error)});
 const range=(prefix,after)=>IDBKeyRange.bound(after?[...prefix,...after]:prefix,[...prefix,[]],!!after,true);
-export function upgradeGraph(db){
+export function upgradeGraph(db,tx){
  if(!db.objectStoreNames.contains(N)){
   const s=db.createObjectStore(N,{keyPath:['actor','note','id']});
   s.createIndex('spatial',['actor','note','cx','cy','id']);
@@ -21,13 +21,17 @@ export function upgradeGraph(db){
   s.createIndex('incoming',['actor','note','to','from']);
  }
  if(!db.objectStoreNames.contains(S))db.createObjectStore(S,{keyPath:['actor','note']});
+ if(!db.objectStoreNames.contains(T))db.createObjectStore(T,{keyPath:['actor','note','id']});
+ if(!db.objectStoreNames.contains(A)){const s=db.createObjectStore(A,{keyPath:['actor','note','from','to']});s.createIndex('incoming',['actor','note','to','from']);}
+ for(const name of [N,T]){const s=tx.objectStore(name);if(!s.indexNames.contains('chat-ref'))s.createIndex('chat-ref',['actor','chatId']);if(!s.indexNames.contains('attachment-ref'))s.createIndex('attachment-ref',['actor','ref.roomId']);}
+
 }
 const cleanName=v=>{if(typeof v!=='string'||!v.trim()||v.trim().length>120)throw fault('INVALID_NAME');return v.trim()};
 export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
  if(typeof actor!=='string'||!actor||!validId(note))throw fault('INVALID_NOTE');
  const prefix=[actor,note],key=id=>[...prefix,id],edgeKey=(a,b)=>[...prefix,a,b];
  async function transact(mode,fn,expected){
-  const tx=db.transaction([PROJECT,N,E,S],mode),done=new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=()=>no(tx.error||fault('TRANSACTION_ABORTED'))});
+  const tx=db.transaction([PROJECT,...GRAPH_STORES],mode),done=new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=()=>no(tx.error||fault('TRANSACTION_ABORTED'))});
   // Attach a handler immediately; application validation aborts the transaction.
   done.catch(()=>{});
   try{
@@ -35,7 +39,7 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    if(!project||project.accountId!==actor||project.deletedAt)throw fault('NOTE_NOT_FOUND');
    const ss=tx.objectStore(S),state=await req(ss.get(prefix))||{actor,note,revision:0,count:0};
    if(mode==='readwrite'&&(!Number.isSafeInteger(expected)||expected!==state.revision))throw fault('VERSION_CONFLICT');
-   const result=await fn(tx.objectStore(N),tx.objectStore(E),state);
+   const result=await fn(tx.objectStore(N),tx.objectStore(E),state,tx.objectStore(T),tx.objectStore(A));
    if(mode==='readwrite'){state.revision++;ss.put(state)}
    await done;
    if(mode==='readwrite')try{onCommit(state.revision)}catch{}
@@ -73,16 +77,55 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    for(const n of rows){for(const edge of await req(es.getAll(range(key(n.id)),P.degree)))if(visible.has(edge.to))edges.push(edge)}
    return {nodes:rows,edges,more};
   }),
+  // Owner-only recycle actions are not part of the Agent batch vocabulary.
+  restoreTrash:(expected,id,deletedAt)=>transact('readwrite',async(ns,es,state,trash,archived)=>{
+   const k=key(checkedId(id)),entry=await req(trash.get(k));if(!entry||entry.deletedAt!==deletedAt)throw fault('VERSION_CONFLICT');
+   if(await req(ns.getKey(k)))throw fault('NODE_EXISTS');
+   const {deletedAt:ignored,...row}=entry;await req(ns.add(row));await req(trash.delete(k));state.count++;
+   let restoredEdges=0,pendingEdges=0;
+   const total=await req(archived.count(range(key(id))))+await req(archived.index('incoming').count(range(key(id)))),archivedRows=await edgesFor(archived,id);
+   pendingEdges=Math.max(0,total-archivedRows.length);
+   for(const edge of archivedRows){
+    if(!await req(ns.getKey(key(edge.from)))||!await req(ns.getKey(key(edge.to)))){pendingEdges++;continue}
+    const k=edgeKey(edge.from,edge.to);
+    if(!await req(es.getKey(k))){
+     if((await edgesFor(es,edge.from)).length>=P.degree||(await edgesFor(es,edge.to)).length>=P.degree){pendingEdges++;continue}
+     await req(es.add(edge));restoredEdges++;
+    }
+    await req(archived.delete(k));
+   }
+   return {node:row,restoredEdges,pendingEdges};
+  },expected),
+  purgeTrash:(expected,id,deletedAt)=>transact('readwrite',async(ns,es,state,trash,archived)=>{
+   const k=key(checkedId(id)),entry=await req(trash.get(k));if(!entry||entry.deletedAt!==deletedAt)throw fault('VERSION_CONFLICT');
+   // Incoming index may have historical edges from several deletion cycles.
+   // Delete by cursor rather than truncating to the live degree limit.
+   await req(archived.delete(range(key(id))));
+   await new Promise((resolve,reject)=>{const r=archived.index('incoming').openCursor(range(key(id)));r.onerror=()=>reject(r.error);r.onsuccess=()=>{const c=r.result;if(!c)return resolve();c.delete();c.continue()}});
+   await req(trash.delete(k));return {purged:id};
+  },expected),
+  repairDangling:(expected,from,to)=>transact('readwrite',async(ns,es)=>{
+   const k=edgeKey(checkedId(from),checkedId(to));if(!await req(es.getKey(k)))throw fault('VERSION_CONFLICT');
+   if(await req(ns.getKey(key(from)))&&await req(ns.getKey(key(to))))throw fault('EDGE_NOT_DANGLING');
+   await req(es.delete(k));return {removed:{from,to}};
+  },expected),
+  recoverChat:(expected,room)=>transact('readwrite',async(ns,es,state,trash)=>{
+   const id=checkedId(room?.scope?.node),k=key(id);
+   if(room.scope.note!==note||typeof room.id!=='string'||!/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(room.id))throw fault('CHAT_SCOPE_MISMATCH');
+   if(await req(ns.getKey(k))||await req(trash.getKey(k)))throw fault('NODE_EXISTS');
+   const row={actor,note,id,type:'chat',name:cleanName((room.title||'Recovered chat').slice(0,120)),chatId:room.id,x:0,y:0,cx:0,cy:0};
+   await req(ns.add(row));state.count++;return {node:row};
+  },expected),
   mutate:(expected,operations,guard=()=>{})=>{
    if(!Array.isArray(operations)||!operations.length||operations.length>P.batch)throw fault('BATCH_LIMIT');
-   return transact('readwrite',async(ns,es,state)=>{
+   return transact('readwrite',async(ns,es,state,trash,archived)=>{
     const changed=[];
     const put=async row=>{row.cx=Math.floor(row.x/P.tile);row.cy=Math.floor(row.y/P.tile);await req(ns.put(row));changed.push(row.id)};
     for(const op of operations){
      guard();if(!op||typeof op!=='object')throw fault('INVALID_OPERATION');
      const id=checkedId(op.id);
      if(op.op==='create'){
-      if(await req(ns.getKey(key(id))))throw fault('NODE_EXISTS');
+      if(await req(ns.getKey(key(id)))||await req(trash.getKey(key(id))))throw fault('NODE_EXISTS');
       if(!['chat','attachment'].includes(op.type)||!coordinate(op.x)||!coordinate(op.y))throw fault('INVALID_NODE');
       const row={actor,note,id,type:op.type,name:cleanName(op.name),x:op.x,y:op.y};
       if(op.type==='chat')row.chatId=crypto.randomUUID();
@@ -92,7 +135,8 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
      }else{
       const row=await fetchNode(ns,id);
       if(op.op==='delete'){
-       for(const e of await edgesFor(es,id))await req(es.delete(edgeKey(e.from,e.to)));
+       await req(trash.add({...row,deletedAt:Date.now()}));
+       for(const e of await edgesFor(es,id)){await req(archived.put(e));await req(es.delete(edgeKey(e.from,e.to)))}
        await req(ns.delete(key(id)));state.count--;changed.push(id);
       }else if(op.op==='rename'){row.name=cleanName(op.name);await put(row)}
       else if(op.op==='move'){if(!coordinate(op.x)||!coordinate(op.y))throw fault('INVALID_COORDINATE');row.x=op.x;row.y=op.y;await put(row)}
@@ -111,4 +155,54 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    },expected);
   },
  });
+}
+
+async function readPage(db,store,actor,after,limit){
+ const tx=db.transaction([store,PROJECT],'readonly'),s=tx.objectStore(store),p=[actor];
+ const n=Math.max(1,Math.min(P.page,Number.isSafeInteger(limit)?limit:P.page));
+ if(after!==null&&after!==undefined&&(!Array.isArray(after)||after.length!==2||!after.every(validId)))throw fault('INVALID_CURSOR');
+ const rows=await req(s.getAll(range(p,after||null),n+1)),hasMore=rows.length>n,entries=rows.slice(0,n),result=[];
+ for(const row of entries){const project=await req(tx.objectStore(PROJECT).get(actor+'|'+row.note));if(project?.accountId===actor&&!project.deletedAt)result.push(row)}
+ return {rows:result,next:hasMore?[entries.at(-1).note,entries.at(-1).id]:null,scanned:entries.length};
+}
+export const recycleNodesPage=(db,actor,after=null,limit=P.page)=>readPage(db,T,actor,after,limit);
+export const activeNodesPage=(db,actor,after=null,limit=P.page)=>readPage(db,N,actor,after,limit);
+export async function roomReferences(db,actor,roomId){
+ const tx=db.transaction([N,T],'readonly'),p=[actor,roomId];let count=0;
+ for(const name of [N,T])for(const index of ['chat-ref','attachment-ref'])count+=await req(tx.objectStore(name).index(index).count(IDBKeyRange.only(p)));
+ return count;
+}
+
+export async function danglingEdgesPage(db,actor,after=null,limit=P.page){
+ if(after!==null&&(!Array.isArray(after)||after.length!==3||!after.every(validId)))throw fault('INVALID_CURSOR');
+ const cap=Math.max(1,Math.min(P.page,Number.isSafeInteger(limit)?limit:P.page)),tx=db.transaction([E,N,PROJECT],'readonly');
+ const rows=await req(tx.objectStore(E).getAll(range([actor],after),cap+1)),entries=rows.slice(0,cap),bad=[];
+ for(const edge of entries){
+  const project=await req(tx.objectStore(PROJECT).get(actor+'|'+edge.note));
+  if(project?.accountId!==actor||project.deletedAt)continue;
+  const from=await req(tx.objectStore(N).getKey([actor,edge.note,edge.from])),to=await req(tx.objectStore(N).getKey([actor,edge.note,edge.to]));
+  if(!from||!to)bad.push(edge);
+ }
+ const last=entries.at(-1);return {rows:bad,next:rows.length>cap?[last.note,last.from,last.to]:null,scanned:entries.length};
+}
+
+export async function orphanGraphPage(db,actor,cursor=null,limit=P.page){
+ const store=cursor?.store==='trash'?T:N,after=cursor?.after||null,cap=Math.max(1,Math.min(P.page,Number.isSafeInteger(limit)?limit:P.page));
+ if(after&&(!Array.isArray(after)||after.length!==2||!after.every(validId)))throw fault('INVALID_CURSOR');
+ const tx=db.transaction([store,PROJECT,'note-trash'],'readonly'),rows=await req(tx.objectStore(store).getAll(range([actor],after),cap+1)),entries=rows.slice(0,cap),bad=[];
+ for(const n of entries){
+  const project=await req(tx.objectStore(PROJECT).get(actor+'|'+n.note));
+  if(project?.accountId===actor&&!project.deletedAt)continue;
+  if(await req(tx.objectStore('note-trash').getKey([actor,n.note])))continue;
+  bad.push({...n,trash:store===T,issue:'NOTE_NOT_FOUND'});
+ }
+ const last=entries.at(-1);
+ return {rows:bad,scanned:entries.length,next:rows.length>cap?{store:store===T?'trash':'live',after:[last.note,last.id]}:store===N?{store:'trash',after:null}:null};
+}
+export async function readOrphanGraphNode(db,actor,note,id,trash){
+ const tx=db.transaction([trash?T:N,PROJECT,'note-trash'],'readonly'),row=await req(tx.objectStore(trash?T:N).get([actor,note,id]));
+ if(!row)throw fault('NODE_NOT_FOUND');
+ const project=await req(tx.objectStore(PROJECT).get(actor+'|'+note));
+ if(project?.accountId===actor&&!project.deletedAt||await req(tx.objectStore('note-trash').getKey([actor,note])))throw fault('REFERENCE_ALREADY_REPAIRED');
+ return row;
 }
