@@ -10,6 +10,7 @@ export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSour
  pdfViewer:Object.freeze({low:Object.freeze({canvasBytes:32*MiB,dpr:1.5,marginPx:0}),standard:Object.freeze({canvasBytes:64*MiB,dpr:2,marginPx:420}),high:Object.freeze({canvasBytes:128*MiB,dpr:3,marginPx:760})}),
  pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096,maxIdentifiers:8})
 });
+export const CHAT_LOADING_POLICY=Object.freeze({pageMessages:20,chatRowsLow:80,chatRowsHigh:120,libraryRowsLow:30,libraryRowsHigh:60,thumbnailSide:256,inlineSide:512,previewSide:1280,thumbnailMemoryBytes:32*MiB,thumbnailMemoryEntries:256,thumbnailDiskBytes:128*MiB,thumbnailDiskEntries:1024,thumbnailMaxBytes:2*MiB,thumbnailWorkersLow:1,thumbnailWorkersHigh:2});
 export const CHAT_REPLICA_POLICY=Object.freeze({version:1,takeoverWaitMs:250,patchRows:64});
 export const TRANSFER_POLICY=Object.freeze({threshold:8*MiB,chunkBytes:MiB,inflight:1,retries:3,previewBytes:64*KiB,stageBytes:256*MiB,stagingReserveBytes:8*MiB,sessionMs:360000,pdfStageResumeMs:30*minute});
 export const CHAT_POLICY=Object.freeze({
