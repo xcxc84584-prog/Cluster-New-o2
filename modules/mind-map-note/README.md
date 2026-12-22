@@ -5,7 +5,8 @@ below Chat. The global toolbar, Explorer, language setting and palette remain
 owned by the workspace; the plugin never creates or replaces a toolbar.
 
 ## Implemented
-- Responsive notes project list with an **embedded** Create note button.
+- Responsive single-column grouped note list, local keyword search, and an **embedded** Create note button.
+- Long press, right click or Shift+F10 opens the shared Chat modal interaction pattern with Delete and Rename. Delete requires a second confirmation.
 - Accessible create dialog with required name (up to 120 characters).
 - Opening a project shows its name, a Back to notes action and an otherwise
   empty editor surface. There is no mind-map editor or node manipulation yet.
@@ -23,7 +24,7 @@ owned by the workspace; the plugin never creates or replaces a toolbar.
   lazy loading and page epoch guards remain in `ui/workspace.js`.
 
 ## Deliberately not implemented
-No database/SQL, cross-device sync, import/export, note rename/delete,
+No server database/SQL, cross-device sync, import/export,
 node/edge editing, AI tools, CLI, WPS mount writes, or permission expansion.
 A project is currently a name and opaque local ID, not a document.
 
@@ -33,17 +34,17 @@ rendered with textContent (not injected as HTML). Storage errors do not report
 creation success. Switching away disposes the plugin DOM; reopening reads
 the current account's local list. Logout uses the existing workspace lifecycle.
 Browser storage is device-local and may be cleared by the browser. The create
-dialog shows the six-language data-loss warning in a collapsed disclosure.
+dialog shows the six-language data-loss warning in a borderless, left-aligned collapsed disclosure beneath the input.
 The committed data remains local; storage/export features are outside V2 scope.
 The create dialog blocks repeated submissions and cancellation while a write is
 pending; committed writes notify other tabs even if the view is disposed.
-A resumed/focused tab rereads its own committed records.
+A resumed/focused tab rereads its own committed records. Rename and delete verify the selected account, project ID, and current name inside a single IndexedDB transaction; stale operations are rejected. A deleted legacy project leaves only an ID tombstone so an old migration cannot restore it.
 
 ## Verification
 `tests/mind_map_note_ui.py` exercises the authenticated browser fixture,
 Explorer geometry, palette, six languages, global toolbar, create/open/back,
 responsive widths, reload, concurrent same-device writes, account isolation,
-legacy migration, and Chat iframe preservation. Run with the existing
+legacy migration, search, management gestures, rename, confirmed deletion, and Chat iframe preservation. Run with the existing
 Chromium CI suite; do not merge until required checks are green.
 
 ## Future integration boundary
