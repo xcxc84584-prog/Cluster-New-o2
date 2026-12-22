@@ -19,7 +19,6 @@ const labels={
  create:['建立筆記','Create note','Créer une note','ノートを作成','Crear nota','नोट बनाएँ'],
  name:['筆記名稱','Note name','Nom de la note','ノート名','Nombre de la nota','नोट का नाम'],
  cancel:['取消','Cancel','Annuler','キャンセル','Cancelar','रद्द करें'],
- back:['返回筆記','Back to notes','Retour aux notes','ノートに戻る','Volver a notas','नोट्स पर वापस'],
  empty:['尚未建立筆記','No notes yet','Aucune note','ノートはまだありません','Aún no hay notas','अभी कोई नोट नहीं'],
  error:['無法儲存筆記，請檢查瀏覽器儲存空間。','Unable to save note. Check browser storage.','Enregistrement impossible.','保存できません。','No se pudo guardar.','नोट सहेजा नहीं जा सका।'],
  warningTitle:['資料遺失風險','Data loss risk','Risque de perte de données','データ消失のリスク','Riesgo de pérdida de datos','डेटा खोने का जोखिम'],
@@ -28,7 +27,6 @@ const labels={
 const tr=(key,lang)=>labels[key]?.[Math.max(0,Math.min(5,Number(lang)||0))]||key;
 const icon=(path)=>'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+path+'</svg>';
 const plus=icon('<path d="M12 5v14M5 12h14"/>');
-const arrow=icon('<path d="m15 18-6-6 6-6"/>');
 const trash=icon('<path d="M4 7h16M9 7V4h6v3M6 7l1 14h10l1-14"/>');
 const rename=icon('<path d="M3 5h13l5 7-5 7H3z M8 9h4m-2 0v6m-2 0h4"/>');
 const next=icon('<path d="m9 18 6-6-6-6"/>');
@@ -93,7 +91,7 @@ function installStyle(host){
  @media(max-width:480px){#notesWorkspace .note-btn{min-height:44px}}
  `;host.append(style);return style;
 }
-export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
+export function attachMindMapNote(host,{accountId,language=0,interaction,onEditorChange=()=>{}}={}){
  if(!host||host.localName!=='main')throw new TypeError('Invalid note workspace host');
  if(typeof accountId!=='string'||!accountId)throw new TypeError('Missing account scope');
  const existing=instances.get(host);if(existing?.accountId===accountId)return existing.instance;
@@ -103,6 +101,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
  const notifyKey='cluster-o2:mind-map-note:changed:'+accountId,positionKey='cluster-o2:note-position:'+accountId;
  let indexReady=false,building=false,revision=-1,pendingChange=null,indexProcessed=0,queryTimer=0,scrollFrame=0,paintKey='',saved={};
  try{saved=JSON.parse(sessionStorage.getItem(positionKey)||'{}')||{}}catch{}
+ let resumeId=typeof saved.activeId==='string'?saved.activeId:null;
  function createView(key,restore=null){return {key,rows:[],scroll:0,before:false,after:false,loaded:false,busy:false,dirty:true,serial:0,plan:null,restore,failed:false}}
  const listView=createView('',saved.list),initialQuery=typeof saved.query==='string'?saved.query:'';
  query=initialQuery.slice(0,120);let searchView=createView(normalizeNoteQuery(query),saved.search);
@@ -112,7 +111,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
   return row?{key:orderKey(row),offset:view.scroll-i*policy.rowHeight}:view.restore||null;
  }
  function savePosition(){
-  try{sessionStorage.setItem(positionKey,JSON.stringify({query,list:capture(listView),search:capture(searchView)}))}catch{}
+  try{sessionStorage.setItem(positionKey,JSON.stringify({query,list:capture(listView),search:capture(searchView),activeId:active?.id??resumeId}))}catch{}
  }
  function invalidate(view){view.dirty=true;view.serial++;view.busy=false}
  // The common path applies only a committed ID when the revision is contiguous.
@@ -142,12 +141,12 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
    if(!force&&ready&&change?.id&&change.revision===state.revision&&state.revision===revision+1){
     const row=await readProject(db,accountId,change.id);if(disposed||seq!==refreshSeq)return;
     revision=state.revision;patchView(listView,change.id,row);patchView(searchView,change.id,row);
-    if(active?.id===change.id){active=row;render()}
+    if(active?.id===change.id){active=row;savePosition();render()}
     if(!active){paintKey='';renderRows(true);if(current.dirty)void ensureView();else maybeLoad()}
     return;
    }
    revision=state.revision;invalidate(listView);invalidate(searchView);
-   if(active){const activeId=active.id,row=await readProject(db,accountId,activeId);if(disposed||seq!==refreshSeq)return;if(active?.id===activeId){active=row;render()}}
+   if(active){const activeId=active.id,row=await readProject(db,accountId,activeId);if(disposed||seq!==refreshSeq)return;if(active?.id===activeId){active=row;savePosition();render()}}
    ready=true;if(errorKey==='error'&&dialogError.hidden&&deleteError.hidden)error.hidden=true;
    if(!active){render();await ensureView()}else render();
   }catch{if(!disposed&&seq===refreshSeq){ready=false;showError();render()}}
@@ -232,7 +231,13 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
  void (async()=>{try{db=await openDb();if(disposed){db.close();db=null;return}
   db.onversionchange=()=>{db?.close();db=null;initialized=false;ready=false;refreshSeq++;invalidate(listView);invalidate(searchView);if(!disposed){showError();render()}};
   const imported=await migrateLegacy(db,accountId,legacyKey,()=>disposed);if(imported)broadcast();if(disposed||!db)return;
-  initialized=true;await refresh(true);void buildIndex();
+  initialized=true;
+  // Resolve only the remembered note in its account scope. A deleted note
+  // intentionally falls back to the list; a late read cannot reopen it.
+  const remembered=resumeId;
+  if(remembered){const row=await readProject(db,accountId,remembered);if(disposed||!db)return;
+   if(resumeId===remembered){active=row;resumeId=null;savePosition()}}
+  await refresh(true);void buildIndex();
  }catch{if(!disposed){ready=false;showError();render()}}})();
  const style=installStyle(host);
  const shell=document.createElement('div');shell.className='note-shell';host.append(shell);host.dataset.noteMounted='true';
@@ -322,7 +327,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
     const copy=make('span','note-card-copy'),name=make('span','note-name',note.name);
     const meta=make('span','note-meta',tr('local',lang));copy.append(name,meta);
     const chevron=make('span','note-card-next');chevron.innerHTML=next;card.append(badge,copy,chevron);
-    card.addEventListener('click',()=>{if(writing||manage.open)return;current.scroll=grid.scrollTop;if(current.busy)invalidate(current);active=note;render()});
+    card.addEventListener('click',()=>{if(writing||manage.open)return;current.scroll=grid.scrollTop;if(current.busy)invalidate(current);active=note;resumeId=null;savePosition();render()});
     interaction?.bind(card,{hold:()=>openManage(note),canHold:()=>ready&&!writing&&!manage.open});
     if(!interaction)card.addEventListener('contextmenu',e=>{e.preventDefault();openManage(note)});
     card.addEventListener('keydown',e=>{if(e.key==='ContextMenu'||e.shiftKey&&e.key==='F10'){e.preventDefault();openManage(note)}});
@@ -338,9 +343,10 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
   shell.setAttribute('aria-busy',String(!ready&&error.hidden));
   const searchFocused=document.activeElement===search,start=search.selectionStart,end=search.selectionEnd;
   shell.replaceChildren();
+  onEditorChange(Boolean(active));
   if(active){
    const editor=make('div','note-editor');const head=make('div','note-editor-head');
-   head.append(btn(tr('back',lang),arrow,()=>{active=null;render();void ensureView()}),make('strong','',active.name));
+   head.append(make('strong','',active.name));
    const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);return;
   }
   const head=make('div','note-head'),copy=make('div');
@@ -364,7 +370,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
    if(target){if(!await applyManagement(target,name)){reportDialogError(dialogError,'stale');return}}
    else{const rev=await createProject(db,note);broadcast(note.id,rev)}
    if(disposed)return;
-   if(!target)active=note;
+   if(!target){active=note;resumeId=null;savePosition()}
    dialog.close();dialogError.hidden=true;error.hidden=true;render();await refresh(true);
   }catch{reportDialogError(dialogError,'error')}finally{writing=false;submit.disabled=false;cancel.disabled=false;input.readOnly=false;dialog.removeAttribute('aria-busy')}
  });
@@ -376,6 +382,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction}={}){
    if(disposed)return;confirm.close();error.hidden=true;await refresh(true);
   }catch{reportDialogError(deleteError,'error')}finally{writing=false;deleteSubmit.disabled=false;deleteCancel.disabled=false;confirm.removeAttribute('aria-busy')}
  }
- const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;savePosition();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
+ function returnToList(){if(disposed||(!active&&!resumeId))return;active=null;resumeId=null;savePosition();render();void ensureView()}
+ const instance={returnToList,setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;savePosition();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
  instances.set(host,{accountId,instance});localize();return instance;
 }

@@ -150,7 +150,7 @@ def main():
             assert delta['order']==before['order'] and delta['project']-before['project']<=2,(before,delta)
             search.fill('新增差量')
             expect(note.locator('.note-card .note-name')).to_have_text('新增差量專案')
-            peer_note.locator('.note-editor-head button').click()
+            peer.locator('#workspaceNoteBack').click()
             peer_note.locator('.note-card').filter(has_text='新增差量專案').click(button='right')
             peer_note.locator('.note-op').nth(0).click()
             peer_note.locator('.note-delete menu button').nth(1).click()
