@@ -145,10 +145,13 @@ def main():
             expect(note.locator('.note-card')).to_have_count(2)
             # A second tab on the same browser profile sees newly created projects.
             second=context.new_page()
-            second.goto(origin+'/signin')
-            second.get_by_role('link',name='Google 登入').click()
+            # The context already shares the authenticated session cookie. Opening
+            # /signin redirects to the workspace instead of offering Google login.
+            # Notes is restored from the same account's saved workspace view.
+            second.goto(origin+'/cloud/workspace')
             second.wait_for_url(origin+'/cloud/workspace')
-            second.locator('#notesNav').click()
+            expect(second.locator('#notesNav')).to_have_attribute('aria-current','page')
+            expect(second.locator('#notesWorkspace')).to_have_attribute('data-note-mounted','true')
             expect(second.locator('#notesWorkspace .note-card')).to_have_count(2,timeout=10000)
             second.locator('#notesWorkspace .note-head button').click()
             second.locator('#notesWorkspace .note-dialog input').fill('From another tab')
