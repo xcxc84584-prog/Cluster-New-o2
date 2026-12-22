@@ -52,7 +52,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 8);
+  const r = indexedDB.open('cluster-o2-chat-v1', 9);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -452,7 +452,7 @@ export async function openChatStore(actor) {
    const older=records.length > max ? records[max-1][0] : null;
    const messages=await Promise.all(records.slice(0,max).reverse().map(async ([seq,entry]) => {
     const value=await openMessage(id,seq,entry);
-    if(memoize&&claims.has(id))cacheRoom(id).set(seq,digest(enc.encode(JSON.stringify(value))));
+    if(memoize&&claims.has(id))cacheRoom(id).set(seq,{hash:digest(enc.encode(JSON.stringify(value))),indexed:!!value.favorite||!!value.files?.length});
     return value;
    }));
    return {messages,older};
@@ -581,7 +581,7 @@ export async function openChatStore(actor) {
     nextSeq=Math.max(nextSeq,seq+1);
     const value=await indexMessage(id,seq,m,files);
     const serialized=JSON.stringify(value);
-    if(cache.get(id)?.get(seq)!==digest(enc.encode(serialized)))
+    if(cache.get(id)?.get(seq)?.hash!==digest(enc.encode(serialized)))
      entries.push([seq,await seal(payloadContext('message',id,seq),value),serialized,await projection(id,value)]);
     rendered.push(value);
    }
@@ -632,10 +632,25 @@ export async function openChatStore(actor) {
    const changeCount=entries.length+removed.size;
    const _replicaPatch=prior&&changeCount<=CHAT_REPLICA_POLICY.patchRows?
     {base:revision(prior),changed:entries.map(([seq])=>seq),removed:[...removed]}:null;
-   const body={...metadata,pending,favoriteFiles,_revision:revision(previous)+1,_replicaPatch,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
+   // Room revision includes drafts and streaming text; library revision changes
+   // only when a resource projection can change. Inspect removed projections
+   // even during lazy migration, when the sparse index is not yet complete.
+   let libraryChanged=!prior||removed.size>0||
+    JSON.stringify(prior.favoriteFiles||[])!==JSON.stringify(favoriteFiles);
+   if(!libraryChanged)for(const [seq,,,projected] of entries){
+    if(projected){libraryChanged=true;break;}
+    if(seq<prior._nextSeq){
+     const known=cache.get(id)?.get(seq);
+     if(known){if(known.indexed){libraryChanged=true;break;}continue;}
+     const old=await openMessage(id,seq,await readRecord(id,seq));
+     if(old&&(old.favorite||old.files?.length)){libraryChanged=true;break;}
+    }
+   }
+   const libraryRevision=(prior?._libraryRevision??0)+Number(libraryChanged);
+   const body={...metadata,pending,favoriteFiles,_libraryRevision:libraryRevision,_revision:revision(previous)+1,_replicaPatch,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
     _firstFile:fallback,_firstFileSeq:firstFileSeq};
    const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
-   return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
+   return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,libraryRevision,
     libraryProgress:!prior?await seal(progressContext(id),{complete:true}):null,
     order:[actor,Date.parse(body.time)||0,id]};
   }
@@ -661,7 +676,7 @@ export async function openChatStore(actor) {
   };
   const rememberEntries=entry=>{
    const c=cacheRoom(entry.id);
-   for(const [seq,_,value] of entry.entries)c.set(seq,digest(enc.encode(value)));
+   for(const [seq,_,value,projected] of entry.entries)c.set(seq,{hash:digest(enc.encode(value)),indexed:!!projected});
    for(const seq of entry.removed)c.delete(seq);
    if(!persistedFiles.has(entry.id))persistedFiles.set(entry.id,new Map());
    const known=persistedFiles.get(entry.id);
@@ -727,7 +742,7 @@ export async function openChatStore(actor) {
     if(closed||typeof id!=='string'||!id)throw fault('INVALID_CHAT_ID');
     const value=await get('history',roomKey(id));
     return value?unseal(context('history',id),value):null;
-   }, page, libraryPage, thumbnailRead, thumbnailWrite, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
+   }, page, libraryPage, async libraryRevision(id){const h=await readHeader(id);return h?(h._libraryRevision??0):null;}, thumbnailRead, thumbnailWrite, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async matchesTerms(id,query,alive=()=>true) {
@@ -833,7 +848,7 @@ export async function openChatStore(actor) {
       ledger.put(s, usageEntry);
      });
      initialCredentials.delete(room.id);
-     rememberEntries(entry);
+     rememberEntries(entry);return {libraryRevision:entry.libraryRevision};
     });
    },
    async rename(id, name) {

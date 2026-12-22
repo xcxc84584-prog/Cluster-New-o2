@@ -179,7 +179,7 @@ import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
 import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,markdownText} from "./artifact-host.mjs";
-import {createThumbnailLoader,resizeThumbnail} from './loading.mjs';
+import {createThumbnailLoader,resizeThumbnailOffThread} from './loading.mjs';
 import {openChatStore} from "./storage.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
@@ -211,7 +211,7 @@ document.addEventListener('click',collapseChatMenu,{signal:outsideMenu.signal});
 try{
  if(window.parent!==window)window.parent.document.addEventListener('click',collapseChatMenu,{signal:outsideMenu.signal});
 }catch{}
-function action(a){if(fileIO&&selectionMode)return;if(selectionMode&&(a.startsWith('view:')||a==='main'))endSelect();if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){resetLibrary();view='chat';syncChatName();renderMessages();restoreChatScroll()}renderMenu(true);return}if(a.startsWith('view:')){if(view==='chat')chatScroll=$('workspace').scrollTop;resetLibrary();view=a.slice(5);menu='chat';open=true;syncChatName();renderMenu(true);renderMessages();if(view!=='chat')void loadLibrary();else restoreChatScroll();return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!hasWork())$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
+function action(a){if(fileIO&&selectionMode)return;if(selectionMode&&(a.startsWith('view:')||a==='main'))endSelect();if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){switchLibraryView('chat')}renderMenu(true);return}if(a.startsWith('view:')){menu='chat';open=true;switchLibraryView(a.slice(5));renderMenu(true);return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!hasWork())$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
 let noticeKey='',noticeDetail='';
 function renderNotice(){$('notice').textContent=noticeKey?t(noticeKey)+(noticeDetail?' · '+noticeDetail:''):''}
 function setNotice(k='',detail=''){noticeKey=k;noticeDetail=detail;renderNotice()}
@@ -516,20 +516,20 @@ function loadThumbnail(file,side,valid=()=>true){
  const room=chatId,target=store,ref=file._file;
  const alive=()=>valid()&&room===chatId&&target===store&&!disposed;
  const key=ref?JSON.stringify([room,ref,side]):file;
- const produce=async()=>{
-  if(!alive())return null;
+ const produce=async(isWanted)=>{
+  if(!isWanted())return null;
   if(ref&&target){const cached=await target.thumbnailRead(room,ref,side).catch(()=>null);if(cached)return cached;}
-  if(!alive())return null;
+  if(!isWanted())return null;
   const full=typeof file.data==='string'?file:await target.file(room,file);
-  if(!alive()||!isViewableImage(full))return null;
-  const blob=await resizeThumbnail(full,side);
-  if(blob&&ref&&target&&alive())await target.thumbnailWrite(room,ref,side,blob).catch(()=>{});
+  if(!isWanted()||!isViewableImage(full))return null;
+  const blob=await resizeThumbnailOffThread(full,side,{alive:isWanted,timeoutMs:lp.thumbnailTimeoutMs});
+  if(blob&&ref&&target&&isWanted())await target.thumbnailWrite(room,ref,side,blob).catch(()=>{});
   return blob;
  };
  // Another tab may already be generating this immutable derived image.
  // Recheck the encrypted cache after acquiring the per-image lock. It never
  // acquires a room writer lease or interrupts agent execution.
- return thumbnails.load(key,()=>ref&&target?navigator.locks.request('cluster-o2-thumbnail:'+JSON.stringify([host.actor,room,ref,side]),produce):produce(),alive,side===lp.previewSide);
+ return thumbnails.load(key,isWanted=>ref&&target?navigator.locks.request('cluster-o2-thumbnail:'+JSON.stringify([host.actor,room,ref,side]),()=>produce(isWanted)):produce(isWanted),alive,side===lp.previewSide);
 }
 const thumbnailObserver = new IntersectionObserver(entries=>{
  for(const entry of entries){
@@ -593,7 +593,7 @@ function setLibraryQuery(value){
  if(fileIO||!Object.hasOwn(libraryQueries,view))return;
  const query=value.slice(0,300);
  if(libraryQueries[view]===query)return;
- if(selectionMode)endSelect();libraryQueries[view]=query;resetLibrary();renderMessages();clearTimeout(librarySearchTimer);librarySearchTimer=setTimeout(()=>void loadLibrary(),180);
+ if(selectionMode)endSelect();libraryQueries[view]=query;libraryViews.delete(view);resetLibrary();renderMessages();clearTimeout(librarySearchTimer);librarySearchTimer=setTimeout(()=>void loadLibrary(),180);
 }
 // Called only by the same-origin workspace after initialization.
 window.clusterChatToolbarAction=function(action,value){
@@ -612,6 +612,33 @@ let roomState=null,favoriteFiles=[],switching=false,fileIO=false;
 let olderCursor=null,nextMessageSeq=0,loadingOlder=false,pagingEpoch=0,libraryLoading=false;
 let libraryRows=[],libraryCursor=undefined,libraryStart=undefined,libraryBack=[],libraryEpoch=0,librarySearchTimer=0,chatScroll=null,librarySelectAll=false,libraryOffset=0,libraryHeld=new Map();
 const libraryLimit=lowMemory?lp.libraryRowsLow:lp.libraryRowsHigh;
+const libraryViews=new Map();
+let libraryVersion=null,libraryPageVersion=null;
+function captureLibraryView(){
+ if(view==='chat'){chatScroll=$('workspace').scrollTop;return;}
+ // Never retain an explicit full-scope selection as a normal cached page.
+ if(librarySelectAll||libraryPageVersion===null||libraryLoading)return;
+ libraryViews.set(view,{query:libraryQueries[view],version:libraryPageVersion,rows:libraryRows.slice(),
+  cursor:libraryCursor,start:libraryStart,back:libraryBack.slice(),offset:libraryOffset,scroll:$('workspace').scrollTop});
+}
+function switchLibraryView(next){
+ if(next===view)return;
+ captureLibraryView();resetLibrary();view=next;syncChatName();
+ if(view==='chat'){renderMessages();restoreChatScroll();return;}
+ const cached=libraryViews.get(view);
+ if(cached&&cached.query===libraryQueries[view]&&cached.version===libraryVersion){
+  libraryRows=canonicalLibraryRows(cached.rows);libraryCursor=cached.cursor;libraryStart=cached.start;
+  libraryBack=cached.back.slice();libraryOffset=cached.offset;libraryPageVersion=cached.version;
+  renderMessages();$('workspace').scrollTop=cached.scroll;return;
+ }
+ libraryViews.delete(view);renderMessages();void loadLibrary();
+}
+function clearLibraryViews(){libraryViews.clear();resetLibrary();}
+function invalidateLibraryVersion(next){
+ if(next===libraryVersion)return;
+ libraryVersion=next;libraryViews.clear();
+}
+
 let chatWindowEnd=null;
 const chatWindowLimit=lowMemory?lp.chatRowsLow:lp.chatRowsHigh;
 const chatWindowStop=()=>Math.min(messages.length,chatWindowEnd??messages.length);
@@ -672,7 +699,7 @@ $('workspace').addEventListener('scroll',()=>{
 },{passive:true});
 function resetLibrary(){
  clearTimeout(librarySearchTimer);libraryEpoch++;libraryRows=[];libraryCursor=undefined;libraryStart=undefined;
- libraryBack=[];libraryLoading=false;librarySelectAll=false;libraryOffset=0;libraryHeld.clear();
+ libraryBack=[];libraryLoading=false;librarySelectAll=false;libraryOffset=0;libraryHeld.clear();libraryPageVersion=null;
 }
 function restoreChatScroll(){const w=$('workspace');w.scrollTop=chatScroll??w.scrollHeight;}
 function canonicalLibraryRows(batch){
@@ -680,14 +707,16 @@ function canonicalLibraryRows(batch){
  return batch.map(m=>known.get(m._seq)||m);
 }
 async function loadLibrary(initial=true,{back=false}={}){
- if(view==='chat'||!ready||libraryLoading||libraryCursor===null)return;
+ const before=back?libraryBack.at(-1):libraryCursor;
+ if(view==='chat'||!ready||libraryLoading||before===null)return;
  const epoch=libraryEpoch,id=chatId,kind=view,query=libraryQueries[kind],target=store;
  const valid=()=>epoch===libraryEpoch&&id===chatId&&kind===view&&ready&&target===store;
  libraryLoading=true;renderMessages();
- const start=libraryCursor;
+ const start=before;
  try{
   await flushChat();
   if(!valid())return;
+  const version=await target.libraryRevision(id);if(!valid())return;
   let cursor=start,found=[];
   do{
    const batch=await target.libraryPage(id,kind,query,cursor);
@@ -696,7 +725,10 @@ async function loadLibrary(initial=true,{back=false}={}){
    if(cursor!==null&&found.length<20)await new Promise(resolve=>setTimeout(resolve,0));
   }while(cursor!==null&&found.length<20&&valid());
   if(!valid())return;
-  if(!initial&&!back)libraryBack.push(libraryStart);
+  const confirmed=await target.libraryRevision(id);if(!valid())return;
+  if(confirmed!==version){resetLibrary();void loadLibrary();return;}
+  invalidateLibraryVersion(confirmed);libraryPageVersion=confirmed;
+  if(back)libraryBack.pop();else if(!initial)libraryBack.push(libraryStart);
   libraryStart=start;libraryCursor=cursor;
   const next=canonicalLibraryRows(found.sort((a,b)=>a._seq-b._seq));
   if(selectionMode)for(const m of libraryRows)if(selected.has(m)||m.files.some(f=>selected.has(f)))libraryHeld.set(m._seq,m);
@@ -707,7 +739,6 @@ async function loadLibrary(initial=true,{back=false}={}){
 }
 async function previousLibrary(){
  if(!libraryBack.length||libraryLoading)return;
- libraryCursor=libraryBack.pop();
  await loadLibrary(true,{back:true});
 }
 async function loadAllForSelection(){
@@ -725,7 +756,7 @@ async function loadAllForSelection(){
   rows.push(...result.messages);cursor=result.older;
   if(cursor!==null)await new Promise(resolve=>setTimeout(resolve,0));
  }while(cursor!==null);
- libraryRows=canonicalLibraryRows(rows.sort((a,b)=>a._seq-b._seq));libraryCursor=null;libraryOffset=0;
+ libraryRows=canonicalLibraryRows(rows.sort((a,b)=>a._seq-b._seq));libraryCursor=null;libraryOffset=0;libraryPageVersion=null;
 }
 const libraryOwnerRows=()=>[...new Set([...messages,...libraryHeld.values(),...libraryRows])];
 let attachedRun=null;
@@ -806,7 +837,15 @@ function saveChat(options){
  const c=structuredClone({...roomState,id:chatId,messages:snapshotMessages,favoriteFiles,bound,customName,time:messages.at(-1)?.time||roomState?.time||new Date().toISOString(),draft:$('msg').value,pending,usage:usageLedger[chatId]||[],run:runs[chatId]||null,archivedRuns:archivedRuns[chatId]||[]});
  saving=saving.then(async()=>{
   if(storageFailed)return;
-  await targetStore.save(c,options);
+  const committed=await targetStore.save(c,options);
+  if(!disposed&&c.id===chatId&&targetStore===store&&committed){
+   const changed=committed.libraryRevision!==libraryVersion;
+   invalidateLibraryVersion(committed.libraryRevision);
+   if(changed&&view!=='chat'&&!fileIO&&!selectionMode&&!libraryLoading){
+    // Wait for the save promise to settle before querying it from the loader.
+    const currentEpoch=libraryEpoch;queueMicrotask(()=>{if(!disposed&&currentEpoch===libraryEpoch&&view!=='chat'){resetLibrary();void loadLibrary();}});
+   }
+  }
   roomReplica?.notify(c.id);
   if(!disposed&&c.id===chatId)rememberTabRoom(c.id);
  }).catch(()=>{storageFailed=true;if(!disposed)setNotice('storageError')});
@@ -855,16 +894,16 @@ function applyRoomReplica(snapshot){
  if(!roomObserver||disposed||snapshot?.unchanged||document.querySelector('dialog:modal'))return;
  if(!snapshot){
   replicaMessage=3;messages=[];roomState=null;customName='';favoriteFiles=[];log=null;olderCursor=null;
-  delete archivedRuns[chatId];resetLibrary();renderReplicaBanner();renderMessages();syncChatName();return;
+  delete archivedRuns[chatId];clearLibraryViews();libraryVersion=null;renderReplicaBanner();renderMessages();syncChatName();return;
  }
  const revision=snapshot.room._revision;
  if(Number.isSafeInteger(revision)&&revision===appliedRevision&&replicaMessage!==3)return;
  appliedRevision=revision;
  const w=$('workspace'),top=w.scrollTop,tail=followsTail(w);
  pagingEpoch++;loadingOlder=false;
- const libraryChanged=!snapshot.delta||snapshot.removed?.length>0||snapshot.messages.some(m=>
-  m.files.length||m.favorite||libraryRows.some(row=>row._seq===m._seq))||
-  (view==='favorites'&&JSON.stringify(favoriteFiles)!==JSON.stringify(snapshot.room.favoriteFiles||[]));
+ const nextLibraryVersion=snapshot.room._libraryRevision??null;
+ const libraryChanged=nextLibraryVersion===null||nextLibraryVersion!==libraryVersion;
+ if(libraryChanged){libraryViews.clear();libraryVersion=nextLibraryVersion;}
  roomState=snapshot.room;customName=roomState.customName||'';
  if(snapshot.delta){
   const minimum=olderCursor===null?-Infinity:(messages[0]?._seq??olderCursor);
@@ -909,7 +948,7 @@ function restoreChat(c,reservation){
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
  if(c?.run){runs[chatId]=c.run;if(!roomObserver&&c.run.state===0){c.run.state=2;if(c.run.checkpoint&&!['ROUND_READY','TOOL_READY'].includes(c.run.checkpoint.status))c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
  log=runs[chatId]||null;collapsed=!(roomObserver&&log?.state===0);selectionMode='';selected.clear();renderSelection();
- resetLibrary();thumbnails.clear();chatScroll=null;chatWindowEnd=null;view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
+ clearLibraryViews();libraryVersion=c?._libraryRevision??null;thumbnails.clear();chatScroll=null;chatWindowEnd=null;view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
  syncChatName();menu='main';renderPending();renderMessages();renderMenu(true);renderBinding();setNotice();bottom();
 }
 async function switchChat(id){
@@ -1850,7 +1889,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- disposed=true;roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls)URL.revokeObjectURL(url);thumbnailUrls.clear();resetLibrary();pagingEpoch++;ready=false;
+ disposed=true;roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls)URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();libraryVersion=null;pagingEpoch++;ready=false;
  for(const entry of detachedRuns.values())entry.detached.checkpoint.cancel();
  return Promise.allSettled([saving,...[...detachedRuns.values()].map(entry=>entry.detached.queue)]).then(()=>store?.close());
 };

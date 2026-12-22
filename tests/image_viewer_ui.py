@@ -119,6 +119,22 @@ def main():
         assert page.evaluate('()=>originalLoads') == 1
         page.locator('[data-civ=download]').click()
         page.wait_for_function('()=>downloadedBytes===originalSize')
+        assert page.evaluate("""async()=>{
+          const {resizeThumbnailOffThread}=await import('/modules/chat/loading.mjs');
+          const c=document.createElement('canvas');c.width=1400;c.height=700;
+          const f={name:'worker.png',data:c.toDataURL('image/png')};
+          const Native=window.Worker;let workers=0,closed=0;
+          window.Worker=class extends Native{
+           constructor(...args){super(...args);workers++;}
+           terminate(){closed++;return super.terminate();}
+          };
+          try{
+           const result=await resizeThumbnailOffThread(f,256);
+           const bitmap=await createImageBitmap(result);
+           const ok=bitmap.width===256&&bitmap.height===128;bitmap.close();
+           return ok&&workers===1&&closed===1&&f.data.startsWith('data:image/png;');
+          }finally{window.Worker=Native;}
+        }""")
         browser.close()
 
 

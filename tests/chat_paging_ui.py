@@ -49,10 +49,12 @@ SEED = """async () => {
 }"""
 SPY = """(()=>{
  if(!location.pathname.startsWith('/assets/chat/'))return;
+ window.libraryReads=0;
  window.pageReads={pages:0,files:0,rows:0,headers:0,chunks:0};
  const open=IDBObjectStore.prototype.openCursor,get=IDBObjectStore.prototype.get;
  IDBObjectStore.prototype.openCursor=function(...a){
   const request=open.apply(this,a);
+  if(this.name==='libraryIndex')libraryReads++;
   if(this.name==='messagePages'){
    pageReads.pages++;request.addEventListener('success',()=>{if(request.result)pageReads.rows++});
   }
@@ -245,6 +247,47 @@ def main():
             pending.locator('.attachment-button').last.click()
             expect(pending).to_have_count(0)
             tab.wait_for_function(f'async()=>await ({chunk_count})()==={baseline}')
+            # Independent library page/query/scroll state, backed by real encrypted IDB.
+            tab.evaluate("""async actor=>{
+              const {openChatStore}=await import('/assets/chat/storage.mjs');
+              const s=await openChatStore(actor),id='library-page-fixture';
+              try{
+               await s.claim(id,{create:true});const time=new Date().toISOString();
+               await s.save({id,time,customName:'Independent library fixture',bound:{model:'none'},
+                 messages:Array.from({length:65},(_,i)=>({role:'user',text:'Entry '+i,time,favorite:i%2===0,
+                   files:[{name:'sample-'+String(i).padStart(2,'0')+'.txt',type:'text/plain',size:1,data:'data:text/plain;base64,eA=='}]})),
+                 favoriteFiles:[],pending:[],draft:''},{keepActive:true});
+              }finally{s.close();}
+            }""",actor)
+            tab.locator('#workspaceHistory').click()
+            frame.locator('.history-row[data-room="library-page-fixture"]').click()
+            expect(rows).to_have_count(20)
+            if frame.locator('#plus').get_attribute('aria-expanded')=='false':
+                frame.locator('#plus').click()
+            tools=frame.locator('#tools')
+            tools.get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            tools.get_by_role('button',name='文件庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.attachment-hit')).to_have_count(20)
+            expect(workspace.locator('.attachment-hit').first).to_contain_text('sample-45.txt')
+            workspace.locator('.library-more').click()
+            expect(workspace.locator('.attachment-hit').first).to_contain_text('sample-25.txt')
+            workspace.evaluate('w=>w.scrollTop=160')
+            saved_top=workspace.evaluate('w=>w.scrollTop')
+            assert saved_top>0
+            docs_reads=body.evaluate('()=>libraryReads')
+            tools.get_by_role('button',name='收藏庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.msgrow')).not_to_have_count(0)
+            tools.get_by_role('button',name='圖片庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.library-more')).to_have_count(0)
+            last_reads=body.evaluate('()=>libraryReads')
+            assert last_reads>docs_reads
+            tools.get_by_role('button',name='文件庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.attachment-hit').first).to_contain_text('sample-25.txt')
+            expect(workspace.locator('.library-back')).to_be_visible()
+            assert body.evaluate('()=>libraryReads')==last_reads
+            assert abs(workspace.evaluate('w=>w.scrollTop')-saved_top)<3
+            tools.get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            expect(rows).to_have_count(20)
             assert not errors,errors
             browser.close()
         finally:

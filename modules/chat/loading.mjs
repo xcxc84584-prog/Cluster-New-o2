@@ -20,7 +20,7 @@ export function createThumbnailLoader({concurrency=2,bytes=32*1024*1024,entries=
    const job=queue.shift();
    if(job.epoch!==epoch||!job.alive.some(fn=>fn())){pending.delete(job.key);job.resolve(null);continue;}
    active++;
-   Promise.resolve().then(job.load).then(resize).then(blob=>{
+   Promise.resolve().then(()=>job.load(()=>job.epoch===epoch&&job.alive.some(fn=>fn()))).then(resize).then(blob=>{
     if(job.epoch===epoch&&blob)cache.set(job.key,blob,blob.size);
     job.resolve(job.epoch===epoch?blob:null);
    },job.reject).finally(()=>{if(pending.get(job.key)===job)pending.delete(job.key);active--;pump();});
@@ -54,4 +54,31 @@ export async function resizeThumbnail(file,side=256){
   return canvas.convertToBlob?await canvas.convertToBlob({type:'image/webp',quality:.8}):
    await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.8));
  }finally{bitmap.close?.();if(url)URL.revokeObjectURL(url);}
+}
+
+// Scheduler owns concurrency; each decoder is isolated and disposed on
+// completion, failure, cancellation, or timeout. Only the derived Blob leaves
+// the worker. Fallback is limited to browsers without the required APIs.
+export async function resizeThumbnailOffThread(file,side,{alive=()=>true,timeoutMs=15000}={}){
+ if(!alive())return null;
+ if(typeof Worker!=='function'||typeof OffscreenCanvas!=='function'||typeof createImageBitmap!=='function')
+  return resizeThumbnail(file,side);
+ let worker;
+ try{worker=new Worker(new URL('./thumbnail-worker.mjs',import.meta.url),{type:'module'});}
+ catch{return resizeThumbnail(file,side);}
+ const result=await new Promise(resolve=>{
+  let settled=false,timer,watch;
+  const finish=value=>{
+   if(settled)return;settled=true;clearTimeout(timer);clearInterval(watch);worker.terminate();resolve(value);
+  };
+  timer=setTimeout(()=>finish(null),timeoutMs);
+  watch=setInterval(()=>{if(!alive())finish(null);},100);
+  worker.onmessage=e=>finish(e.data);
+  worker.onerror=()=>finish(null);
+  worker.onmessageerror=()=>finish(null);
+  try{worker.postMessage({file:{data:file.data,name:file.name},side});}catch{finish(null);}
+ });
+ if(!alive())return null;
+ if(result?.fallback)return resizeThumbnail(file,side);
+ return result?.blob instanceof Blob?result.blob:null;
 }

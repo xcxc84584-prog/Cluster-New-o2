@@ -39,3 +39,17 @@ test('interactive viewer jobs take priority over queued gallery work',async()=>{
  await Promise.resolve();unblock('a');await Promise.all([active,gallery,preview]);
  assert.deepEqual(order,['preview','gallery']);
 });
+
+test('thumbnail deduplication survives first subscriber unmount during decode',async()=>{
+ let release,first=true,second=true,loads=0;
+ const loader=createThumbnailLoader({concurrency:1,resize:async value=>value});
+ const rendered=loader.load('same',async wanted=>{
+  loads++;await new Promise(r=>{release=r;});return wanted()?new Blob(['thumbnail']):null;
+ },()=>first);
+ await Promise.resolve();
+ const next=loader.load('same',()=>{throw Error('duplicate');},()=>second,true);
+ first=false;release();
+ assert.equal(await (await next).text(),'thumbnail');
+ assert.equal(await rendered,await next);
+ assert.equal(loads,1);second=false;
+});
