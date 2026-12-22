@@ -2,6 +2,7 @@
 // All project mutations and postings commit atomically in one IndexedDB transaction.
 import {NOTE_LOADING_POLICY as NOTE_LOADING} from '../core/ai-main-core.mjs';
 export {NOTE_LOADING};
+import {upgradeGraph,GRAPH_STORES,removeGraphMetadata} from './graph.mjs';
 const DB='cluster-o2-mind-map-note',PROJECTS='projects',POSTINGS='note-terms',STATE='note-index-state',GRAMS='grams';
 const ORDER='live-order',STORES=[PROJECTS,POSTINGS,STATE];
 export const normalizeNoteQuery=value=>String(value??'').trim().normalize('NFKC').toLowerCase();
@@ -19,13 +20,14 @@ const prefixCursor=(prefix,anchor,direction)=>direction==='prev'
  :IDBKeyRange.bound(anchor?[...prefix,...anchor]:prefix,[...prefix,[]],!!anchor,true);
 const waitTurn=(delay=0)=>new Promise(resolve=>setTimeout(resolve,delay));
 export function openDb(){return new Promise((resolve,reject)=>{
- let blocked=false;const req=indexedDB.open(DB,3);
+ let blocked=false;const req=indexedDB.open(DB,4);
  req.onupgradeneeded=()=>{
   const db=req.result,store=db.objectStoreNames.contains(PROJECTS)?req.transaction.objectStore(PROJECTS):db.createObjectStore(PROJECTS,{keyPath:'key'});
   if(!store.indexNames.contains('account'))store.createIndex('account','accountId');
   // Tombstones have no createdAt, so this index contains only live projects.
   if(!store.indexNames.contains(ORDER))store.createIndex(ORDER,['accountId','createdAt','id']);
   if(!db.objectStoreNames.contains(POSTINGS))db.createObjectStore(POSTINGS,{keyPath:'key'}).createIndex(GRAMS,'terms',{multiEntry:true});
+  upgradeGraph(db);
   if(!db.objectStoreNames.contains(STATE))db.createObjectStore(STATE);
   if(db.objectStoreNames.contains('note-postings')){
    // V2 prerelease derived postings are rebuildable; preserve projects and
@@ -61,14 +63,14 @@ export function createProject(db,row){
  return transaction(db,STORES,'readwrite',(tx,set)=>{
  tx.objectStore(PROJECTS).add(row);addPostings(tx.objectStore(POSTINGS),row);advanceRevision(tx,row.accountId,set);
 })}
-export function manageProject(db,account,target,name){return transaction(db,STORES,'readwrite',(tx,set)=>{
+export function manageProject(db,account,target,name){return transaction(db,name===null?[...STORES,...GRAPH_STORES]:STORES,'readwrite',(tx,set)=>{
  const projects=tx.objectStore(PROJECTS),postings=tx.objectStore(POSTINGS),key=projectKey(account,target.id),req=projects.get(key);
  req.onsuccess=()=>{
   const row=req.result;
   if(!row||row.deletedAt||row.accountId!==account||row.id!==target.id||row.name!==target.name||(row.revision||0)!==(target.revision||0)){set(false);return}
   removePostings(postings,row);
   // Tombstones remain minimal and never enter the live order or search index.
-  if(name===null)projects.put({key,accountId:account,id:row.id,deletedAt:Date.now()});
+  if(name===null){projects.put({key,accountId:account,id:row.id,deletedAt:Date.now()});removeGraphMetadata(tx,account,row.id)}
   else{const next={...row,name,revision:(row.revision||0)+1};projects.put(next);addPostings(postings,next)}
   advanceRevision(tx,account,set);
  };

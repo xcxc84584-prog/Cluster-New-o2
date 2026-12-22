@@ -1,0 +1,69 @@
+# MindMap V1 implementation notes
+Baseline 960e829 (main). Existing client is native DOM/ES modules, not a framework application.
+Reviewed Note V3 project/search storage, Chat actor encrypted storage/history/room lease, image/document attachment cards/viewers, workspace toolbar and Back history, CommandCore parser/policy/Gateway, permission registry RWXD and mounted permission editor.
+ 
+## Reference review
+- [xyflow](https://github.com/xyflow/xyflow) MIT: separate nodes/edges and viewport transform with batch node changes.
+- [tldraw](https://github.com/tldraw/tldraw) tldraw SDK license (production key required): viewport culling and separate persistent document/session state; do not import SDK.
+- [Excalidraw](https://github.com/excalidraw/excalidraw) MIT: selection sets and group translation.
+- [Mind Elixir](https://github.com/SSShooter/mind-elixir-core) MIT: framework-agnostic metadata/relationships and touch interactions.
+- [ELK.js](https://github.com/kieler/elkjs) EPL-2.0 OR GPL-3.0-or-later (package.json): graph layout separate from rendering; worker for expensive layout. Layout engine is not needed for initial manually positioned nodes.
+No third-party code copied or packages added. Use native Pointer Events, a bounded fixed-grid spatial index, indexed graph edges, local transaction revision CAS and metadata-only queries. Existing account boundaries remain mandatory. Never grant Agent access merely because a note is open.
+
+## Architecture and safety
+- Note IndexedDB upgrades from v3 to v4: map-nodes (actor/note/node primary key, compound spatial tile index), map-edges (outgoing key and incoming index), map-revisions (document revision and exact count). Existing Note projects/search/index metadata stay intact. Deleting a note clears graph metadata in the same transaction. Each graph transaction checks a live note and actor; mutation requires exact revision and commits at most 100 operations atomically. Individual attachment node removal never removes original file bodies.
+- Chat nodes receive system UUIDs. Existing encrypted Chat storage records immutable `_mindMap` scope (note/node), employs the same room lease, messages, viewers, composer, preferences and tools, and excludes scoped rooms from ordinary history and the ordinary active-room pointer. Chat title is authoritative after creation; graph metadata is mirrored and visible title lookup is bounded. UI and native browser Back use nested same-document entries. The user's normal chat and draft are retained.
+- Note canvas: metadata only, fixed 256px grid, 240 visible/overscan result budget, 64 incident edges/node, 480-title LRU. When a viewport is too dense the UI says to zoom/pan; it does not claim all overlapping nodes are drawn. Layout, position, selected IDs and nested chat route are tab-local. Graph changes broadcast only a revision, not content. Full-document layout and offline cross-device synchronization are not part of V1.
+- The Note owner UI uses the existing RWXD editor/registry, not a new permission table. Per-note roots are `mindmap:<note-id>`; the note-owned chat child inherits the root restrictions. External attachment references have a separate exact source-resource policy (default deny). The owner may explicitly set this policy from its node. Note grants never imply permission for other mounts/files.
+- Gateway: existing registered parser + command policy + claimed MCP task/session verification + per-note RWXD authorization. QUERY prompts use existing authorization UI; AUTO must not skip resource checks. Mutations to permissions are owner-local only and require confirmation. Legacy external Artifact discovery is denied while a note-owned room is active; external agents must use the scoped MindMap reader. Internal Chat Artifact tools continue through their existing room-local policy. No SQL or new Agent tool entry. Both Chat and MCP use existing `wps` tool with registered MindMap command strings.
+
+## CLI (V1)
+The root is `MindMap` (case-insensitive root). Arguments use the existing quoted CLI token parser, not a Shell. Results use CommandCore's normal `{id,status,result,timing}` or `{id,status:"ERROR",error,timing}`. Never treat a returned command ID as an authorization token. All operations on a note use its actual ID returned by list or the owner UI.
+ 
+| Command | Required / optional flags | Result |
+|---|---|---|
+| MindMap list | cursor, limit (1–20) | accessible note metadata, opaque continuation; QUERY notes require a targeted approval |
+| MindMap info | note | note ID, name, graph revision, node count |
+| MindMap node create | note, if-version, data JSON | created node ID(s), revision/count; chat UUID allocated internally |
+| MindMap node read | note, id | one node and revision/count |
+| MindMap node update | note, id, if-version, name | updated node, revision/count |
+| MindMap node move | note, id, if-version, x, y | revision/count, changed IDs |
+| MindMap node delete | note, id, if-version | remove graph reference and incident edges |
+| MindMap node batch | note, if-version, data JSON array | up to 100 creates/moves/deletes/connects/disconnects; one graph transaction; rename is a single operation because Chat and graph use separate databases |
+| MindMap tree read | note; cursor, limit (1–50) | bounded node metadata page; next node-ID cursor |
+| MindMap tree query | note, id; cursor, limit, direction (in/out) | bounded adjacency page |
+| MindMap chat read | note, id; cursor, limit OR seq, offset, length | up to 12 transcript summaries; long messages have truncated flag and exact sequence for separately paginated text |
+| MindMap attachment list | note; cursor, limit | attachment nodes in the bounded page of graph metadata |
+| MindMap attachment read | note, id; offset, length (1–65536) | exact existing reference bytes in base64, next byte offset, requires independent source R permission |
+| MindMap permission get | note; id | existing encoded RWXD mask (owner can inspect configuration; Agent must pass R checks) |
+| MindMap permission set | note, policy, confirm=yes; id | owner-local only; existing registry mask, optional exact node resource |
+| MindMap permission unify | policy, count, confirm=yes | owner-local only; atomic registry batch over live note roots, count/revision verified |
+
+`--policy` is the existing two hex digits (QUERY mask then AUTO mask, RWXD bits 8/4/2/1, no overlapping bit). Example `08` grants automatic R only; `00` denies all. Mutations require the exact revision from info/read. Example:
+ 
+```text
+MindMap info --note NOTE_ID
+MindMap node create --note NOTE_ID --if-version 0 --data '{"type":"chat","name":"Research","x":120,"y":80}'
+MindMap node batch --note NOTE_ID --if-version 1 --data '[{"op":"move","id":"NODE_ID","x":240,"y":80}]'
+MindMap tree query --note NOTE_ID --id NODE_ID --direction out
+```
+
+Node create attachment data uses `ref:{roomId,seq,fileId}`, validated against existing actor-scoped encrypted Chat metadata and the independent source policy. No arbitrary file path, account, Chat UUID or raw binary may be supplied for node creation. A graph-created room whose local initialization is interrupted is listed in `pendingRooms`; opening it retries initialization with the same UUID.
+
+Error codes include INVALID_ARGUMENT, INVALID_NOTE, NOTE_NOT_FOUND, NODE_NOT_FOUND, NODE_EXISTS, INVALID_NODE_TYPE, INVALID_ATTACHMENT_REFERENCE, INVALID_COORDINATE, INVALID_RANGE, EDGE_LIMIT, BATCH_LIMIT, VERSION_CONFLICT, CHAT_SCOPE_MISMATCH, CHAT_ROOM_BUSY, CHAT_ATTACHMENT_MISSING, RWXD_DENIED, MINDMAP_OWNER_ONLY, MINDMAP_SESSION_REQUIRED, COMMAND_DENIED, POLICY_CHANGED, TIMEOUT, CANCELLED, SESSION_CLOSED and MINDMAP_UNAVAILABLE. In a no-browser situation the existing MCP task queue/expiry applies. Retry uncertain mutations by first reading the committed graph revision, never blind-replay.
+
+## V1 boundaries
+- Removing a graph chat node or note preserves its encrypted chat room rather than blindly deleting a room with an active task, draft, or references. There is no orphan-room recovery/garbage-collection UI yet. Attachment node deletion does not delete the original; if an original is removed elsewhere the reference fails closed.
+- Separate databases mean Chat title and graph metadata are not a single distributed transaction. The Chat title is authoritative; conflicts are surfaced, not overwritten. Batch rename across materialized chats is not exposed.
+- Node metadata uses existing local Note account isolation; encrypted chat messages, file bodies and secrets remain solely in Chat storage. No cross-device synchronization.
+- IndexedDB, Chrome viewport and simulated pointer/touch tests exercise browser paths. Real mobile device memory pressure, native hardware Back, real model-provider and externally authenticated MCP end-to-end testing are not covered by the fixture. No production deployment in this PR.
+
+## Local Chromium measurements (controlled synthetic grid fixture)
+
+| Nodes | Seed inserts | Indexed viewport read | Visible metadata | Actual UI first paint wait | Rendered node elements | Zoom input to transform | Drag input delivery | Browser-reported JS heap |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+|100|22ms|4ms|4|84ms|4|67ms|78ms|29.4 MB|
+|1,000|230ms|6ms|12|89ms|4|53ms|81ms|29.4 MB|
+|10,000|2,972ms|8ms|12|89ms|4|53ms|83ms|29.4 MB|
+
+Measured in one local headless Chromium run (the viewport and UI dimensions differ). The heap value is browser-reported coarse JS heap usage, not peak memory, process RSS, or verified physical-phone performance. Drag input time measures delivery of the synthetic pointer sequence rather than FPS; batch position commits and cross-tab state were verified separately. The model-response test is a controlled SSE fixture, not a real provider invocation.

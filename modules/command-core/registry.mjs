@@ -96,6 +96,23 @@ const remoteArtifactCommands=Object.entries({room:[[],[]],run:[['room','command'
  id:'wps collab remote-artifact '+phase,action:'remoteArtifact.'+phase,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,requiresConsent:true,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(['MCP scoped chat artifact','MCP 聊天室文件','Artefact de chat MCP','MCP チャット資料','Artefacto de chat MCP','MCP चैट आर्टिफैक्ट'].map(x=>x+' · '+phase))
 }));
+const mapSpecs={
+ 'list':[[],['cursor','limit'],'R'],'info':[['note'],[],'R'],
+ 'node create':[['note','if-version','data'],[],'W'],'node read':[['note','id'],[],'R'],
+ 'node update':[['note','id','if-version','name'],[],'W'],'node delete':[['note','id','if-version'],[],'D'],
+ 'node move':[['note','id','if-version','x','y'],[],'W'],'node batch':[['note','if-version','data'],[],'W'],
+ 'tree read':[['note'],['cursor','limit'],'R'],'tree query':[['note','id'],['cursor','limit','direction'],'R'],
+ 'chat read':[['note','id'],['cursor','limit','seq','offset','length'],'R'],'attachment list':[['note'],['cursor','limit'],'R'],
+ 'attachment read':[['note','id'],['offset','length'],'R'],
+ 'permission get':[['note'],['id'],'R'],'permission set':[['note','policy','confirm'],['id'],'X'],
+ 'permission unify':[['policy','confirm','count'],[],'X']
+};
+export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,[required,optional,operation]])=>Object.freeze({
+ id:'MindMap '+path,action:'mindmap.'+path.replace(' ','.'),operation,engine:'MindMap',mode:'MINDMAP',version:VERSION,
+ required:Object.freeze(required),optional:Object.freeze(optional),
+ requiresConsent:path.startsWith('permission ')&&path!=='permission get',
+ description:Object.freeze(['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
+})));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
@@ -103,17 +120,17 @@ export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
- const parts=id.split(' ');if(parts[0]!=='wps'||parts.length===1)return id;
+ const parts=id.split(' ');if(parts[0].toLowerCase()==='mindmap')return ['MindMap',...parts.slice(1)].join(' ');if(parts[0]!=='wps'||parts.length===1)return id;
  const mode=Object.hasOwn(MODES,parts[1])?MODES[parts[1]]:null;
  return mode?['wps',mode,...parts.slice(2)].join(' '):['wps','direct',...parts.slice(1)].join(' ');
 }
-export const commandFor=id=>COMMANDS.find(c=>c.id===canonical(id));
+export const commandFor=id=>[...COMMANDS,...MINDMAP_COMMANDS].find(c=>c.id===canonical(id));
 export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
 // The catalog is compiled from each registered plugin; WPS's parser remains WPS-only.
 export const ARTIFACT_ROOTS=Object.freeze(artifactCliRegistry.nodes.map(spec=>Object.freeze({...spec,id:spec.path})));
 const MD_ACTIONS=Object.freeze(['document.index','document.search','document.patch','file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete']);
 const MD_VERSION_REQUIRED=Object.freeze(['file.write','file.delete','file.append']);
-const policyCommands=Object.freeze([...COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
+const policyCommands=Object.freeze([...COMMANDS,...MINDMAP_COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
 // Aliases are for discovery and execution through the internal parser only.
 // They share their backing WPS policy and never create separate permission keys.
 export const MOUNTED_MD_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIRECT'&&MD_ACTIONS.includes(c.action)).map(c=>{
@@ -156,11 +173,13 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
   if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND');
   words.splice(0,1,'wps','direct');
  }
- if(words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
- const mode=Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
+ const mindmap=words[0]?.toLowerCase()==='mindmap';
+ if(mindmap)words[0]='MindMap';
+ if(!mindmap&&words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
+ const mode=mindmap?'mindmap':Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
  if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
- if(!mode)words.splice(1,0,'direct');else words[1]=mode;
- const depth=mode==='stream'?3:4;
+ if(!mindmap){if(!mode)words.splice(1,0,'direct');else words[1]=mode;}
+ const depth=mindmap?(['list','info'].includes(words[1])?2:3):mode==='stream'?3:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
  // Positionals in schema order (resource, data/executor where applicable), or named flags.
  const args=Object.create(null),keys=[...c.required,...c.optional];
@@ -172,6 +191,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
   if(!keys.includes(k)||Object.hasOwn(args,k))throw fail('INVALID_ARGUMENT');args[k]=v;
  }
  if(c.required.some(k=>!Object.hasOwn(args,k)))throw fail('INVALID_ARGUMENT');
+ if(mindmap){if(text.length>128*1024||args.note!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.note)||args.id!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.id))throw fail('INVALID_ARGUMENT');return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});}
  if(args.resource!==undefined&&(!args.resource||args.resource.length>512||args.resource.startsWith('child:')))throw fail('INVALID_ARGUMENT');
  if(args.path!==undefined&&(args.path.length>4096||args.path.split('/').some(p=>!p||p==='.'||p==='..'||/[\\\x00-\x1f\x7f]/.test(p))||args.path.split('/').length>128))throw fail('INVALID_PATH');
  if(args.encoding!==undefined&&!['utf8','base64'].includes(args.encoding))throw fail('UNSUPPORTED_ENCODING');

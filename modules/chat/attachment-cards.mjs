@@ -16,7 +16,7 @@ const appendWords = {
 };
 const languageTag = l => l === 'zh' ? 'zh-TW' : l;
 const ext = file => /\.([a-z0-9]{1,8})$/i.exec(file.name || '')?.[1].toUpperCase() || '';
-function badge(file) {
+export function attachmentBadge(file) {
  const kind = ext(file);
  const tone = ({PDF:'red',DOC:'blue',DOCX:'blue',XLS:'green',XLSX:'green',CSV:'green',
   PPT:'orange',PPTX:'orange',HTML:'orange',HTM:'orange',MD:'purple',ZIP:'gold',RAR:'gold','7Z':'gold'})[kind] || 'slate';
@@ -28,13 +28,18 @@ function badge(file) {
 }
 const make = (tag, cls) => Object.assign(document.createElement(tag),{className:cls});
 const bytes = f => Number.isFinite(f.size) && f.size >= 0 ? f.size : 0;
+export function attachmentSize(n,language){
+ const unit=n>=1024**2?'MB':n>=1024?'KB':'B',div=unit==='MB'?1024**2:unit==='KB'?1024:1;
+ return new Intl.NumberFormat(languageTag(language),{maximumFractionDigits:2}).format(n/div)+' '+unit
+}
+export function attachmentMetadata(file,language){
+ const info=make('span','attachment-meta'),name=document.createElement('strong'),length=document.createElement('small');
+ name.textContent=file.name;name.title=file.name;length.textContent=attachmentSize(bytes(file),language);info.append(name,length);return info
+}
+
 export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits}) {
  const label = (i,n) => (words[language()] || words.en)[i].replace('{n}',String(n ?? ''));
- const size = n => {
-  const unit = n >= 1024 ** 2 ? 'MB' : n >= 1024 ? 'KB' : 'B';
-  const div = unit === 'MB' ? 1024 ** 2 : unit === 'KB' ? 1024 : 1;
-  return new Intl.NumberFormat(languageTag(language()), {maximumFractionDigits:2}).format(n/div)+' '+unit;
- };
+ const size=n=>attachmentSize(n,language());
  const dialog = make('dialog','attachment-dialog');
  dialog.setAttribute('aria-labelledby','attachment-title');
  const header = document.createElement('header'), title = make('span','attachment-title');
@@ -85,10 +90,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   const text = label(i);btn.setAttribute('aria-label',text);btn.title = text;
   btn.onclick = callback;return btn;
  }
- function metadata(file) {
-  const info = make('span','attachment-meta'), name = document.createElement('strong'), length = document.createElement('small');
-  name.textContent = file.name;name.title = file.name;length.textContent = size(bytes(file));info.append(name,length);return info;
- }
+ const metadata=file=>attachmentMetadata(file,language());
  const summarize = files => label(1,files.length)+' · '+size(files.reduce((n,f)=>n+bytes(f),0));
  function row(file, options, index, inCollection=false) {
   const el = make('div','attachment-row');
@@ -97,7 +99,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
    hit.type='button';hit.onclick=()=>canPreview(file)?preview(options.files,index):unsupported();
    guard.bind(hit,{canHold:()=>!!(options.onHold||options.message),hold:()=>options.onHold?options.onHold(file):manage(options.message,inCollection?file:null)});
   }
-  hit.append(badge(file),metadata(file));el.append(hit);
+  hit.append(attachmentBadge(file),metadata(file));el.append(hit);
   if(!options.readonly&&options.pending)el.append(action('trash',5,()=>{
    if(!remove(file))return;
    options.files=options.files.filter(item=>item!==file);

@@ -32,6 +32,8 @@ const tryLock = (name, mode = 'exclusive', waitMs = 0) => new Promise((resolve, 
  }).catch(error=>signal?.aborted&&error===signal.reason?resolve(null):reject(error));
 });
 const revision = room => Number.isSafeInteger(room?._revision)&&room._revision>=0 ? room._revision : 0;
+export const isMindMapRoom=room=>!!room?._mindMap;
+const validMapScope=scope=>scope&&typeof scope==='object'&&/^[a-zA-Z0-9_-]{1,128}$/.test(scope.note||'')&&/^[a-zA-Z0-9_-]{1,128}$/.test(scope.node||'');
 const fault = code => Object.assign(new Error(code), { code });
 
 export async function openChatStore(actor) {
@@ -378,7 +380,7 @@ export async function openChatStore(actor) {
    if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||end<=begin||end>descriptor.size)throw fault('CHAT_ATTACHMENT_RANGE');
    if(descriptor._blob instanceof Blob)return new Uint8Array(await descriptor._blob.slice(begin,end).arrayBuffer());
    const ref=descriptor._file,meta=ref?await readFileBody(id,ref):null;
-   if(meta?.format!==format||!isPdfFile(descriptor)||meta.size!==descriptor.size||
+   if(meta?.format!==format||!(isPdfFile(descriptor)||isMarkdownFile(descriptor))||meta.size!==descriptor.size||
       meta.count!==Math.ceil(meta.size/chunkBytes)||meta.chunkBytes!==chunkBytes)throw fault('CHAT_ATTACHMENT_MISSING');
    const output=new Uint8Array(end-begin);
    for(let i=Math.floor(begin/chunkBytes);i<=Math.floor((end-1)/chunkBytes);i++){
@@ -649,7 +651,7 @@ export async function openChatStore(actor) {
    const libraryRevision=(prior?._libraryRevision??0)+Number(libraryChanged);
    const body={...metadata,pending,favoriteFiles,_libraryRevision:libraryRevision,_revision:revision(previous)+1,_replicaPatch,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
     _firstFile:fallback,_firstFileSeq:firstFileSeq};
-   const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
+   const note=!isMindMapRoom(body)&&(count||body.customName||body.draft||pending.length) ? await seal(context('history',id),summarize(body)) : null;
    return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,libraryRevision,
     libraryProgress:!prior?await seal(progressContext(id),{complete:true}):null,
     order:[actor,Date.parse(body.time)||0,id]};
@@ -738,6 +740,20 @@ export async function openChatStore(actor) {
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
    active, read, summaries, close,
+   async mapTitle(id,scope){const header=await readHeader(id);if(!header)return null;if(!isMindMapRoom(header)||scope&&(header._mindMap.note!==scope.note||header._mindMap.node!==scope.node))throw fault('CHAT_SCOPE_MISMATCH');return header.customName||summarize(header).title},
+   async ensureMapRoom(node){
+    const scope={note:node.note,node:node.id};if(!validMapScope(scope)||!/^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.test(node.chatId))throw fault('INVALID_CHAT_ID');
+    if(await this.mapTitle(node.chatId,scope)!==null)return;
+    const reservation=await this.claim(node.chatId,{allowMapCreate:scope,waitMs:1500});if(!reservation)throw fault('CHAT_ROOM_BUSY');
+    try{if(!reservation.room)await this.save({id:node.chatId,_mindMap:scope,customName:node.name,messages:[],pending:[],favoriteFiles:[],bound:normalizeConfig(reservation.modelPreference||{}),usage:[],run:null,time:new Date().toISOString(),draft:''},{keepActive:true})}
+    finally{this.release(node.chatId)}
+   },
+   async messageDescriptor(id,seq){if(typeof id!=='string'||!Number.isSafeInteger(seq)||seq<0)throw fault('INVALID_ARGUMENT');const m=await openMessage(id,seq,await readRecord(id,seq));if(!m)throw fault('CHAT_MESSAGE_MISSING');return m},
+   async attachmentDescriptor(id,seq,ref){
+    if(typeof id!=='string'||!Number.isSafeInteger(seq)||seq<0||typeof ref!=='string')throw fault('INVALID_ATTACHMENT_REFERENCE');
+    const m=await openMessage(id,seq,await readRecord(id,seq));const f=m?.files?.find(f=>f._file===ref);
+    if(!f||!await exists('fileBodies',fileKey(id,ref)))throw fault('CHAT_ATTACHMENT_MISSING');return f;
+   },
    async summary(id){
     if(closed||typeof id!=='string'||!id)throw fault('INVALID_CHAT_ID');
     const value=await get('history',roomKey(id));
@@ -794,13 +810,15 @@ export async function openChatStore(actor) {
     ]);
     return pack(header,preview,[]);
    },
-   async claim(id, { create = false, waitMs = 0 } = {}) {
+   async claim(id, { create = false, waitMs = 0, allowMapCreate = null } = {}) {
     if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
     if (claims.has(id)) throw fault('CHAT_ALREADY_CLAIMED');
     const release = await tryLock(roomLock(id),'exclusive',waitMs);
     if (!release) return null;
     try {
      const header = await readHeader(id);
+     if(allowMapCreate&&(!validMapScope(allowMapCreate)||header&&(!isMindMapRoom(header)||header._mindMap.note!==allowMapCreate.note||header._mindMap.node!==allowMapCreate.node))){release();throw fault('CHAT_SCOPE_MISMATCH')}
+     create=create||Boolean(allowMapCreate&&header===null);
      const room = create ? header : await migrateRoom(id,header);
      if (closed || (create ? room !== null : room === null)) { release(); return null; }
      const preference = create ? await unseal(modelPreferenceId, await get('actors', modelPreferenceId)) : null;
@@ -809,7 +827,7 @@ export async function openChatStore(actor) {
      claims.set(id, release);
      if (create && typeof credential === 'string' && credential) initialCredentials.set(id, credential);
      const preview = room?await page(id):{messages:[],older:null};
-     return { room, ...preview, credential:typeof credential === 'string' ? credential : null, modelPreference:preference?.bound ?? null };
+     return { room, mapScope:allowMapCreate, ...preview, credential:typeof credential === 'string' ? credential : null, modelPreference:preference?.bound ?? null };
     } catch(e) {
      if(claims.get(id)===release){claims.delete(id);initialCredentials.delete(id);cache.delete(id);persistedFiles.delete(id)}
      release();throw e;
@@ -819,6 +837,7 @@ export async function openChatStore(actor) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
     const header=await readHeader(room.id);
+    if(header&&JSON.stringify(header._mindMap||null)!==JSON.stringify(room._mindMap||null)||room._mindMap&&!validMapScope(room._mindMap))throw fault('CHAT_SCOPE_MISMATCH');
     const entry=await prepareSplit(room,header,deleteMessages,false,keepRemovedFiles);
     return underMutation(async () => {
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
@@ -838,7 +857,7 @@ export async function openChatStore(actor) {
       bound:{...normalizeConfig(room.bound),revision:Math.max(room.bound.revision,(previousPreference?.bound?.revision||0)+1)},
      }) : null;
      const preferenceCredential=rememberModel?await seal(preferenceCredentialId,effectiveCredential??null):null;
-     const pointer = keepActive?null:await seal(pointerId, room.id);
+     const pointer = keepActive||isMindMapRoom(room)?null:await seal(pointerId, room.id);
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      await write(stores, s => {
       putRoom(s, entry);
@@ -860,7 +879,7 @@ export async function openChatStore(actor) {
     try {
      return await underMutation(async () => {
       const k=roomKey(id), header=await readHeader(id), previous=await get('history',k);
-      if(!header || !previous) throw fault('CHAT_NOT_FOUND');
+      if(!header || !previous&&!isMindMapRoom(header)) throw fault('CHAT_NOT_FOUND');
       const body={...header,customName,_revision:revision(header)+1,_replicaPatch:{base:revision(header),changed:[],removed:[]}};
       const [sealed,note]=await Promise.all([
        seal(context('room',id),body),seal(context('history',id),summarize(body))
@@ -868,7 +887,7 @@ export async function openChatStore(actor) {
       if(closed || (own && claims.get(id)!==own)) throw fault('CHAT_ROOM_NOT_OWNED');
       // Only the encrypted header and summary change; keep history ordering and active-room pointer.
       await write(['rooms','history'],s=>{
-       s('rooms').put(sealed,k);s('history').put({...note,order:previous.order},k);
+       s('rooms').put(sealed,k);if(previous&&!isMindMapRoom(header))s('history').put({...note,order:previous.order},k);else s('history').delete(k);
       });
      });
     } finally { release?.(); }

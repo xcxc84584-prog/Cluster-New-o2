@@ -45,7 +45,7 @@ export const taskLog=(event,id,detail={})=>console.info(JSON.stringify({event,ta
 const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
 const protocols=new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const trustedOrigins=new Set(['https://claude.ai','https://claude.com','https://chatgpt.com']);
-const tool={name:'wps',description:'Execute registered WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime and explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
+const tool={name:'wps',description:'Execute registered MindMap local note commands (subject to note and resource RWXD), WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime and explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
 function terminal(row,id){
  const marker=row.result_cipher;
  const base={task_id:id,...timing(row)};

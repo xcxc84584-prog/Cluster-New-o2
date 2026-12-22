@@ -37,7 +37,7 @@ export function createPolicy({storage,actorId}){
   return a.at(-1)||'AUTO';
  }
  // An always grant is scoped to the command, mount, path and executor; payload size is still enforced.
- const scope=r=>r.command.startsWith('artifact ')?JSON.stringify(['artifact',r.source,r.args.room,r.args.id??null,r.agentSession??null]):JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
+ const scope=r=>r.command.startsWith('MindMap ')?JSON.stringify(['mindmap',r.args.note??null,r.args.id??null,r.agentSession??null]):r.command.startsWith('artifact ')?JSON.stringify(['artifact',r.source,r.args.room,r.args.id??null,r.agentSession??null]):JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
  function allowed(r,s=read()){const state=effective(r.command,s);return state==='AUTO'||state==='QUERY'&&!registeredCommandFor(r.command)?.requiresConsent&&s.grants.some(g=>g.command===r.command&&g.scope===scope(r));}
  function setRule(id,mode,cascade=false){
   id=canonical(id);if(!nodes.includes(id)||!modes.includes(mode))throw fail('INVALID_ARGUMENT');

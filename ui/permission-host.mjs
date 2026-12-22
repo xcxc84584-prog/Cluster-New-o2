@@ -8,6 +8,7 @@ import {mountPermissionPanel} from './permission-registry/panel.mjs';
 import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {parseArtifactCommand} from './artifact/cli.mjs';
+import {createMindMapApi} from './mind-map-note/cli.mjs';
 import {createWps} from './wps/index.mjs';
 import {mountWpsPanel} from './wps/panel.mjs';
 export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,executeArtifact,onProgress=()=>{},onEvent=()=>{}}){
@@ -24,7 +25,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId,audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
-       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),
+       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),mindMapApi:createMindMapApi({actorId,registry}),
        artifactApi:async(op,args,{content,signal,verify,guard,sessionId,taskId})=>{
         if(typeof executeArtifact!=='function')throw denied();
         await verify();
