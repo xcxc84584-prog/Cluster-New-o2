@@ -108,7 +108,7 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
    head.append(btn(tr('back',lang),arrow,()=>{active=null;render()}),make('strong','',active.name));
    const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);return;
   }
-  const head=make('div','note-head');head.append(make('h2','',tr('title',lang)),btn(tr('create',lang),plus,()=>{if(!ready){showError();return}input.value='';dialog.showModal();input.focus()}));
+  const head=make('div','note-head');const create=btn(tr('create',lang),plus,()=>{input.value='';dialog.showModal();input.focus()});create.disabled=!ready;head.append(make('h2','',tr('title',lang)),create);
   shell.append(head);
   if(!notes.length){shell.append(make('p','note-empty',tr('empty',lang)));return}
   const grid=make('div','note-grid');for(const note of notes){
