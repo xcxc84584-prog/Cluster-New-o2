@@ -11,7 +11,7 @@ export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSour
  pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096,maxIdentifiers:8})
 });
 export const CHAT_LOADING_POLICY=Object.freeze({pageMessages:20,chatRowsLow:80,chatRowsHigh:120,virtualRowsMin:20,virtualRowsMax:40,virtualOverscan:8,virtualEstimatePx:84,virtualHeightEntries:1024,libraryRowsLow:30,libraryRowsHigh:60,thumbnailSide:256,inlineSide:512,previewSide:1280,thumbnailMemoryBytes:32*MiB,thumbnailMemoryEntries:256,thumbnailDiskBytes:128*MiB,thumbnailDiskEntries:1024,thumbnailMaxBytes:2*MiB,thumbnailWorkersLow:1,thumbnailWorkersHigh:2,thumbnailTimeoutMs:15000,markdownCacheBytes:8*MiB,markdownCacheEntries:128,markdownCacheSourceChars:65536,markdownCacheNodes:1000});
-export const CHAT_REPLICA_POLICY=Object.freeze({version:1,takeoverWaitMs:250,patchRows:64});
+export const CHAT_REPLICA_POLICY=Object.freeze({version:1,takeoverWaitMs:2500,patchRows:64});
 export const TRANSFER_POLICY=Object.freeze({threshold:8*MiB,chunkBytes:MiB,inflight:1,retries:3,previewBytes:64*KiB,stageBytes:256*MiB,stagingReserveBytes:8*MiB,sessionMs:360000,pdfStageResumeMs:30*minute});
 export const CHAT_POLICY=Object.freeze({
  models:Object.freeze({luna:'gpt-6-luna',sol:'gpt-6.2-sol'}),
