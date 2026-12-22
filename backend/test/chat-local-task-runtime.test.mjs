@@ -1,0 +1,51 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createLocalTaskRuntime} from '../../modules/chat/local-task-runtime.mjs';
+
+test('view changes preserve the one local task; disposal cancels it and rejects re-entry',()=>{
+ const events=[];
+ const runtime=createLocalTaskRuntime({onState:e=>events.push(e)});
+ const run=runtime.start({roomId:'r1',taskId:'t1'});
+ assert.equal(runtime.start({roomId:'r2',taskId:'t2'}),null);
+ runtime.setVisible(false);runtime.setVisible(false);
+ assert.equal(run.signal.aborted,false);
+ assert.equal(run.current(),true);
+ runtime.setVisible(true);
+ assert.equal(runtime.cancel(),true);
+ assert.equal(runtime.cancel(),false);
+ assert.equal(run.signal.aborted,true);
+ run.finish('CANCELLED');
+ const next=runtime.start({roomId:'r2',taskId:'t2'});
+ run.finish('STALE');
+ assert.equal(next.current(),true);
+ runtime.close();
+ assert.equal(next.signal.aborted,true);
+ assert.equal(runtime.start({roomId:'r3',taskId:'t3'}),null);
+ assert.deepEqual(events.map(e=>e.state),['FOREGROUND','BACKGROUND','FOREGROUND','CANCELLING','CANCELLED','FOREGROUND','DISPOSED']);
+});
+
+test('bounded independent room slots: duplicate task, targeted cancellation, stale handles and close',()=>{
+ const events=[],rt=createLocalTaskRuntime({maxTasks:2,onState:e=>events.push(e)});
+ rt.setVisible(true,'a');
+ const a=rt.start({roomId:'a',taskId:'t1'});
+ assert.equal(rt.start({roomId:'b',taskId:'t1'}),null);
+ const b=rt.start({roomId:'b',taskId:'t2'});
+ assert.equal(rt.start({roomId:'c',taskId:'t3'}),null);
+ assert.equal(rt.start({roomId:'a',taskId:'t4'}),null);
+ assert.equal(rt.full,true);
+ assert.equal(rt.cancel(),false);
+ rt.setVisible(true,'b');
+ assert.equal(rt.cancel('a'),true);
+ assert.equal(a.signal.aborted,true);
+ assert.equal(b.signal.aborted,false);
+ a.finish('CANCELLED');a.finish('STALE');
+ assert.equal(rt.has('a'),false);
+ assert.equal(rt.size,1);
+ const c=rt.start({roomId:'c',taskId:'t3'});
+ rt.close();
+ assert.equal(b.signal.aborted,true);
+ assert.equal(c.signal.aborted,true);
+ assert.equal(rt.size,0);
+ assert.equal(rt.start({roomId:'a',taskId:'t5'}),null);
+ assert.deepEqual(events.slice(0,4).map(e=>[e.roomId,e.state]),[['a','FOREGROUND'],['b','BACKGROUND'],['a','BACKGROUND'],['b','FOREGROUND']]);
+});

@@ -108,6 +108,7 @@ function switchPage(page){
  for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav']]){
   $(main).hidden=key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
+ $('chatFrame').contentWindow?.clusterChatSurfaceVisible?.(page==='chat');
  syncChatToolbar();syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(account)load();}
 }
 async function openModule(page,e){
@@ -163,6 +164,7 @@ function syncChatToolbar(){
  if(!show)return;
  const kind=room?'text':'search',label=room?tr('chatName'):chatChrome.label;
  if(workspaceTitle.type!==kind){titleComposing=false;workspaceTitle.type=kind}
+ workspaceTitle.readOnly=Boolean(room&&chatChrome.readonly);
  workspaceTitle.placeholder=label;
  workspaceTitle.setAttribute('aria-label',label);
  workspaceTitle.title=room?(chatChrome.value||label):label;
@@ -291,6 +293,7 @@ function openChat(retry=false){
    const chatData=frame.contentDocument?.body?.dataset;
    if(chatData?.ready!=='true'){chatOldTab=chatData?.initError==='CHAT_CLOSE_OLD_TAB';throw Error('CHAT_STORAGE_UNAVAILABLE');}
    // Apply the current palette and sizing before showing a single chat frame.
+   frame.contentWindow?.clusterChatSurfaceVisible?.(currentPage==='chat');
    syncChatTheme();observeChatModals(frame.contentDocument);clearTimeout(chatWatchdog);setChatStartup('ready');
   }catch{
    if(epoch!==chatStartupEpoch)return;

@@ -98,6 +98,9 @@ def main():
             card=f.locator('.msgrow:not(.self) .attachment-card')
             expect(card).to_contain_text('Design Notes.md',timeout=25000)
             expect(card.locator('.attachment-badge')).to_have_text('MD')
+            # Commit can publish the attachment before export and the final model turn finish.
+            # Wait for the final provider response to be rendered, not merely the card.
+            expect(f.get_by_text('The Markdown file is attached.', exact=True)).to_be_visible(timeout=25000)
             assert len(results)==6, (results,failures)
             ident=results[0]['artifact_id']
             assert results[-1]['version']==1 and results[-1]['size']==len(FULL.encode())
