@@ -205,8 +205,89 @@ def workspace_ui(project):
             expect(fb.locator('body')).to_have_attribute('data-room-observer','')
             expect(second.locator('#workspaceChatName')).to_have_value('Renamed room A')
             expect(second.locator('#workspaceChatName')).to_have_js_property('readOnly',True)
-            expect(fb.locator('#send')).to_be_hidden()
-            fb.locator('#replicaEdit').click()
+            expect(fb.locator('#send')).to_be_visible()
+            expect(fb.locator('#send')).to_have_attribute('data-mode','takeover')
+            expect(fb.locator('#send')).to_have_attribute('aria-label','在此編輯')
+            expect(fb.locator('#msg')).to_have_js_property('readOnly',True)
+            expect(fb.locator('#msg')).to_have_value('')
+            expect(fb.locator('#replicaBanner')).to_have_count(0)
+            expect(fb.locator('#plus')).to_be_disabled()
+            fb.locator('#msg').click()
+            second.keyboard.type('must not type')
+            second.keyboard.insert_text('must not insert')
+            fb.locator('#msg').press('Enter')
+            expect(fb.locator('#msg')).to_have_value('')
+            expect(fb.locator('.msgrow')).to_have_count(0)
+            # Keep an open operation on the writer: a failed handoff must not
+            # steal its lock or lose the existing draft.
+            first.locator('#workspaceHistory').click()
+            fb.locator('#send').click()
+            expect(fb.locator('#replicaStatus')).to_contain_text('無法接管',timeout=8000)
+            expect(fb.locator('body')).to_have_attribute('data-room-observer','')
+            expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
+            fa.locator('#historyClose').click()
+
+            # Locked and normal composers keep the same single-line geometry.
+            # Use the real global palette derivation, all languages and widths.
+            for width in (320,375,768,1280):
+                second.set_viewport_size({'width':width,'height':780})
+                for lang in ('zh','en','fr','ja','es','hi'):
+                    geometry=second.evaluate("""lang=>{
+                        const doc=document.querySelector('#chatFrame').contentDocument;
+                        doc.defaultView.clusterChatTheme(lang,ClusterPalette.derive('#7856b0').vars);
+                        const m=doc.querySelector('#msg'),send=doc.querySelector('#send'),
+                            hint=doc.querySelector('#replicaHint'),text=doc.querySelector('#replicaStatus'),
+                            lock=doc.querySelector('#replicaLock'),rect=e=>e.getBoundingClientRect();
+                        return [m.readOnly,m.placeholder.length>0,rect(m).height,
+                            rect(send).width,rect(send).height,
+                            rect(hint).left>=rect(m).left,rect(hint).right<=rect(m).right,
+                            rect(lock).right<=rect(text).left,getComputedStyle(text).textOverflow,
+                            doc.body.scrollWidth<=doc.defaultView.innerWidth];
+                    }""",lang)
+                    assert geometry==[True,True,46,46,46,True,True,True,'ellipsis',True],(
+                        width,lang,geometry,fb.locator('.compose').evaluate('e=>[...e.querySelectorAll("textarea,#replicaHint,.composer-field,#send")].map(x=>[x.id,x.className,x.getBoundingClientRect().toJSON()])'))
+            for color in ('#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#7856b0'):
+                contrast=second.evaluate(r"""async color=>{
+                    let doc=document.querySelector('#chatFrame').contentDocument;
+                    doc.defaultView.clusterChatTheme('zh',ClusterPalette.derive(color).vars);
+                    const m=doc.querySelector('#msg'),hint=doc.querySelector('#replicaStatus');
+                    // Allow the existing palette transition to settle.
+                    await new Promise(r=>setTimeout(r,250));
+                    const lum=s=>s.match(/[\d.]+/g).slice(0,3).map(Number).map(v=>v/255)
+                        .map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4)
+                        .reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0);
+                    const a=lum(getComputedStyle(hint).color),b=lum(getComputedStyle(m).backgroundColor);
+                    return [(Math.max(a,b)+.05)/(Math.min(a,b)+.05),getComputedStyle(hint).color,getComputedStyle(m).backgroundColor];
+                }""",color)
+                assert contrast[0]>=4.5,(color,contrast)
+            second.set_viewport_size({'width':375,'height':780})
+
+            # Voluntary idle handoff: freeze/commit the previous draft, then
+            # acquire the real Web Lock. The old editor becomes a reader.
+            fb.locator('#send').click()
+            expect(fb.locator('body')).not_to_have_attribute('data-room-observer','',timeout=8000)
+            expect(fa.locator('body')).to_have_attribute('data-room-observer','')
+            expect(fb.locator('#msg')).to_have_value('Browser tab one draft')
+            expect(fb.locator('#msg')).to_be_focused()
+            expect(fb.locator('#send')).to_have_attribute('data-mode','send')
+            expect(fa.locator('#msg')).to_have_js_property('readOnly',True)
+            # Race two observers for the same idle room.
+            third=context.new_page();third.goto(origin+'/cloud/workspace')
+            fc=open_chat(third)
+            third.locator('#workspaceHistory').click()
+            fc.locator('.history-row').filter(has_text='Renamed room A').click()
+            expect(fc.locator('body')).to_have_attribute('data-room-observer','')
+            fa.locator('#send').evaluate('e=>e.click()')
+            fc.locator('#send').evaluate('e=>e.click()')
+            expect(fa.locator('#send')).to_be_enabled(timeout=10000)
+            expect(fc.locator('#send')).to_be_enabled(timeout=10000)
+            owners=[f for f in (fa,fb,fc) if f.locator('body').get_attribute('data-room-observer') is None]
+            assert len(owners)==1
+            expect(owners[0].locator('#msg')).to_have_value('Browser tab one draft')
+            third.close()
+            if fa.locator('body').get_attribute('data-room-observer') is not None:
+                fa.locator('#send').click()
+                expect(fa.locator('body')).not_to_have_attribute('data-room-observer','',timeout=8000)
             expect(fb.locator('body')).to_have_attribute('data-room-observer','')
             expect(fa.locator('#msg')).to_have_value('Browser tab one draft')
 
@@ -218,12 +299,28 @@ def workspace_ui(project):
             expect(fa.locator('#pending .attachment-hit')).to_contain_text('replica.txt')
             fa.locator('#send').click()
             expect(fb.locator('.message-attachments .attachment-hit')).to_contain_text('replica.txt')
+            fb.locator('.message-attachments').dispatch_event('contextmenu',{'bubbles':True})
+            expect(fb.locator('#messageOps')).to_be_visible()
+            expect(fb.locator('#opGrid button').filter(has_text='刪除')).to_be_disabled()
+            fb.locator('#opGrid button').filter(has_text='下載').click()
+            fb.locator('#selection .commit').click()
+            with second.expect_download() as native:
+                fb.locator('#attachmentConfirm button').filter(has_text='下載').click()
+            assert native.value.suggested_filename=='replica.txt'
+            assert Path(native.value.path()).read_bytes()==b'local replica'
+            expect(fb.locator('#send')).to_have_attribute('data-mode','takeover')
             fa.locator('#msg').fill('One model request only')
             fa.locator('#send').click()
             expect(fb.locator('.replica-stream')).to_contain_text('# Streaming fixture')
             expect(fb.locator('.runlog').last).to_be_visible()
             assert first.evaluate('streamFixture.modelRequests')==1
             assert second.evaluate('streamFixture.modelRequests||0')==0
+            # A generating owner cannot be preempted by the UI.
+            fb.locator('#send').click()
+            expect(fb.locator('#replicaStatus')).to_contain_text('無法接管',timeout=8000)
+            expect(fb.locator('body')).to_have_attribute('data-room-observer','')
+            expect(fa.locator('#send')).to_have_attribute('data-mode','stop')
+            assert first.evaluate('streamFixture.modelRequests')==1
 
             second.reload()
             expect(fb.locator('body')).to_have_attribute('data-room-observer','',timeout=10000)
@@ -288,7 +385,7 @@ def workspace_ui(project):
             expect(pending.locator('.md-copy')).to_have_count(0)
             assert first.evaluate('streamFixture.modelRequests')==1  # do not repeat or continue without the room
             first.close()
-            fb.locator('#replicaEdit').click()
+            fb.locator('#send').click()
             expect(fb.locator('body')).not_to_have_attribute('data-room-observer','')
             expect(second.locator('#workspaceChatName')).to_have_js_property('readOnly',False)
             expect(fb.locator('#send')).to_be_visible()
