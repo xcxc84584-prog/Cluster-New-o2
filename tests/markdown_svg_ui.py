@@ -123,6 +123,33 @@ R_k
         expect(page.locator('#output pre code')).to_have_text(r'\[x_0\]')
         expect(page.locator('#output a, #output [href], #output img')).to_have_count(0)
         assert remote == [],remote
+        # Real parser / DOM clone regression: static text and MathML avoid
+        # reparsing, while code-copy is rebound and media retains its own gate.
+        result=page.evaluate(r"""async()=>{
+          const {createMarkdownRenderCache}=await import('/modules/chat/loading.mjs');
+          const {renderMarkdown}=await import('/modules/chat/markdown-parser/task.mjs');
+          let parses=0,copied=null;
+          Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:text=>{copied=text;}}});
+          const cache=createMarkdownRenderCache({render:(root,source)=>{parses++;renderMarkdown(root,source)},
+            bytes:1024*1024,entries:8,maxSourceChars:65536,maxNodes:1000});
+          const root=document.querySelector('#output'),source='# Cache\n$x^2$\n```js\nconst x = 2;\n```';
+          const r=(source,room='r',locale='en')=>{
+            root.replaceChildren();document.documentElement.lang=locale;
+            return cache.render(root,{room,seq:1,source,locale});
+          };
+          const first=r(source),second=r(source);
+          root.querySelector('.md-copy').click();
+          const math=root.querySelector('math')!==null;
+          const changed=r('# Changed'),language=r('# Changed','r','fr'),otherRoom=r('# Changed','other','fr');
+          const media='![Remote](https://invalid.example/not-loaded.png)';
+          const mediaA=r(media),mediaB=r(media);
+          cache.clear();const cleared=r(source);
+          return {first,second,copied,math,changed,language,otherRoom,mediaA,mediaB,cleared,parses};
+        }""")
+        assert result == {'first':False,'second':True,'copied':'const x = 2;','math':True,
+                          'changed':False,'language':False,'otherRoom':False,'mediaA':False,
+                          'mediaB':False,'cleared':False,'parses':7},result
+        assert remote == [],remote
         browser.close()
 
 

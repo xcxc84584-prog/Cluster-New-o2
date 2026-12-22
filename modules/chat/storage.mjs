@@ -5,7 +5,7 @@ import {isMarkdownFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 import {scan,digest} from '../stream/core.mjs';
 import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
-import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY} from '../core/ai-main-core.mjs';
+import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -16,8 +16,8 @@ const committed = t => new Promise((resolve, reject) => {
  t.oncomplete = resolve;
  t.onabort = () => reject(t.error || Error('CHAT_TRANSACTION_ABORTED'));
 });
-const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams'];
-export const MESSAGE_PAGE = 20;
+const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams', 'libraryIndex', 'libraryProgress', 'thumbnailCache'];
+export const MESSAGE_PAGE = CHAT_LOADING_POLICY.pageMessages;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
 // Hold locks only for the current room; unrelated rooms and tabs can coexist.
@@ -52,7 +52,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 6);
+  const r = indexedDB.open('cluster-o2-chat-v1', 9);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -68,6 +68,8 @@ export async function openChatStore(actor) {
    }
    if(ev.oldVersion<4)r.result.createObjectStore('fileChunks');
    if(ev.oldVersion<6)r.result.createObjectStore('documentIndex');
+   if(ev.oldVersion<7){r.result.createObjectStore('libraryIndex');r.result.createObjectStore('libraryProgress');}
+   if(ev.oldVersion<8)r.result.createObjectStore('thumbnailCache');
    if(ev.oldVersion<5){r.result.createObjectStore('artifactChunks');r.result.createObjectStore('artifactStreams');}
   };
   db = await new Promise((resolve, reject) => {
@@ -78,6 +80,7 @@ export async function openChatStore(actor) {
   db.onversionchange = close;
   const keyId = actor + ':key', legacyId = actor + ':data', pointerId = actor + ':current', credentialId = actor + ':credentials';
   const get = (store, id) => request(db.transaction(store).objectStore(store).get(id));
+  const exists = (store,id) => request(db.transaction(store).objectStore(store).getKey(id)).then(key=>key!==undefined);
   const write = (names, apply) => {
    const tx = db.transaction(names, 'readwrite');
    const done = committed(tx);
@@ -162,6 +165,40 @@ export async function openChatStore(actor) {
       await write(['documentIndex'],s=>{const store=s('documentIndex');for(const key of obsolete)store.delete(key);store.put(record,id);store.put(catalog,meta)});
      });
     }
+   });
+  }
+  const thumbnailCatalog=JSON.stringify(['thumbnail-catalog-v1',actor]);
+  const thumbKey=(id,ref,side)=>[actor,id,ref,side];
+  const thumbContext=(id,ref,side)=>JSON.stringify(['thumbnail-v1',actor,id,ref,side]);
+  function thumbValid(id,ref,side){
+   return typeof id==='string'&&typeof ref==='string'&&ref.length<=128&&
+    [CHAT_LOADING_POLICY.thumbnailSide,CHAT_LOADING_POLICY.inlineSide,CHAT_LOADING_POLICY.previewSide].includes(side);
+  }
+  async function thumbnailRead(id,ref,side){
+   if(closed||!thumbValid(id,ref,side))return null;
+   const bytes=await unsealBytes(thumbContext(id,ref,side),await get('thumbnailCache',thumbKey(id,ref,side)));
+   if(!bytes||bytes.length<2||bytes.length>CHAT_LOADING_POLICY.thumbnailMaxBytes+1||![1,2].includes(bytes[0]))return null;
+   return new Blob([bytes.subarray(1)],{type:bytes[0]===1?'image/png':'image/webp'});
+  }
+  async function thumbnailWrite(id,ref,side,blob){
+   if(closed||!thumbValid(id,ref,side)||!(blob instanceof Blob)||!['image/png','image/webp'].includes(blob.type)||blob.size>CHAT_LOADING_POLICY.thumbnailMaxBytes)return;
+   const key=thumbKey(id,ref,side),bytes=new Uint8Array(blob.size+1);
+   bytes[0]=blob.type==='image/png'?1:2;bytes.set(new Uint8Array(await blob.arrayBuffer()),1);
+   const rec=await sealBytes(thumbContext(id,ref,side),bytes),size=rec.data.byteLength+rec.iv.byteLength;
+   await underMutation(async()=>{
+    // A late image decoder cannot repopulate data for a deleted room/file.
+    if(closed||!(await exists('rooms',roomKey(id)))||!(await exists('fileBodies',fileKey(id,ref))))return;
+    const catalog=await unseal(thumbnailCatalog,await get('actors',thumbnailCatalog))||[];
+    const entries=catalog.filter(([k])=>JSON.stringify(k)!==JSON.stringify(key));
+    let total=entries.reduce((sum,[,n])=>sum+n,size),remove=[];
+    while(entries.length&&(total>CHAT_LOADING_POLICY.thumbnailDiskBytes||entries.length>=CHAT_LOADING_POLICY.thumbnailDiskEntries)){
+     const row=entries.shift();total-=row[1];remove.push(row[0]);
+    }
+    const next=await seal(thumbnailCatalog,[...entries,[key,size]]);
+    await write(['actors','thumbnailCache'],s=>{
+     for(const k of remove)s('thumbnailCache').delete(k);
+     s('thumbnailCache').put(rec,key);s('actors').put(next,thumbnailCatalog);
+    });
    });
   }
   function artifactStore(id) {
@@ -415,11 +452,55 @@ export async function openChatStore(actor) {
    const older=records.length > max ? records[max-1][0] : null;
    const messages=await Promise.all(records.slice(0,max).reverse().map(async ([seq,entry]) => {
     const value=await openMessage(id,seq,entry);
-    if(memoize&&claims.has(id))cacheRoom(id).set(seq,JSON.stringify(value));
+    if(memoize&&claims.has(id))cacheRoom(id).set(seq,{hash:digest(enc.encode(JSON.stringify(value))),indexed:!!value.favorite||!!value.files?.length});
     return value;
    }));
    return {messages,older};
   };
+  // A sparse, encrypted attachment/favorite projection. The index never holds
+  // attachment bytes or non-favorite message text. Legacy rooms are backfilled
+  // in bounded pages, under the same revision fence as normal writes.
+  const libraryContext=(id,seq)=>payloadContext('library-index-v1',id,seq);
+  const project=m=>({files:m.files, favorite:!!m.favorite,text:m.favorite?m.text:''});
+  const projection=async(id,m)=>m.favorite||m.files.length?seal(libraryContext(id,m._seq),project(m)):null;
+  const matches=(m,kind,q)=>kind==='favorites'?m.favorite&&text(m.text+' '+m.files.map(f=>f.name).join(' ')).toLowerCase().includes(q):
+   m.files.some(f=>(kind==='images')===(f._viewable===true)&&text(kind==='images'?f.name:f.name+' '+(f.type||'')).toLowerCase().includes(q));
+  const progressContext=id=>context('library-progress-v1',id);
+  async function libraryPage(id,kind,query='',before){
+   if(closed||!['images','docs','favorites'].includes(kind))throw fault('INVALID_CHAT_LIBRARY');
+   const q=text(query).toLowerCase(), progress=await unseal(progressContext(id),await get('libraryProgress',roomKey(id)));
+   if(progress?.complete){
+    const records=await new Promise((resolve,reject)=>{
+     const rows=[],r=db.transaction('libraryIndex').objectStore('libraryIndex').openCursor(sliceRange(id,before),'prev');
+     r.onerror=()=>reject(r.error);r.onsuccess=()=>{
+      const c=r.result;if(!c){resolve(rows);return}
+      rows.push([c.primaryKey[2],c.value]);if(rows.length>MESSAGE_PAGE)resolve(rows);else c.continue();
+     };
+    });
+    const batch=records.slice(0,MESSAGE_PAGE);
+    const keep=await Promise.all(batch.map(async([seq,value])=>matches(await unseal(libraryContext(id,seq),value),kind,q)?seq:null));
+    const rows=await Promise.all(keep.filter(seq=>seq!==null).map(async seq=>openMessage(id,seq,await readRecord(id,seq))));
+    return {messages:rows.filter(m=>m&&matches(m,kind,q)),older:records.length>MESSAGE_PAGE?batch.at(-1)[0]:null};
+   }
+   const header=await readHeader(id);
+   const batch=await page(id,before,MESSAGE_PAGE,false);
+   // Only advance a contiguous migration checkpoint. A concurrent write or
+   // deletion invalidates the prepared batch; readers still get the legacy page.
+   if(header&&(progress?.before??undefined)===before){
+    const rows=await Promise.all(batch.messages.map(async m=>[m._seq,await projection(id,m)]));
+    const next=await seal(progressContext(id),{complete:batch.older===null,before:batch.older});
+    await underMutation(async()=>{
+     if(closed||revision(await readHeader(id))!==revision(header)||!(await readHeader(id)))return;
+     const latest=await unseal(progressContext(id),await get('libraryProgress',roomKey(id)));
+     if(latest?.complete||(latest?.before??undefined)!==before)return;
+     await write(['libraryIndex','libraryProgress'],s=>{
+      for(const [seq,value] of rows){if(value)s('libraryIndex').put(value,messageKey(id,seq));else s('libraryIndex').delete(messageKey(id,seq));}
+      s('libraryProgress').put(next,roomKey(id));
+     });
+    });
+   }
+   return {messages:batch.messages.filter(m=>matches(m,kind,q)).reverse(),older:batch.older};
+  }
   async function *iterate(id) {
    let older;
    do {
@@ -500,8 +581,8 @@ export async function openChatStore(actor) {
     nextSeq=Math.max(nextSeq,seq+1);
     const value=await indexMessage(id,seq,m,files);
     const serialized=JSON.stringify(value);
-    if(cache.get(id)?.get(seq)!==serialized)
-     entries.push([seq,await seal(payloadContext('message',id,seq),value),serialized]);
+    if(cache.get(id)?.get(seq)?.hash!==digest(enc.encode(serialized)))
+     entries.push([seq,await seal(payloadContext('message',id,seq),value),serialized,await projection(id,value)]);
     rendered.push(value);
    }
    const pending=await stripFiles(id,room.pending,files);
@@ -551,10 +632,26 @@ export async function openChatStore(actor) {
    const changeCount=entries.length+removed.size;
    const _replicaPatch=prior&&changeCount<=CHAT_REPLICA_POLICY.patchRows?
     {base:revision(prior),changed:entries.map(([seq])=>seq),removed:[...removed]}:null;
-   const body={...metadata,pending,favoriteFiles,_revision:revision(previous)+1,_replicaPatch,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
+   // Room revision includes drafts and streaming text; library revision changes
+   // only when a resource projection can change. Inspect removed projections
+   // even during lazy migration, when the sparse index is not yet complete.
+   let libraryChanged=!prior||removed.size>0||
+    JSON.stringify(prior.favoriteFiles||[])!==JSON.stringify(favoriteFiles);
+   if(!libraryChanged)for(const [seq,,,projected] of entries){
+    if(projected){libraryChanged=true;break;}
+    if(seq<prior._nextSeq){
+     const known=cache.get(id)?.get(seq);
+     if(known){if(known.indexed){libraryChanged=true;break;}continue;}
+     const old=await openMessage(id,seq,await readRecord(id,seq));
+     if(old&&(old.favorite||old.files?.length)){libraryChanged=true;break;}
+    }
+   }
+   const libraryRevision=(prior?._libraryRevision??0)+Number(libraryChanged);
+   const body={...metadata,pending,favoriteFiles,_libraryRevision:libraryRevision,_revision:revision(previous)+1,_replicaPatch,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
     _firstFile:fallback,_firstFileSeq:firstFileSeq};
    const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
-   return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
+   return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,libraryRevision,
+    libraryProgress:!prior?await seal(progressContext(id),{complete:true}):null,
     order:[actor,Date.parse(body.time)||0,id]};
   }
   const putRoom = (s,entry) => {
@@ -563,19 +660,23 @@ export async function openChatStore(actor) {
    if(entry.note)s('history').put({...entry.note,order:entry.order},k);
    else s('history').delete(k);
    s('search').delete(k);
-   for(const [seq,item] of entry.entries)s('messagePages').put(item,messageKey(id,seq));
-   for(const seq of entry.removed)s('messagePages').delete(messageKey(id,seq));
+   if(entry.libraryProgress)s('libraryProgress').put(entry.libraryProgress,k);
+   for(const [seq,item,_,projected] of entry.entries){
+    const key=messageKey(id,seq);s('messagePages').put(item,key);
+    if(projected)s('libraryIndex').put(projected,key);else s('libraryIndex').delete(key);
+   }
+   for(const seq of entry.removed){const key=messageKey(id,seq);s('messagePages').delete(key);s('libraryIndex').delete(key);}
    for(const [ref,item] of entry.files){
     s('fileBodies').put(item.record,fileKey(id,ref));
     for(const [i,block] of item.chunks.entries())s('fileChunks').put(block,chunkKey(id,ref,i));
    }
    for(const ref of entry.fileDeletes){
-    s('fileBodies').delete(fileKey(id,ref));s('fileChunks').delete(chunkRange(id,ref));
+    s('fileBodies').delete(fileKey(id,ref));s('fileChunks').delete(chunkRange(id,ref));s('thumbnailCache').delete(chunkRange(id,ref));
    }
   };
   const rememberEntries=entry=>{
    const c=cacheRoom(entry.id);
-   for(const [seq,_,value] of entry.entries)c.set(seq,value);
+   for(const [seq,_,value,projected] of entry.entries)c.set(seq,{hash:digest(enc.encode(value)),indexed:!!projected});
    for(const seq of entry.removed)c.delete(seq);
    if(!persistedFiles.has(entry.id))persistedFiles.set(entry.id,new Map());
    const known=persistedFiles.get(entry.id);
@@ -641,17 +742,22 @@ export async function openChatStore(actor) {
     if(closed||typeof id!=='string'||!id)throw fault('INVALID_CHAT_ID');
     const value=await get('history',roomKey(id));
     return value?unseal(context('history',id),value):null;
-   }, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
+   }, page, libraryPage, async libraryRevision(id){const h=await readHeader(id);return h?(h._libraryRevision??0):null;}, thumbnailRead, thumbnailWrite, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
-   async terms(id) {
+   async matchesTerms(id,query,alive=()=>true) {
+    const wanted=new Set(query.map(q=>text(q).toLowerCase()).filter(Boolean));
+    const match=fields=>{for(const value of fields){const lower=text(value).toLowerCase();for(const q of wanted)if(lower.includes(q))wanted.delete(q);}return !wanted.size;};
+    const header=await readHeader(id);if(!header||!alive())return false;
+    if(match([header.customName,header.draft,...(header.pending||[]).map(f=>f.name)]))return true;
     const legacy=await get('search',roomKey(id));
-    const header=await readHeader(id);
-    if(!header)return [];
-    if(legacy)return [text(header.customName).toLowerCase(),...(await unseal(context('search',id),legacy) || [])];
-    const fields=[header.customName,header.draft,...(header.pending||[]).map(f=>f.name)];
-    for await(const batch of iterate(id))for(const m of batch)fields.push(m.text,...m.files.map(f=>f.name));
-    return fields.filter(Boolean).map(v=>text(v).toLowerCase());
+    if(legacy)return alive()&&match(await unseal(context('search',id),legacy)||[]);
+    for await(const batch of iterate(id)){
+     if(!alive())return false;
+     if(match(batch.flatMap(m=>[m.text,...m.files.map(f=>f.name)])))return true;
+     await new Promise(resolve=>setTimeout(resolve,0));
+    }
+    return false;
    },
    async observe(id,{since=null}={}) {
     if(typeof id!=='string'||!id||closed)throw fault('INVALID_CHAT_ID');
@@ -742,7 +848,7 @@ export async function openChatStore(actor) {
       ledger.put(s, usageEntry);
      });
      initialCredentials.delete(room.id);
-     rememberEntries(entry);
+     rememberEntries(entry);return {libraryRevision:entry.libraryRevision};
     });
    },
    async rename(id, name) {
@@ -792,8 +898,8 @@ export async function openChatStore(actor) {
       await write(stores, s => {
        for(const id of chosen){
         s('actors').delete(artifactKey(id));
-        for(const name of ['rooms','history','search'])s(name).delete(roomKey(id));
-        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams'])s(name).delete(sliceRange(id));
+        for(const name of ['rooms','history','search','libraryProgress'])s(name).delete(roomKey(id));
+        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams','libraryIndex','thumbnailCache'])s(name).delete(sliceRange(id));
        }
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);

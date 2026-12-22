@@ -290,6 +290,43 @@ def main():
             assert first['room'] == second['room'] and first['task'] != second['task']
             assert not any(prompt in m['content'] for m in second['history'])
             print('Mobile Chromium: quota warning, retained history, fresh task and successful resend')
+            # Real virtual transcript: unmount the active assistant row while
+            # the controlled provider continues; return after completion.
+            page.evaluate(r"""async()=>{
+              const actor=(await (await fetch('/api/v1/auth/session',{method:'POST'})).json()).output;
+              const {openChatStore}=await import('/assets/chat/storage.mjs');
+              const s=await openChatStore(JSON.stringify([actor.kind||'google',actor.id]));
+              const id='virtual-stream-fixture',time=new Date().toISOString();
+              try{
+                await s.claim(id,{create:true});
+                await s.save({id,time,customName:'Virtual stream fixture',bound:{model:'web'},
+                 messages:Array.from({length:65},(_,i)=>({role:'user',text:'History '+i+(i%7===0?'\n'+('Long variable row. '.repeat(40)):''),time,files:[],favorite:false})),
+                 pending:[],favoriteFiles:[],draft:''},{keepActive:true});
+              }finally{s.close();}
+            }""")
+            page.locator('#workspaceHistory').click()
+            f.locator('.history-row[data-room="virtual-stream-fixture"]').click()
+            expect(f.locator('.msgrow')).to_have_count(20)
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(f.locator('.msgrow')).to_have_count(40)
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(workspace).to_have_attribute('data-virtual','')
+            workspace.evaluate('w=>w.scrollTop=w.scrollHeight')
+            expect(f.locator('.msgrow').last).to_contain_text('History 64')
+            page.evaluate(r"Object.assign(streamFixture,{quotaMode:'',header:'# Virtual continuation\n\n',deltas:0,release:false})")
+            f.locator('#msg').fill('Continue while offscreen')
+            f.locator('#send').tap()
+            expect(f.locator('.msgrow:not(.self) .markdown')).to_contain_text('Virtual continuation')
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(f.locator('.msgrow:not(.self)')).to_have_count(0)
+            assert 20<=f.locator('.msgrow').count()<=40
+            page.evaluate('streamFixture.release=true')
+            expect(f.locator('body')).to_have_attribute('data-local-task-state','FINISHED',timeout=20000)
+            workspace.evaluate('w=>w.scrollTop=w.scrollHeight')
+            expect(f.locator('.msgrow:not(.self) h1')).to_have_text('Virtual continuation')
+            expect(f.locator('.msgrow:not(.self) .markdown')).to_contain_text('row-360')
+            expect(f.locator('.msgrow:not(.self) math')).to_have_count(1)
+            assert 20<=f.locator('.msgrow').count()<=40
             assert not errors,errors
             print(f"{data['deltas']} deltas, {data['paint']} text paints, {data['writes']} room writes, scroll preserved")
             browser.close()

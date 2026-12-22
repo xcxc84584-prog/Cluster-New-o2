@@ -49,10 +49,12 @@ SEED = """async () => {
 }"""
 SPY = """(()=>{
  if(!location.pathname.startsWith('/assets/chat/'))return;
+ window.libraryReads=0;
  window.pageReads={pages:0,files:0,rows:0,headers:0,chunks:0};
  const open=IDBObjectStore.prototype.openCursor,get=IDBObjectStore.prototype.get;
  IDBObjectStore.prototype.openCursor=function(...a){
   const request=open.apply(this,a);
+  if(this.name==='libraryIndex')libraryReads++;
   if(this.name==='messagePages'){
    pageReads.pages++;request.addEventListener('success',()=>{if(request.result)pageReads.rows++});
   }
@@ -105,18 +107,46 @@ def main():
               db.close();return result.data.byteLength;
             }""",actor)
             assert cipher_length < 10000, cipher_length
+            # Library search must not populate the transcript or read attachment bytes.
+            # Remove the derived index to exercise the paged V6 -> V7 backfill.
+            tab.evaluate("""async () => {
+              const req=indexedDB.open('cluster-o2-chat-v1');
+              const db=await new Promise((ok,no)=>{req.onsuccess=()=>ok(req.result);req.onerror=no});
+              const tx=db.transaction(['libraryIndex','libraryProgress'],'readwrite');
+              tx.objectStore('libraryIndex').clear();tx.objectStore('libraryProgress').clear();
+              await new Promise((ok,no)=>{tx.oncomplete=ok;tx.onabort=no});db.close();
+            }""")
+            if frame.locator('#plus').get_attribute('aria-expanded')=='false':
+                frame.locator('#plus').click()
+            frame.locator('#tools').get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            frame.locator('#tools').get_by_role('button',name='文件庫',exact=True).evaluate('b=>b.click()')
+            expect(frame.locator('#workspace .attachment-hit')).to_have_count(2)
+            assert body.evaluate('()=>pageReads.files') == 0
+            frame.locator('#tools').get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            expect(rows).to_have_count(20)
 
             frame.locator('#msg').fill('changed with earlier messages unloaded')
             workspace=frame.locator('#workspace')
-            workspace.evaluate('w=>w.scrollTop=0')
+            workspace.evaluate("w=>{window.retainedChatRow=w.querySelector('.msgrow:last-child');w.scrollTop=0}")
             expect(rows).to_have_count(40)
             expect(rows.first).to_contain_text('Fixture message 16')
+            assert workspace.evaluate("w=>window.retainedChatRow===w.querySelector('.msgrow:last-child')")
             top=workspace.evaluate('w=>w.scrollTop')
             assert top>0, top
             workspace.evaluate('w=>w.scrollTop=0')
-            expect(rows).to_have_count(55)
+            expect(workspace).to_have_attribute('data-virtual','')
+            # Older records are loaded, but only a bounded dynamic slice is mounted.
+            # Scroll all the way up after the prepend anchor has been restored.
+            workspace.evaluate('w=>w.scrollTop=0')
             expect(rows.first).to_contain_text('Fixture message 01')
+            assert 20<=rows.count()<=40
+            expect(workspace.locator('[data-virtual-spacer=bottom]')).to_be_visible()
+            workspace.evaluate('w=>w.scrollTop=w.scrollHeight')
             expect(rows.last).to_contain_text('Fixture message 55')
+            assert 20<=rows.count()<=40
+            expect(workspace.locator('[data-virtual-spacer=top]')).to_be_visible()
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(rows.first).to_contain_text('Fixture message 01')
             assert body.evaluate('()=>pageReads.files') == 0
 
             rows.first.locator('.attachment-group').click()
@@ -228,6 +258,47 @@ def main():
             pending.locator('.attachment-button').last.click()
             expect(pending).to_have_count(0)
             tab.wait_for_function(f'async()=>await ({chunk_count})()==={baseline}')
+            # Independent library page/query/scroll state, backed by real encrypted IDB.
+            tab.evaluate("""async actor=>{
+              const {openChatStore}=await import('/assets/chat/storage.mjs');
+              const s=await openChatStore(actor),id='library-page-fixture';
+              try{
+               await s.claim(id,{create:true});const time=new Date().toISOString();
+               await s.save({id,time,customName:'Independent library fixture',bound:{model:'none'},
+                 messages:Array.from({length:65},(_,i)=>({role:'user',text:'Entry '+i,time,favorite:i%2===0,
+                   files:[{name:'sample-'+String(i).padStart(2,'0')+'.txt',type:'text/plain',size:1,data:'data:text/plain;base64,eA=='}]})),
+                 favoriteFiles:[],pending:[],draft:''},{keepActive:true});
+              }finally{s.close();}
+            }""",actor)
+            tab.locator('#workspaceHistory').click()
+            frame.locator('.history-row[data-room="library-page-fixture"]').click()
+            expect(rows).to_have_count(20)
+            if frame.locator('#plus').get_attribute('aria-expanded')=='false':
+                frame.locator('#plus').click()
+            tools=frame.locator('#tools')
+            tools.get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            tools.get_by_role('button',name='文件庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.attachment-hit')).to_have_count(20)
+            expect(workspace.locator('.attachment-hit').first).to_contain_text('sample-45.txt')
+            workspace.locator('.library-more').click()
+            expect(workspace.locator('.attachment-hit').first).to_contain_text('sample-25.txt')
+            workspace.evaluate('w=>w.scrollTop=160')
+            saved_top=workspace.evaluate('w=>w.scrollTop')
+            assert saved_top>0
+            docs_reads=body.evaluate('()=>libraryReads')
+            tools.get_by_role('button',name='收藏庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.msgrow')).not_to_have_count(0)
+            tools.get_by_role('button',name='圖片庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.library-more')).to_have_count(0)
+            last_reads=body.evaluate('()=>libraryReads')
+            assert last_reads>docs_reads
+            tools.get_by_role('button',name='文件庫',exact=True).evaluate('b=>b.click()')
+            expect(workspace.locator('.attachment-hit').first).to_contain_text('sample-25.txt')
+            expect(workspace.locator('.library-back')).to_be_visible()
+            assert body.evaluate('()=>libraryReads')==last_reads
+            assert abs(workspace.evaluate('w=>w.scrollTop')-saved_top)<3
+            tools.get_by_role('button',name='聊天室',exact=True).evaluate('b=>b.click()')
+            expect(rows).to_have_count(20)
             assert not errors,errors
             browser.close()
         finally:
