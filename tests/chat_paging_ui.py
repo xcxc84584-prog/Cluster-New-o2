@@ -134,9 +134,19 @@ def main():
             top=workspace.evaluate('w=>w.scrollTop')
             assert top>0, top
             workspace.evaluate('w=>w.scrollTop=0')
-            expect(rows).to_have_count(55)
+            expect(workspace).to_have_attribute('data-virtual','')
+            # Older records are loaded, but only a bounded dynamic slice is mounted.
+            # Scroll all the way up after the prepend anchor has been restored.
+            workspace.evaluate('w=>w.scrollTop=0')
             expect(rows.first).to_contain_text('Fixture message 01')
+            assert 20<=rows.count()<=40
+            expect(workspace.locator('[data-virtual-spacer=bottom]')).to_be_visible()
+            workspace.evaluate('w=>w.scrollTop=w.scrollHeight')
             expect(rows.last).to_contain_text('Fixture message 55')
+            assert 20<=rows.count()<=40
+            expect(workspace.locator('[data-virtual-spacer=top]')).to_be_visible()
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(rows.first).to_contain_text('Fixture message 01')
             assert body.evaluate('()=>pageReads.files') == 0
 
             rows.first.locator('.attachment-group').click()

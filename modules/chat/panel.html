@@ -48,7 +48,7 @@ dialog[open]:is([data-modal-state=OPENING],[data-modal-state=WAIT_RELEASE],[data
 #detachedTask button,#replicaBanner button{min-height:44px;padding:4px 10px;max-width:100%;overflow-wrap:anywhere}
 body[data-room-observer] .compose,body[data-room-observer] #pending,body[data-room-observer] #plus,body[data-room-observer] #shell{display:none!important}
 .replica-stream{white-space:pre-wrap;overflow-wrap:anywhere}
-</style><style>.compose{position:relative}.runlog{margin:12px 0;max-width:600px;font-size:13px}.runhead{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:6px}.runhead span:nth-child(2){flex:1}.runhead svg,.runrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.runrows{border-left:1px solid var(--line);margin-left:14px;padding-left:12px}.runrow{display:flex;align-items:center;gap:8px;padding:6px 0}.runrow div{flex:1;min-width:0}.runrow small{display:block;color:var(--muted);overflow-wrap:anywhere}.runrow.running svg{animation:toolpulse .8s ease-in-out infinite alternate}.runrow.running[data-op=SEARCH] svg{animation:scan .8s ease-in-out infinite alternate}.runrow.running[data-op=USE] svg,.runrow.running[data-op=UPDATE] svg{animation:tilt .7s ease-in-out infinite alternate}.runrow.running[data-op=DELETE] svg{animation:shrink .7s ease-in-out infinite alternate}@keyframes toolpulse{to{opacity:.4}}@keyframes scan{to{transform:translateX(4px)}}@keyframes tilt{to{transform:rotate(18deg)}}@keyframes shrink{to{transform:scale(.7);opacity:.4}}</style><style>.compose[hidden],.pending[hidden]{display:none!important}.markdown{white-space:pre-wrap;overflow-wrap:anywhere}.markdown h1,.markdown h2,.markdown h3{font-size:1.15em;margin:.45em 0}.markdown pre{white-space:pre;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}.markdown blockquote{border-left:3px solid var(--line);margin:4px 0;padding-left:8px}.markdown ul,.markdown ol{padding-left:1.5em;margin:4px 0}.mdtable{overflow-x:auto}.mdtable table{border-collapse:collapse}.mdtable td,.mdtable th{border:1px solid var(--line);padding:5px}.markdown a{color:inherit;text-decoration:underline}</style><style>[hidden]{display:none!important}.markdown pre{max-width:100%}.markdown img{max-width:100%} .markdown h4,.markdown h5,.markdown h6{margin:.5em 0}.runrow .phase progress{display:block;width:100%;height:5px;accent-color:var(--accent)}@media(prefers-reduced-motion:reduce){.runrow.running svg{animation:none!important}}.runrow.error{color:var(--error)} .stats strong{overflow-wrap:anywhere}.field span{overflow-wrap:anywhere}</style><style>.md-code{position:relative}.md-copy{display:block;margin-left:auto;padding:3px 8px;font-size:11px}.md-token{font-weight:700;color:var(--accent)}.md-string{text-decoration:underline dotted;color:var(--ink)}.md-comment{color:var(--muted);font-weight:400;font-style:italic}.md-number{font-style:italic}.markdown math{max-width:100%;overflow:auto}.markdown{min-width:0}</style><link rel="stylesheet" href="./history.css"><link rel="stylesheet" href="./markdown-viewer.css"><link rel="stylesheet" href="./pdf-viewer.css"><link rel="stylesheet" href="./attachment-cards.css"><link rel="stylesheet" href="./image-viewer.css"><style>
+</style><style>.workspace[data-virtual] .msgrow{margin:0;padding-block:5px;content-visibility:visible;contain-intrinsic-size:none}.workspace[data-virtual] .runlog{margin:0;padding-block:6px}.virtual-spacer{height:0;pointer-events:none;flex:none;overflow:hidden}</style><style>.compose{position:relative}.runlog{margin:12px 0;max-width:600px;font-size:13px}.runhead{display:flex;align-items:center;gap:8px;width:100%;border:0;background:transparent;text-align:left;padding:6px}.runhead span:nth-child(2){flex:1}.runhead svg,.runrow svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}.runrows{border-left:1px solid var(--line);margin-left:14px;padding-left:12px}.runrow{display:flex;align-items:center;gap:8px;padding:6px 0}.runrow div{flex:1;min-width:0}.runrow small{display:block;color:var(--muted);overflow-wrap:anywhere}.runrow.running svg{animation:toolpulse .8s ease-in-out infinite alternate}.runrow.running[data-op=SEARCH] svg{animation:scan .8s ease-in-out infinite alternate}.runrow.running[data-op=USE] svg,.runrow.running[data-op=UPDATE] svg{animation:tilt .7s ease-in-out infinite alternate}.runrow.running[data-op=DELETE] svg{animation:shrink .7s ease-in-out infinite alternate}@keyframes toolpulse{to{opacity:.4}}@keyframes scan{to{transform:translateX(4px)}}@keyframes tilt{to{transform:rotate(18deg)}}@keyframes shrink{to{transform:scale(.7);opacity:.4}}</style><style>.compose[hidden],.pending[hidden]{display:none!important}.markdown{white-space:pre-wrap;overflow-wrap:anywhere}.markdown h1,.markdown h2,.markdown h3{font-size:1.15em;margin:.45em 0}.markdown pre{white-space:pre;overflow:auto;padding:8px;border:1px solid var(--line);border-radius:8px}.markdown blockquote{border-left:3px solid var(--line);margin:4px 0;padding-left:8px}.markdown ul,.markdown ol{padding-left:1.5em;margin:4px 0}.mdtable{overflow-x:auto}.mdtable table{border-collapse:collapse}.mdtable td,.mdtable th{border:1px solid var(--line);padding:5px}.markdown a{color:inherit;text-decoration:underline}</style><style>[hidden]{display:none!important}.markdown pre{max-width:100%}.markdown img{max-width:100%} .markdown h4,.markdown h5,.markdown h6{margin:.5em 0}.runrow .phase progress{display:block;width:100%;height:5px;accent-color:var(--accent)}@media(prefers-reduced-motion:reduce){.runrow.running svg{animation:none!important}}.runrow.error{color:var(--error)} .stats strong{overflow-wrap:anywhere}.field span{overflow-wrap:anywhere}</style><style>.md-code{position:relative}.md-copy{display:block;margin-left:auto;padding:3px 8px;font-size:11px}.md-token{font-weight:700;color:var(--accent)}.md-string{text-decoration:underline dotted;color:var(--ink)}.md-comment{color:var(--muted);font-weight:400;font-style:italic}.md-number{font-style:italic}.markdown math{max-width:100%;overflow:auto}.markdown{min-width:0}</style><link rel="stylesheet" href="./history.css"><link rel="stylesheet" href="./markdown-viewer.css"><link rel="stylesheet" href="./pdf-viewer.css"><link rel="stylesheet" href="./attachment-cards.css"><link rel="stylesheet" href="./image-viewer.css"><style>
 /* Only the source scrolls: title and actions stay in the visible viewport. */
 #editDialog{--edit-gap:clamp(8px,2vw,16px);position:fixed;inset:auto 0;margin:0 auto;
  top:calc(var(--edit-visible-top,0px) + var(--edit-visible-height,100dvh)/2);
@@ -179,7 +179,7 @@ import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
 import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,markdownText} from "./artifact-host.mjs";
-import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren} from './loading.mjs';
+import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,virtualRange} from './loading.mjs';
 import {openChatStore} from "./storage.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
@@ -392,6 +392,87 @@ const attachmentCards=createAttachmentCards({guard:modalGuard,language:()=>lang,
 let streamPaint=null;
 const chatRowMeta=new WeakMap();
 let rowThemeEpoch=0;
+const virtualHeights=new Map(),virtualIdentities=new WeakMap();
+let virtualSlice=null,virtualFrame=null,virtualAnchor=null,virtualRoom=null,virtualWidth=0,virtualForceTail=false,virtualScrollPaint=false;
+const messageKey=m=>Number.isSafeInteger(m._seq)?m._seq:m;
+function clearVirtual(){
+ virtualObserver.disconnect();if(virtualFrame!==null)cancelAnimationFrame(virtualFrame);
+ virtualFrame=null;virtualAnchor=null;virtualSlice=null;virtualRoom=null;virtualForceTail=false;virtualHeights.clear();
+}
+function estimateHeight(m){return virtualHeights.get(messageKey(m))??CHAT_LOADING_POLICY.virtualEstimatePx;}
+function readVirtualAnchor(w){
+ const edge=w.getBoundingClientRect().top;
+ for(const row of w.querySelectorAll('.msgrow')){
+  const rect=row.getBoundingClientRect(),m=virtualIdentities.get(row);
+  if(m&&rect.bottom>edge&&rect.top<w.getBoundingClientRect().bottom)
+   return {key:messageKey(m),offset:rect.top-edge,scroll:w.scrollTop};
+ }
+ return null;
+}
+function restoreVirtualAnchor(w,anchor){
+ if(!anchor)return false;
+ const row=[...w.querySelectorAll('.msgrow')].find(r=>{const m=virtualIdentities.get(r);return m&&(messageKey(m)===anchor.key||m===anchor.key);});
+ if(!row)return false;
+ const delta=row.getBoundingClientRect().top-w.getBoundingClientRect().top-anchor.offset;
+ if(Math.abs(delta)>1)w.scrollTop+=delta;
+ return true;
+}
+function virtualSpacer(side,height){
+ const node=document.createElement('div');node.className='virtual-spacer';node.dataset.virtualSpacer=side;
+ node.setAttribute('aria-hidden','true');node.style.height=height+'px';return node;
+}
+function viewportGeometry(w,logical,anchor){
+ const option={min:lp.virtualRowsMin,max:lp.virtualRowsMax,overscan:lp.virtualOverscan};
+ const heights=logical.map(estimateHeight);
+ const header=w.querySelector('.older-messages:not(.newer-messages)');
+ const lead=header?header.getBoundingClientRect().height+16:0;
+ let scroll=Math.max(0,w.scrollTop-lead);
+ const total=heights.reduce((sum,h)=>sum+h,0);
+ if(virtualForceTail)scroll=Math.max(0,total-w.clientHeight);
+ else if(anchor){const index=logical.findIndex(m=>messageKey(m)===anchor.key);if(index>=0)scroll=Math.max(0,heights.slice(0,index).reduce((sum,h)=>sum+h,0)-anchor.offset);}
+ return virtualRange(heights,{...option,scroll,viewport:w.clientHeight});
+}
+function scheduleVirtual(){
+ if(virtualFrame!==null||disposed||view!=='chat'||!virtualSlice||messages.length<=lp.virtualRowsMax)return;
+ virtualFrame=requestAnimationFrame(()=>{
+  virtualFrame=null;if(disposed||view!=='chat'||!virtualSlice)return;
+  const w=$('workspace'),logical=messages.slice(chatWindowStart(),chatWindowStop());
+  const next=viewportGeometry(w,logical,null);
+  if(next.start!==virtualSlice.start||next.end!==virtualSlice.end||Math.abs(next.top-virtualSlice.top)>1||Math.abs(next.bottom-virtualSlice.bottom)>1){
+   virtualScrollPaint=true;try{renderMessages();}finally{virtualScrollPaint=false;}
+  }
+ });
+}
+function measureVirtual(){
+ if(disposed||view!=='chat'||!virtualSlice)return;
+ const w=$('workspace');if(!w.hasAttribute('data-virtual'))return;
+ const anchor=virtualAnchor&&Math.abs(w.scrollTop-virtualAnchor.scroll)<3?virtualAnchor:null;
+ const follow=followsTail(w);
+ let changed=false;
+ if(virtualWidth!==w.clientWidth){virtualWidth=w.clientWidth;virtualHeights.clear();changed=true;}
+ for(const row of w.querySelectorAll('.msgrow')){
+  const m=virtualIdentities.get(row);if(!m)continue;
+  const prev=row.previousElementSibling,runHeight=prev?.classList.contains('runlog')?prev.getBoundingClientRect().height:0;
+  const h=Math.ceil(row.getBoundingClientRect().height+runHeight);if(h<1||Math.abs(estimateHeight(m)-h)<2)continue;
+  const key=messageKey(m);virtualHeights.delete(key);virtualHeights.set(key,h);changed=true;
+ }
+ while(virtualHeights.size>lp.virtualHeightEntries)virtualHeights.delete(virtualHeights.keys().next().value);
+ if(changed){
+  if(follow)w.scrollTop=w.scrollHeight;
+  else restoreVirtualAnchor(w,anchor);
+  scheduleVirtual();
+ }
+ virtualAnchor=readVirtualAnchor(w);
+}
+const virtualObserver=new ResizeObserver(measureVirtual);
+function observeVirtual(){
+ virtualObserver.disconnect();
+ const w=$('workspace');if(!w.hasAttribute('data-virtual'))return;
+ virtualObserver.observe(w);
+ for(const node of w.querySelectorAll('.msgrow,.runlog'))virtualObserver.observe(node);
+ virtualAnchor=readVirtualAnchor(w);
+}
+
 const markdownCache=createMarkdownRenderCache({render:renderMD,bytes:CHAT_LOADING_POLICY.markdownCacheBytes,
  entries:CHAT_LOADING_POLICY.markdownCacheEntries,maxSourceChars:CHAT_LOADING_POLICY.markdownCacheSourceChars,maxNodes:CHAT_LOADING_POLICY.markdownCacheNodes});
 function renderMessageMarkdown(root,m){
@@ -399,7 +480,7 @@ function renderMessageMarkdown(root,m){
 }
 function rowState(m){
  return {message:m,room:chatId,text:m.text,time:m.time,role:m.role,runId:m.runId,seq:m._seq,
-  observer:roomObserver,replica:roomObserver&&m.role==='assistant'&&m.runId===log?.id&&log?.state===0,theme:rowThemeEpoch};
+  files:JSON.stringify(m.files.map(f=>[f._file,f.name,f.artifactVersion,f.size])),observer:roomObserver,replica:roomObserver&&m.role==='assistant'&&m.runId===log?.id&&log?.state===0,theme:rowThemeEpoch};
 }
 function sameRow(previous,next){
  return previous&&Object.keys(next).every(k=>previous[k]===next[k]);
@@ -407,8 +488,12 @@ function sameRow(previous,next){
 function renderMessages(){
  const w=$('workspace');
  document.querySelector('.compose').hidden=view!=='chat';$('pending').hidden=view!=='chat';
- thumbnailObserver.disconnect();for(const url of thumbnailUrls)URL.revokeObjectURL(url);thumbnailUrls.clear();w.setAttribute('aria-label',t(view));
+  thumbnailObserver.disconnect();
+ const keepMedia=virtualScrollPaint&&view==='chat';
+ if(!keepMedia){for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();}
+ w.setAttribute('aria-label',t(view));
  if(view!=='chat'){
+  virtualObserver.disconnect();w.removeAttribute('data-virtual');virtualSlice=null;virtualAnchor=null;
   w.replaceChildren();
   const visible=libraryItems().slice(libraryOffset,libraryOffset+libraryLimit),files=visible.filter(item=>!isLibraryMessage(item)),grid=document.createElement('div');
   if(view==='images'&&!librarySelection())grid.className='gallery';
@@ -439,6 +524,13 @@ function renderMessages(){
   }
   return;
  }
+ const logical=messages.slice(chatWindowStart(),chatWindowStop());
+ const anchored=virtualRoom===chatId&&!virtualForceTail?readVirtualAnchor(w):null;
+ const wasVirtual=w.hasAttribute('data-virtual'),isVirtual=logical.length>lp.virtualRowsMax;
+ if(virtualWidth&&virtualWidth!==w.clientWidth)virtualHeights.clear();
+ virtualWidth=w.clientWidth;virtualRoom=chatId;
+ w.toggleAttribute('data-virtual',isVirtual);
+ virtualSlice=isVirtual?viewportGeometry(w,logical,virtualScrollPaint?null:anchored):null;
  const desired=[],priorRows=new Map();
  for(const row of w.children){const meta=chatRowMeta.get(row);if(meta)priorRows.set(meta.message,row);}
  if(chatWindowStart()>0||olderCursor!==null){
@@ -446,26 +538,34 @@ function renderMessages(){
   more.textContent=t('olderMessages');more.disabled=loadingOlder;more.onclick=()=>void loadOlder();
   desired.push(more);
  }
- const visible=messages.slice(chatWindowStart(),chatWindowStop());
- const roomFiles=visible.flatMap(m=>m.files);
+ if(virtualSlice?.top)desired.push(virtualSpacer('top',virtualSlice.top));
+ const visible=virtualSlice?logical.slice(virtualSlice.start,virtualSlice.end):logical;
+ const roomFiles=logical.flatMap(m=>m.files);
  for(const m of visible){
   const state=rowState(m),existing=priorRows.get(m);
-  if(!selectionMode&&!m.files.length&&streamPaint?.answer!==m&&sameRow(chatRowMeta.get(existing),state))desired.push(existing);
+  if(!selectionMode&&(!m.files.length||keepMedia)&&streamPaint?.answer!==m&&sameRow(chatRowMeta.get(existing),state))desired.push(existing);
   else{
    const row=buildMessageRow(m,roomFiles);desired.push(row);
-   if(!selectionMode&&!m.files.length&&streamPaint?.answer!==m)chatRowMeta.set(row,state);
+   if(!selectionMode&&streamPaint?.answer!==m)chatRowMeta.set(row,state);
   }
  }
+ if(virtualSlice?.bottom)desired.push(virtualSpacer('bottom',virtualSlice.bottom));
  if(chatWindowStop()<messages.length){
   const more=document.createElement('button');more.type='button';more.className='older-messages newer-messages';
-  more.textContent=t('newerMessages');more.onclick=()=>{const end=Math.min(messages.length,chatWindowStop()+20);chatWindowEnd=end===messages.length?null:end;renderMessages();w.scrollTop=w.scrollHeight;};desired.push(more);
+  more.textContent=t('newerMessages');more.onclick=loadNewerWindow;desired.push(more);
  }
  reconcileChildren(w,desired);
+ if(keepMedia){
+  for(const [img,url] of thumbnailUrls)if(!img.isConnected){URL.revokeObjectURL(url);thumbnailUrls.delete(img);}
+  for(const img of w.querySelectorAll('img:not([src])'))if(thumbnailFiles.has(img))thumbnailObserver.observe(img);
+ }
+ if(virtualForceTail){w.scrollTop=w.scrollHeight;virtualForceTail=false;}
+ else if(isVirtual||wasVirtual)restoreVirtualAnchor(w,anchored);
 }
 function appendMessageRow(w,m,roomFiles){const row=buildMessageRow(m,roomFiles);w.append(row);return row;}
 function buildMessageRow(m,roomFiles){
   const row=document.createElement('div'), content=document.createElement('div');
-  row.dataset.runId=m.runId||'';row.dataset.seq=m._seq??'';row.className='msgrow'+(m.role==='assistant'?'':' self');content.className='message-content';
+  virtualIdentities.set(row,m);row.dataset.runId=m.runId||'';row.dataset.seq=m._seq??'';row.className='msgrow'+(m.role==='assistant'?'':' self');content.className='message-content';
   if(m.text?.trim()||streamPaint?.answer===m){
    const bubble=document.createElement('article'),text=document.createElement('div');
    bubble.className='message';text.className='markdown';
@@ -517,7 +617,10 @@ function paintStream(state,finished=false){
  const w=$('workspace'),follow=followsTail(w);
  if(state.added&&(!state.row||!state.row.isConnected)){
   // No attachments on the live assistant row; existing media is left intact.
-  appendMessageRow(w,state.answer,[]);
+  if(virtualSlice||messages.slice(chatWindowStart(),chatWindowStop()).length>lp.virtualRowsMax){
+   if(follow){virtualForceTail=true;renderMessages();}
+   else if(virtualSlice?.prefix.length!==messages.slice(chatWindowStart(),chatWindowStop()).length+1)renderMessages();
+  }else appendMessageRow(w,state.answer,[]);
  }
  if(state.node?.isConnected&&state.pending){
   state.node.appendData(state.pending);
@@ -535,7 +638,7 @@ function finishStreamPaint(state){
  try{if(state===streamPaint&&view==='chat'&&chatWindowEnd===null&&!disposed&&canPaint()&&!attachedRun?.detached)paintStream(state,true);}
  finally{if(state===streamPaint)streamPaint=null;}
 }
-const thumbnailUrls=new Set(),thumbnailFiles=new WeakMap();
+const thumbnailUrls=new Map(),thumbnailFiles=new WeakMap();
 const lowMemory=(navigator.deviceMemory||4)<=4,lp=CHAT_LOADING_POLICY;
 const thumbnails=createThumbnailLoader({concurrency:lowMemory?lp.thumbnailWorkersLow:lp.thumbnailWorkersHigh,bytes:lp.thumbnailMemoryBytes,entries:lp.thumbnailMemoryEntries,resize:blob=>blob});
 function loadThumbnail(file,side,valid=()=>true){
@@ -566,7 +669,7 @@ const thumbnailObserver = new IntersectionObserver(entries=>{
   const side=view==='images'?CHAT_LOADING_POLICY.thumbnailSide:CHAT_LOADING_POLICY.inlineSide;
   void loadThumbnail(f,side,alive).then(blob=>{
    if(!alive()||!blob)return;
-   const url=URL.createObjectURL(blob);thumbnailUrls.add(url);img.src=url;
+   const old=thumbnailUrls.get(img);if(old)URL.revokeObjectURL(old);const url=URL.createObjectURL(blob);thumbnailUrls.set(img,url);img.src=url;
   }).catch(()=>{});
  }
 },{root:$('workspace'),rootMargin:'100px'});
@@ -713,21 +816,30 @@ async function loadOlder(){
    if(messages.length>chatWindowLimit)chatWindowEnd=Math.max(chatWindowLimit,end);
    renderMessages();
   }
-  if(seq!==undefined&&seq!==''){
+  if(!w.hasAttribute('data-virtual')&&seq!==undefined&&seq!==''){
    const next=w.querySelector('.msgrow[data-seq="'+seq+'"]');
    if(next)w.scrollTop+=next.getBoundingClientRect().top-anchorOffset;
   }
  }catch{if(epoch===pagingEpoch)setNotice('storageError')}
  finally{if(epoch===pagingEpoch){loadingOlder=false;const b=w.querySelector('.older-messages');if(b)b.disabled=false}}
 }
+function loadNewerWindow(){
+ if(view!=='chat'||!ready||loadingOlder||chatWindowStop()===messages.length)return;
+ const end=Math.min(messages.length,chatWindowStop()+lp.pageMessages);
+ chatWindowEnd=end===messages.length?null:end;
+ renderMessages();
+}
 $('workspace').addEventListener('scroll',()=>{
- if($('workspace').scrollTop<64)void loadOlder();
+ if(view!=='chat')return;
+ const w=$('workspace');if(virtualSlice)virtualAnchor=readVirtualAnchor(w);scheduleVirtual();
+ if(w.scrollTop<64)void loadOlder();
+ else if(followsTail(w))loadNewerWindow();
 },{passive:true});
 function resetLibrary(){
  clearTimeout(librarySearchTimer);libraryEpoch++;libraryRows=[];libraryCursor=undefined;libraryStart=undefined;
  libraryBack=[];libraryLoading=false;librarySelectAll=false;libraryOffset=0;libraryHeld.clear();libraryPageVersion=null;
 }
-function restoreChatScroll(){const w=$('workspace');w.scrollTop=chatScroll??w.scrollHeight;}
+function restoreChatScroll(){const w=$('workspace');w.scrollTop=chatScroll??w.scrollHeight;scheduleVirtual();}
 function canonicalLibraryRows(batch){
  const known=new Map([...libraryHeld.values(),...libraryRows,...messages].map(m=>[m._seq,m]));
  return batch.map(m=>known.get(m._seq)||m);
@@ -921,7 +1033,7 @@ function applyRoomReplica(snapshot){
  if(!roomObserver||disposed||snapshot?.unchanged||document.querySelector('dialog:modal'))return;
  if(!snapshot){
   replicaMessage=3;messages=[];roomState=null;customName='';favoriteFiles=[];log=null;olderCursor=null;
-  delete archivedRuns[chatId];clearLibraryViews();markdownCache.clear();libraryVersion=null;renderReplicaBanner();renderMessages();syncChatName();return;
+  delete archivedRuns[chatId];clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=null;renderReplicaBanner();renderMessages();syncChatName();return;
  }
  const revision=snapshot.room._revision;
  if(Number.isSafeInteger(revision)&&revision===appliedRevision&&replicaMessage!==3)return;
@@ -975,7 +1087,7 @@ function restoreChat(c,reservation){
  usageLedger[chatId]=c?.usage||[];archivedRuns[chatId]=c?.archivedRuns||[];
  if(c?.run){runs[chatId]=c.run;if(!roomObserver&&c.run.state===0){c.run.state=2;if(c.run.checkpoint&&!['ROUND_READY','TOOL_READY'].includes(c.run.checkpoint.status))c.run.checkpoint={...c.run.checkpoint,status:c.run.checkpoint.operation?.status==='PENDING'||c.run.checkpoint.status==='MODEL_PENDING'?'UNKNOWN_OUTCOME':'INTERRUPTED'};c.run.rows.filter(r=>r.state==='running').forEach(r=>{r.state='error';r.error='UNKNOWN_OUTCOME_VERIFY_BEFORE_RETRY'})}}
  log=runs[chatId]||null;collapsed=!(roomObserver&&log?.state===0);selectionMode='';selected.clear();renderSelection();
- clearLibraryViews();markdownCache.clear();libraryVersion=c?._libraryRevision??null;thumbnails.clear();chatScroll=null;chatWindowEnd=null;view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
+ clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=c?._libraryRevision??null;thumbnails.clear();chatScroll=null;chatWindowEnd=null;view='chat';Object.keys(libraryQueries).forEach(k=>libraryQueries[k]='');
  syncChatName();menu='main';renderPending();renderMessages();renderMenu(true);renderBinding();setNotice();bottom();
 }
 async function switchChat(id){
@@ -1563,8 +1675,10 @@ const toolWaitWords={zh:'已暫停，等待在原聊天室繼續',en:'Paused unt
 const waitingForTool=run=>run?.state===2&&(run?.checkpoint?.status==='TOOL_READY'||run?.waitingForTool===true);
 function drawRun(){
  activityNodes.clear();
- const w=$('workspace');w.querySelectorAll('.runlog').forEach(n=>n.remove());if(view!=='chat')return;
+ const w=$('workspace'),anchor=virtualSlice?readVirtualAnchor(w):null,follow=virtualSlice&&followsTail(w);w.querySelectorAll('.runlog').forEach(n=>n.remove());if(view!=='chat')return;
  for(const run of [...(archivedRuns[chatId]||[]).filter(run=>(olderCursor===null&&chatWindowStart()===0&&chatWindowEnd===null)||messages.slice(chatWindowStart(),chatWindowStop()).some(m=>m.runId===run.id)),...(log&&log.chat===chatId&&(chatWindowEnd===null||messages.slice(chatWindowStart(),chatWindowStop()).some(m=>m.runId===log.id))?[log]:[])]){
+  const answer=[...w.querySelectorAll('.msgrow')].find(n=>n.dataset.runId===run.id);
+  if(virtualSlice&&!answer&&((messages.some(m=>m.runId===run.id))||virtualSlice.bottom))continue;
   const el=document.createElement('section');el.className='runlog';const h=document.createElement('button');h.className='runhead';
   h.innerHTML=icon('agent')+'<span>'+runWords()[run.state]+'</span><small>'+ (run.tokens===null?'…':Number(run.tokens).toLocaleString())+' TOKEN</small><span></span>';
   if(run===log&&waitingForTool(run)){h.children[1].textContent=toolWaitWords[lang]||toolWaitWords.en;el.dataset.waitingForTool='true';}
@@ -1572,8 +1686,10 @@ function drawRun(){
   if(canResume(run)){const resumeButton=document.createElement('button');resumeButton.type='button';resumeButton.className='md-copy';resumeButton.textContent=t('resumeTask');resumeButton.onclick=()=>void resumeRun();el.append(resumeButton);}
   if(run===log&&!roomObserver&&waitingForTool(run)){const stop=document.createElement('button');stop.type='button';stop.className='md-copy';stop.textContent=t('stop');stop.onclick=()=>void cancelWaitingTool(run);el.append(stop);}
   if(expanded){const rows=document.createElement('div');rows.className='runrows';for(const r of run.rows){if(!runKeys.includes(r.op))continue;const row=document.createElement('div');row.className='runrow '+r.state;row.dataset.op=r.op;row.innerHTML=svgOp(r.op);const d=document.createElement('div');d.textContent=r.op+' · '+runWords()[4+runKeys.indexOf(r.op)];const small=document.createElement('small');small.textContent=r.target+(r.durationMs!=null?' · '+r.durationMs+' ms':'')+(r.error?' · '+r.error:'')+(r.resultSummary?.bytes!=null?' · '+r.resultSummary.bytes+' B':'')+(r.resultSummary?.entries!=null?' · '+r.resultSummary.entries:'');d.append(small);row.append(d,document.createTextNode(r.state==='done'?'✓':r.state==='stopped'?'■':r.state==='error'?'!':'…'));if(run===log)activityNodes.set(r.id,row);paintActivity(row,r,lang);rows.append(row)}el.append(rows)}
-  const answer=[...w.querySelectorAll('.msgrow')].find(n=>n.dataset.runId===run.id);if(answer)w.insertBefore(el,answer);else w.append(el)
+  if(answer)w.insertBefore(el,answer);else w.append(el)
  }
+ if(follow)w.scrollTop=w.scrollHeight;else if(virtualSlice)restoreVirtualAnchor(w,anchor);
+ observeVirtual();
 }
 const originalRender=renderMessages;renderMessages=function(){originalRender();if(view!=='chat'&&!libraryItems().length&&!libraryLoading&&libraryCursor===null){const e=document.createElement('p');e.style.cssText='text-align:center;padding:24px 8px';e.textContent=libraryLoading?t('libraryLoading'):({zh:'沒有符合的搜尋結果',en:'No matching results',fr:'Aucun résultat',ja:'該当する結果なし',es:'Sin resultados',hi:'कोई परिणाम नहीं'})[lang];$('workspace').append(e)}drawRun()};
 let sending=false,configuring=false,chatSurfaceVisible=true;
@@ -1600,7 +1716,7 @@ send=async function(){
  if(attachedRun){if(localTaskRuntime.cancel(chatId))saveChat();return}
  if(localTaskRuntime.full){setNotice('runningChat');return}
  if(!ready||roomObserver||storageFailed||sending||configuring||switching||fileIO)return;
- chatWindowEnd=null;const before=messages.length;originalSend();if(messages.length===before)return;sending=true;saveChat();await saving;sending=false;
+ chatWindowEnd=null;virtualForceTail=true;const before=messages.length;originalSend();if(messages.length===before){virtualForceTail=false;return;}sending=true;saveChat();await saving;sending=false;
  if(storageFailed||bound.model==='none')return;
  if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
  if(sourceHasAttachments(messages)){setNotice('attachmentsLocal');return}
@@ -1715,7 +1831,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   }
   if(event.type==='delta'){
    if(foreground()&&!collapsed&&run.rows.every(r=>r.state!=='running')){collapsed=true;paint.runChanged=true;}
-   addAnswer();answer.text+=event.text;if(foreground()){paint.pending+=event.text;planStreamPaint();}
+   addAnswer();answer.text+=event.text;if(foreground()){if(paint.node?.isConnected)paint.pending+=event.text;else paint.pending='';planStreamPaint();}
    defer();
   }else if(event.type==='tool'||event.type==='usage'){persist();}
 
@@ -1916,7 +2032,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- disposed=true;roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls)URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();markdownCache.clear();libraryVersion=null;pagingEpoch++;ready=false;
+ disposed=true;roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=null;pagingEpoch++;ready=false;
  for(const entry of detachedRuns.values())entry.detached.checkpoint.cancel();
  return Promise.allSettled([saving,...[...detachedRuns.values()].map(entry=>entry.detached.queue)]).then(()=>store?.close());
 };

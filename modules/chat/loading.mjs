@@ -136,3 +136,17 @@ export function reconcileChildren(root,desired){
   root.insertBefore(node,cursor);
  }
 }
+
+// Pure height/range model. Spacers model every loaded logical row; the
+// renderer mounts a bounded slice around the viewport.
+export function virtualRange(heights,{scroll=0,viewport=0,min=20,max=40,overscan=8}={}){
+ const prefix=[0];for(const value of heights)prefix.push(prefix.at(-1)+Math.max(1,value));
+ const n=heights.length;
+ if(n<=max)return {start:0,end:n,top:0,bottom:0,total:prefix.at(-1),prefix};
+ const at=offset=>{let lo=0,hi=n;while(lo<hi){const mid=(lo+hi)>>>1;if(prefix[mid+1]<=offset)lo=mid+1;else hi=mid;}return Math.min(n-1,lo);};
+ const first=at(Math.max(0,scroll)),last=at(Math.max(0,scroll+viewport));
+ let start=Math.max(0,first-overscan),end=Math.min(n,Math.max(last+1+overscan,start+min));
+ if(end-start>max){start=Math.max(0,Math.min(first,n-max,Math.max(start,last+1-max)));end=Math.min(n,start+max);}
+ if(end-start<min)start=Math.max(0,end-min);
+ return {start,end,top:prefix[start],bottom:prefix[n]-prefix[end],total:prefix[n],prefix};
+}

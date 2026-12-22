@@ -53,3 +53,16 @@ test('thumbnail deduplication survives first subscriber unmount during decode',a
  assert.equal(await rendered,await next);
  assert.equal(loads,1);second=false;
 });
+
+test('variable-height virtual range keeps visible rows and bounded mounting',async()=>{
+ const {virtualRange}=await import('../../modules/chat/loading.mjs');
+ const heights=Array.from({length:10000},(_,i)=>i%9===0?720:40);
+ for(const scroll of [0,500,20000,100000,heights.reduce((a,b)=>a+b,0)-800]){
+  const range=virtualRange(heights,{scroll,viewport:800,min:20,max:40,overscan:8});
+  assert.ok(range.end-range.start>=20&&range.end-range.start<=40);
+  assert.ok(range.prefix[range.start]<=scroll);
+  assert.ok(range.prefix[range.end]>=Math.min(range.total,scroll+800));
+  assert.equal(range.top+range.bottom+(range.prefix[range.end]-range.prefix[range.start]),range.total);
+ }
+ assert.deepEqual(virtualRange([10,20],{scroll:5,viewport:20}).prefix,[0,10,30]);
+});
