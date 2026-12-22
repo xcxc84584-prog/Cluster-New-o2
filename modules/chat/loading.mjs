@@ -43,7 +43,9 @@ export async function resizeThumbnail(file,side=256){
  for(let i=0;i<raw.length;i++)bytes[i]=raw.charCodeAt(i);
  const mime=data.slice(5,data.indexOf(';'));
  const blob=new Blob([bytes],{type:mime==='application/octet-stream'?(/\.png$/i.test(file.name)?'image/png':'image/jpeg'):mime});
- const bitmap=await createImageBitmap(blob);
+ let url,bitmap;
+ if(typeof createImageBitmap==='function')bitmap=await createImageBitmap(blob);
+ else{url=URL.createObjectURL(blob);try{bitmap=new Image();await new Promise((ok,no)=>{bitmap.onload=ok;bitmap.onerror=no;bitmap.src=url;});}catch(e){URL.revokeObjectURL(url);throw e;}}
  try{
   const ratio=Math.min(1,side/Math.max(bitmap.width,bitmap.height));
   const width=Math.max(1,Math.round(bitmap.width*ratio)),height=Math.max(1,Math.round(bitmap.height*ratio));
@@ -51,5 +53,5 @@ export async function resizeThumbnail(file,side=256){
   const ctx=canvas.getContext('2d');if(!ctx)return null;ctx.drawImage(bitmap,0,0,width,height);
   return canvas.convertToBlob?await canvas.convertToBlob({type:'image/webp',quality:.8}):
    await new Promise(resolve=>canvas.toBlob(resolve,'image/webp',.8));
- }finally{bitmap.close();}
+ }finally{bitmap.close?.();if(url)URL.revokeObjectURL(url);}
 }
