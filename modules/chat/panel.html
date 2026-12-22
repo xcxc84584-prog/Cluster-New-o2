@@ -693,7 +693,7 @@ async function loadLibrary(initial=true,{back=false}={}){
   if(!valid())return;
   if(!initial&&!back)libraryBack.push(libraryStart);
   libraryStart=start;libraryCursor=cursor;
-  const next=canonicalLibraryRows(found);
+  const next=canonicalLibraryRows(found.sort((a,b)=>a._seq-b._seq));
   if(selectionMode)for(const m of libraryRows)if(selected.has(m)||m.files.some(f=>selected.has(f)))libraryHeld.set(m._seq,m);
   libraryRows=next;libraryOffset=0;
   $('workspace').scrollTop=0;
@@ -720,7 +720,7 @@ async function loadAllForSelection(){
   rows.push(...result.messages);cursor=result.older;
   if(cursor!==null)await new Promise(resolve=>setTimeout(resolve,0));
  }while(cursor!==null);
- libraryRows=canonicalLibraryRows(rows);librarySelectAll=true;libraryCursor=null;libraryOffset=0;
+ libraryRows=canonicalLibraryRows(rows.sort((a,b)=>a._seq-b._seq));libraryCursor=null;libraryOffset=0;
 }
 const libraryOwnerRows=()=>[...new Set([...messages,...libraryHeld.values(),...libraryRows])];
 let attachedRun=null;
