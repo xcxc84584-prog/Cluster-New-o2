@@ -49,10 +49,12 @@ function installStyle(host){
  #notesWorkspace[data-map-active] .note-shell{width:100%;height:100%;max-width:none;min-height:0;margin:0}
  #notesWorkspace[data-map-active] .note-editor,#notesWorkspace[data-map-active] .note-editor-blank{width:100%;height:100%;min-height:0}
 
- #notesWorkspace .note-head{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;gap:12px;margin:0 0 20px}
+ #notesWorkspace .note-head{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:10px;margin:0 0 14px}
  #notesWorkspace .note-head>div{min-width:0}
  #notesWorkspace .note-intro{margin:8px 0 0;font-size:clamp(12px,2.7vw,14px);color:var(--muted);line-height:1.5}
- #notesWorkspace .note-head .note-btn{max-width:100%;padding:9px 12px;white-space:normal;overflow-wrap:anywhere}
+ #notesWorkspace .note-head .note-btn{min-width:0;width:100%;padding:7px 5px;gap:5px;white-space:normal;line-height:1.25;font-size:clamp(11px,3.2vw,14px)}
+ #notesWorkspace .note-head .note-btn span{min-width:0;overflow-wrap:anywhere;text-align:center}
+ #notesWorkspace .note-head .note-btn svg{width:18px;height:18px;flex:none}
  #notesWorkspace .note-head h2{margin:0;font-size:clamp(19px,2.4vw,25px);font-weight:650}
  #notesWorkspace .note-btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:42px;padding:9px 15px;border:1px solid var(--border);border-radius:10px;background:var(--panel);color:var(--fg);cursor:pointer}
  #notesWorkspace .note-btn:hover,#notesWorkspace .note-card:hover{background:var(--hover)}
@@ -76,7 +78,8 @@ function installStyle(host){
  #notesWorkspace .note-recycle-row{display:grid;gap:8px;padding:10px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
  #notesWorkspace .note-recycle-row small{color:var(--muted)}
  #notesWorkspace .note-recycle footer{margin-top:10px;justify-content:space-between}
- #notesWorkspace .note-head-actions{display:flex;gap:5px;flex-wrap:wrap;justify-content:flex-end;max-width:min(50vw,260px)}
+ #notesWorkspace .note-head-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:min(100%,520px);justify-self:end;align-items:stretch}
+ @media(min-width:950px){#notesWorkspace .note-head{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);align-items:center}}
  #notesWorkspace .note-card{border-bottom:1px solid var(--border)}
  #notesWorkspace .note-spacer{flex:none;pointer-events:none;border:0}
  #notesWorkspace .note-status{font-size:12px;text-align:center;color:var(--muted);margin:8px 0}
