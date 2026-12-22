@@ -29,6 +29,15 @@ const zipLimit = {
  es:'El ZIP supera 100 MiB o 10 000 entradas. Selecciona menos chats.',
  hi:'ZIP में 100 MiB या 10,000 प्रविष्टियों की सीमा पार हुई। कम चैट चुनें।',
 };
+const taskWords={
+ zh:['上次保存：執行中','已保存檢查點','已完成','已停止'],
+ en:['Last saved: running','Checkpoint saved','Completed','Stopped'],
+ fr:['Dernier état : en cours','Point de reprise sauvegardé','Terminé','Arrêté'],
+ ja:['保存時：実行中','チェックポイント保存済み','完了','停止'],
+ es:['Último estado: en curso','Punto de control guardado','Completado','Detenido'],
+ hi:['अंतिम स्थिति: चल रहा है','चेकपॉइंट सहेजा गया','पूर्ण','रुका'],
+};
+const taskStates=['RUNNING','CHECKPOINTED','COMPLETED','STOPPED'];
 const keys = ['manage','delete','download','cancelSelection','all','none','count','confirmDelete','confirmDownload','deleteText','downloadText','more','working','failed','deleted','downloaded'];
 
 export function createChatHistory({ state, language, t, icon, flush, openRoom, renameRoom, deleteRooms, busy, download, notice, audit, guard }) {
@@ -42,6 +51,29 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, r
  const say = key => { $('historyStatus').dataset.key = key || ''; $('historyStatus').textContent = key ? w(key) : ''; };
  const actionLabel = () => mode === 'delete' ? w('delete') : mode === 'download' ? w('download') + ' ZIP' : '';
  const visibleRows = () => Array.from(rows().querySelectorAll('.history-row'));
+ const refreshes=new Map();
+ function taskStatus(row,status){
+  const badge=row.querySelector('.history-task-status'),n=taskStates.indexOf(status);
+  badge.hidden=n<0;badge.textContent=n<0?'':(taskWords[language()]||taskWords.en)[n];
+  row.dataset.taskStatus=n<0?'':status;
+ }
+ function refreshRoom(id){
+  if(!history.open||!visibleRows().some(row=>row.dataset.room===id)||!state())return;
+  const pending=refreshes.get(id);
+  if(pending){pending.again=true;return;}
+  const db=state(),token=epoch,slot={again:false};refreshes.set(id,slot);
+  void (async()=>{
+   try{
+    do{
+     slot.again=false;
+     const summary=await db.summary(id);
+     if(!history.open||token!==epoch||state()!==db)break;
+     const row=visibleRows().find(row=>row.dataset.room===id);
+     if(row&&summary)taskStatus(row,summary.taskStatus);
+    }while(slot.again);
+   }catch{}finally{if(refreshes.get(id)===slot)refreshes.delete(id);}
+  })();
+ }
  function controls() {
   const lock = acting || Boolean(mode);
   const type = $('historyType'), q = $('historyQuery'), start = $('historyStart'), end = $('historyEnd');
@@ -111,6 +143,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, r
    const time = row.querySelector('time');
    time.textContent = time.dateTime ? new Date(time.dateTime).toLocaleString(locale(l), {timeZone:'Asia/Taipei'}) : '—';
    if (row.dataset.untitled) row.querySelector('strong').textContent = t('chat');
+   taskStatus(row,row.dataset.taskStatus);
   }
   const empty = rows().querySelector('.history-empty'); if (empty) empty.textContent = t('noChats');
   const more = rows().querySelector('.history-more'); if (more) more.textContent = w(loading ? 'working' : 'more');
@@ -132,7 +165,8 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, r
   time.dateTime = Number.isFinite(Date.parse(room.time)) ? room.time : '';
   time.textContent = time.dateTime ? new Date(time.dateTime).toLocaleString(locale(language()), {timeZone:'Asia/Taipei'}) : '—';
   if (room.title) title.title = room.title;
-  content.append(title); button.append(circle, content, time);
+  const status=document.createElement('small');status.className='history-task-status';
+  content.append(title,status); button.append(circle, content, time);taskStatus(button,room.taskStatus);
   guard.bind(button,{hold:()=>menuFor(room.id),canHold:()=>!mode&&!acting});
   button.onkeydown = e => {
    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) { e.preventDefault(); menuFor(room.id); }
@@ -373,7 +407,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, r
   }
  });
  return {
-  localize,
+  localize,refreshRoom,
   async open() {
    if (!state() || acting || history.open) return;
    if (busy()) { notice('runningChat'); return; }

@@ -1,0 +1,7 @@
+# Local BYOK response continuation during a room switch
+
+Stacked after S1/S2 foundation PR #82. A BYOK response that has already started its model request can finish when the user switches chatrooms in the same document. The current room retains its own draft and never receives the old result. The background task retains the original room Web Lock and persists to that room's encrypted records without changing the active-room pointer. A following window can read committed progress. The original room may temporarily be opened in reader mode while that lease is held.
+
+This increment allows at most one model task per workspace and does **not** start a new provider round or execute WPS/Artifact tools after detaching. If the current response requires a tool or another round, it stops under the existing checkpoint policy rather than accepting a tool in the wrong room or bypassing an approval. A visible stop control cancels the detached task. Logout, tab close, and browser suspension are not guaranteed to preserve execution. No Agent delegation, cross-device transfer, new backend APIs, permissions or SQL.
+
+The dual-window Chromium regression covers encrypted origin-room persistence, draft/active-pointer isolation, rejecting a detached WPS call, and no duplicate provider rounds with a controlled model stream. A separate Chromium integration uses the existing WPS status command with its real permission verification deliberately delayed to assert the watcher sees running and completed UI states. Neither test exercises a live model or production login.

@@ -481,7 +481,11 @@ export async function openChatStore(actor) {
   }
   const summarize = room => {
    const title = room.customName || room._title?.title || room._firstFile || room.draft || room.pending?.[0]?.name || '';
-   return {id:room.id,title:title.slice(0,300),time:room.time};
+   const run=room.run;
+   const taskStatus=run?.state===0?'RUNNING':run?.state===1?'COMPLETED':
+    run?.state===2&&['TOOL_READY','ROUND_READY'].includes(run.checkpoint?.status)?'CHECKPOINTED':
+    run?.state===2?'STOPPED':null;
+   return {id:room.id,title:title.slice(0,300),time:room.time,taskStatus};
   };
   async function prepareSplit(room, previous, deleted = [], migrating = false, keepRemovedFiles = false) {
    if (typeof room.id !== 'string' || !room.id) throw fault('INVALID_CHAT_ID');
@@ -632,7 +636,12 @@ export async function openChatStore(actor) {
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
+   active, read, summaries, close,
+   async summary(id){
+    if(closed||typeof id!=='string'||!id)throw fault('INVALID_CHAT_ID');
+    const value=await get('history',roomKey(id));
+    return value?unseal(context('history',id),value):null;
+   }, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
@@ -649,7 +658,7 @@ export async function openChatStore(actor) {
     const pack=(header,preview,removed)=> {
      if(!header?._paged)return null;
      const {draft,pending,run,archivedRuns,_replicaPatch,...room}=header;
-     const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,rows:r.rows||[]});
+     const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,waitingForTool:r.state===2&&r.checkpoint?.status==='TOOL_READY',rows:r.rows||[]});
      return {room:{...room,run:run?displayRun(run):null,archivedRuns:(archivedRuns||[]).map(displayRun)},
       ...preview,removed,observer:true,id};
     };
@@ -700,7 +709,7 @@ export async function openChatStore(actor) {
      release();throw e;
     }
    },
-   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false } = {}) {
+   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false, keepActive=false } = {}) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
     const header=await readHeader(room.id);
@@ -723,11 +732,11 @@ export async function openChatStore(actor) {
       bound:{...normalizeConfig(room.bound),revision:Math.max(room.bound.revision,(previousPreference?.bound?.revision||0)+1)},
      }) : null;
      const preferenceCredential=rememberModel?await seal(preferenceCredentialId,effectiveCredential??null):null;
-     const pointer = await seal(pointerId, room.id);
+     const pointer = keepActive?null:await seal(pointerId, room.id);
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      await write(stores, s => {
       putRoom(s, entry);
-      s('actors').put(pointer, pointerId);
+      if(pointer)s('actors').put(pointer, pointerId);
       if (sealedCredential) s('actors').put(sealedCredential, credentialId);
       if (modelPreference) {s('actors').put(modelPreference, modelPreferenceId);s('actors').put(preferenceCredential,preferenceCredentialId);}
       ledger.put(s, usageEntry);
