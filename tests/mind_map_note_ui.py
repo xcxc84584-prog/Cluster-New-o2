@@ -106,9 +106,12 @@ def main():
                 expect(nav).to_have_css('background-color',vars['selected'])
                 expect(note).to_have_css('background-color',vars['bg'])
                 expect(nav.locator('svg')).to_have_css('stroke',vars['selected-fg'])
+            # Wait for IndexedDB initialization before opening the creation dialog.
+            page.wait_for_function("() => new Promise(resolve => { const r=indexedDB.open('cluster-o2-mind-map-note',1);r.onsuccess=()=>{r.result.close();resolve(true)};r.onerror=()=>resolve(false) })")
             # Create a project from the embedded Notes panel, not the global toolbar.
             page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
             note.locator('.note-head button').click()
+            expect(note.locator('.note-warning')).to_contain_text('資料僅儲存於此裝置的瀏覽器')
             note.locator('.note-dialog input').fill('UI smoke note')
             note.locator('.note-dialog button[type=submit]').click()
             expect(note.locator('.note-editor-head strong')).to_have_text('UI smoke note')
@@ -130,6 +133,18 @@ def main():
             assert note.locator('img').count()==0
             note.locator('.note-editor-head button').click()
             expect(note.locator('.note-card')).to_have_count(2)
+            # A second tab on the same browser profile sees newly created projects.
+            second=context.new_page()
+            second.goto(origin+'/signin')
+            second.get_by_role('link',name='Google 登入').click()
+            second.wait_for_url(origin+'/cloud/workspace')
+            second.locator('#notesNav').click()
+            expect(second.locator('#notesWorkspace .note-card')).to_have_count(2,timeout=10000)
+            second.locator('#notesWorkspace .note-head button').click()
+            second.locator('#notesWorkspace .note-dialog input').fill('From another tab')
+            second.locator('#notesWorkspace .note-dialog button[type=submit]').click()
+            expect(note.locator('.note-card')).to_have_count(3,timeout=10000)
+            second.close()
             # Restore original viewport; keep the same room and live frame when switching back.
             page.set_viewport_size({'width':390,'height':760})
             page.locator('#chatNav').tap()
@@ -149,7 +164,7 @@ def main():
             expect(note).to_be_visible()
             expect(nav).to_have_attribute('aria-current','page')
             expect(note.locator('.note-head')).to_be_visible()
-            expect(note.locator('.note-card')).to_have_count(2)
+            expect(note.locator('.note-card')).to_have_count(3)
             toolbar=page.locator('#toolbarToggle')
             toolbar.click()
             expect(toolbar).to_have_attribute('aria-expanded','false')
