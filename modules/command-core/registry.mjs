@@ -107,11 +107,15 @@ const mapSpecs={
  'permission get':[['note'],['id'],'R'],'permission set':[['note','policy','confirm'],['id'],'X'],
  'permission unify':[['policy','confirm','count'],[],'X']
 };
+const mapDescriptions={
+ 'node create':['Create chat node; attachments require a local user upload','建立聊天室節點；附件由使用者本機上傳','Créer un chat ; joindre un fichier via import local','チャットノード作成；添付はユーザーがアップロード','Crear nodo de chat; los adjuntos requieren carga local','चैट नोड बनाएँ; अटैचमेंट के लिए स्थानीय अपलोड आवश्यक है'],
+ 'attachment read':['Read a Note attachment by byte range (RWXD)','按位元組範圍讀取筆記附件（RWXD）','Lire une pièce jointe par plage d’octets (RWXD)','ノート添付をバイト範囲で読み取る (RWXD)','Leer adjunto por intervalo de bytes (RWXD)','बाइट सीमा से नोट अटैचमेंट पढ़ें (RWXD)']
+};
 export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,[required,optional,operation]])=>Object.freeze({
  id:'MindMap '+path,action:'mindmap.'+path.replace(' ','.'),operation,engine:'MindMap',mode:'MINDMAP',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),
  requiresConsent:path.startsWith('permission ')&&path!=='permission get',
- description:Object.freeze(['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
+ description:Object.freeze(mapDescriptions[path]||['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
 })));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,

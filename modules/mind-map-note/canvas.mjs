@@ -1,12 +1,17 @@
-import {createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
+import {prepareOwnedAttachment,createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
 import {attachmentBadge,attachmentMetadata} from '../chat/attachment-cards.mjs';
 const labels={
  chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
  attachment:['附件','Attachment','Pièce jointe','添付','Adjunto','अटैचमेंट'],
  permission:['權限','Permissions','Droits','権限','Permisos','अनुमतियाँ'],
  manage:['節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन'],
+ resetZoom:['縮放還原','Reset zoom','Réinitialiser le zoom','ズームをリセット','Restablecer zoom','ज़ूम रीसेट करें'],
+ cancel:['取消','Cancel','Annuler','キャンセル','Cancelar','रद्द करें'],
+ save:['儲存','Save','Enregistrer','保存','Guardar','सहेजें'],
  multi:['多選','Multi-select','Sélection multiple','複数選択','Selección múltiple','बहु चयन'],
  clear:['取消選取','Clear selection','Désélectionner','選択解除','Deseleccionar','चयन हटाएँ'],
+ upload:['上傳文件','Upload file','Importer un fichier','ファイルをアップロード','Subir archivo','फ़ाइल अपलोड करें'],
+ download:['下載','Download','Télécharger','ダウンロード','Descargar','डाउनलोड'],
  add:['建立節點','Create node','Créer un nœud','ノード作成','Crear nodo','नोड बनाएँ'],
  open:['開啟','Open','Ouvrir','開く','Abrir','खोलें'],
  rename:['重新命名','Rename','Renommer','名前変更','Renombrar','नाम बदलें'],
@@ -19,26 +24,27 @@ const labels={
  close:['關閉','Close','Fermer','閉じる','Cerrar','बंद करें'],
  dense:['節點密集，請放大或移動畫布','Zoom or pan to see more nodes','Zoomez ou déplacez la vue','拡大または移動','Amplía o desplaza la vista','और नोड देखने के लिए ज़ूम करें'],
  conflict:['資料已變更，請重試','Data changed; retry','Données modifiées ; réessayez','データ変更、再試行','Datos modificados; reintenta','डेटा बदला है; पुनः प्रयास करें'],
+ limit:['檔案大小超過上限','File exceeds upload limit','Fichier trop volumineux','ファイルサイズ上限を超えました','El archivo excede el límite','फ़ाइल अपलोड सीमा से अधिक है'],
  unavailable:['無法開啟資源','Resource unavailable','Ressource indisponible','リソース利用不可','Recurso no disponible','संसाधन उपलब्ध नहीं'],
 };
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,pickAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,audit,onError}){
+export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,onPanelChange,interaction,audit,onError}){
  let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
  const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
- const root=make('div','mm-root'),tools=make('div','mm-tools'),view=make('div','mm-view'),layer=make('div','mm-layer'),side=make('aside','mm-side'),status=make('span','mm-status');
+ const root=make('div','mm-root'),view=make('div','mm-view'),layer=make('div','mm-layer'),side=make('aside','mm-side'),status=make('span','mm-status');
  const edges=document.createElementNS('http://www.w3.org/2000/svg','svg');edges.classList.add('mm-edge');edges.setAttribute('aria-hidden','true');layer.append(edges);view.append(layer);view.tabIndex=0;
- root.append(tools,view,side);root.setAttribute('aria-busy','false');host.append(root);side.hidden=true;
+ side.id='mindMapActions';root.append(view,side);root.setAttribute('aria-busy','false');host.append(root);side.hidden=!saved.sideOpen;multi=Boolean(saved.multi);status.setAttribute('role','status');
  const style=document.createElement('link');style.rel='stylesheet';style.href='/assets/mind-map-note/canvas.css';root.prepend(style);const attachmentStyle=document.createElement('link');attachmentStyle.rel='stylesheet';attachmentStyle.href='/assets/chat/attachment-cards.css';root.prepend(attachmentStyle);
  const channelName='cluster-o2:mindmap:'+JSON.stringify([actor,note]);let channel;try{channel=new BroadcastChannel(channelName)}catch{}
  const graph=createGraphStore(db,actor,note,{onCommit:r=>{try{channel?.postMessage({revision:r});audit?.(r)}catch{}}});
  const t=k=>labels[k]?.[lang]||labels[k]?.[1]||k;
 
  function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
- function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
- const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':'unavailable');onError?.(code)};
+ function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,sideOpen:!side.hidden,multi,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
+ const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':code==='ATTACHMENT_LIMIT'?'limit':'unavailable');setPanel(true);onError?.(code)};
  function transform(){layer.style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;view.style.backgroundSize=20*v.k+'px '+20*v.k+'px';view.style.backgroundPosition=`${v.x}px ${v.y}px`}
  function rect(){return view.getBoundingClientRect()}
  function world(x,y){const r=rect();return {x:(x-r.left-v.x)/v.k,y:(y-r.top-v.y)/v.k}}
@@ -52,7 +58,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   for(const n of rows){
    let b=cards.get(n.id);if(!b){b=make('button','mm-node');b.type='button';b.dataset.node=n.id;cards.set(n.id,b);layer.append(b)}
    b.style.left=n.x+'px';b.style.top=n.y+'px';b.setAttribute('aria-pressed',String(selected.has(n.id)));b.title=n.name;
-   if(b.dataset.name!==n.name||!b.firstChild){b.dataset.name=n.name;b.replaceChildren();if(n.type==='attachment'){b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},['zh','en','fr','ja','es','hi'][lang]||'en'))}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
+   const signature=JSON.stringify([n.name,n.file?.size,lang]);if(b.dataset.name!==signature||!b.firstChild){b.dataset.name=signature;b.replaceChildren();if(n.type==='attachment'){b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},['zh','en','fr','ja','es','hi'][lang]||'en'))}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
    if(selected.has(n.id))selected.set(n.id,n);
   }paintEdges()
  }
@@ -65,41 +71,75 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    const missing=result.nodes.filter(n=>n.type==='chat'&&!titleCache.has(n.chatId));
    if(resolveTitles&&missing.length){const titles=await resolveTitles(missing).catch(()=>missing);for(const n of titles){titleCache.set(n.chatId,n.name);if(titleCache.size>P.cache)titleCache.delete(titleCache.keys().next().value)}}
    const rows=result.nodes.map(n=>{if(!titleCache.has(n.chatId))return n;const name=titleCache.get(n.chatId);titleCache.delete(n.chatId);titleCache.set(n.chatId,name);return {...n,name}});if(!active||serial!==epoch||drag?.kind==='nodes')return;paint(rows,result.edges);
-   root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
+   root.dataset.revision=String(result.revision);root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
    status.textContent=result.more?t('dense'):result.nodes.length+' / '+result.count;
   }catch(e){if(active&&serial===epoch)report(e.code)}finally{refreshInFlight=false;if(refreshAgain){refreshAgain=false;schedule()}}
  }
- async function execute(ops,expected=rev){
+ async function execute(ops,expected=rev,uploads=new Map()){
   if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
-  try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops));return true}
+  try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));return true}
   catch(e){report(e.code);return false}
   finally{pending=false;if(active){await refresh();drawSide();root.setAttribute('aria-busy','false')}}
  }
- function select(n,append){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;side.hidden=false;for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
+ function setPanel(open){side.hidden=!open;onPanelChange?.(open);save()}
+ function select(n,append){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;setPanel(true);for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
  function clearSelection(){selected.clear();confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
- function drawTools(){tools.replaceChildren();button(tools,'＋ '+t('chat'),()=>{side.hidden=false;drawSide('chat')});button(tools,'＋ '+t('attachment'),()=>{side.hidden=false;drawSide('attachment')});const m=button(tools,t('multi'),()=>{multi=!multi;drawTools()});m.setAttribute('aria-pressed',String(multi));button(tools,'−',()=>{const r=rect();zoom(v.k/1.2,r.left+r.width/2,r.top+r.height/2)});button(tools,'＋',()=>{const r=rect();zoom(v.k*1.2,r.left+r.width/2,r.top+r.height/2)});button(tools,'☰',()=>{side.hidden=!side.hidden;drawSide()},t('manage'));tools.append(status)}
+ // Use the shared modal guard rather than an inline rename field.
+ const renameDialog=make('dialog','mm-rename-dialog'),renameForm=make('form'),renameHeading=make('h3'),renameInput=make('input'),renameError=make('p','mm-rename-error'),renameActions=make('div','mm-rename-actions');
+ renameHeading.id='map-rename-heading';renameDialog.setAttribute('aria-labelledby',renameHeading.id);renameInput.type='text';renameInput.maxLength=120;renameInput.required=true;renameError.setAttribute('role','alert');renameError.hidden=true;
+ const renameCancel=button(renameActions,'',()=>{if(!renameBusy)renameDialog.close()}),renameSave=button(renameActions,'',()=>{});renameSave.type='submit';
+ renameForm.append(renameHeading,renameInput,renameError,renameActions);renameDialog.append(renameForm);root.append(renameDialog);
+ let renameTarget=null,renameBusy=false;
+ function localizeRename(){renameHeading.textContent=t('rename');renameInput.setAttribute('aria-label',t('name'));renameCancel.textContent=t('cancel');renameSave.textContent=t('save')}
+ function showRename(node){if(pending||renameBusy||renameDialog.open)return;renameTarget={node,revision:rev};renameInput.value=node.name;renameError.hidden=true;localizeRename();if(interaction)interaction.open(renameDialog);else renameDialog.showModal();renameInput.focus()}
+ renameDialog.addEventListener('cancel',e=>{if(renameBusy)e.preventDefault()});
+ renameForm.addEventListener('submit',async e=>{
+  e.preventDefault();if(renameBusy||!renameTarget||!renameInput.value.trim())return;
+  const {node,revision}=renameTarget,next=renameInput.value.trim();
+  renameBusy=true;renameSave.disabled=renameCancel.disabled=true;renameInput.readOnly=true;renameError.hidden=true;
+  try{const current=await graph.read(node.id);if(current.revision!==revision)throw Object.assign(Error('VERSION_CONFLICT'),{code:'VERSION_CONFLICT'});
+   if(node.type==='chat'&&renameChat)await renameChat(node,next);
+   if(!await execute([{op:'rename',id:node.id,name:next}],revision))throw Error('VERSION_CONFLICT');
+   const row=await graph.read(node.id);if(active){renameDialog.close();select(row.node,false)}
+  }catch(err){renameError.textContent=t(err.code==='VERSION_CONFLICT'||err.message==='VERSION_CONFLICT'?'conflict':'unavailable');renameError.hidden=false}
+  finally{renameBusy=false;renameSave.disabled=renameCancel.disabled=false;renameInput.readOnly=false}
+ });
  function drawSide(mode){
-  side.replaceChildren();const h=make('h3','',t('manage')+' · '+selected.size);side.append(h);button(side,'× '+t('close'),()=>{side.hidden=true});
+  side.replaceChildren();const h=make('h3','',t('manage')+' · '+selected.size);side.append(h,status);
+  if(!mode&&!selected.size){
+   button(side,'＋ '+t('chat'),()=>drawSide('chat'));button(side,'＋ '+t('attachment'),()=>drawSide('attachment'));
+   const m=button(side,t('multi'),()=>{multi=!multi;drawSide();save()});m.setAttribute('aria-pressed',String(multi));
+   button(side,t('resetZoom'),()=>{const r=rect();zoom(1,r.left+r.width/2,r.top+r.height/2);save()});
+   return;
+  }
   if(mode){
-   const name=make('input');name.placeholder=t('name');name.maxLength=120;side.append(name);
-   button(side,'＋ '+t('add'),async()=>{
-    const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2);
+   button(side,'← '+t('cancel'),()=>drawSide());const name=make('input');name.placeholder=t('name');name.maxLength=120;side.append(name);
+   const input=mode==='attachment'?make('input'):null;
+   if(input){input.type='file';input.className='mm-file-input';input.setAttribute('aria-label',t('upload'));side.append(input)}
+   const add=button(side,'＋ '+t(input?'upload':'add'),async()=>{
+    if(pending||add.disabled)return;
+    const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2),expected=rev;
     const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value||t(mode),x:pos.x-P.width/2,y:pos.y-P.height/2};
-    if(mode==='attachment'){try{const ref=await pickAttachment?.();if(!ref)return;n.ref=ref.ref;n.file=ref.file;n.name=name.value||ref.file.name}catch{report();return}}
-    if(await execute([n])){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
-   });return;
+    const uploads=new Map();
+    if(input){
+     const file=input.files?.[0];if(!file){input.click();return}
+     add.disabled=true;input.disabled=true;
+     try{const store=await getChats();const upload=await prepareOwnedAttachment(file,store.mindMapFileCodec(note,n.id));if(!active)return;n.name=name.value.trim()||file.name.slice(0,120);uploads.set(n.id,upload)}
+     catch(e){report(e.code);return}finally{add.disabled=false;input.disabled=false}
+    }
+    if(await execute([n],expected,uploads)){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
+   });if(input){input.hidden=true;input.onchange=()=>{if(input.files?.length)add.click()}}return;
   }
   const rows=[...selected.values()],one=rows.length===1?rows[0]:null;
   if(one){
+   if(one.type==='attachment'&&downloadAttachment)button(side,'↓ '+t('download'),()=>void downloadAttachment(one).catch(()=>report()));
    if(one.type==='attachment'&&editAttachmentPermission)button(side,'⚙ '+t('permission'),()=>void editAttachmentPermission(one).catch(()=>report()));
    button(side,'↗ '+t('open'),async()=>{try{const n=(await graph.read(one.id)).node;if(n.type==='chat')await openChat?.(n);else await openAttachment?.(n)}catch{report()}});
-   const name=make('input');name.value=one.name;name.maxLength=120;side.append(name);
-   button(side,'✎ '+t('rename'),async()=>{const next=name.value.trim();if(!next)return;try{if(one.type==='chat'&&renameChat)await renameChat(one,next);if(await execute([{op:'rename',id:one.id,name:next}])){const row=await graph.read(one.id);if(active)select(row.node,false)}}catch{report()}});
-   button(side,'↔ '+t('connect'),()=>{linkStart=one.id;multi=true;drawTools();status.textContent=t('connect')});
+   button(side,'✎ '+t('rename'),()=>showRename(one));
+   button(side,'↔ '+t('connect'),()=>{linkStart=one.id;multi=true;status.textContent=t('connect');save()});
   }
   if(rows.length===2){for(const op of ['connect','disconnect'])button(side,'↔ '+t(op),()=>execute([{op,id:linkStart||rows[0].id,to:rows.find(n=>n.id!==(linkStart||rows[0].id)).id}]))}
   if(rows.length){
-   const move=make('div');for(const [label,dx,dy] of [['←',-30,0],['→',30,0],['↑',0,-30],['↓',0,30]])button(move,label,()=>execute(rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy}))),t('move')+' '+label);side.append(move);
    button(side,'− '+(confirm?t('confirm'):t('delete')),async()=>{if(!confirm){confirm=true;drawSide();return}if(await execute(rows.map(n=>({op:'delete',id:n.id}))))clearSelection()});
    button(side,'× '+t('clear'),clearSelection)
   }
@@ -133,7 +173,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
  const resize=new ResizeObserver(schedule);resize.observe(view);
  const invalidateTitles=()=>{titleCache.clear();onGraphChange?.();if(!drag&&!pending)schedule()};if(channel)channel.onmessage=invalidateTitles;window.addEventListener('focus',invalidateTitles);
- drawTools();drawSide();transform();void refresh();
+ drawSide();localizeRename();onPanelChange?.(!side.hidden);transform();void refresh();
  for(const id of (Array.isArray(saved.selected)?saved.selected:[]).slice(0,P.batch))void graph.read(id).then(r=>{if(active){selected.set(id,r.node);drawSide();schedule()}}).catch(()=>{});
- return {root,setLanguage(i){lang=i;drawTools();drawSide()},dispose(){if(!active)return;save();active=false;epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
+ return {root,togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
 }

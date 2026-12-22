@@ -45,6 +45,10 @@ function installStyle(host){
  const style=document.createElement('style');style.textContent=`
  #notesWorkspace{width:auto!important;max-width:none!important;min-height:calc(100dvh - var(--workspace-header-end,66px));padding:clamp(14px,3vw,32px)!important;background:var(--bg);color:var(--fg)}
  #notesWorkspace .note-shell{max-width:1100px;margin:0 auto}
+ #notesWorkspace[data-map-active]{padding:0!important;min-height:0;overflow:hidden}
+ #notesWorkspace[data-map-active] .note-shell{width:100%;height:100%;max-width:none;min-height:0;margin:0}
+ #notesWorkspace[data-map-active] .note-editor,#notesWorkspace[data-map-active] .note-editor-blank{width:100%;height:100%;min-height:0}
+
  #notesWorkspace .note-head{display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:10px;margin:0 0 14px}
  #notesWorkspace .note-head>div{min-width:0}
  #notesWorkspace .note-intro{margin:8px 0 0;font-size:clamp(12px,2.7vw,14px);color:var(--muted);line-height:1.5}
@@ -88,10 +92,7 @@ function installStyle(host){
  #notesWorkspace .note-card-next{display:grid;place-items:center;color:var(--muted)}
  #notesWorkspace .note-card-next svg{width:18px;height:18px}
  #notesWorkspace .note-empty{color:var(--muted);padding:36px 0;text-align:center}
- #notesWorkspace .note-editor{min-height:calc(100dvh - var(--workspace-header-end,66px) - 64px)}
- #notesWorkspace .note-editor-head{display:flex;align-items:center;gap:12px;margin-bottom:14px}
- #notesWorkspace .note-editor-head strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
- #notesWorkspace .note-editor-blank{min-height:0}
+
  #notesWorkspace :is(.note-dialog,.note-manage,.note-delete){border:1px solid var(--border);border-radius:16px;background:var(--panel);color:var(--fg);width:min(420px,calc(100vw - 28px));padding:20px}
  #notesWorkspace :is(.note-dialog,.note-delete)::backdrop{background:#0007}
  #notesWorkspace .note-dialog form{display:grid;gap:14px;min-width:0}
@@ -393,14 +394,15 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   if(disposed)return;
   shell.setAttribute('aria-busy',String(!ready&&error.hidden));
   const searchFocused=document.activeElement===search,start=search.selectionStart,end=search.selectionEnd;
+  host.toggleAttribute('data-map-active',Boolean(active));
+  onEditorChange(Boolean(active),{ready,restoring:!!resumeId,id:active?.id,name:active?.name});
+  // Keep the mounted canvas/dialog and its live gesture state when metadata or language updates.
+  if(active&&mapCanvasId===active.id&&mapCanvas?.root.isConnected){mapCanvas.setLanguage(lang);return}
   shell.replaceChildren();
-  onEditorChange(Boolean(active),{ready,restoring:!!resumeId,id:active?.id});
   if(active){
-   const editor=make('div','note-editor');const head=make('div','note-editor-head');
-   head.append(make('strong','',active.name));
-   const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);
-   if(mapCanvasId!==active.id){mapCanvas?.dispose();mapCanvas=attachMapCanvas(blank,{db,actor:accountId,note:active.id,language:lang,...mapHost,editAttachmentPermission:async n=>{
-    await mapHost.verifyAttachment?.(n);const registry=await notePermissions();const resource=attachmentResource(n.ref),policy=await registry.get(resource);
+   const editor=make('div','note-editor'),blank=make('div','note-editor-blank');editor.append(blank);shell.append(editor);
+   if(mapCanvasId!==active.id){mapCanvas?.dispose();mapCanvas=attachMapCanvas(blank,{db,actor:accountId,note:active.id,language:lang,interaction,...mapHost,editAttachmentPermission:async n=>{
+    await mapHost.verifyAttachment?.(n);const registry=await notePermissions();const resource=attachmentResource(n),policy=await registry.get(resource);
     await showPermissionEditor({title:n.file.name,policy,language:lang,guard:interaction,save:p=>navigator.locks.request('cluster-o2:mindmap-policy:'+accountId,async()=>{if(disposed)throw Error('SESSION_CLOSED');await mapHost.verifyAttachment?.(n);await registry.set(resource,p)})})
    }});mapCanvasId=active.id}
    else if(mapCanvas){blank.append(mapCanvas.root);mapCanvas.setLanguage(lang)}
@@ -446,6 +448,6 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    onNoteChanged:(id,revision)=>{broadcast(id,revision);void refresh(true)},audit:mapHost.auditRecycle,onClose:()=>{recycleManager=null}});
  }
  function returnToList(){if(disposed||(!active&&!resumeId))return;active=null;resumeId=null;savePosition();render();void ensureView()}
- const instance={returnToList,setLanguage(value){lang=Number(value)||0;localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
+ const instance={returnToList,toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
  instances.set(host,{accountId,instance});localize();return instance;
 }

@@ -143,7 +143,7 @@ def main():
             peer_note.locator('.note-head button[data-action=create-note]').click()
             peer_note.locator('.note-dialog input').fill('新增差量專案')
             peer_note.locator('.note-dialog button[type=submit]').click()
-            expect(peer_note.locator('.note-editor-head strong')).to_have_text('新增差量專案')
+            expect(peer.locator('#workspaceMapName')).to_have_text('新增差量專案')
             page.wait_for_function('n=>noteReadStats.project>n',arg=before['project'])
             page.wait_for_timeout(100)
             delta=page.evaluate('noteReadStats')

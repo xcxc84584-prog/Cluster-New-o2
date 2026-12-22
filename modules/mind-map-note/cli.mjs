@@ -7,7 +7,7 @@ import {childId} from '../permission-registry/resource-id.mjs';
 import {openChatStore} from '../chat/storage.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 export const noteResource=id=>'mindmap:'+id;
-export const attachmentResource=ref=>'mindmap-file:'+JSON.stringify([ref.roomId,ref.seq,ref.fileId]);
+export const attachmentResource=n=>'mindmap-file:'+JSON.stringify(n.ownedFile?['upload',n.note,n.id]:[n.ref?.roomId??n.roomId,n.ref?.seq??n.seq,n.ref?.fileId??n.fileId]);
 const integer=(s,defaultValue=null,min=0,max=Number.MAX_SAFE_INTEGER)=>{if(s===undefined&&defaultValue!==null)return defaultValue;if(typeof s!=='string'||!/^\d+$/.test(s)||!Number.isSafeInteger(+s)||+s<min||+s>max)throw fail('INVALID_ARGUMENT');return +s};
 const parseJSON=s=>{try{return JSON.parse(s)}catch{throw fail('INVALID_ARGUMENT')}};
 const plainNode=({actor,cx,cy,...node})=>node;
@@ -51,7 +51,7 @@ export function createMindMapApi({actorId,registry}){
     });
    }
    const {row,g}=await graphFor(a.note),resource=noteResource(a.note);
-   let permissionTarget=resource;if(a.id&&op.startsWith('permission.')){const n=(await g.read(a.id)).node;permissionTarget=n.type==='chat'?childId(resource,'chat-'+n.id):attachmentResource(n.ref)}
+   let permissionTarget=resource;if(a.id&&op.startsWith('permission.')){const n=(await g.read(a.id)).node;permissionTarget=n.type==='chat'?childId(resource,'chat-'+n.id):attachmentResource(n)}
    if(op==='permission.get'&&context.owner)return {policy:encodeHex(await registry.get(permissionTarget))};
    if(op==='permission.set'){
     if(!context.owner||a.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
@@ -83,10 +83,15 @@ export function createMindMapApi({actorId,registry}){
      }else{
       if(n.type!=='attachment')throw fail('INVALID_NODE_TYPE');
       // External room/file references are separately denied by default.
-      const fileCheck=await grant(attachmentResource(n.ref),['R']);await fileCheck();
-      const s=await chat(),f=await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId),offset=integer(a.offset,0),length=integer(a.length,65536,1,65536);
-      if(offset>f.size)throw fail('INVALID_RANGE');const end=Math.min(f.size,offset+length);let bytes=new Uint8Array();
-      if(end>offset){if(f._chunked)bytes=await s.fileRange(n.ref.roomId,f,offset,end);else{const full=await s.file(n.ref.roomId,f);const raw=atob(full.data.slice(full.data.indexOf(',')+1));bytes=Uint8Array.from(raw.slice(offset,end),v=>v.charCodeAt(0))}}
+      const fileCheck=await grant(attachmentResource(n),['R']);await fileCheck();
+      const s=await chat(),offset=integer(a.offset,0),length=integer(a.length,65536,1,65536);
+      const f=n.ownedFile?(await g.ownedDescriptor(n.id)).node.file:await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
+      if(offset>f.size)throw fail('INVALID_RANGE');const end=Math.min(f.size,offset+length);let bytes=new Uint8Array(end-offset);
+      if(end>offset){
+       if(n.ownedFile){const r=await g.ownedChunks(n.id,s.mindMapFileCodec(n.note,n.id,n.fileVersion),offset,end);let at=0;for(const part of r.parts){bytes.set(part,at);at+=part.length}}
+       else if(f._chunked)bytes=await s.fileRange(n.ref.roomId,f,offset,end);
+       else{const full=await s.file(n.ref.roomId,f);const raw=atob(full.data.slice(full.data.indexOf(',')+1));bytes=Uint8Array.from(raw.slice(offset,end),v=>v.charCodeAt(0))}
+      }
       result={name:f.name,size:f.size,offset,next:end<f.size?end:null,encoding:'base64',data:btoa(String.fromCharCode(...bytes))};await fileCheck();
      }
     }else{
@@ -97,15 +102,9 @@ export function createMindMapApi({actorId,registry}){
      else if(op==='node.delete')operations=[{op:'delete',id:a.id}];
      else if(op==='node.batch')operations=parseJSON(a.data);
      else throw fail('UNKNOWN_COMMAND');
-     // Never accept an arbitrary actor, file body, or chat ID from CLI. Validate
-     // every attachment against the existing encrypted actor store & own grant.
-     for(const item of Array.isArray(operations)?operations:[]){
-      if(item?.op==='create'&&item.type==='attachment'){
-       if(!item.ref||typeof item.ref.roomId!=='string'||!Number.isSafeInteger(item.ref.seq)||typeof item.ref.fileId!=='string')throw fail('INVALID_ATTACHMENT_REFERENCE');
-       const fileCheck=await grant(attachmentResource(item.ref),['R']);await fileCheck();
-       const s=await chat(),f=await s.attachmentDescriptor(item.ref.roomId,item.ref.seq,item.ref.fileId);item.file={name:f.name,size:f.size,type:f.type};await fileCheck()
-      }
-     }
+     // New attachments must originate from the authenticated user's file
+     // chooser, not a forged room reference or an Agent-supplied path/body.
+     for(const item of Array.isArray(operations)?operations:[])if(item?.op==='create'&&item.type==='attachment')throw fail('ATTACHMENT_UPLOAD_REQUIRED');
      await check();if((await g.info()).revision!==version)throw fail('VERSION_CONFLICT');
      const renames=operations.filter(item=>item.op==='rename');if(renames.length&&operations.length!==1)throw fail('BATCH_RENAME_REQUIRES_SINGLE_OPERATION');
      if(renames.length){const item=renames[0];if(typeof item.name!=='string'||!item.name.trim()||item.name.trim().length>120)throw fail('INVALID_NAME');const n=(await g.read(item.id)).node;if(n.type==='chat'){const s=await chat();if(await s.mapTitle(n.chatId,{note:n.note,node:n.id})!==null){await s.rename(n.chatId,item.name);context.markMutation()}}}

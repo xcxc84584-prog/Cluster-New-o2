@@ -32,9 +32,9 @@ export function createRecycleService({db,actor,getChats,alive=()=>true,onNoteCha
     for(const n of page.rows){check();
      try{
       if(n.type==='chat'){if(await s.mapTitle(n.chatId,{note:n.note,node:n.id})===null)rows.push({...n,issue:'CHAT_NOT_FOUND'})}
-      else await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
+      else if(n.ownedFile)await graph(n.note).ownedDescriptor(n.id);else await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
      }catch(e){
-      if(['CHAT_ATTACHMENT_MISSING','CHAT_SCOPE_MISMATCH','CHAT_MESSAGE_MISSING'].includes(e.code))rows.push({...n,issue:e.code});else throw e;
+      if(['CHAT_ATTACHMENT_MISSING','CHAT_SCOPE_MISMATCH','CHAT_MESSAGE_MISSING','MINDMAP_ATTACHMENT_MISSING'].includes(e.code))rows.push({...n,issue:e.code});else throw e;
      }
     }
     return {...page,rows};
@@ -67,10 +67,10 @@ export function createRecycleService({db,actor,getChats,alive=()=>true,onNoteCha
   }),
   recycleBroken:row=>run(async()=>{
    const s=await chatStore(),g=graph(row.note),r=await g.read(row.id),n=r.node;
-   if(n.type!==row.type||n.chatId!==row.chatId||JSON.stringify(n.ref)!==JSON.stringify(row.ref))throw fault('VERSION_CONFLICT');
+   if(n.type!==row.type||n.chatId!==row.chatId||JSON.stringify(n.ref)!==JSON.stringify(row.ref)||n.fileVersion!==row.fileVersion)throw fault('VERSION_CONFLICT');
    let broken=false;
-   try{if(n.type==='chat')broken=await s.mapTitle(n.chatId,{note:n.note,node:n.id})===null;else await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId)}
-   catch(e){if(['CHAT_ATTACHMENT_MISSING','CHAT_SCOPE_MISMATCH','CHAT_MESSAGE_MISSING'].includes(e.code))broken=true;else throw e}
+   try{if(n.type==='chat')broken=await s.mapTitle(n.chatId,{note:n.note,node:n.id})===null;else if(n.ownedFile)await g.ownedDescriptor(n.id);else await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId)}
+   catch(e){if(['CHAT_ATTACHMENT_MISSING','CHAT_SCOPE_MISMATCH','CHAT_MESSAGE_MISSING','MINDMAP_ATTACHMENT_MISSING'].includes(e.code))broken=true;else throw e}
    if(!broken)throw fault('REFERENCE_ALREADY_REPAIRED');check();const result=await g.mutate(r.revision,[{op:'delete',id:n.id}],check);record('MINDMAP_BROKEN_REFERENCE_RECYCLED');return result;
   }),
   recoverMissingNote:row=>run(async()=>{const current=await readOrphanGraphNode(db,actor,row.note,row.id,row.trash);check();const next=await recoverOriginalNote(db,actor,current.note,(current.name||current.note).slice(0,120));if(!next)throw fault('VERSION_CONFLICT');noteChanged(current.note,next);record('MINDMAP_ORPHAN_NOTE_RECOVERED');return next}),

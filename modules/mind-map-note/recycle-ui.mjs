@@ -22,6 +22,7 @@ const labels={
  blocked:['執行中或未完成的任務受到保護','Active or unresolved task protected','Tâche active ou non résolue protégée','実行中・未解決タスクを保護','Tarea activa o pendiente protegida','सक्रिय या अधूरा कार्य सुरक्षित'],
  draft:['包含草稿或待送附件','Contains draft or pending attachments','Brouillon ou pièces en attente','下書き・添付あり','Contiene borrador o adjuntos','ड्राफ्ट या अटैचमेंट मौजूद'],
  metadata:['僅移除回收紀錄，原始聊天室及附件不受影響。','Only recycle metadata is removed; chats/files are retained.','Seules les métadonnées sont supprimées ; données conservées.','回収情報のみ削除し、元のデータを保持します。','Solo se eliminan metadatos; se conservan datos.','केवल मेटाडेटा हटेगा; डेटा सुरक्षित है।'],
+ ownedPurge:['永久移除此紀錄及其中的獨立上傳附件，無法復原；其他聊天室及檔案不受影響。','Permanently remove this record and its uploaded files. Other chats and files are unaffected.','Supprimer définitivement cette entrée et ses fichiers importés ; les autres données sont conservées.','この記録とアップロード済み添付を完全に削除します。他のチャットやファイルには影響しません。','Elimina definitivamente este registro y sus archivos subidos; los demás datos se conservan.','यह रिकॉर्ड और इसके अपलोड स्थायी रूप से हटेंगे; अन्य चैट और फ़ाइलें सुरक्षित हैं।'],
  permanent:['永久刪除不可復原，系統會再次檢查引用、版本及執行鎖。','This cannot be undone; references, revision and active lock will be rechecked.','Irréversible ; références, version et verrou revérifiés.','元に戻せません。参照・版・ロックを再確認します。','Irreversible; se comprobarán referencias, versión y bloqueo.','अपरिवर्तनीय; संदर्भ, संस्करण और लॉक फिर जाँचे जाएँगे।'],
  completed:['已完成','Completed','Terminé','完了','Completado','पूर्ण'],
  error:['操作未完成，資料保留。','Not completed; data retained.','Non terminé ; données conservées.','未完了、データ保持。','No completado; datos conservados.','अधूरा; डेटा सुरक्षित है।'],
@@ -55,7 +56,7 @@ export function openRecycleManager(host,options){
    if(kind==='orphans')action(t('restore'),'recoverMissingNote');
    if(kind==='broken')action(t('recycle'),'recycleBroken',true);
    if(kind==='edges')action(t('repair'),'repairEdge',true);
-   if(confirmation?.row===row){item.append(el('p',confirmation.op==='purgeRoom'?t('permanent'):t('metadata')));button(controls,t('cancel'),()=>{confirmation=null;draw()})}
+   if(confirmation?.row===row){item.append(el('p',confirmation.op==='purgeRoom'?t('permanent'):confirmation.op==='purgeNote'||confirmation.op==='purgeNode'&&row.ownedFile?t('ownedPurge'):t('metadata')));button(controls,t('cancel'),()=>{confirmation=null;draw()})}
   }
   if(stack.length)button(footer,t('previous'),()=>{cursor=stack.pop();confirmation=null;load()});
   if(next!==null)button(footer,t('next'),()=>{stack.push(cursor);cursor=next;confirmation=null;load()});
