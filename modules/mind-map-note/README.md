@@ -12,8 +12,12 @@ owned by the workspace; the plugin never creates or replaces a toolbar.
 - Six language labels, updated live through the workspace language selector.
 - Existing CSS theme tokens (`--bg`, `--panel`, `--fg`, `--border`,
   `--hover`, `--muted`) with no hard-coded light/dark palette.
-- Project metadata persists only in the browser's localStorage, scoped by
-  authenticated account kind and ID. The UI does not imply server persistence.
+- Project metadata persists only in this browser's IndexedDB, scoped by
+  authenticated account kind and ID. Same-origin, same-account tabs receive
+  BroadcastChannel notifications and reread committed IndexedDB data; a
+  storage-event fallback also notifies tabs. No cross-device synchronization.
+  Legacy localStorage project lists are imported transactionally and removed
+  after successful migration. The UI does not imply server persistence.
 - Idempotent `attachMindMapNote(host,{accountId,language})` and `dispose()`;
   lazy loading and page epoch guards remain in `ui/workspace.js`.
 
@@ -27,7 +31,9 @@ Account scope is passed by the authenticated workspace. Project names are
 rendered with textContent (not injected as HTML). Storage errors do not report
 creation success. Switching away disposes the plugin DOM; reopening reads
 the current account's local list. Logout uses the existing workspace lifecycle.
-Browser storage is device-local and may be cleared by the browser.
+Browser storage is device-local and may be cleared by the browser. The create
+  dialog shows a six-language warning that data can be lost and that future
+  built-in storage/export features are not yet available.
 
 ## Verification
 `tests/mind_map_note_ui.py` exercises the authenticated browser fixture,
