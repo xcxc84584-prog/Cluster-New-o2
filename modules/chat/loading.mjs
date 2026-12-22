@@ -10,6 +10,7 @@ export class ByteLRU{
    const oldest=this.items.keys().next().value;this.size-=this.items.get(oldest).size;this.items.delete(oldest);
   }
  }
+ delete(key){const item=this.items.get(key);if(!item)return false;this.size-=item.size;return this.items.delete(key);}
  clear(){this.items.clear();this.size=0;}
 }
 export function createThumbnailLoader({concurrency=2,bytes=32*1024*1024,entries=256,resize}){
@@ -81,4 +82,57 @@ export async function resizeThumbnailOffThread(file,side,{alive=()=>true,timeout
  if(!alive())return null;
  if(result?.fallback)return resizeThumbnail(file,side);
  return result?.blob instanceof Blob?result.blob:null;
+}
+
+// A bounded RAM-only cache of safe parser-created, inert DOM templates.
+// No innerHTML is assigned. Interactive/media-containing output always runs
+// the original parser; code-copy handlers are reattached to each clone.
+export function createMarkdownRenderCache({render,bytes,entries,maxSourceChars,maxNodes}){
+ const cache=new ByteLRU(bytes,entries);
+ return {
+  clear:()=>cache.clear(),
+  drop(room,seq){
+   for(const key of cache.items.keys()){
+    const [r,n]=JSON.parse(key);if(r===room&&n===seq)cache.delete(key);
+   }
+  },
+  render(root,{room,seq,source,locale,context='chat'}){
+   const text=String(source??'');
+   if(!Number.isSafeInteger(seq)||typeof room!=='string'||text.length>maxSourceChars){
+    render(root,text);return false;
+   }
+   const key=JSON.stringify([room,seq,locale,context]);
+   const saved=cache.get(key);
+   if(saved?.source===text){
+    const fragment=saved.template.cloneNode(true);
+    for(const button of fragment.querySelectorAll('.md-code > button.md-copy')){
+     const raw=button.parentElement.querySelector('pre code')?.textContent;
+     button.onclick=()=>navigator.clipboard?.writeText(raw??'');
+    }
+    root.append(fragment);return true;
+   }
+   if(saved)cache.delete(key);
+   render(root,text);
+   if(root.querySelector('img,svg,iframe,video,audio,object,embed,dialog,.md-diagram,.md-mermaid-inline,button:not(.md-copy)'))return false;
+   const nodes=root.querySelectorAll('*').length;
+   if(nodes>maxNodes)return false;
+   const size=2*(key.length+text.length+root.innerHTML.length)+nodes*128;
+   if(size>bytes)return false;
+   const template=document.createDocumentFragment();
+   for(const child of root.childNodes)template.append(child.cloneNode(true));
+   cache.set(key,{source:text,template},size);
+   return false;
+  }
+ };
+}
+
+// Reconcile only direct children; unchanged rows never leave the live DOM.
+export function reconcileChildren(root,desired){
+ const wanted=new Set(desired);
+ for(const node of [...root.children])if(!wanted.has(node))node.remove();
+ let cursor=root.firstElementChild;
+ for(const node of desired){
+  if(node===cursor){cursor=cursor.nextElementSibling;continue;}
+  root.insertBefore(node,cursor);
+ }
 }

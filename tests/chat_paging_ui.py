@@ -127,9 +127,10 @@ def main():
 
             frame.locator('#msg').fill('changed with earlier messages unloaded')
             workspace=frame.locator('#workspace')
-            workspace.evaluate('w=>w.scrollTop=0')
+            workspace.evaluate("w=>{window.retainedChatRow=w.querySelector('.msgrow:last-child');w.scrollTop=0}")
             expect(rows).to_have_count(40)
             expect(rows.first).to_contain_text('Fixture message 16')
+            assert workspace.evaluate("w=>window.retainedChatRow===w.querySelector('.msgrow:last-child')")
             top=workspace.evaluate('w=>w.scrollTop')
             assert top>0, top
             workspace.evaluate('w=>w.scrollTop=0')
