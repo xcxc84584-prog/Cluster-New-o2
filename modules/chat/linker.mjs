@@ -5,25 +5,26 @@ import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool} from './wps-linker.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
- return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,snapshot=null,resume=null,checkpoint=async()=>{}}){
+ return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true}){
   const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map();
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
   const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
   const signal=AbortSignal.any([userSignal,timer]);
   const meter={rounds:0,tools:0,artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
   let reviewImage=null;
+  const pendingToolRound=resume?.status==='TOOL_READY';
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
   const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(performance.now()-started)})};
   const usageKeys={inputTokens:'input',outputTokens:'output',cachedTokens:'cached',reasoningTokens:'reasoning',totalTokens:'total'};
   const addUsage=usage=>{meter.usageSamples=(meter.usageSamples||0)+1;meter.unknownUsage={...meter.unknownUsage};for(const [key,field] of Object.entries(usageKeys)){const value=usage?.[field];if(!Number.isSafeInteger(value)||value<0){meter.unknownUsage[key]=true;meter[key]=null;}else if(!meter.unknownUsage[key])meter[key]=(meter[key]??0)+value;}};
   const log=(task,status,error=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter}},duration_ms:Math.round(performance.now()-started)});
   try{
-   if(resume&&(!snapshot||resume.status!=='ROUND_READY'||!Array.isArray(resume.history)||!Array.isArray(resume.contexts)||resume.contexts.length!==meter.rounds||meter.rounds>=limits.rounds||remainingMs(snapshot)<=0))throw fault(PROFILE_ERRORS.snapshot);
+   if(resume&&(!snapshot||!['ROUND_READY','TOOL_READY'].includes(resume.status)||!Array.isArray(resume.history)||!Array.isArray(resume.contexts)||resume.contexts.length!==meter.rounds||meter.rounds>=limits.rounds||remainingMs(snapshot)<=0))throw fault(PROFILE_ERRORS.snapshot);
    const contexts=resume?structuredClone(resume.contexts):[];
    let history;
    if(resume){
     history=structuredClone(resume.history);
-    for(const m of history)for(const c of m.tool_calls||[]){
+    for(const m of (pendingToolRound?history.slice(0,-1):history))for(const c of m.tool_calls||[]){
      seen.add(c.id);const signature=c.function?.name+'\u001f'+c.function?.arguments;repeats.set(signature,(repeats.get(signature)||0)+1);
     }
     audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
@@ -35,29 +36,44 @@ export function createChatLinker({request,tool,audit=()=>true}){
      return {role:m.role==='assistant'?'assistant':'user',content:m.text+(refs.length?'\n\n[Cluster Artifact attachment references] '+JSON.stringify(refs):'')};
     });
    }
-   for(let round=meter.rounds;round<limits.rounds;round++){
-    signal.throwIfAborted();meter.rounds++;await checkpointState('MODEL_PENDING');log('model','STARTED');
-    // The old per-room setting is intentionally ignored. The tool still runs only
-    // through the validated, actor-scoped WPS host and its permission/approval gates.
-    const toolsAllowed=meter.tools<limits.tools&&round+1<limits.rounds;
-    const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
-    const transient=reviewImage;reviewImage=null;
-    const response=await requestModel(async(body,sig)=>{
-     const next=transient?{...body,pdfReviewImage:transient}:body;
-     meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
-    },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
-    let supportsReview=false;
-    let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
-    try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
-    }finally{addUsage(roundUsage)}
-    const result=response.result();log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
-    if(result.finish!=='tool_calls'){
-     if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');await checkpointState('COMPLETE');log('chain','SUCCESS');return;
+   for(let round=meter.rounds-Number(pendingToolRound);round<limits.rounds;round++){
+    let supportsReview=false,calls;
+    if(pendingToolRound&&round===resume.meter.rounds-1){
+     if(!Number.isSafeInteger(meter.rounds)||meter.rounds<1||history.at(-1)?.role!=='assistant'||!Array.isArray(history.at(-1)?.tool_calls))throw fault(PROFILE_ERRORS.snapshot);
+     calls=history.at(-1).tool_calls;
+     supportsReview=resume.supportsReview===true;
+    }else{
+     signal.throwIfAborted();operation=null;meter.rounds++;await checkpointState('MODEL_PENDING');log('model','STARTED');
+     // The old per-room setting is intentionally ignored. The tool still runs only
+     // through the validated, actor-scoped WPS host and its permission/approval gates.
+     const toolsAllowed=meter.tools<limits.tools&&round+1<limits.rounds;
+     const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
+     const transient=reviewImage;reviewImage=null;
+     const response=await requestModel(async(body,sig)=>{
+      const next=transient?{...body,pdfReviewImage:transient}:body;
+      meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
+     },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
+     let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
+     try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+     }finally{addUsage(roundUsage)}
+     const result=response.result();log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
+     if(result.finish!=='tool_calls'){
+      if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');await checkpointState('COMPLETE');log('chain','SUCCESS');return;
+     }
+     if(!toolsAllowed)throw fault(PROFILE_ERRORS.tools);
+     calls=result.calls;
+     contexts.push(result.providerItems||[]);history.push({role:'assistant',content:result.text||null,tool_calls:calls});
     }
-    if(!toolsAllowed||result.calls.length>limits.tools-meter.tools)throw fault(PROFILE_ERRORS.tools);
-    if(!result.calls.length)throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});
-    contexts.push(result.providerItems||[]);history.push({role:'assistant',content:result.text||null,tool_calls:result.calls});
-    for(const call of result.calls){
+    if(!calls.length||calls.length>limits.tools-meter.tools||round+1>=limits.rounds)throw fault(PROFILE_ERRORS.tools);
+    signal.throwIfAborted();
+    // No command has been admitted. Persist the confirmed provider response
+    // before exiting, so resuming never repeats the billed provider round.
+    if(!beforeToolRound()){
+     await checkpointState('TOOL_READY',{history:structuredClone(history),contexts:structuredClone(contexts),supportsReview});
+     log('checkpoint','SUCCESS');
+     return {paused:true};
+    }
+    for(const call of calls){
      signal.throwIfAborted();if(!call.id||seen.has(call.id))throw Object.assign(Error('DUPLICATE_TOOL_CALL'),{code:'DUPLICATE_TOOL_CALL'});seen.add(call.id);
      const signature=call.function?.name+''+call.function?.arguments;
      const count=(repeats.get(signature)||0)+1;repeats.set(signature,count);

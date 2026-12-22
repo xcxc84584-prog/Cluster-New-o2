@@ -96,8 +96,30 @@ def main():
             choose_model('web');f.locator('#bind').click()
             expect(f.locator('#status')).to_contain_text('Verified')
             f.locator('#config [data-close=config]').first.click()
+            watcher=context.new_page()
+            watcher.goto(origin+'/cloud/workspace')
+            watch=watcher.frame_locator('#chatFrame')
+            expect(watch.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
+            watcher.locator('#workspaceHistory').click()
+            watch.locator('.history-row').filter(has_text='Manual title').click()
+            expect(watch.locator('body')).to_have_attribute('data-room-observer','')
+            # Hold the real browser-to-Worker permission verification, not the
+            # tool UI. Both tabs must display the real WPS running transition.
+            held=[]
+            def hold_verify(route):
+                if len(stream_requests)==1 and not held: held.append(route)
+                else: route.continue_()
+            page.route('**/api/v1/auth/session',hold_verify)
             f.locator('#msg').fill('WPS status');f.locator('#send').click()
+            expect(watch.locator('.runrow.running')).to_contain_text('USE')
+            assert held
+            held[0].continue_()
             expect(f.locator('.msgrow:not(.self) h1')).to_have_text('Answer',timeout=15000)
+            expect(watch.locator('.msgrow:not(.self) h1')).to_have_text('Answer',timeout=15000)
+            if not watch.locator('.runrow').is_visible():
+                watch.locator('.runhead').click()
+            expect(watch.locator('.runrow.done')).to_contain_text('✓')
+            watcher.close()
             expect(f.locator('.msgrow:not(.self) math')).to_have_count(1)
             expect(f.locator('.msgrow:not(.self) script')).to_have_count(0)
             expect(f.locator('.runhead')).to_contain_text('Completed')

@@ -269,3 +269,25 @@ test('large Markdown preview decodes only a bounded UTF-8 prefix without damagin
  assert.equal(result,text.slice(0,result.length));
  assert.equal(markdownText(file),text);
 });
+
+test('room-detached BYOK pauses before tool admission and resumes from the saved response',async()=>{
+ const f=fixture(),body=base(),modelId=CHAT_POLICY.models.luna;
+ const snapshot=profileSnapshot({taskId:body.taskId,actorId:actor.id,roomId,modelId,modelMode:'luna',profileLevel:'L3'});
+ const config={model:'luna',modelId,key:'browser-key-fixture'},rounds=[],tools=[];
+ const fn={type:'function_call',id:'fn1',call_id:'call1',name:'wps',arguments:'{"command":"wps direct system status"}'};
+ const request=(body,_signal)=>chatRoute(req(body),env,f.db,{fetcher:async()=>{rounds.push(body.round);return provider(body.round===1?[fn]:[]);}});
+ const args={messages:[{role:'user',text:'hello'}],config,snapshot,runId:snapshot.taskId,emit:()=>{},getOutput:()=>'',signal:new AbortController().signal};
+ let pausedCheckpoint,toolPending,output=false;
+ const paused=await createChatLinker({request,tool:()=>assert.fail('paused task must not request a tool')}).run({
+  ...args,beforeToolRound:()=>false,publish:()=>assert.fail('partial response published'),
+  checkpoint:async state=>{if(state.status==='TOOL_READY')pausedCheckpoint=structuredClone(state);},
+ });
+ assert.deepEqual(paused,{paused:true});assert.deepEqual(rounds,[1]);
+ assert.equal(pausedCheckpoint.operation,null);assert.equal(pausedCheckpoint.meter.tools,0);
+ assert.ok(!JSON.stringify(pausedCheckpoint).includes(config.key));
+ const linker=createChatLinker({request,tool:async command=>{tools.push(command);return{status:'SUCCESS'}}});
+ await linker.run({...args,resume:pausedCheckpoint,publish:async()=>{output=true},checkpoint:async state=>{if(state.status==='TOOL_PENDING')toolPending=structuredClone(state);}});
+ assert.deepEqual(rounds,[1,2]);assert.deepEqual(tools,['wps direct system status']);assert.equal(output,true);
+ await assert.rejects(linker.run({...args,resume:toolPending,publish:()=>assert.fail()}));
+ assert.deepEqual(rounds,[1,2]);assert.equal(tools.length,1);
+});

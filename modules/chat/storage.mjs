@@ -5,7 +5,7 @@ import {isMarkdownFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 import {scan,digest} from '../stream/core.mjs';
 import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
-import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY} from '../core/ai-main-core.mjs';
+import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -481,7 +481,11 @@ export async function openChatStore(actor) {
   }
   const summarize = room => {
    const title = room.customName || room._title?.title || room._firstFile || room.draft || room.pending?.[0]?.name || '';
-   return {id:room.id,title:title.slice(0,300),time:room.time};
+   const run=room.run;
+   const taskStatus=run?.state===0?'RUNNING':run?.state===1?'COMPLETED':
+    run?.state===2&&['TOOL_READY','ROUND_READY'].includes(run.checkpoint?.status)?'CHECKPOINTED':
+    run?.state===2?'STOPPED':null;
+   return {id:room.id,title:title.slice(0,300),time:room.time,taskStatus};
   };
   async function prepareSplit(room, previous, deleted = [], migrating = false, keepRemovedFiles = false) {
    if (typeof room.id !== 'string' || !room.id) throw fault('INVALID_CHAT_ID');
@@ -544,7 +548,10 @@ export async function openChatStore(actor) {
    const first=firstRemoved?rendered[0]:rendered.find(m=>m._seq===(knownFirst??0));
    const fallback=first?first.files[0]?.name||'':firstRemoved?'':prior?._firstFile||rendered[0]?.files?.[0]?.name||'';
    const firstFileSeq=first?first._seq:firstRemoved?undefined:knownFirst??(prior?._firstFile?undefined:rendered[0]?._seq);
-   const body={...metadata,pending,favoriteFiles,_revision:revision(previous)+1,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
+   const changeCount=entries.length+removed.size;
+   const _replicaPatch=prior&&changeCount<=CHAT_REPLICA_POLICY.patchRows?
+    {base:revision(prior),changed:entries.map(([seq])=>seq),removed:[...removed]}:null;
+   const body={...metadata,pending,favoriteFiles,_revision:revision(previous)+1,_replicaPatch,_paged:true,_nextSeq:nextSeq,_count:count,_title:savedTitle,
     _firstFile:fallback,_firstFileSeq:firstFileSeq};
    const note=count||body.customName||body.draft||pending.length ? await seal(context('history',id),summarize(body)) : null;
    return {id,body:await seal(context('room',id),body),note,entries,files,removed,fileDeletes,
@@ -629,7 +636,12 @@ export async function openChatStore(actor) {
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
   return {
-   active, read, summaries, close, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
+   active, read, summaries, close,
+   async summary(id){
+    if(closed||typeof id!=='string'||!id)throw fault('INVALID_CHAT_ID');
+    const value=await get('history',roomKey(id));
+    return value?unseal(context('history',id),value):null;
+   }, page, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
    usage: ledger.all,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async terms(id) {
@@ -641,19 +653,40 @@ export async function openChatStore(actor) {
     for await(const batch of iterate(id))for(const m of batch)fields.push(m.text,...m.files.map(f=>f.name));
     return fields.filter(Boolean).map(v=>text(v).toLowerCase());
    },
-   async observe(id) {
+   async observe(id,{since=null}={}) {
     if(typeof id!=='string'||!id||closed)throw fault('INVALID_CHAT_ID');
-    // Pair one bounded message page with its header; never memoize or read
-    // credentials, pending bodies or attachment blobs for a reader.
+    const pack=(header,preview,removed)=> {
+     if(!header?._paged)return null;
+     const {draft,pending,run,archivedRuns,_replicaPatch,...room}=header;
+     const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,waitingForTool:r.state===2&&r.checkpoint?.status==='TOOL_READY',rows:r.rows||[]});
+     return {room:{...room,run:run?displayRun(run):null,archivedRuns:(archivedRuns||[]).map(displayRun)},
+      ...preview,removed,observer:true,id};
+    };
+    if(Number.isSafeInteger(since)&&since>=0){
+     const header=await readHeader(id), patch=header?._replicaPatch;
+     if(header?._paged&&revision(header)===since)return {unchanged:true,id};
+     if(header?._paged&&revision(header)===since+1&&patch?.base===since&&
+      Array.isArray(patch.changed)&&Array.isArray(patch.removed)&&
+      patch.changed.length+patch.removed.length<=CHAT_REPLICA_POLICY.patchRows&&
+      [...patch.changed,...patch.removed].every(n=>Number.isSafeInteger(n)&&n>=0)){
+      // Read the exact changed records and re-read the version in one IDB
+      // transaction. If the writer advanced, discard this patch entirely.
+      const tx=db.transaction(['rooms','messagePages'],'readonly');
+      const versions=request(tx.objectStore('rooms').get(roomKey(id))).then(r=>unseal(context('room',id),r));
+      const records=Promise.all(patch.changed.map(seq=>
+       request(tx.objectStore('messagePages').get(messageKey(id,seq))).then(r=>openMessage(id,seq,r))));
+      const [confirmed,messages]=await Promise.all([versions,records]);
+      if(confirmed&&revision(confirmed)===since+1&&messages.every(Boolean))
+       return pack(confirmed,{messages,delta:true},patch.removed);
+     }
+    }
+    // First load, a missed revision or a large edit: one consistent page.
     const tx=db.transaction(['rooms','messagePages'],'readonly');
     const [header,preview]=await Promise.all([
      request(tx.objectStore('rooms').get(roomKey(id))).then(record=>unseal(context('room',id),record)),
      page(id,undefined,MESSAGE_PAGE,false,tx.objectStore('messagePages')),
     ]);
-    if(!header||!header._paged)return null;
-    const {draft,pending,run,archivedRuns,...room}=header;
-    const displayRun=r=>({id:r.id,chat:id,state:r.state,tokens:r.tokens,rows:r.rows||[]});
-    return {room:{...room,run:run?displayRun(run):null,archivedRuns:(archivedRuns||[]).map(displayRun)},...preview,observer:true,id};
+    return pack(header,preview,[]);
    },
    async claim(id, { create = false, waitMs = 0 } = {}) {
     if (typeof id !== 'string' || !id || closed) throw fault('INVALID_CHAT_ID');
@@ -676,7 +709,7 @@ export async function openChatStore(actor) {
      release();throw e;
     }
    },
-   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false } = {}) {
+   async save(room, { credential, rememberModel = false, deleteMessages = [], keepRemovedFiles=false, keepActive=false } = {}) {
     const lease = claims.get(room.id);
     if (!lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
     const header=await readHeader(room.id);
@@ -699,11 +732,11 @@ export async function openChatStore(actor) {
       bound:{...normalizeConfig(room.bound),revision:Math.max(room.bound.revision,(previousPreference?.bound?.revision||0)+1)},
      }) : null;
      const preferenceCredential=rememberModel?await seal(preferenceCredentialId,effectiveCredential??null):null;
-     const pointer = await seal(pointerId, room.id);
+     const pointer = keepActive?null:await seal(pointerId, room.id);
      if (claims.get(room.id) !== lease || closed) throw fault('CHAT_ROOM_NOT_OWNED');
      await write(stores, s => {
       putRoom(s, entry);
-      s('actors').put(pointer, pointerId);
+      if(pointer)s('actors').put(pointer, pointerId);
       if (sealedCredential) s('actors').put(sealedCredential, credentialId);
       if (modelPreference) {s('actors').put(modelPreference, modelPreferenceId);s('actors').put(preferenceCredential,preferenceCredentialId);}
       ledger.put(s, usageEntry);
@@ -722,7 +755,7 @@ export async function openChatStore(actor) {
      return await underMutation(async () => {
       const k=roomKey(id), header=await readHeader(id), previous=await get('history',k);
       if(!header || !previous) throw fault('CHAT_NOT_FOUND');
-      const body={...header,customName,_revision:revision(header)+1};
+      const body={...header,customName,_revision:revision(header)+1,_replicaPatch:{base:revision(header),changed:[],removed:[]}};
       const [sealed,note]=await Promise.all([
        seal(context('room',id),body),seal(context('history',id),summarize(body))
       ]);
