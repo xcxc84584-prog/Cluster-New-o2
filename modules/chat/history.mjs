@@ -199,8 +199,7 @@ export function createChatHistory({ state, language, t, icon, flush, openRoom, r
      if (!dates.every(x => (!x.a || day >= x.a) && (!x.b || day <= x.b))) continue;
     }
     if (query.length) {
-     const terms = await db.terms(row.id) || [];
-     if (!query.every(q => terms.some(s => s.includes(q)))) continue;
+     if (!await db.matchesTerms(row.id,query,()=>token===epoch&&state()===db)) continue;
     }
     if (token !== epoch) return;
     yield row;
