@@ -69,6 +69,7 @@ function installStyle(host){
  #notesWorkspace .note-warning summary::after{content:'⌄';margin-left:auto;transition:transform .15s}
  #notesWorkspace .note-warning[open] summary::after{transform:rotate(180deg)}
  #notesWorkspace .note-warning p{font-size:13px;line-height:1.6;color:var(--muted);margin:10px 0 0}
+ #notesWorkspace .note-warning-error{color:var(--fg);border-left:3px solid var(--accent);padding:8px 10px;margin:0;font-size:13px}
  #notesWorkspace .note-warning svg{flex:none;width:17px;height:17px}
  #notesWorkspace .note-warning summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
  #notesWorkspace .note-dialog menu{display:flex;justify-content:flex-end;gap:8px;margin:0;padding:0}
@@ -107,10 +108,11 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
  const warningIcon=icon('<circle cx="12" cy="12" r="9"/><path d="M12 7v6"/><circle cx="12" cy="17" r=".6" fill="currentColor" stroke="none"/>');
  warningSummary.innerHTML=warningIcon;const warningLabel=make('span');warningSummary.append(warningLabel);
  const warningBody=make('p');warning.append(warningSummary,warningBody);
+ const dialogError=make('p','note-warning-error');dialogError.setAttribute('role','alert');dialogError.hidden=true;
  const menu=make('menu');const cancel=make('button','note-btn');cancel.type='button';cancel.addEventListener('click',()=>dialog.close());
- const submit=make('button','note-btn');submit.type='submit';menu.append(cancel,submit);form.append(heading,input,warning,menu);dialog.append(form);host.append(dialog);
+ const submit=make('button','note-btn');submit.type='submit';menu.append(cancel,submit);form.append(heading,input,warning,dialogError,menu);dialog.append(form);host.append(dialog);
  const error=make('p');error.setAttribute('role','alert');error.hidden=true;host.append(error);
- function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warningLabel.textContent=tr('warningTitle',lang);warningBody.textContent=tr('warning',lang);render()}
+ function localize(){heading.textContent=tr('create',lang);input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);submit.textContent=tr('create',lang);warningLabel.textContent=tr('warningTitle',lang);warningBody.textContent=tr('warning',lang);if(!dialogError.hidden)dialogError.textContent=tr('error',lang);render()}
  function render(){
   if(disposed)return;
   shell.replaceChildren();
@@ -119,7 +121,7 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
    head.append(btn(tr('back',lang),arrow,()=>{active=null;render()}),make('strong','',active.name));
    const blank=make('div','note-editor-blank');editor.append(head,blank);shell.append(editor);return;
   }
-  const head=make('div','note-head');const create=btn(tr('create',lang),plus,()=>{input.value='';warning.open=false;dialog.showModal();input.focus()});create.disabled=!ready;head.append(make('h2','',tr('title',lang)),create);
+  const head=make('div','note-head');const create=btn(tr('create',lang),plus,()=>{input.value='';warning.open=false;dialogError.hidden=true;dialog.showModal();input.focus()});create.disabled=!ready;head.append(make('h2','',tr('title',lang)),create);
   shell.append(head);
   if(!notes.length){shell.append(make('p','note-empty',tr('empty',lang)));return}
   const grid=make('div','note-grid');for(const note of notes){
@@ -135,8 +137,8 @@ export function attachMindMapNote(host,{accountId,language=0}={}){
   try{
    await transaction(db,'readwrite',store=>{store.add(note)});
    if(disposed)return;
-   active=note;dialog.close();await refresh();broadcast();
-  }catch{showError()}finally{writing=false;submit.disabled=false}
+   active=note;dialog.close();broadcast();await refresh();
+  }catch{dialogError.textContent=tr('error',lang);dialogError.hidden=false;showError()}finally{writing=false;submit.disabled=false}
  });
  const instance={setLanguage(value){lang=Number(value)||0;localize()},dispose(){if(disposed)return;disposed=true;if(dialog.open)dialog.close();removeEventListener('storage',onStorage);channel?.close();db?.close();shell.remove();dialog.remove();error.remove();style.remove();delete host.dataset.noteMounted;instances.delete(host)}};
  instances.set(host,instance);localize();return instance;
