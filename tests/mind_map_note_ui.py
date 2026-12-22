@@ -117,6 +117,19 @@ def main():
             note.locator('.note-editor-head button').click()
             expect(note.locator('.note-card')).to_have_count(1)
             expect(note.locator('.note-card')).to_have_text('UI smoke note')
+            # A canceled create must not persist a project.
+            note.locator('.note-head button').click()
+            note.locator('.note-dialog input').fill('Discarded note')
+            note.locator('.note-dialog button[type=button]').click()
+            expect(note.locator('.note-card')).to_have_count(1)
+            # Project names must be rendered as text, never interpreted as HTML.
+            note.locator('.note-head button').click()
+            note.locator('.note-dialog input').fill('<img src=x onerror=alert(1)>')
+            note.locator('.note-dialog button[type=submit]').click()
+            expect(note.locator('.note-editor-head strong')).to_have_text('<img src=x onerror=alert(1)>')
+            assert note.locator('img').count()==0
+            note.locator('.note-editor-head button').click()
+            expect(note.locator('.note-card')).to_have_count(2)
             # Restore original viewport; keep the same room and live frame when switching back.
             page.set_viewport_size({'width':390,'height':760})
             page.locator('#chatNav').tap()
@@ -136,6 +149,7 @@ def main():
             expect(note).to_be_visible()
             expect(nav).to_have_attribute('aria-current','page')
             expect(note.locator('.note-head')).to_be_visible()
+            expect(note.locator('.note-card')).to_have_count(2)
             toolbar=page.locator('#toolbarToggle')
             toolbar.click()
             expect(toolbar).to_have_attribute('aria-expanded','false')
