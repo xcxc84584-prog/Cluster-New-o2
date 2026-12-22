@@ -117,6 +117,10 @@ def main():
             expect(note.locator('.note-warning')).to_have_attribute('open', '')
             expect(note.locator('.note-warning p')).to_contain_text('資料僅儲存於此裝置的瀏覽器')
             expect(note.locator('.note-warning p')).not_to_contain_text('後續版本')
+            note.locator('.note-warning summary').click()
+            expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
+            note.locator('.note-warning summary').click()
+            expect(note.locator('.note-warning')).to_have_attribute('open', '')
             note.locator('.note-dialog input').fill('UI smoke note')
             note.locator('.note-dialog button[type=submit]').click()
             expect(note.locator('.note-editor-head strong')).to_have_text('UI smoke note')
@@ -127,6 +131,7 @@ def main():
             expect(note.locator('.note-card')).to_have_text('UI smoke note')
             # A canceled create must not persist a project.
             note.locator('.note-head button').click()
+            expect(note.locator('.note-warning')).not_to_have_attribute('open', '')
             note.locator('.note-dialog input').fill('Discarded note')
             note.locator('.note-dialog button[type=button]').click()
             expect(note.locator('.note-card')).to_have_count(1)
