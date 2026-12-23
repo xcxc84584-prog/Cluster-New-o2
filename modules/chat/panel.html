@@ -490,7 +490,11 @@ function measureVirtual(){
  if(virtualWidth!==w.clientWidth){virtualWidth=w.clientWidth;virtualHeights.clear();changed=true;}
  for(const row of w.querySelectorAll('.msgrow')){
   const m=virtualIdentities.get(row);if(!m)continue;
-  const prev=row.previousElementSibling,runHeight=prev?.classList.contains('runlog')?prev.getBoundingClientRect().height:0;
+  const prev=row.previousElementSibling,next=row.nextElementSibling;
+  // An answer owns its leading activity; a run without an answer belongs
+  // to its triggering user row instead, including in virtual height estimates.
+  const runHeight=(prev?.classList.contains('runlog')&&prev.dataset.anchorSide==='before'?prev.getBoundingClientRect().height:0)+
+   (next?.classList.contains('runlog')&&next.dataset.anchorSide==='after'?next.getBoundingClientRect().height:0);
   const h=Math.ceil(row.getBoundingClientRect().height+runHeight);if(h<1||Math.abs(estimateHeight(m)-h)<2)continue;
   const key=messageKey(m);virtualHeights.delete(key);virtualHeights.set(key,h);changed=true;
  }
@@ -658,7 +662,7 @@ function paintStream(state,finished=false){
   if(virtualSlice||messages.slice(chatWindowStart(),chatWindowStop()).length>lp.virtualRowsMax){
    if(follow){virtualForceTail=true;renderMessages();}
    else if(virtualSlice?.prefix.length!==messages.slice(chatWindowStart(),chatWindowStop()).length+1)renderMessages();
-  }else appendMessageRow(w,state.answer,[]);
+  }else{appendMessageRow(w,state.answer,[]);state.runChanged=true;} // Re-anchor the newly mounted answer.
  }
  if(state.node?.isConnected&&state.pending){
   state.node.appendData(state.pending);
@@ -1760,17 +1764,32 @@ const waitingForTool=run=>run?.state===2&&(run?.checkpoint?.status==='TOOL_READY
 function drawRun(){
  activityNodes.clear();
  const w=$('workspace'),anchor=virtualSlice?readVirtualAnchor(w):null,follow=virtualSlice&&followsTail(w);w.querySelectorAll('.runlog').forEach(n=>n.remove());if(view!=='chat')return;
- for(const run of [...(archivedRuns[chatId]||[]).filter(run=>(olderCursor===null&&chatWindowStart()===0&&chatWindowEnd===null)||messages.slice(chatWindowStart(),chatWindowStop()).some(m=>m.runId===run.id)),...(log&&log.chat===chatId&&(chatWindowEnd===null||messages.slice(chatWindowStart(),chatWindowStop()).some(m=>m.runId===log.id))?[log]:[])]){
-  const answer=[...w.querySelectorAll('.msgrow')].find(n=>n.dataset.runId===run.id);
-  if(virtualSlice&&!answer&&((messages.some(m=>m.runId===run.id))||virtualSlice.bottom))continue;
-  const el=document.createElement('section');el.className='runlog';const h=document.createElement('button');h.className='runhead';
+ // Bind by persisted task identity, never by the transcript tail. If a
+ // run stops before its first delta there is no assistant message: attach
+ // its activity immediately AFTER the originating user message. When that
+ // message is outside the loaded/virtual window, do not mount a stray card.
+ const answers=new Map(),triggers=new Map(),knownAnswers=new Set();
+ for(const m of messages)if(m.role==='assistant'&&m.runId)knownAnswers.add(m.runId);
+ for(const row of w.querySelectorAll('.msgrow')){
+  const m=virtualIdentities.get(row);
+  if(m?.role==='assistant'&&m.runId)answers.set(m.runId,row);
+  if(m?.role==='user'&&m.modelTaskId)triggers.set(m.modelTaskId,row);
+ }
+ const rendered=new Set();
+ for(const run of [...(archivedRuns[chatId]||[]),...(log&&log.chat===chatId?[log]:[])]){
+  if(!run?.id||rendered.has(run.id))continue;
+  const answer=answers.get(run.id),trigger=knownAnswers.has(run.id)?null:triggers.get(run.id);
+  const anchorRow=answer||trigger;
+  if(!anchorRow)continue; // Legacy unlinked or deleted messages stay out of the timeline.
+  rendered.add(run.id);
+  const el=document.createElement('section');el.className='runlog';el.dataset.runId=run.id;el.dataset.anchorSide=answer?'before':'after';const h=document.createElement('button');h.className='runhead';
   h.innerHTML=icon('agent')+'<span>'+runWords()[run.state]+'</span><small>'+ (run.tokens===null?'…':Number(run.tokens).toLocaleString())+' TOKEN</small><span></span>';
   if(run===log&&waitingForTool(run)){h.children[1].textContent=toolWaitWords[lang]||toolWaitWords.en;el.dataset.waitingForTool='true';}
   const expanded=run===log?!collapsed:!!run.expanded;h.lastElementChild.textContent=expanded?'⌃':'⌄';h.onclick=()=>{if(run===log)collapsed=!collapsed;else run.expanded=!expanded;drawRun()};el.append(h);
   if(canResume(run)){const resumeButton=document.createElement('button');resumeButton.type='button';resumeButton.className='md-copy';resumeButton.textContent=t('resumeTask');resumeButton.onclick=()=>void resumeRun();el.append(resumeButton);}
   if(run===log&&!roomObserver&&waitingForTool(run)){const stop=document.createElement('button');stop.type='button';stop.className='md-copy';stop.textContent=t('stop');stop.onclick=()=>void cancelWaitingTool(run);el.append(stop);}
   if(expanded){const rows=document.createElement('div');rows.className='runrows';for(const r of run.rows){if(!runKeys.includes(r.op))continue;const row=document.createElement('div');row.className='runrow '+r.state;row.dataset.op=r.op;row.innerHTML=svgOp(r.op);const d=document.createElement('div');d.textContent=r.op+' · '+runWords()[4+runKeys.indexOf(r.op)];const small=document.createElement('small');small.textContent=r.target+(r.durationMs!=null?' · '+r.durationMs+' ms':'')+(r.error?' · '+r.error:'')+(r.resultSummary?.bytes!=null?' · '+r.resultSummary.bytes+' B':'')+(r.resultSummary?.entries!=null?' · '+r.resultSummary.entries:'');d.append(small);row.append(d,document.createTextNode(r.state==='done'?'✓':r.state==='stopped'?'■':r.state==='error'?'!':'…'));if(run===log)activityNodes.set(r.id,row);paintActivity(row,r,lang);rows.append(row)}el.append(rows)}
-  if(answer)w.insertBefore(el,answer);else w.append(el)
+  if(answer)w.insertBefore(el,anchorRow);else anchorRow.after(el)
  }
  if(follow)w.scrollTop=w.scrollHeight;else if(virtualSlice)restoreVirtualAnchor(w,anchor);
  observeVirtual();
