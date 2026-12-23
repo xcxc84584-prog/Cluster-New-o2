@@ -195,11 +195,12 @@ def main():
                     note.locator('.note-permission').click()
                     edit=page.locator('dialog.pp-note-editor')
                     expect(edit.locator('.pp-note-name')).to_have_text('UI smoke note')
-                    expect(edit.locator('.pp-note-header button')).to_have_count(0)
+                    expect(edit.locator('.pp-note-header button')).to_have_count(1)
                     expect(edit.locator('.pp-hex')).to_be_visible()
                     assert edit.locator('.pp-note-header').evaluate('''e=>{
                       const a=[...e.children].map(n=>n.getBoundingClientRect()),r=e.getBoundingClientRect();
-                      return a.length===3&&a.every((x,i)=>x.left>=r.left-.5&&x.right<=r.right+.5&&
+                      const close=e.querySelector('.pp-note-close'),c=close.getBoundingClientRect(),svg=close.querySelector('svg').getBoundingClientRect();
+                      return a.length===4&&Math.abs(c.width-c.height)<.5&&Math.abs(c.right-r.right)<1&&Math.abs((svg.left+svg.right-c.left-c.right)/2)<.5&&Math.abs((svg.top+svg.bottom-c.top-c.bottom)/2)<.5&&a.every((x,i)=>x.left>=r.left-.5&&x.right<=r.right+.5&&
                         Math.abs((x.top+x.bottom)/2-(a[0].top+a[0].bottom)/2)<1&&
                         (i===0||x.left>=a[i-1].right)&&x.width>0)
                     }'''),(width,lang)
@@ -210,6 +211,12 @@ def main():
             page.set_viewport_size({'width':390,'height':760})
             note.locator('.note-permission').click()
             edit=page.locator('dialog.pp-note-editor')
+            expect(edit.locator('.pp-hex')).to_have_text('00')
+            edit.locator('.pp-cards button').first.click()
+            assert edit.locator('.pp-hex').inner_text()!='00'
+            edit.get_by_role('button',name='關閉').click()
+            expect(edit).to_have_count(0)
+            note.locator('.note-permission').click()
             expect(edit.locator('.pp-hex')).to_have_text('00')
             edit.locator('.pp-cards button').first.click()
             code=edit.locator('.pp-hex').inner_text()

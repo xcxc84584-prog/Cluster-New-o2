@@ -73,9 +73,29 @@ def main():
             view.evaluate('e=>e.scrollTop=e.scrollHeight')
             page.wait_for_function('n=>document.querySelectorAll(".note-recycle-row").length>n',arg=initial)
             assert abs(filters.bounding_box()['y']-before['y'])<1
+            # The entire dialog, header, controls, browse viewport and
+            # status slot must remain stationary across sparse/empty pages.
+            geometry='''e=>{const rect=n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};const h=e.querySelector('header'),f=e.querySelector('.note-recycle-search'),s=e.querySelector('.note-recycle-status'),v=e.querySelector('.note-recycle-list');return [e,h,f,v,s].map(rect)}'''
+            baseline=d.evaluate(geometry)
+            d.evaluate('''e=>{window.recycleFrames=[];window.recycleTrack=true;const sample=()=>{if(!window.recycleTrack)return;const rect=n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};window.recycleFrames.push([e,e.querySelector('header'),e.querySelector('.note-recycle-search'),e.querySelector('.note-recycle-list'),e.querySelector('.note-recycle-status')].map(rect));requestAnimationFrame(sample)};sample()}''')
+            d.locator('select').select_option('nodes')
+            expect(d.locator('.note-recycle-status')).to_have_text('沒有符合項目')
+            expect(rows).to_have_count(0)
+            d.locator('select').select_option('notes')
+            expect(rows.first).to_be_visible()
+            page.wait_for_function("()=>document.querySelector('.note-recycle-list').getAttribute('aria-busy')==='false'")
+            frames=page.evaluate('()=>{window.recycleTrack=false;return window.recycleFrames}')
+            assert len(frames)>1
+            assert all(abs(a-b)<1.1 for frame in frames for x,y in zip(frame,baseline) for a,b in zip(x,y)),(baseline,frames[:3])
+            # The root stylesheet forces all headers to width:auto!important;
+            # the local modal must override this rather than shrink-wrap.
+            def header_edges():
+                return d.evaluate('''e=>{const h=e.querySelector('header'),f=e.querySelector('.note-recycle-search'),title=h.querySelector('strong'),x=h.querySelector('button'),a=h.getBoundingClientRect(),b=f.getBoundingClientRect(),p=getComputedStyle(h,'::after');return Math.abs(a.left-b.left)<1&&Math.abs(a.right-b.right)<1&&Math.abs(title.getBoundingClientRect().left-a.left)<1&&Math.abs(x.getBoundingClientRect().right-a.right)<1&&Math.abs(a.width-parseFloat(p.left)-parseFloat(p.right)-e.clientWidth)<2}''')
+            assert header_edges()
             # All languages, narrow viewport and palette remain within modal.
             for width in (320,390,1280):
                 page.set_viewport_size({'width':width,'height':760})
+                assert header_edges()
                 assert d.evaluate('e=>{const r=e.getBoundingClientRect(),s=e.querySelector(".note-recycle-search");return r.left>=0&&r.right<=innerWidth+1&&s.scrollWidth<=s.clientWidth+1}')
             # All six localized category lists remain usable without overflow.
             for i,caption in enumerate(('筆記回收站','Deleted notes','Notes supprimées','削除済みノート','Notas eliminadas','हटाए नोट्स')):
