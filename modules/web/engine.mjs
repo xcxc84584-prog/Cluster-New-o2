@@ -3,6 +3,8 @@
 // `web provider ...`, and `web model_server ...`.
 import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
+import {createSingleflight} from '../plugin-core/concurrency.mjs';
+import {sha256} from '../stream/vendor/sha256.mjs';
 import {safeFetch} from './ssrf.mjs';
 import {extractWebContent} from './extractor.mjs';
 import {calibrateModelServer,createModelServerStore,testModelServer} from './providers.mjs';
@@ -34,19 +36,30 @@ export function normalizeSearchResults(rawResults,{provider='default',queryId=nu
  });
 }
 
+function makeReadFlightKey(context,provider,inputObj){
+ const digest=sha256(new TextEncoder().encode(JSON.stringify(inputObj))).slice(0,24);
+ return `${context.actorId}:${context.permissionVersion??1}:${provider}:${digest}`;
+}
+
 export function createWebHandler({
  searchProvider=null,
  fetcher=globalThis.fetch,
  resolveHost=null,
+ egressPolicy='STRICT_FAIL_CLOSED',
+ trustedProxyOrigin=null,
+ allowUnpinnedFetch=false,
+ pinnedTransport=false,
  modelServerStore=createModelServerStore(),
  probeProvider=null,
  testRunner=null,
+ singleflight=createSingleflight(),
  now=Date.now,
 }={}){
  const refCache=new Map(); // web_ref -> extracted / fetched record
 
  return Object.freeze({
   getRef:ref=>refCache.get(ref)||null,
+  getSingleflightStats:()=>singleflight.getStats(),
   modelServerStore,
   async handle({spec,params,payload,context,signal,onProgress}){
    const action=spec.action;
@@ -58,10 +71,14 @@ export function createWebHandler({
     }
     const limit=Math.min(IMAGINE_WEB_POLICY.maxWebSearchResults,Math.max(1,Number(params.limit||10)));
     const offset=Math.max(0,Number(params.offset||0));
+    const providerKey=params.provider||'default';
     onProgress({phase:'SEARCHING',state:'running'});
-    const raw=await searchProvider({query:params.query,provider:params.provider,limit,offset,locale:params.locale,signal});
+    const flightKey=makeReadFlightKey(context,providerKey,{action:'search',query:params.query,limit,offset,locale:params.locale??null});
+    const raw=await singleflight.run(flightKey,()=>
+     searchProvider({query:params.query,provider:params.provider,limit,offset,locale:params.locale,signal})
+    );
     onProgress({phase:'NORMALIZING_RESULTS',state:'running'});
-    const normalized=normalizeSearchResults(raw?.results,{provider:raw?.provider||params.provider||'default',limit,offset,now});
+    const normalized=normalizeSearchResults(raw?.results,{provider:raw?.provider||providerKey,limit,offset,now});
     const ref=`web_${crypto.randomUUID().replaceAll('-','')}`;
     refCache.set(ref,normalized);
     return {phase:'DONE',status:'SUCCESS',result_ref:ref,summary:normalized,usage:{web_requests:1,provider:normalized.provider}};
@@ -71,7 +88,7 @@ export function createWebHandler({
     const maxBytes=Math.min(IMAGINE_WEB_POLICY.maxWebFetchBytes,Math.max(1024,Number(params['max-bytes']||IMAGINE_WEB_POLICY.maxWebFetchBytes)));
     const timeoutMs=Math.min(IMAGINE_WEB_POLICY.webFetchTimeoutMs,Math.max(500,Number(params['timeout-ms']||IMAGINE_WEB_POLICY.webFetchTimeoutMs)));
     onProgress({phase:action==='http.post'?'CONNECTING':'FETCHING',state:'running'});
-    const fetched=await safeFetch({
+    const doFetch=()=>safeFetch({
      url:params.url,
      method:action==='http.post'?'POST':'GET',
      headers:{
@@ -84,7 +101,14 @@ export function createWebHandler({
      signal,
      fetcher,
      resolveHost,
+     egressPolicy,
+     trustedProxyOrigin,
+     allowUnpinnedFetch,
+     pinnedTransport,
     });
+    const fetched=(action==='fetch'||action==='extract')
+     ?await singleflight.run(makeReadFlightKey(context,'http',{action:'GET',url:params.url,maxBytes,accept:params.accept??null}),doFetch)
+     :await doFetch();
     if(action==='extract'){
      onProgress({phase:'EXTRACTING',state:'running'});
      const maxChars=Math.min(IMAGINE_WEB_POLICY.maxWebExtractChars,Math.max(256,Number(params['max-chars']||IMAGINE_WEB_POLICY.maxWebExtractChars)));
@@ -112,7 +136,7 @@ export function createWebHandler({
      phase:'DONE',
      status:fetched.ok?'SUCCESS':'ERROR',
      result_ref:ref,
-     summary:{url:fetched.url,http_status:fetched.status,content_type:fetched.content_type,size:fetched.size,sha256:fetched.sha256,redirects:fetched.redirects},
+     summary:{url:fetched.url,http_status:fetched.status,content_type:fetched.content_type,size:fetched.size,sha256:fetched.sha256,redirects:fetched.redirects,egress_policy:fetched.egress_policy,dns_ip_bound:fetched.dns_ip_bound},
      error:fetched.ok?null:{code:`WEB_HTTP_${fetched.status}`,location:'modules/web/engine.mjs:handle',reason:`HTTP ${fetched.status}`},
      usage:{web_requests:1,bytes_fetched:fetched.size},
     };

@@ -1,6 +1,10 @@
-// S1 (PRD-02, PRD-03, PRD-04, PRD-05): Unified Plugin Gateway for CLI, Chat, and MCP.
-// Enforces command parsing, actor/room/task scope, RWXD + consent authorization,
-// resource & quota accounting, cancellation, and normalized execution contracts.
+// S1 (PRD-01, PRD-02, PRD-03, PRD-05): Unified Fail-Closed Plugin Gateway for CLI, Chat, and MCP.
+// Enforces:
+// - Explicit authorization hook (fails closed with PLUGIN_AUTH_NOT_CONFIGURED if omitted)
+// - Safe per-task authorization snapshot cache invalidated on permissionVersion changes
+// - Idempotent quota reserve / settle / release lifecycle (no double-charging on retries)
+// - Structured execution trace (entry -> registry -> gateway -> provider -> result_ref)
+// - Explicit PLUGIN_UNAVAILABLE when a handler is absent or disabled
 import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
 import {createLocatedError,createLogTransmitter} from '../artifact/text-security.mjs';
 import {defaultPluginRegistry} from './registry.mjs';
@@ -47,7 +51,6 @@ function tokenizeCommand(input){
 export function parsePluginCommand(input,registry=defaultPluginRegistry){
  const tokens=tokenizeCommand(input);
  if(tokens.length<2||tokens[0].quoted)throw createLocatedError('PLUGIN_INVALID_COMMAND','modules/plugin-core/gateway.mjs:parsePluginCommand','Missing plugin command');
- // Try 3-token path first (e.g., `web http get`, `web model_server calibrate`), then 2-token path (`imagine generate`).
  let depth=2;
  let spec=null;
  if(tokens.length>=3&&!tokens[1].quoted&&!tokens[2].quoted){
@@ -78,7 +81,6 @@ export function parsePluginCommand(input,registry=defaultPluginRegistry){
    throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand',`Missing required flag --${req}`);
   }
  }
- // Reject large inline Base64 directly inside CLI command arguments (PRD-03).
  for(const [k,v] of Object.entries(params)){
   if(v.length>1024&&/^(?:data:image\/|[A-Za-z0-9+/]{1024,})/.test(v)){
    throw createLocatedError('PLUGIN_INLINE_BINARY_REJECTED','modules/plugin-core/gateway.mjs:parsePluginCommand',`Large Base64 payload not allowed in --${k}; pass a reference instead`);
@@ -101,6 +103,7 @@ export function normalizePluginResult({
  resultRef=null,
  summary=null,
  usage=null,
+ trace=null,
  error=null,
 }){
  const normalized={
@@ -114,10 +117,10 @@ export function normalizePluginResult({
   result_ref:resultRef,
   summary:summary??null,
   usage:usage??null,
+  ...(trace?{trace:Object.freeze(trace.slice(0,16))}:{}),
   error_code:error?.code??null,
   error:error?{code:error.code,location:error.location??null,reason:error.reason??error.code}:null,
  };
- // Guard against accidentally returning huge inline Base64 blobs in tool result JSON.
  const encoded=JSON.stringify(normalized);
  if(encoded.length>512*1024&&/data:image\/[^;]+;base64,/.test(encoded)){
   throw createLocatedError('PLUGIN_RESULT_TOO_LARGE','modules/plugin-core/gateway.mjs:normalizePluginResult','Tool result must return a result_ref instead of large inline Base64');
@@ -126,25 +129,38 @@ export function normalizePluginResult({
 }
 
 /**
- * Create the unified Plugin Gateway shared by CLI, Chat, and MCP.
+ * Create the unified Fail-Closed Plugin Gateway shared by CLI, Chat, and MCP.
  */
 export function createPluginGateway({
  registry=defaultPluginRegistry,
  handlers={},
- authorize=async()=>true,
+ authorize=null,
+ getPermissionVersion=()=>1,
  audit=()=>true,
  quota=null,
  now=Date.now,
 }={}){
  const transmitter=createLogTransmitter({pluginId:'plugin-gateway',sink:audit,now});
+ // Per-task authorization snapshot cache (PRD-03 perf). Invalidated on permissionVersion change.
+ const authCache=new Map();
+ let authHits=0,authMisses=0;
+ // Idempotent quota settlement tracking (PRD-03: retries never double-charge).
+ const settledQuotaKeys=new Set();
+
+ function resourceKeyFor(params){
+  return params?.['source-ref']||params?.url||params?.id||'room';
+ }
 
  return Object.freeze({
   registry,
+  getAuthStats:()=>Object.freeze({hits:authHits,misses:authMisses,cached_entries:authCache.size}),
+  clearAuthCache:()=>authCache.clear(),
   async dispatch(input){
    const started=now();
    const operationId='op_'+crypto.randomUUID().replaceAll('-','');
    const taskId=typeof input?.taskId==='string'&&IDENT.test(input.taskId)?input.taskId:'task_'+crypto.randomUUID().replaceAll('-','');
-   let spec=null,params=null;
+   const trace=['entry'];
+   let spec=null,params=null,quotaReservedKey=null,quotaReservation=null;
    try{
     if(!input||!SOURCES.has(input.source)||typeof input.actorId!=='string'||!input.actorId){
      throw createLocatedError('PLUGIN_INVALID_REQUEST','modules/plugin-core/gateway.mjs:dispatch','Missing valid source or actorId');
@@ -161,6 +177,7 @@ export function createPluginGateway({
     const parsed=parsePluginCommand(input.command,registry);
     spec=parsed.spec;
     params=parsed.params;
+    trace.push('registry');
 
     transmitter.emit({
      category:'EC',
@@ -175,7 +192,13 @@ export function createPluginGateway({
      attributes:{source:input.source,room_id:input.roomId??null,rwxd:spec.rwxd},
     });
 
-    // Enforce RWXD + mount/consent authorization (never trust model-supplied flags).
+    // Fail closed if no explicit authorize hook is configured (PRD-03).
+    if(typeof authorize!=='function'){
+     throw createLocatedError('PLUGIN_AUTH_NOT_CONFIGURED','modules/plugin-core/gateway.mjs:dispatch','Explicit authorize hook is required (fail-closed)');
+    }
+
+    const permVersion=input.permissionVersion??getPermissionVersion(input.actorId);
+    const resourceKey=resourceKeyFor(params);
     const ctx=Object.freeze({
      source:input.source,
      actorId:input.actorId,
@@ -188,31 +211,60 @@ export function createPluginGateway({
      action:spec.action,
      rwxd:spec.rwxd,
      requiresConsent:spec.requiresConsent,
+     permissionVersion:permVersion,
+     resourceKey,
+     idempotencyKey:input.idempotencyKey??null,
      params,
     });
-    const permitted=await authorize(ctx);
+
+    // Reuse authorization snapshot strictly within the same task + actor + permissionVersion
+    // for non-consent read operations; consent/mutating actions always re-verify live.
+    const cacheable=!spec.requiresConsent&&spec.rwxd==='R';
+    const authCacheKey=`${taskId}:${input.actorId}:${permVersion}:${spec.id}:${resourceKey}`;
+    let permitted;
+    if(cacheable&&authCache.has(authCacheKey)){
+     authHits++;
+     permitted=authCache.get(authCacheKey);
+    }else{
+     authMisses++;
+     permitted=await authorize(ctx);
+     if(cacheable&&permitted===true){
+      authCache.set(authCacheKey,true);
+      if(authCache.size>256)authCache.delete(authCache.keys().next().value);
+     }
+    }
     if(permitted!==true){
      const code=typeof permitted==='string'?permitted:'PLUGIN_PERMISSION_DENIED';
      throw createLocatedError(code,'modules/plugin-core/gateway.mjs:dispatch',`Authorization denied for ${spec.path}`);
     }
+    trace.push('gateway');
+
     if(input.signal?.aborted){
      throw createLocatedError('PLUGIN_CANCELLED','modules/plugin-core/gateway.mjs:dispatch','Task cancelled after authorization');
     }
 
-    // Reserve quota if configured (PRD-05: retries must not double-bill successful outputs).
-    if(quota&&typeof quota.check==='function'){
-     await quota.check(ctx);
-    }
-
+    // Check handler availability before reserving quota (explicit PLUGIN_UNAVAILABLE).
     const handler=handlers[spec.plugin];
     if(typeof handler!=='function'){
      throw createLocatedError('PLUGIN_UNAVAILABLE','modules/plugin-core/gateway.mjs:dispatch',`No handler registered for plugin ${spec.plugin}`);
     }
 
+    // Idempotent quota lifecycle: reserve -> settle / release.
+    const idemKey=input.idempotencyKey?`${input.actorId}:${spec.id}:${input.idempotencyKey}`:null;
+    if(quota){
+     if(typeof quota.reserve==='function'){
+      quotaReservation=await quota.reserve(ctx);
+      quotaReservedKey=idemKey||operationId;
+     }else if(typeof quota.check==='function'){
+      await quota.check(ctx);
+     }
+    }
+
     const progressEmit=evt=>{
-     try{input.onProgress?.({task_id:taskId,operation_id:operationId,plugin:spec.plugin,action:spec.action,...evt});}catch{}
+     try{input.onProgress?.({task_id:taskId,operation_id:operationId,plugin:spec.plugin,action:spec.action,started_at:started,...evt});}catch{}
     };
 
+    trace.push('provider');
     const output=await handler({
      spec,
      params,
@@ -223,8 +275,24 @@ export function createPluginGateway({
      limits:IMAGINE_WEB_POLICY,
     });
 
-    if(quota&&typeof quota.record==='function'&&output?.usage){
-     await quota.record(ctx,output.usage);
+    if(output?.result_ref)trace.push(`result_ref:${output.result_ref}`);
+
+    // Idempotent settlement: never double-bill a retried idempotencyKey.
+    if(quota){
+     const settleKey=idemKey||operationId;
+     if(!settledQuotaKeys.has(settleKey)){
+      if(output?.status==='ERROR'||output?.status==='CANCELLED'){
+       if(typeof quota.release==='function')await quota.release(ctx,quotaReservation,output?.error?.code||output.status);
+      }else{
+       if(typeof quota.settle==='function')await quota.settle(ctx,quotaReservation,output?.usage??null);
+       else if(typeof quota.record==='function'&&output?.usage)await quota.record(ctx,output.usage);
+       if(idemKey){
+        settledQuotaKeys.add(idemKey);
+        if(settledQuotaKeys.size>1024)settledQuotaKeys.delete(settledQuotaKeys.values().next().value);
+       }
+      }
+      quotaReservedKey=null;
+     }
     }
 
     const normalized=normalizePluginResult({
@@ -238,6 +306,7 @@ export function createPluginGateway({
      resultRef:output?.result_ref??null,
      summary:output?.summary??null,
      usage:output?.usage??null,
+     trace,
      error:output?.error??null,
     });
 
@@ -256,6 +325,9 @@ export function createPluginGateway({
     });
     return normalized;
    }catch(err){
+    if(quotaReservedKey&&quota&&typeof quota.release==='function'){
+     try{await quota.release({actorId:input?.actorId,commandId:spec?.id,operationId},quotaReservation,err?.code||'ERROR');}catch{}
+    }
     const code=err?.code||err?.artifactCode||'PLUGIN_EXECUTION_FAILED';
     const location=err?.location||'modules/plugin-core/gateway.mjs:dispatch';
     const cancelled=code==='PLUGIN_CANCELLED'||input?.signal?.aborted;
@@ -277,6 +349,7 @@ export function createPluginGateway({
      action:spec?.action??'unknown',
      phase:cancelled?'CANCELLED':'FAILED',
      status:cancelled?'CANCELLED':'ERROR',
+     trace,
      error:{code:finalCode,location,reason:err?.message||finalCode},
     });
    }

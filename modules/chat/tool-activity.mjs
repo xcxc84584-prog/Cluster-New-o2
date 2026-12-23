@@ -74,6 +74,26 @@ const TOOL_ICONS=Object.freeze({
 });
 
 const STATE_VALUES=new Set(['queued','running','processing','done','stopped','error']);
+const STATE_RANK=Object.freeze({queued:0,running:1,processing:1,done:2,stopped:2,error:2});
+const TERMINAL_ACTIVITY_STATES=new Set(['done','stopped','error']);
+
+const ICON_PATHS=Object.freeze({
+ sparkles:'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z',
+ eye:'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
+ sliders:'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M10 16v4',
+ image:'M4 5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5zm4 4a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3zm12 8-4.5-4.5a1 1 0 0 0-1.4 0L9 17.6',
+ search:'M11 4a7 7 0 1 0 4.95 11.95L20 20',
+ globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18',
+ 'file-text':'M6 3h8l4 4v14H6V3zm8 0v4h4M9 12h6M9 16h6',
+ wrench:'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2 2.5-2.5z',
+ check:'M5 13l4 4L19 7',
+ alert:'M12 9v4m0 4h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
+ tool:'M12 6v6l4 2M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z',
+});
+
+export function activityIconPath(icon){
+ return ICON_PATHS[icon]||ICON_PATHS.tool;
+}
 
 export function phaseLabel(phase,lang='en'){
  const row=phases[phase];
@@ -113,8 +133,8 @@ export function formatActivitySummary(summary){
 }
 
 /**
- * PRD-26: Normalize any tool event (Imagine, Web, WPS, Artifact) into the
- * pure data-driven Unified Tool Activity Descriptor.
+ * PRD-11 / PRD-26: Normalize any tool event (Imagine, Web, WPS, Artifact) into the
+ * pure data-driven Unified Tool Activity Descriptor including `started_at`.
  */
 export function normalizeToolActivity(event={},lang='en'){
  const tool=String(event.tool||event.plugin||'tool');
@@ -124,13 +144,16 @@ export function normalizeToolActivity(event={},lang='en'){
  const phase=typeof event.phase==='string'&&event.phase?event.phase:(state==='done'?'DONE':'');
  const label=phaseLabel(phase,lang)||String(event.label||phase||action);
  const key=`${tool}.${action}`;
- const icon=event.icon||TOOL_ICONS[key]||TOOL_ICONS[tool]||'tool';
+ const icon=state==='done'?'check':state==='error'?'alert':(event.icon||TOOL_ICONS[key]||TOOL_ICONS[tool]||'tool');
  const done=Number.isSafeInteger(event.done)&&event.done>=0?event.done:null;
  const total=Number.isSafeInteger(event.total)&&event.total>0?event.total:null;
  const unit=typeof event.unit==='string'?event.unit:null;
  const summary=formatActivitySummary(event.summary);
  const error=event.error!=null?String(event.error).slice(0,240):null;
- return Object.freeze({tool,action,phase,state,label,icon,done,total,unit,summary,error});
+ const started_at=Number.isFinite(event.started_at)?event.started_at:(typeof event.started_at==='string'?event.started_at:null);
+ const task_id=typeof event.task_id==='string'?event.task_id:null;
+ const operation_id=typeof event.operation_id==='string'?event.operation_id:null;
+ return Object.freeze({task_id,operation_id,tool,action,phase,state,label,icon,done,total,unit,summary,error,started_at});
 }
 
 /**
@@ -141,7 +164,7 @@ export function createActivityThrottle({intervalMs=IMAGINE_WEB_POLICY.activityTh
  const lastEmit=new Map();
  return Object.freeze({
   shouldEmit(taskId,state){
-   if(['done','stopped','error'].includes(String(state||'').toLowerCase())){
+   if(TERMINAL_ACTIVITY_STATES.has(String(state||'').toLowerCase())){
     lastEmit.delete(taskId);
     return true;
    }
@@ -153,6 +176,111 @@ export function createActivityThrottle({intervalMs=IMAGINE_WEB_POLICY.activityTh
    }
    return false;
   },
+ });
+}
+
+/**
+ * PRD-13: Monotonic, task+phase deduplicating batch scheduler with rAF batching
+ * and page visibility gating. Terminal states (`done`, `stopped`, `error`) always
+ * flush immediately and can never regress.
+ */
+export function createActivityBatchScheduler({
+ intervalMs=IMAGINE_WEB_POLICY.activityThrottleMs,
+ onFlush=()=>{},
+ isVisible=()=>typeof document==='undefined'||document.visibilityState!=='hidden',
+ requestFrame=typeof requestAnimationFrame==='function'?requestAnimationFrame:null,
+ now=Date.now,
+}={}){
+ const stateByTask=new Map(); // taskId -> latest monotonic descriptor
+ const pending=new Map(); // taskId -> descriptor waiting to flush
+ const lastPhaseKey=new Map(); // taskId -> `${phase}:${state}:${done}`
+ const lastFlushAt=new Map(); // taskId -> ms
+ let scheduled=false;
+ let accepted=0,coalesced=0,regressedDropped=0,flushed=0,terminalFlushes=0;
+
+ function flushPending({force=false}={}){
+  scheduled=false;
+  if(!pending.size)return;
+  if(!force&&!isVisible())return;
+  const batch=[...pending.values()];
+  pending.clear();
+  const ts=now();
+  for(const row of batch){
+   const id=row.task_id||'default';
+   if(TERMINAL_ACTIVITY_STATES.has(row.state))lastFlushAt.delete(id);
+   else lastFlushAt.set(id,ts);
+  }
+  flushed+=batch.length;
+  onFlush(batch);
+ }
+
+ function scheduleFlush(){
+  if(scheduled||!isVisible())return;
+  scheduled=true;
+  if(requestFrame){
+   requestFrame(()=>flushPending());
+  }else{
+   queueMicrotask(()=>flushPending());
+  }
+ }
+
+ return Object.freeze({
+  push(rawEvent,lang='en'){
+   accepted++;
+   const desc=normalizeToolActivity(rawEvent,lang);
+   const taskId=desc.task_id||'default';
+   const prev=stateByTask.get(taskId);
+   // Enforce monotonic state and done-count ordering per task.
+   if(prev){
+    const prevRank=STATE_RANK[prev.state]??0;
+    const nextRank=STATE_RANK[desc.state]??0;
+    if(nextRank<prevRank){
+     regressedDropped++;
+     return false;
+    }
+    if(nextRank===prevRank&&TERMINAL_ACTIVITY_STATES.has(prev.state)){
+     regressedDropped++;
+     return false;
+    }
+    if(prev.phase===desc.phase&&prev.total>0&&desc.total===prev.total&&prev.done!==null&&desc.done!==null&&desc.done<prev.done){
+     regressedDropped++;
+     return false;
+    }
+   }
+   const dedupKey=`${desc.phase}:${desc.state}:${desc.done??''}:${desc.total??''}`;
+   if(!TERMINAL_ACTIVITY_STATES.has(desc.state)&&lastPhaseKey.get(taskId)===dedupKey){
+    coalesced++;
+    return false;
+   }
+   lastPhaseKey.set(taskId,dedupKey);
+   stateByTask.set(taskId,desc);
+
+   if(TERMINAL_ACTIVITY_STATES.has(desc.state)){
+    pending.set(taskId,desc);
+    terminalFlushes++;
+    flushPending({force:true});
+    return true;
+   }
+   const ts=now();
+   const last=lastFlushAt.get(taskId)??-Infinity;
+   if(pending.has(taskId)||ts-last<intervalMs){
+    coalesced++;
+    pending.set(taskId,desc);
+    scheduleFlush();
+    return false;
+   }
+   pending.set(taskId,desc);
+   scheduleFlush();
+   return true;
+  },
+  flushNow(){
+   flushPending({force:true});
+  },
+  onVisibilityChange(){
+   if(isVisible())flushPending({force:true});
+  },
+  getLatest:taskId=>stateByTask.get(taskId)||null,
+  getStats:()=>Object.freeze({accepted,coalesced,regressed_dropped:regressedDropped,flushed,terminal_flushes:terminalFlushes,pending:pending.size}),
  });
 }
 
@@ -175,7 +303,7 @@ export function paintActivity(node,row,lang){
  }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING','PDF_REVIEW_RENDERING','GENERATING','SEARCHING','FETCHING','PROBING_PROVIDER'].includes(row.phase)){
   const bar=document.createElement('progress');bar.setAttribute('aria-label',label);detail.append(bar);
  }
- if((isImagine||isWeb)&&(row.summary||row.error)&&['done','error','stopped'].includes(row.state)){
+ if((isImagine||isWeb)&&(row.summary||row.error)&&TERMINAL_ACTIVITY_STATES.has(row.state)){
   const text=row.error?String(row.error):(formatActivitySummary(row.summary)||'');
   if(text){
    let extra=node.querySelector('details.activity-details');

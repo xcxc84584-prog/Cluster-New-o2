@@ -164,9 +164,32 @@ async function readBoundedBytes(response,maxBytes,signal){
  return {bytes:merged,truncated:false};
 }
 
+const SENSITIVE_REDIRECT_HEADERS=new Set(['authorization','cookie','proxy-authorization','x-api-key']);
+
+function sanitizeRequestHeaders(rawHeaders,{stripSensitive=false}={}){
+ const out={};
+ if(!rawHeaders||typeof rawHeaders!=='object')return out;
+ const entries=typeof rawHeaders.entries==='function'?[...rawHeaders.entries()]:Object.entries(rawHeaders);
+ for(const [k,v] of entries){
+  const lower=String(k||'').trim().toLowerCase();
+  if(!lower||lower==='host')continue;
+  if(stripSensitive&&SENSITIVE_REDIRECT_HEADERS.has(lower))continue;
+  if(v===undefined||v===null)continue;
+  out[k]=String(v);
+ }
+ return out;
+}
+
 /**
- * Safe HTTP fetch with manual redirect hopping, DNS re-validation, bounded body size,
+ * Safe HTTP fetch with explicit egress policy, manual redirect hopping,
+ * DNS re-validation, cross-origin sensitive header stripping, bounded body size,
  * and timeout enforcement.
+ *
+ * NOTE (R2 §4 / PRD-10): Pre-flight `resolveHost()` checks do NOT bind the
+ * underlying HTTP socket to the resolved IP in standard Fetch runtimes.
+ * Therefore `STRICT_FAIL_CLOSED` (the default) rejects untrusted fetches with
+ * `WEB_EGRESS_UNPINNED` unless routed through a `TRUSTED_PROXY`, an explicit
+ * `pinnedTransport`, `INJECTED_VERIFIER`, or unit-test `allowUnpinnedFetch: true`.
  */
 export async function safeFetch({
  url,
@@ -179,6 +202,10 @@ export async function safeFetch({
  signal=null,
  fetcher=globalThis.fetch,
  resolveHost=null,
+ egressPolicy='STRICT_FAIL_CLOSED',
+ trustedProxyOrigin=null,
+ allowUnpinnedFetch=false,
+ pinnedTransport=false,
 }={}){
  const upper=String(method||'GET').toUpperCase();
  if(upper!=='GET'&&upper!=='POST'&&upper!=='HEAD'){
@@ -187,17 +214,50 @@ export async function safeFetch({
  const timer=AbortSignal.timeout(timeoutMs);
  const combinedSignal=signal?AbortSignal.any([signal,timer]):timer;
  let currentUrl=assertSafeHttpUrl(url).toString();
+ let initialOrigin=new URL(currentUrl).origin;
+ let activeHeaders=sanitizeRequestHeaders(headers,{stripSensitive:false});
  let redirects=0;
+ let proxyOrigin=null;
+
+ if(egressPolicy==='TRUSTED_PROXY'){
+  if(!trustedProxyOrigin){
+   throw createLocatedError('WEB_EGRESS_UNPINNED','modules/web/ssrf.mjs:safeFetch','TRUSTED_PROXY egressPolicy requires trustedProxyOrigin');
+  }
+  const parsedProxy=new URL(trustedProxyOrigin);
+  if(parsedProxy.protocol!=='https:'&&parsedProxy.protocol!=='http:'){
+   throw createLocatedError('WEB_UNSAFE_PROTOCOL','modules/web/ssrf.mjs:safeFetch','trustedProxyOrigin must use http(s)');
+  }
+  proxyOrigin=parsedProxy.origin;
+ }else if(egressPolicy!=='STRICT_FAIL_CLOSED'&&egressPolicy!=='INJECTED_VERIFIER'){
+  throw createLocatedError('WEB_INVALID_EGRESS_POLICY','modules/web/ssrf.mjs:safeFetch',`Unsupported egressPolicy: ${egressPolicy}`);
+ }
 
  while(true){
   const parsed=assertSafeHttpUrl(currentUrl);
-  // Re-verify DNS before every hop to mitigate DNS rebinding (PRD-18).
+  // Re-verify DNS before every hop to mitigate DNS rebinding (PRD-18 / PRD-10).
   await resolveAndCheckHost(parsed.hostname,resolveHost);
+
+  const dnsIpBound=Boolean(pinnedTransport||egressPolicy==='TRUSTED_PROXY');
+  if(egressPolicy==='STRICT_FAIL_CLOSED'&&!dnsIpBound&&allowUnpinnedFetch!==true){
+   throw createLocatedError(
+    'WEB_EGRESS_UNPINNED',
+    'modules/web/ssrf.mjs:safeFetch',
+    'Refusing unpinned fetch: pre-flight resolveHost() is not bound to the socket IP; configure TRUSTED_PROXY or pass a pinned transport'
+   );
+  }
+
+  const targetFetchUrl=proxyOrigin
+   ?`${proxyOrigin}/egress?url=${encodeURIComponent(currentUrl)}`
+   :currentUrl;
+  const hopHeaders=proxyOrigin
+   ?{...activeHeaders,'X-Cluster-Target-Url':currentUrl}
+   :activeHeaders;
+
   let res;
   try{
-   res=await fetcher(currentUrl,{
+   res=await fetcher(targetFetchUrl,{
     method:redirects>0&&upper==='POST'?'GET':upper,
-    headers,
+    headers:hopHeaders,
     body:redirects>0?undefined:body,
     redirect:'manual',
     signal:combinedSignal,
@@ -215,7 +275,13 @@ export async function safeFetch({
    if(++redirects>maxRedirects){
     throw createLocatedError('WEB_TOO_MANY_REDIRECTS','modules/web/ssrf.mjs:safeFetch',`Exceeded max redirects (${maxRedirects})`);
    }
-   currentUrl=assertSafeHttpUrl(new URL(loc,currentUrl).toString()).toString();
+   const nextUrl=assertSafeHttpUrl(new URL(loc,currentUrl).toString()).toString();
+   const nextOrigin=new URL(nextUrl).origin;
+   if(nextOrigin!==initialOrigin){
+    activeHeaders=sanitizeRequestHeaders(activeHeaders,{stripSensitive:true});
+    initialOrigin=nextOrigin;
+   }
+   currentUrl=nextUrl;
    continue;
   }
 
@@ -226,6 +292,8 @@ export async function safeFetch({
    ok:res.status>=200&&res.status<300,
    content_type:res.headers?.get?.('content-type')||'application/octet-stream',
    redirects,
+   egress_policy:egressPolicy,
+   dns_ip_bound:dnsIpBound,
    size:bytes.byteLength,
    sha256:sha256(bytes),
    bytes,

@@ -82,6 +82,11 @@ export function createPluginCapabilityRegistry(commandGroups=[IMAGINE_COMMANDS,W
    const list=plugin?commands.filter(c=>c.plugin===plugin):commands;
    return list.map(c=>`## ${c.path}\n${c.description[locale]||c.description.en}\n\n\`${c.usage}\`\n`).join('\n');
   },
+  exportCompactSummary(){
+   const imagine=commands.filter(c=>c.plugin==='imagine').map(c=>c.action).join('/');
+   const web=commands.filter(c=>c.plugin==='web').map(c=>c.action).join('/');
+   return `Imagine (${imagine}) and Web (${web})`;
+  },
   /**
    * Generate Chat API function tool declaration from the shared registry.
    */
