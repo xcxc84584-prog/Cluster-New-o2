@@ -5,7 +5,6 @@ const labels={
  grid:['背景格點','Background grid','Grille de fond','背景グリッド','Cuadrícula de fondo','पृष्ठभूमि ग्रिड'],
  chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
  attachment:['附件','Attachment','Pièce jointe','添付','Adjunto','अटैचमेंट'],
- permission:['權限','Permissions','Droits','権限','Permisos','अनुमतियाँ'],
  manage:['節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन'],
  resetZoom:['縮放還原','Reset zoom','Réinitialiser le zoom','ズームをリセット','Restablecer zoom','ज़ूम रीसेट करें'],
  cancel:['取消','Cancel','Annuler','キャンセル','Cancelar','रद्द करें'],
@@ -31,7 +30,7 @@ const labels={
 };
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,onPanelChange,interaction,startLoading,audit,onError}){
+export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,onGraphChange,onPanelChange,interaction,startLoading,audit,onError}){
  let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
@@ -54,7 +53,9 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  function zoom(k,cx,cy,anchor=world(cx,cy)){const r=rect();v.k=Math.max(P.minZoom,Math.min(P.maxZoom,k));v.x=cx-r.left-anchor.x*v.k;v.y=cy-r.top-anchor.y*v.k;transform();schedule()}
  function schedule(){if(!active||!styleReady||raf||drag?.kind==='nodes')return;raf=requestAnimationFrame(()=>{raf=0;void refresh()})}
  const cards=new Map(),titleCache=new Map();let lastEdges=[];
- function paintEdges(){const lines=[];for(const e of lastEdges){const a=loaded.get(e.from),b=loaded.get(e.to);if(a&&b)lines.push(`M${a.x+P.width/2} ${a.y+P.height/2} L${b.x+P.width/2} ${b.y+P.height/2}`)}const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',lines.join(' '));path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2');edges.replaceChildren(path)}
+ const edgePath=document.createElementNS(edges.namespaceURI,'path');edgePath.setAttribute('fill','none');edgePath.setAttribute('stroke','currentColor');edgePath.setAttribute('stroke-width','2');edges.append(edgePath);
+ function paintEdges(moved=null){const lines=[];const position=id=>moved?.get(id)||loaded.get(id);for(const e of lastEdges){const a=position(e.from),b=position(e.to);if(a&&b)lines.push(`M${a.x+P.width/2} ${a.y+P.height/2} L${b.x+P.width/2} ${b.y+P.height/2}`)}edgePath.setAttribute('d',lines.join(' '))}
+ function paintDrag(rows,dx,dy){const moved=new Map();for(const n of rows){const p={x:n.x+dx,y:n.y+dy};moved.set(n.id,p);const el=cards.get(n.id);if(el){el.style.left=p.x+'px';el.style.top=p.y+'px'}}paintEdges(moved)}
  function paint(rows,links){
   loaded=new Map(rows.map(n=>[n.id,n]));lastEdges=links;
   for(const [id,b] of cards)if(!loaded.has(id)){b.remove();cards.delete(id)}
@@ -142,7 +143,6 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   const rows=[...selected.values()],one=rows.length===1?rows[0]:null;
   if(one){
    if(one.type==='attachment'&&downloadAttachment)button(side,'↓ '+t('download'),()=>void downloadAttachment(one).catch(()=>report()));
-   if(one.type==='attachment'&&editAttachmentPermission)button(side,'⚙ '+t('permission'),()=>void editAttachmentPermission(one).catch(()=>report()));
    button(side,'↗ '+t('open'),async()=>{try{const n=(await graph.read(one.id)).node;if(n.type==='chat')await openChat?.(n);else await openAttachment?.(n)}catch{report()}});
    button(side,'✎ '+t('rename'),()=>showRename(one));
    button(side,'↔ '+t('connect'),()=>{linkStart=one.id;multi=true;status.textContent=t('connect');save()});
@@ -165,7 +165,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   if(pinch&&points.size>=2){const [a,b]=[...points.values()];zoom(pinch.k*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,pinch.distance),(a.x+b.x)/2,(a.y+b.y)/2,pinch.anchor);return}
   if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<7)return;drag.moved=true;
   if(drag.kind==='pan'){v.x=drag.vx+dx;v.y=drag.vy+dy;transform();schedule()}
-  else for(const n of drag.rows){const el=cards.get(n.id);if(el){el.style.left=n.x+dx/v.k+'px';el.style.top=n.y+dy/v.k+'px'}}
+  else paintDrag(drag.rows,dx/v.k,dy/v.k)
  });
  async function end(e,cancel=false){
   if(!points.has(e.pointerId))return;points.delete(e.pointerId);
@@ -173,7 +173,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   const d=drag;drag=null;if(!d)return;
   if(cancel){transform();paint([...loaded.values()],lastEdges);schedule();return}
   if(d.kind==='nodes'){
-   if(d.moved){const dx=(e.clientX-d.x)/v.k,dy=(e.clientY-d.y)/v.k;await execute(d.rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy})),d.rev)}
+   if(d.moved){const dx=(e.clientX-d.x)/v.k,dy=(e.clientY-d.y)/v.k;paintDrag(d.rows,dx,dy);await execute(d.rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy})),d.rev)}
    else if(d.groupArrow){if(d.panelWasOpen)setPanel(false);void openAttachment?.(d.node).catch(()=>report())}
    else select(d.node,d.append,!d.panelWasOpen);
   }else if(!d.moved){clearSelection();if(d.panelWasOpen)setPanel(false)}save();schedule()

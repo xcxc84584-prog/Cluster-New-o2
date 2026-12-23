@@ -104,15 +104,17 @@ function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).cat
 let currentPage='logs';
 let noteWorkspace=null,noteEpoch=0,noteEditorOpen=false,noteBackPending=false,noteMapName='',noteMapPanelOpen=false;
 let noteChat=null,noteChatBusy=false,noteChatSuspended=false,noteAttachmentOpened=false,mapStorePromise=null;
-const noteChatVisible=()=>currentPage==='notes'&&!!noteChat&&!noteChatSuspended;
+const noteChatVisible=()=>currentPage==='notes'&&noteChat?.type==='chat'&&!noteChatSuspended;
+const noteAttachmentVisible=()=>currentPage==='notes'&&noteChat?.type==='attachment'&&!noteChatSuspended;
 const chatVisible=()=>currentPage==='chat'||noteChatVisible();
+const chatFrameVisible=()=>chatVisible()||noteAttachmentVisible();
 // A same-document history entry lets Android's native Back (and browser Back)
 // return to the note list without leaving the authenticated workspace.
 // The marker contains no account or document data. Sidebar switches keep the
 // per-tab note position; a Back while another plugin is visible leaves it alone.
 const noteHistoryKey='clusterNoteEditor';
 function syncNoteToolbar(){
- const show=currentPage==='notes'&&noteEditorOpen&&!noteChat;
+ const show=currentPage==='notes'&&noteEditorOpen&&!noteChatVisible();
  $('workspaceNoteBack').hidden=!show;
  const title=$('workspaceMapName'),toggle=$('workspaceMapToggle');
  document.body.toggleAttribute('data-map-toolbar',show);
@@ -149,7 +151,7 @@ async function openNotes(){
  try{
   const [{attachMindMapNote},interaction]=await Promise.all([import('/assets/mind-map-note/index.mjs'),workspaceModalGuard]);
   if(epoch===noteEpoch&&currentPage==='notes'&&account&&!adminMode)
-   noteWorkspace=attachMindMapNote($('notesWorkspace'),{accountId:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,interaction,onEditorChange:noteEditorChanged,mapHost:{startLoading:()=>progressJob(2,true),onPanelChange:noteMapPanelChanged,getChats:mapChatStore,auditRecycle:event=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.recycle',event_type:event,category:'EC',status:'SUCCESS',message:'MindMap recycle operation committed.',attributes:{source:'modules/mind-map-note/recycle.mjs'}}),openChat:openMapChat,openAttachment:openMapAttachment,downloadAttachment:downloadMapAttachment,renameChat:renameMapChat,resolveTitles:resolveMapTitles,ensureChat:async n=>(await mapChatStore()).ensureMapRoom(n),verifyAttachment:verifyMapAttachment,onGraphChange:()=>void checkMapRoute(),audit:revision=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.graph',event_type:'MINDMAP_GRAPH_COMMIT',category:'EC',status:'SUCCESS',message:'MindMap graph committed.',attributes:{revision,source:'modules/mind-map-note/canvas.mjs'}})}});
+   noteWorkspace=attachMindMapNote($('notesWorkspace'),{accountId:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,interaction,onEditorChange:noteEditorChanged,mapHost:{startLoading:()=>progressJob(2,true),onPanelChange:noteMapPanelChanged,getChats:mapChatStore,auditRecycle:event=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.recycle',event_type:event,category:'EC',status:'SUCCESS',message:'MindMap recycle operation committed.',attributes:{source:'modules/mind-map-note/recycle.mjs'}}),openChat:openMapChat,openAttachment:openMapAttachment,downloadAttachment:downloadMapAttachment,renameChat:renameMapChat,resolveTitles:resolveMapTitles,ensureChat:async n=>(await mapChatStore()).ensureMapRoom(n),onGraphChange:()=>void checkMapRoute(),audit:revision=>collector?.addEvent({plugin_id:'mind-map-note',task_id:'mindmap.graph',event_type:'MINDMAP_GRAPH_COMMIT',category:'EC',status:'SUCCESS',message:'MindMap graph committed.',attributes:{revision,source:'modules/mind-map-note/canvas.mjs'}})}});
    if(epoch===noteEpoch&&currentPage==='notes'&&!noteChat)void restoreMapRoute();
  }catch{
   if(epoch===noteEpoch&&currentPage==='notes')collector?.add('NOTE_INIT_FAILED','Mind Map Note initialization failed.');
@@ -194,9 +196,16 @@ async function waitMapFrame(){
  openChat();for(let i=0;i<250;i++){if($('chatWorkspace').dataset.chatState==='ready')return $('chatFrame').contentWindow;if($('chatWorkspace').dataset.chatState==='error')break;await new Promise(r=>setTimeout(r,100))}
  throw Error('CHAT_UNAVAILABLE');
 }
+function syncMapAttachmentLayer(){
+ const overlay=noteAttachmentVisible(),frame=$('chatFrame');
+ document.body.toggleAttribute('data-map-attachment',overlay);
+ frame.contentWindow?.clusterMindMapOverlay?.(overlay);
+ $('notesWorkspace').inert=overlay;
+}
 function mapSurface(){
+ syncMapAttachmentLayer();
  $('notesWorkspace').hidden=currentPage!=='notes'||noteChatVisible();
- $('chatWorkspace').hidden=!chatVisible();
+ $('chatWorkspace').hidden=!chatFrameVisible();
  $('chatFrame').contentWindow?.clusterChatSurfaceVisible?.(chatVisible());
  syncNoteToolbar();syncChatToolbar();syncChatModal();
 }
@@ -213,13 +222,13 @@ async function resumeMapChat(){
  if(!noteChat||noteChatBusy)return;const saved=noteChat;noteChatBusy=true;
  try{saved.node=await currentMapNode(saved.node);const frame=await waitMapFrame();if(currentPage!=='notes'||noteChat!==saved)return;
   if(saved.type==='chat'&&!await frame.clusterMindMapRoom(saved.node))throw Error('CHAT_BUSY');
-  if(saved.type==='attachment'&&!await frame.clusterMindMapPreview(saved.node))throw Error('CHAT_ATTACHMENT_MISSING');
+  if(saved.type==='attachment'){noteChatSuspended=false;mapSurface();const opened=await frame.clusterMindMapPreview(saved.node);if(noteChat!==saved||currentPage!=='notes')return;if(!opened)throw Error('CHAT_ATTACHMENT_MISSING')}
   noteChatSuspended=false;
   if(!history.state?.clusterMindMapChat)history.pushState({...history.state,[noteHistoryKey]:true,clusterMindMapChat:true},'');mapSurface();
- }catch{noteChat=null;saveMapRoute();mapSurface()}finally{noteChatBusy=false}
+ }catch{if(noteChat===saved){noteChat=null;saveMapRoute();mapSurface()}}finally{noteChatBusy=false;syncChatModal()}
 }
 async function returnFromMapChat(useHistory=true){
- if(!noteChat||noteChatBusy)return;
+ if(!noteChat||noteChatBusy&&noteChat.type!=='attachment')return;
  // Leave the frame on its existing background room lifecycle; switching to
  // regular Chat explicitly restores the ordinary room and its scroll anchor.
  const wasAttachment=noteChat.type==='attachment';noteChat=null;noteChatSuspended=false;noteAttachmentOpened=false;if(wasAttachment)$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();saveMapRoute();mapSurface();if(useHistory&&history.state?.clusterMindMapChat)history.back();
@@ -229,11 +238,6 @@ async function withMapGraph(node,fn){
  const actor=mapActor(),[{openDb},{createGraphStore}]=await Promise.all([import('/assets/mind-map-note/loading.mjs'),import('/assets/mind-map-note/graph.mjs')]);
  const db=await openDb();
  try{if(!account||mapActor()!==actor)throw Error('SESSION_CLOSED');return await fn(createGraphStore(db,actor,node.note),actor)}finally{db.close()}
-}
-async function verifyMapAttachment(node){
- const current=await currentMapNode(node);if(current.type!=='attachment')throw Error('MINDMAP_ATTACHMENT_MISSING');
- if(current.ownedFile)return withMapGraph(current,g=>g.ownedDescriptor(current.id));
- return (await mapChatStore()).attachmentDescriptor(current.ref.roomId,current.ref.seq,current.ref.fileId);
 }
 async function downloadMapAttachment(node){
  const current=await currentMapNode(node),actor=mapActor(),store=await mapChatStore();
@@ -251,22 +255,22 @@ async function downloadMapAttachment(node){
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 async function openMapAttachment(node){
- if(currentPage!=='notes'||noteChatBusy)return;noteChatBusy=true;let pushed=false;
+ if(currentPage!=='notes'||noteChatBusy)return;noteChatBusy=true;let pushed=false,route;
  try{const frame=await waitMapFrame();if(currentPage!=='notes')return;
   node=await currentMapNode(node);if(currentPage!=='notes')return;
-  noteChat={type:'attachment',node};noteChatSuspended=false;saveMapRoute();
+  route=noteChat={type:'attachment',node};noteChatSuspended=false;saveMapRoute();
   if(!history.state?.clusterMindMapChat){history.pushState({...history.state,clusterMindMapChat:true},'');pushed=true}mapSurface();
-  if(!await frame.clusterMindMapPreview(node))throw Error('MINDMAP_ATTACHMENT_MISSING');
- }catch(e){noteChat=null;noteChatSuspended=false;noteAttachmentOpened=false;saveMapRoute();mapSurface();if(pushed&&history.state?.clusterMindMapChat)history.replaceState({...history.state,clusterMindMapChat:false},'');throw e}finally{noteChatBusy=false}
+  const opened=await frame.clusterMindMapPreview(node);if(noteChat!==route||currentPage!=='notes')return;if(!opened)throw Error('MINDMAP_ATTACHMENT_MISSING');
+ }catch(e){if(route&&(noteChat!==route||currentPage!=='notes'))return;noteChat=null;noteChatSuspended=false;noteAttachmentOpened=false;saveMapRoute();mapSurface();if(pushed&&history.state?.clusterMindMapChat)history.replaceState({...history.state,clusterMindMapChat:false},'');throw e}finally{noteChatBusy=false;syncChatModal()}
 }
 function switchPage(page){
  if(adminMode&&page!=='logs'||page==='notes'&&!account)return;
- if(currentPage==='notes'&&page!=='notes')closeNotes();
+ if(currentPage==='notes'&&page!=='notes'){if(noteAttachmentVisible()){$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();noteChatSuspended=true;noteAttachmentOpened=false}closeNotes()}
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
- currentPage=page;document.body.dataset.workspaceView=page;
+ currentPage=page;document.body.dataset.workspaceView=page;syncMapAttachmentLayer();
  if(workspaceViewKey)try{localStorage.setItem(workspaceViewKey,page)}catch{}
  for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['notes','notesWorkspace','notesNav'],['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav']]){
-  $(main).hidden=key==='chat'?!chatVisible():key==='notes'?page!=='notes'||noteChatVisible():key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
+  $(main).hidden=key==='chat'?!chatFrameVisible():key==='notes'?page!=='notes'||noteChatVisible():key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
  $('chatFrame').contentWindow?.clusterChatSurfaceVisible?.(chatVisible());
  syncNoteToolbar();syncChatToolbar();syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(page==='notes'){void openNotes();if(noteChat)void resumeMapChat();}else if(account)load();}
@@ -365,11 +369,11 @@ let chatModalObserver;
 let chatDocumentScroll=null;
 function syncChatModal(){
  const panel=$('chatWorkspace'),frame=$('chatFrame');
- const doc=chatVisible()&&panel.dataset.chatState==='ready'?frame.contentDocument:null;
+ const overlay=noteAttachmentVisible(),doc=chatFrameVisible()&&panel.dataset.chatState==='ready'?frame.contentDocument:null;
  const open=Boolean(doc?.querySelector('dialog:modal'));
- if(noteChatVisible()&&noteChat?.type==='attachment'){
+ if(overlay){
   if(open)noteAttachmentOpened=true;
-  else if(noteAttachmentOpened&&!noteChatBusy){noteAttachmentOpened=false;queueMicrotask(()=>{if(noteChatVisible()&&noteChat?.type==='attachment'&&!$('chatFrame').contentDocument?.querySelector('dialog:modal'))void returnFromMapChat()})}
+  else if(noteAttachmentOpened&&!noteChatBusy){noteAttachmentOpened=false;queueMicrotask(()=>{if(noteAttachmentVisible()&&!$('chatFrame').contentDocument?.querySelector('dialog:modal'))void returnFromMapChat()})}
  }
  const full=Boolean(doc?.querySelector('dialog.mdv:modal'));
  const wasFull=document.body.hasAttribute('data-chat-document');
@@ -384,17 +388,19 @@ function syncChatModal(){
   const old=chatDocumentScroll;chatDocumentScroll=null;
   if(old?.viewport.isConnected&&doc===old.viewport.ownerDocument)old.viewport.scrollTop=old.top;
  }
- $('chatOuterScrim').hidden=!open||full;
- document.querySelector('body > header').inert=open;
- sidebarUI.block(open);
+ $('chatOuterScrim').hidden=!(open||overlay)||full;
+ document.querySelector('body > header').inert=open||overlay;
+ sidebarUI.block(open||overlay);
 }
 function observeChatModals(doc){
  chatModalObserver?.disconnect();
  // Observe dialog lifecycle, not the live transcript subtree.
- chatModalObserver=new MutationObserver(syncChatModal);
- for(const dialog of doc.querySelectorAll('dialog')){
-  chatModalObserver.observe(dialog,{attributes:true,attributeFilter:['open']});
- }
+ chatModalObserver=new MutationObserver(records=>{
+  if(records.some(r=>r.type==='childList'))for(const dialog of doc.querySelectorAll('dialog'))chatModalObserver.observe(dialog,{attributes:true,attributeFilter:['open']});
+  syncChatModal();
+ });
+ chatModalObserver.observe(doc.body,{childList:true});
+ for(const dialog of doc.querySelectorAll('dialog'))chatModalObserver.observe(dialog,{attributes:true,attributeFilter:['open']});
 }
 function setChatStartup(state){
  const frame=$('chatFrame'),panel=$('chatWorkspace'),visible=state==='ready';

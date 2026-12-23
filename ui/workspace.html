@@ -198,7 +198,9 @@ body:is([data-workspace-view=chat],[data-workspace-view=notes])>header{grid-row:
 body[data-chat-viewer] :is(#chatWorkspace,#chatFrame,#chatOuterScrim){touch-action:pan-x pan-y}
 #chatOuterScrim{position:fixed;inset:0;z-index:90;background:transparent;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px)}
 body[data-chat-modal] #chatWorkspace{z-index:91}
-body[data-chat-document] #chatWorkspace{position:fixed;inset:0;width:100%;height:100vh;height:100dvh}
+body:is([data-chat-document],[data-map-attachment]) #chatWorkspace{position:fixed;inset:0;width:100%;height:100vh;height:100dvh}
+body[data-map-attachment] #chatWorkspace{z-index:91;margin:0!important;background:transparent}
+body[data-map-attachment] #chatFrame{background:transparent}
 #chatWorkspace[data-chat-state=ready] #chatFrame{visibility:visible}
 #chatStartup{position:absolute;inset:0;display:grid;align-content:center;justify-items:center;gap:12px;text-align:center;padding:20px;background:var(--bg);color:var(--fg)}
 #chatStartup[hidden]{display:none}#chatStartup .chat-start-mark{width:84px;height:84px;margin:0}#chatStartup .chat-start-mark svg{display:block;width:100%;height:100%}
@@ -258,7 +260,7 @@ body[data-chat-library-toolbar] #globalToolbarRow{grid-template-columns:42px min
 #globalToolbarRow :is(.workspace-chat-action,#settingsToggle):focus-visible{outline:2px solid currentColor;outline-offset:-2px}
 #globalToolbarRow #settingsToggle svg{width:22px;height:22px}
 #globalToolbarRow .workspace-chat-action svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-body:not([data-chat-document]) :is(#chatWorkspace,#notesWorkspace){margin-left:calc(var(--sidebar-offset) + min(var(--sidebar-offset),8px))!important}
+body:not([data-chat-document],[data-map-attachment]) #chatWorkspace,body #notesWorkspace{margin-left:calc(var(--sidebar-offset) + min(var(--sidebar-offset),8px))!important}
 @media(max-width:899px){
  #sidebar nav .navitem{padding-inline:8px;gap:6px}
  #sidebar .sidebrand{padding-inline:8px}

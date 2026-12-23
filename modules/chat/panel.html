@@ -82,6 +82,9 @@ body[data-room-observer] #send svg{stroke:var(--ink)}
 .markdown .md-svg{display:block;height:auto;max-inline-size:100%;max-block-size:none;margin:.35em 0}
 /* One scrim below the native top layer; nested dialogs do not darken it twice.
    Match the parent workspace scrim, which covers only outside the chat frame. */
+html[data-map-attachment],html[data-map-attachment] body{background:transparent}
+html[data-map-attachment] :is(#chatLocalBar,#workspace,.footer){visibility:hidden!important}
+html[data-map-attachment] body::before{display:none!important}
 body:has(dialog:modal)::before{content:"";position:fixed;inset:0;z-index:100;background:transparent;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);pointer-events:none}
 [hidden]{display:none!important}
 .compose{display:grid;grid-template-columns:46px minmax(0,1fr) 46px;min-inline-size:0;max-inline-size:100%}
@@ -2127,28 +2130,32 @@ function showMapFileActions(file){
  cancel.onclick=()=>d.close();save.onclick=async()=>{save.disabled=true;try{await downloadExactFile(file);d.close()}catch{save.disabled=false;setNotice('error')}};
  d.addEventListener('close',()=>{d.remove();if(mapFileActions===d)mapFileActions=null});document.body.append(d);modalGuard.open(d);
 }
-async function previewMapFile(file,files=[file]){
- if(disposed)return false;
+let mapPreviewGeneration=0;
+const mapPreviewCurrent=g=>!disposed&&g===mapPreviewGeneration&&document.documentElement.hasAttribute('data-map-attachment');
+async function previewMapFile(file,files=[file],generation=mapPreviewGeneration){
+ if(!mapPreviewCurrent(generation))return false;
  if(isPdfFile(file)){auditAttachment('OPEN');void pdfViewer.open(file);return true}
  if(isMarkdownFile(file)){
   const limit=file.size<=RENDER_POLICY.markdownRenderBytes?file.size:RENDER_POLICY.markdownSourcePreviewBytes,text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await new Blob(await readMapFileRange(file,0,Math.min(file.size,limit))).arrayBuffer(),{stream:file.size>limit});
-  if(disposed)return false;auditAttachment('OPEN');return markdownViewer.open({file,text,editable:true})!==false;
+  if(!mapPreviewCurrent(generation))return false;auditAttachment('OPEN');return markdownViewer.open({file,text,editable:true})!==false;
  }
  if(file._viewable){
-  const loaded=await loadFile(file);if(disposed||!isViewableImage(loaded))return false;auditAttachment('OPEN');
+  const loaded=await loadFile(file);if(!mapPreviewCurrent(generation)||!isViewableImage(loaded))return false;auditAttachment('OPEN');
   return imageViewer.open(files.map(f=>f===file?loaded:f),files.indexOf(file))!==false;
  }
  return false;
 }
-window.clusterMindMapClosePreview=()=>{if(mapFileActions?.open)mapFileActions.close();imageViewer.close();pdfViewer.close();markdownViewer.close();attachmentCards.close()};
+window.clusterMindMapOverlay=active=>{if(!active&&document.documentElement.hasAttribute('data-map-attachment'))mapPreviewGeneration++;document.documentElement.toggleAttribute('data-map-attachment',Boolean(active))};
+window.clusterMindMapClosePreview=()=>{mapPreviewGeneration++;if(mapFileActions?.open)mapFileActions.close();imageViewer.close();pdfViewer.close();markdownViewer.close();attachmentCards.close()};
 window.clusterMindMapPreview=async function(node){
- if(!ready||disposed||!node)return false;
+ if(!ready||disposed||!node||document.querySelector('dialog:modal'))return false;
+ const generation=++mapPreviewGeneration;if(!mapPreviewCurrent(generation))return false;
  if(node.ownedFile){
   const {openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore,ownedFiles}=await import('../mind-map-note/graph.mjs'),db=await openDb();
   let current,files;
-  try{const graph=createGraphStore(db,host.actor,node.note);current=(await graph.ownedDescriptor(node.id)).node;if(disposed)return false;files=mapFileDescriptors(current,ownedFiles(current))}finally{db.close()}
-  if(files.length>1)return attachmentCards.openCollection(files,{name:current.name,previewFile:async (file,index,currentFiles)=>{try{if(!await previewMapFile(file,currentFiles))showMapFileActions(file)}catch{showMapFileActions(file)}},onHold:showMapFileActions});
-  if(!await previewMapFile(files[0])){setNotice('attachmentUnsupported');return false}return true;
+  try{const graph=createGraphStore(db,host.actor,node.note);current=(await graph.ownedDescriptor(node.id)).node;if(!mapPreviewCurrent(generation))return false;files=mapFileDescriptors(current,ownedFiles(current))}finally{db.close()}
+  if(files.length>1)return attachmentCards.openCollection(files,{name:current.name,previewFile:async (file,index,currentFiles)=>{try{if(!await previewMapFile(file,currentFiles,generation)&&mapPreviewCurrent(generation))showMapFileActions(file)}catch{if(mapPreviewCurrent(generation))showMapFileActions(file)}},onHold:file=>{if(mapPreviewCurrent(generation))showMapFileActions(file)}});
+  if(!await previewMapFile(files[0],files,generation)){if(mapPreviewCurrent(generation))setNotice('attachmentUnsupported');return false}return true;
  }
  const ref=node.ref;
  if(!ref||navigationBusy())return false;
@@ -2156,6 +2163,7 @@ window.clusterMindMapPreview=async function(node){
  if(!mindMapFrameContext){mindMapNormalRoom=chatId;mindMapFrameContext=true;}
  if(chatId!==ref.roomId&&!await switchChat(ref.roomId))return false;
  const file=await store.attachmentDescriptor(ref.roomId,ref.seq,ref.fileId);
+ if(!mapPreviewCurrent(generation))return false;
  if(!canPreview(file)){setNotice('attachmentUnsupported');return false;}
  preview([file],0);return true;
 };
