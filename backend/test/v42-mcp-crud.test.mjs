@@ -75,7 +75,7 @@ test('MCP discovery includes mounted MD/PDF aliases and scoped operation flags',
  assert.equal((await f.core.execute('md file read --resource root --path doc.md',ctx)).error,'COMMAND_DENIED');
 });
 
-test('MCP Artifact gateway requires a claimed session and limits commands to room-scoped MD/PDF',async()=>{
+test('MCP Artifact gateway requires a claimed session and limits commands to room-scoped MD/PDF/Text',async()=>{
  const calls=[],data=new Map(),sessionId=crypto.randomUUID();
  let active=true;
  const core=createCommandCore({actorId:'actor',storage:{getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)},engine:{},locks:{request:async(_k,_o,f)=>f({})},
@@ -85,6 +85,8 @@ test('MCP Artifact gateway requires a claimed session and limits commands to roo
  assert.equal((await core.execute('wps collab remote-artifact room',{owner:true})).error,'COLLAB_MCP_CLAIM_REQUIRED');
  assert.equal((await core.execute('wps collab remote-artifact room',remote())).result.roomId,'room-a');
  assert.equal((await run('artifact md write --id art_'+ 'a'.repeat(32)+' --content-ref content_inline','--content-base64 aGVsbG8=')).status,'SUCCESS');
+ assert.equal(calls.at(-1).ctx.content,'hello');
+ assert.equal((await run('artifact text write --id art_'+ 'a'.repeat(32)+' --content-ref content_inline','--content-base64 aGVsbG8=')).status,'SUCCESS');
  assert.equal(calls.at(-1).ctx.content,'hello');
  assert.equal((await run('artifact pdf template list')).error,'COLLAB_MCP_ARTIFACT_UNSUPPORTED');
  const catalog=(leaf,cmd)=>core.execute("wps collab remote-artifact "+leaf+" --room room-a --command '"+cmd+"'",remote());
@@ -116,6 +118,14 @@ test('MCP Artifact drafts enforce session ownership and published immutability',
  assert.equal((await run('artifact md commit --id '+id)).status,'SUCCESS');
  assert.equal((await run('artifact md export --id '+id+' --target chat')).status,'SUCCESS');
  assert.equal((await run(write,sid,'changed')).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ const text=await run('artifact text create --name example.cpp');assert.equal(text.status,'SUCCESS');
+ const textId=text.artifact_id,textWrite='artifact text write --id '+textId+' --content-ref content_inline';
+ assert.equal((await run(textWrite,other,'wrong')).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
+ assert.equal((await run(textWrite,sid,'int main() {return 0;}')).status,'SUCCESS');
+ assert.equal((await run('artifact text validate --id '+textId)).status,'SUCCESS');
+ assert.equal((await run('artifact text commit --id '+textId)).status,'SUCCESS');
+ assert.equal((await run('artifact text export --id '+textId+' --target chat')).status,'SUCCESS');
+ assert.equal((await run(textWrite,sid,'wrong')).error.code,'ARTIFACT_TASK_OWNERSHIP_DENIED');
 });
 
 test('MCP catalogue reads require separate bound scope and never invoke mounted template tools or mutations',async()=>{

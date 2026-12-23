@@ -376,7 +376,7 @@ function syncChatModal(){
   if(open)noteAttachmentOpened=true;
   else if(noteAttachmentOpened&&!noteChatBusy){noteAttachmentOpened=false;queueMicrotask(()=>{if(noteAttachmentVisible()&&!$('chatFrame').contentDocument?.querySelector('dialog:modal'))void returnFromMapChat()})}
  }
- const full=Boolean(doc?.querySelector('dialog.mdv:modal'));
+ const full=Boolean(doc?.querySelector('dialog.mdv:modal,dialog.textv:modal'));
  const wasFull=document.body.hasAttribute('data-chat-document');
  if(full&&!wasFull){
   const viewport=doc.getElementById('workspace');

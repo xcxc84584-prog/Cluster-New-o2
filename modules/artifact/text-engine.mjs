@@ -421,6 +421,23 @@ export function reconstructFromManifest(manifest,chunkEntries,{expectedVersion=n
  return Object.freeze({bytes:output,sha256:fullSha,size:expectedOffset});
 }
 
+// Native export: verify bounded blocks and full SHA without constructing a
+// contiguous Uint8Array or decoding the entire document to a JS string.
+export function verifiedManifestBlob(manifest,chunkStore,mimeType,guard=()=>{}){
+ if(!manifest||manifest.schema!==TEXT_PLUGIN_POLICY.schemaVersion||!Array.isArray(manifest.chunks)||manifest.sha256_state!=='VERIFIED')throw createLocatedError('TEXT_MANIFEST_INVALID','modules/artifact/text-engine.mjs:verifiedManifestBlob','Unverified export manifest');
+ const parts=[],hash=sha256.create();let offset=0;
+ for(const [index,c] of manifest.chunks.entries()){
+  guard();
+  if(c.index!==index||c.offset!==offset||c.version!==manifest.version||!Number.isSafeInteger(c.length)||c.length<1||c.length>manifest.chunk_bytes)throw createLocatedError('TEXT_MANIFEST_GAP','modules/artifact/text-engine.mjs:verifiedManifestBlob','Invalid export manifest layout');
+  const bytes=chunkStore.get(c.sha256);
+  if(!bytes||bytes.length!==c.length)throw createLocatedError('TEXT_CHUNK_MISSING','modules/artifact/text-engine.mjs:verifiedManifestBlob','Export chunk missing');
+  if(sha256Hex(bytes)!==c.sha256)throw createLocatedError('TEXT_CHUNK_CORRUPT','modules/artifact/text-engine.mjs:verifiedManifestBlob','Export chunk hash mismatch');
+  hash.update(bytes);parts.push(new Blob([bytes]));offset+=c.length;
+ }
+ guard();if(offset!==manifest.size||hash.hex()!==manifest.sha256)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text-engine.mjs:verifiedManifestBlob','Export hash or size mismatch');
+ return new Blob(parts,{type:mimeType});
+}
+
 /**
  * Verify a manifest against chunkStore and return a fully hashed Manifest (for validate/commit).
  */

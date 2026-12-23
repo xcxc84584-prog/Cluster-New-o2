@@ -36,12 +36,9 @@ function fileFor(record){
  if(record.kind==='text'){
   const mime=record.mimeType||defaultTextFormats.mimeFor(record.name);
   const meta={name:record.name,type:mime,size:record.size,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID(),...(record.security?.sandbox_required?{_sandbox:true,_noExecute:true}:{})};
-  if(record.blob instanceof Blob)return {...meta,_blob:record.blob};
-  const bytes=enc.encode(record.text??'');
-  if(bytes.length>RENDER_POLICY.markdownRenderBytes)return {...meta,_blob:new Blob([bytes],{type:mime})};
-  let raw='';
-  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192));
-  return {...meta,size:bytes.length,data:`data:${mime};base64,`+btoa(raw)};
+  const blob=record.blob instanceof Blob?record.blob:new Blob([enc.encode(record.text??'')],{type:mime});
+  if(blob.size!==record.size)throw fail('TEXT_SIZE_MISMATCH');
+  return {...meta,_blob:blob};
  }
  const bytes=enc.encode(record.text);
  const meta={name:record.name,type:mdType,size:bytes.length,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID()};

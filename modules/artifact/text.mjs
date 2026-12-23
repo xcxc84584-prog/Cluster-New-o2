@@ -26,6 +26,7 @@ import {
  sliceUtf8Bytes,
  validateTextFilename,
  verifyAndSealManifest,
+ verifiedManifestBlob,
 } from './text-engine.mjs';
 
 const MAX_DOCUMENTS=TEXT_PLUGIN_POLICY.maxDocuments;
@@ -494,18 +495,22 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   if(typeof exportAttachment!=='function'){
    throw createLocatedError('ARTIFACT_EXPORT_UNAVAILABLE','modules/artifact/text.mjs:export','Chat attachment exporter is unavailable');
   }
-  let exportedBytes=null,exportedText=null;
-  if(doc.commit.storageMode==='DIRECT_BLOB'||!doc.commit.manifest){
-   exportedText=doc.commit.text??doc.draft??'';
-   exportedBytes=encodeValidUtf8(exportedText,fileLimit);
-  }else{
-   const chunkMap=createDocChunkMap(doc.textChunks||{},doc.textChunkErrors||{});
-   const rebuilt=reconstructFromManifest(doc.commit.manifest,doc.commit.manifest.chunks.map(c=>({index:c.index,version:c.version,bytes:chunkMap.get(c.sha256)})),{verifyFullSha:true});
-   exportedBytes=rebuilt.bytes;
-   exportedText=decStrict.decode(exportedBytes);
-  }
-  if(exportedBytes.byteLength!==doc.commit.size||sha256Hex(exportedBytes)!==doc.commit.sha256)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:export','Committed text integrity mismatch');
-  const security=securityFor(doc.name,exportedText,doc.commit.sha256);
+  let exportedText=null,blob,security;
+  try{
+   if(doc.commit.storageMode==='DIRECT_BLOB'||!doc.commit.manifest){
+    exportedText=doc.commit.text??doc.draft??'';
+    const bytes=encodeValidUtf8(exportedText,fileLimit);
+    if(bytes.byteLength!==doc.commit.size||sha256Hex(bytes)!==doc.commit.sha256)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:export','Committed text integrity mismatch');
+    blob=new Blob([bytes],{type:doc.mimeType});security=securityFor(doc.name,exportedText,doc.commit.sha256);
+   }else{
+    if(doc.commit.size>fileLimit||doc.commit.manifest.sha256!==doc.commit.sha256||doc.commit.manifest.size!==doc.commit.size)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:export','Committed manifest does not match version');
+    blob=verifiedManifestBlob(doc.commit.manifest,createDocChunkMap(doc.textChunks||{},doc.textChunkErrors||{}),doc.mimeType,guard);
+    // Reuse only security tied to integrity-verified committed bytes. Older
+    // sandboxed versions require one complete text scan before export.
+    security=doc.security?.sha256===doc.commit.sha256&&!doc.security.stale
+     ?doc.security:securityFor(doc.name,inspectTextSecurity(doc.name,null).sandbox_required?await blob.text():'',doc.commit.sha256);
+   }
+  }catch(err){guard();const failed=invalidDraft(doc,err,params,now);state.docs[i]=failed.doc;return failed}
   guard();
   try{
    await exportAttachment({
@@ -517,7 +522,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
     size:doc.commit.size,
     sha256:doc.commit.sha256,
     text:exportedText,
-    blob:exportedBytes.byteLength>TEXT_PLUGIN_POLICY.directBlobMaxBytes?new Blob([exportedBytes],{type:doc.mimeType}):undefined,
+    blob,
     security,
     request,
     guard,

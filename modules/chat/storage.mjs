@@ -710,7 +710,7 @@ export async function openChatStore(actor) {
      const known=persistedFiles.get(id)?.get(ref);
      descriptor._viewable=known??isViewableImage(f);
      delete descriptor._chunked;
-     if(isPdfFile(descriptor)||(isMarkdownFile(descriptor)||isTextFile(descriptor))&&descriptor.size>RENDER_POLICY.markdownRenderBytes)descriptor._chunked=true;
+     if(isPdfFile(descriptor)||isTextFile(descriptor)&&_blob instanceof Blob||(isMarkdownFile(descriptor)||isTextFile(descriptor))&&descriptor.size>RENDER_POLICY.markdownRenderBytes)descriptor._chunked=true;
      if(_blob instanceof Blob&&!descriptor._chunked)throw fault('CHAT_ATTACHMENT_MISSING');
      if(known===undefined&&!items.has(ref))
       items.set(ref,{...await sealFile(id,ref,descriptor,data,_blob),viewable:descriptor._viewable});
