@@ -96,39 +96,41 @@ Measured in one local headless Chromium run (the viewport and UI dimensions diff
 
 The right drawer uses Explorer-style 20px currentColor SVGs with translated text, including distinct rename, connect and disconnect icons. Single selection exposes Create child node first, then Chat node or Attachment node. The existing creation form and encrypted local upload flow are reused. Child placement queries only a bounded spatial neighborhood. GraphStore atomically writes the node, any encrypted chunks and the directed parent-to-child edge in the same revision-checked transaction; stale revisions, missing parents or degree limits cannot leave an unlinked child. The root creation flow and multi-selection remain unchanged. No SQL or IndexedDB schema migration is needed.
 
-### Portable local repository (backup V1)
+### Portable local repository (directory backup V2)
 
-My Notes → Local storage mounts an existing `.cluster-notes`/JSON file or
-creates a new file through the browser's native picker. The file uses the
-same actor-scoped Mount Registry and RWXD settings as other mounted files.
-No permissions are granted implicitly; set R for import, W for commit in
-Mount management. AUTO R can import upon opening the note list, QUERY R
-requires the explicit read button. Explicit commits require R/W and the
-native write capability, including checks before publication. Disconnecting
-the repository does not delete or unmount the file.
+My Notes → Import repository opens the native directory picker directly, mounts
+the chosen directory using the existing account-scoped Mount Registry, and
+displays the directory name. R/W are still managed in Mount management; no
+permissions are granted implicitly. AUTO R allows bounded automatic discovery,
+QUERY requires an explicit import/load-more click, and denied root or child
+permissions cannot be bypassed. Re-select the folder to restart discovery.
+The previous single-file repository remains untouched; it is not automatically
+converted or read by the folder importer.
 
-Node management → Commit & backup has three choices: Full replaces only the
-current note's backup key and resets its full baseline; Differential stores
-changed/deleted records relative to that baseline; Incremental appends a
-delta relative to the latest verified commit. SHA-256 verifies replay and
-integrity; both delta modes reject a changed/missing synchronization base.
-All writes verify the repository has not changed before publishing through
-a native writable stream. Same-browser operations are serialized with Web
-Locks; a shared file copied between devices provides portability, not
-real-time distributed lock or cloud sync. Concurrent changes arriving
-through a separate OS/cloud synchronization client cannot be made fully
-atomic by the browser. Reopen/read the repository before committing.
+Each note uses a separate `cluster-note-<note-ID>.cluster-notes` file in the
+chosen folder. The filename is validated against the contained note ID; other
+files and nested directories are ignored. Import advances a native directory
+iterator at most six candidate files or 32 entries per page, without collecting
+the complete directory. Existing local keys (including recycle tombstones)
+are checked before opening file contents. A first page is requested on
+selection or entry; additional pages are requested on browsing near the bottom
+or by Load more notes. Search is explicitly marked partial until all available
+pages have been processed. No background loop loads the entire folder.
 
-Existing local note IDs (including recycle tombstones) always win on import;
-only missing notes are inserted. The note, graph, edges, independent uploaded
-files, chat transcripts/drafts/attachments/favorites are portable. Active
-content is backed up; recycle bin, account-wide billing, API keys, permissions,
-device/session state and runnable AI checkpoints are not. Imported binary
-content is re-encrypted using the destination browser's existing key; chat
-rooms are created with independent local model configuration disabled until
-selected by the owner. The backup file itself is readable to anyone who has
-it, and the UI warns accordingly. The logical note ID is the backup key;
-the UI's unsynchronized indicator is conservative and revision-based.
-The current bounded JSON repository is limited to 64 MiB, 2,000 notes, 10,000
-nodes per note and a 64-entry incremental chain; a full backup resets the
-chain. Larger repositories must be split or use a future streamed format.
+Node management → Commit & backup retains Full (replace this note's baseline),
+Differential (relative to full baseline), Incremental (relative to last commit).
+Both delta modes reject conflicting or absent synchronization baselines.
+Every read/write checks existing root and derived child RWXD permissions.
+Per-file SHA-256 validates integrity, and writes recheck the same native file,
+content and local note revision before publication through a writable stream.
+Other notes' files are not read or rewritten. Same-browser operations use Web
+Locks; OS/cloud synchronization is not a distributed lock or real-time sync.
+The limit is 64 MiB per note backup file, 10,000 nodes and 64 deltas per note.
+
+The note graph, edges, independent uploads and chat transcripts/drafts/
+attachments/favorites are portable. No API keys, permissions, runnable
+checkpoints, recycle-bin data or account-wide bills are exported. Imports
+re-encrypt using the destination browser key and disable model configuration
+until selected. The selected directory contains readable file contents; guard
+it appropriately. The explicit backup confirmation retains this warning.
+No SQL or IndexedDB schema change.

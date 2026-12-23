@@ -1,4 +1,4 @@
-"""Portable note backup with real Chromium IndexedDB/OPFS and mounted-file registry.
+"""Portable note backup with real Chromium IndexedDB/OPFS and mounted-directory registry.
 The native picker is a controlled OPFS handle, not a physical-device picker."""
 import os, subprocess, json
 from pathlib import Path
@@ -7,9 +7,9 @@ from playwright.sync_api import sync_playwright, expect
 
 ROOT=Path(__file__).resolve().parents[1]
 ACTOR="""async()=>{const a=(await(await fetch('/api/v1/auth/session',{method:'POST'})).json()).output;return JSON.stringify([a.kind||'google',a.id])}"""
-PICKER="""async raw=>{const root=await navigator.storage.getDirectory(),h=await root.getFileHandle('backup.cluster-notes',{create:true});const w=await h.createWritable();await w.write(raw);await w.close();window.showOpenFilePicker=async()=>[h];window.showSaveFilePicker=async()=>h;}"""
-PERMIT="""async actor=>{const {openMountStorage}=await import('/assets/permission-registry/mount-storage.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs');const m=await openMountStorage(),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{const rows=await m.list(actor),id=localStorage.getItem('cluster-o2:note-backup-mount:'+actor);if(!rows.some(x=>x.id===id&&x.name==='backup.cluster-notes'))throw Error('not in shared mount registry');await r.set(id,{R:'A',W:'A',X:'-',D:'-'});return id}finally{r.dispose();m.close();p.close()}}"""
-READ="""async()=>await (await (await navigator.storage.getDirectory()).getFileHandle('backup.cluster-notes')).getFile().then(f=>f.text())"""
+PICKER="""async files=>{const root=await navigator.storage.getDirectory(),dir=await root.getDirectoryHandle('notes-repository',{create:true});for(const [name,raw] of Object.entries(files)){const h=await dir.getFileHandle(name,{create:true}),w=await h.createWritable();await w.write(raw);await w.close()}window.showDirectoryPicker=async()=>dir;window.showOpenFilePicker=window.showSaveFilePicker=()=>{throw Error('wrong picker')};window.backupReads=[];const get=FileSystemFileHandle.prototype.getFile;FileSystemFileHandle.prototype.getFile=function(){window.backupReads.push(this.name);return get.call(this)}}"""
+PERMIT="""async actor=>{const {openMountStorage}=await import('/assets/permission-registry/mount-storage.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs');const m=await openMountStorage(),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{const rows=await m.list(actor),id=localStorage.getItem('cluster-o2:note-backup-mount:'+actor);if(!rows.some(x=>x.id===id&&x.name==='notes-repository'&&x.kind==='directory'))throw Error('not in shared mount registry');await r.set(id,{R:'A',W:'A',X:'-',D:'-'});return id}finally{r.dispose();m.close();p.close()}}"""
+READ="""async id=>await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository')).getFileHandle('cluster-note-'+id+'.cluster-notes')).getFile().then(f=>f.text())"""
 
 def main():
     with TemporaryDirectory() as temp, sync_playwright() as p:
@@ -29,7 +29,7 @@ def main():
                 note=page.locator('#notesWorkspace');expect(note.locator('.note-head')).to_be_visible()
                 expect(note.locator('.note-local-storage')).to_contain_text('未啟用')
                 return ctx,page,actor,note
-            ctx,page,actor,note=device('')
+            ctx,page,actor,note=device({})
             # Real note, graph, independent encrypted upload and chat in the first device.
             note.locator('[data-action=create-note]').click();note.locator('.note-dialog input').fill('Portable note');note.locator('.note-dialog button[type=submit]').click()
             canvas=note.locator('.mm-root');expect(canvas).to_be_visible()
@@ -48,18 +48,16 @@ def main():
              }finally{s.close();db.close()}
             }""",actor)
             page.locator('#workspaceNoteBack').click()
-            def mount_and_grant(page,note,actor,create=False):
+            def mount_and_grant(page,note,actor):
                 note.locator('.note-local-storage').click()
-                dialog=note.locator('.note-backup-dialog')
-                dialog.get_by_role('button',name='建立備份檔案' if create else '掛載備份檔案').click()
-                expect(dialog.locator('.note-backup-status')).to_contain_text('BACKUP_RWXD_DENIED')
-                expect(note.locator('.note-local-storage')).to_contain_text('已啟用')
+                expect(note.locator('.note-backup-dialog')).not_to_be_visible()
+                expect(note.locator('.note-repository-hint')).to_contain_text('BACKUP_RWXD_DENIED')
+                expect(note.locator('.note-local-storage')).to_contain_text('已啟用 · notes-repository')
                 page.evaluate(PERMIT,actor)
-                dialog.get_by_role('button',name='重新讀取並導入').click()
-                expect(dialog.locator('.note-backup-status')).to_contain_text('已導入')
-                expect(dialog.locator('.note-backup-status')).not_to_contain_text('失敗')
-                dialog.get_by_role('button',name='關閉').click()
-            mount_and_grant(page,note,actor,True)
+                note.locator('.note-repository-footer button').click()
+                expect(note.locator('.note-repository-hint')).to_contain_text('已導入')
+                expect(note.locator('.note-repository-hint')).not_to_contain_text('失敗')
+            mount_and_grant(page,note,actor)
             # Same mount is in the existing management store. Header stays aligned.
             for width in (320,390,1024):
                 page.set_viewport_size({'width':width,'height':800})
@@ -80,7 +78,7 @@ def main():
                 d.get_by_role('button',name='關閉' if expected=='已提交並驗證備份' else '取消').click()
                 # Toggling resets second-level menu to the original initial menu.
                 if toggle.get_attribute('aria-expanded')=='true':toggle.click()
-                return page.evaluate(READ)
+                return page.evaluate(READ,ids["note"])
             open_menu();expect(canvas.locator('[data-action=submit]')).to_contain_text('未同步')
             full=commit('完整備份')
             assert 'fixture-secret-never-exported' not in full and 'fixture-checkpoint-never-exported' not in full
@@ -98,28 +96,60 @@ def main():
             delta=json.loads(inc)['notes'][0]['deltas'];assert len(delta)==2 and delta[1]['kind']=='incremental' and delta[1]['parent']==delta[0]['hash']
             # Simulate another device committing a different valid version into
             # the same repository. A differential/incremental commit must stop.
-            remote=page.evaluate("""async id=>{const F=await import('/assets/mind-map-note/backup-format.mjs');const h=await(await navigator.storage.getDirectory()).getFileHandle('backup.cluster-notes'),{repo,heads}=await F.decodeRepository(await (await h.getFile()).text()),records=heads.get(id).records;records.meta={...records.meta,name:'Remote edit'};const next=await F.commitEntry(repo,id,records,'full',null);const raw=F.encodeRepository(next.repo),w=await h.createWritable();await w.write(raw);await w.close();return raw}""",ids['note'])
+            remote=page.evaluate("""async id=>{const F=await import('/assets/mind-map-note/backup-format.mjs');const h=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository').then(d=>d.getFileHandle('cluster-note-'+id+'.cluster-notes')),{repo,heads}=await F.decodeRepository(await (await h.getFile()).text()),records=heads.get(id).records;records.meta={...records.meta,name:'Remote edit'};const next=await F.commitEntry(repo,id,records,'full',null);const raw=F.encodeRepository(next.repo),w=await h.createWritable();await w.write(raw);await w.close();return raw}""",ids['note'])
             rename_node('local-wins.md')
             assert commit('增量備份','備份版本衝突')==remote
             assert commit('差異備份','備份版本衝突')==remote
             final=commit('完整備份')
             assert json.loads(final)['notes'][0]['full']['records']['meta']['name']=='Portable note'
             # Independent browser profile/device imports the portable file.
-            ctx2,page2,actor2,note2=device(final);assert actor2==actor
+            # Populate thirteen other independent notes and a non-repository file.
+            extra=page.evaluate("""async()=>{const F=await import('/assets/mind-map-note/backup-format.mjs'),out={};for(let i=0;i<13;i++){const id='remote-'+i;out['cluster-note-'+id+'.cluster-notes']=F.encodeRepository((await F.commitEntry(F.emptyRepository(),id,{meta:{id,name:'Remote note '+i,createdAt:i}},'full',null)).repo)}return out}""")
+            ctx2,page2,actor2,note2=device({'cluster-note-'+ids['note']+'.cluster-notes':final,**extra,'unrelated.txt':'do not read'});assert actor2==actor
             mount_and_grant(page2,note2,actor2)
+            assert 0<len(page2.evaluate("window.backupReads"))<=6
+            expect(note2.locator('.note-repository-hint')).to_contain_text('尚未全部同步')
+            # Import more only on demand. No read of non-repository files.
+            for _ in range(4):
+                more=note2.locator('.note-repository-footer button')
+                if not more.is_visible():break
+                more.click()
+                page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||!document.querySelector('.note-repository-footer button').disabled")
             expect(note2.locator('.note-card').filter(has_text='Portable note')).to_be_visible()
+            assert len(page2.evaluate("window.backupReads"))==14 and 'unrelated.txt' not in page2.evaluate("window.backupReads")
             verification=page2.evaluate("""async ([actor,ids])=>{const B=await import('/assets/mind-map-note/backup-data.mjs'),F=await import('/assets/mind-map-note/backup-format.mjs'),L=await import('/assets/mind-map-note/loading.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs'),db=await L.openDb(),s=await openChatStore(actor);
-              try{const snapshot=await B.collectNote(db,actor,ids.note,s),h=await(await navigator.storage.getDirectory()).getFileHandle('backup.cluster-notes'),{heads}=await F.decodeRepository(await(await h.getFile()).text());return {same:snapshot.hash===heads.get(ids.note).hash,chat:snapshot.records['chat:chat'].messages[0].text,attachment:atob(snapshot.records['file:file:single']),edge:snapshot.records['edge:chat:file'],draft:snapshot.records['chat:chat'].draft,large:atob(snapshot.records['file:group:large']).length,small:atob(snapshot.records['file:group:small'])}}finally{db.close();s.close()}}""",[actor2,ids])
+              try{const snapshot=await B.collectNote(db,actor,ids.note,s),h=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository').then(d=>d.getFileHandle('cluster-note-'+ids.note+'.cluster-notes')),{heads}=await F.decodeRepository(await(await h.getFile()).text());return {same:snapshot.hash===heads.get(ids.note).hash,chat:snapshot.records['chat:chat'].messages[0].text,attachment:atob(snapshot.records['file:file:single']),edge:snapshot.records['edge:chat:file'],draft:snapshot.records['chat:chat'].draft,large:atob(snapshot.records['file:group:large']).length,small:atob(snapshot.records['file:group:small'])}}finally{db.close();s.close()}}""",[actor2,ids])
             assert verification=={'same':True,'chat':'Portable conversation','attachment':'# Portable attachment','edge':{'from':'chat','to':'file'},'draft':'Draft across devices','large':400000,'small':'group member'},verification
             # Same key never overwrites a local rename on re-import.
             page2.evaluate("""async ([actor,note])=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{await L.manageProject(db,actor,await L.readProject(db,actor,note),'Keep local edit')}finally{db.close()}}""",[actor2,ids['note']])
-            note2.locator('.note-local-storage').click();d2=note2.locator('.note-backup-dialog');d2.get_by_role('button',name='重新讀取並導入').click()
-            expect(d2.locator('.note-backup-status')).to_contain_text('保留本機 1');d2.get_by_role('button',name='前往掛載管理').click()
-            expect(page2.locator('#permissionHost').get_by_text('backup.cluster-notes',exact=True)).to_be_visible()
-            expect(page2.locator('#permissionHost').get_by_role('button',name='0C',exact=True)).to_be_visible()
+            page2.evaluate("window.backupReads=[]")
+            note2.locator('.note-local-storage').click()
+            expect(note2.locator('.note-repository-hint')).to_contain_text('保留本機')
+            expect(note2.locator('.note-backup-dialog')).not_to_be_visible()
+            assert page2.evaluate("window.backupReads")==[]
             assert page2.evaluate("""async ([actor,note])=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{return(await L.readProject(db,actor,note)).name}finally{db.close()}}""",[actor2,ids['note']])=='Keep local edit'
+            # A child-specific DENY is not bypassed by AUTO on the directory.
+            page2.evaluate("""async actor=>{const F=await import('/assets/mind-map-note/backup-format.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),{childId}=await import('/assets/permission-registry/resource-id.mjs'),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor}),name='cluster-note-denied.cluster-notes';try{await r.set(childId(localStorage.getItem('cluster-o2:note-backup-mount:'+actor),name),{R:'-',W:'-',X:'-',D:'-'});const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),h=await dir.getFileHandle(name,{create:true}),w=await h.createWritable();await w.write(F.encodeRepository((await F.commitEntry(F.emptyRepository(),'denied',{meta:{id:'denied',name:'Denied note',createdAt:20}},'full',null)).repo));await w.close()}finally{r.dispose();p.close()}}""",actor2)
+            page2.evaluate("window.backupReads=[]")
+            note2.locator('.note-local-storage').click()
+            expect(note2.locator('.note-repository-footer button')).to_be_visible()
+            for _ in range(5):
+                more=note2.locator('.note-repository-footer button')
+                if not more.is_visible():break
+                more.click()
+                page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||!document.querySelector('.note-repository-footer button').disabled")
+            expect(note2.locator('.note-repository-footer button')).not_to_be_visible()
+            expect(note2.locator('.note-repository-hint')).to_contain_text('尚未全部同步')
+            assert page2.evaluate("window.backupReads")==[]
+            assert page2.evaluate("""async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{return await L.readProject(db,actor,'denied')}finally{db.close()}}""",actor2) is None
+            # Cancelling the native directory chooser preserves the existing mount.
+            page2.evaluate("()=>{window.showDirectoryPicker=async()=>{throw new DOMException('cancel','AbortError')}}")
+            note2.locator('.note-local-storage').click()
+            expect(note2.locator('.note-local-storage')).to_contain_text('已啟用 · notes-repository')
+            page2.locator('#permissionNav').evaluate('e=>e.click()')
+            expect(page2.locator('#permissionHost').get_by_text('notes-repository',exact=True)).to_be_visible()
             assert not errors,errors
-            print('Real mounted OPFS file: full/differential/incremental, conflicts, cross-device re-encryption, local-key preservation')
+            print('Real mounted OPFS directory: full/differential/incremental, conflicts, cross-device re-encryption, local-key preservation')
             ctx2.close();ctx.close();browser.close()
         finally:server.terminate();server.wait(timeout=10)
 if __name__=='__main__':main()

@@ -185,7 +185,7 @@ def main():
                 for lang in range(6):
                     page.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
                     storage=note.locator('.note-local-storage')
-                    expect(storage.locator('.note-storage-copy>span')).to_have_text(('本地存儲','Local storage','Stockage local','ローカル保存','Almacenamiento local','स्थानीय भंडारण')[lang])
+                    expect(storage.locator('.note-storage-copy>span')).to_have_text(('導入存儲庫','Import repository','Importer le dépôt','保存先を取り込む','Importar repositorio','भंडार आयात करें')[lang])
                     assert note.locator('.note-title-row').evaluate('''e=>{const h=e.querySelector('h2').getBoundingClientRect(),b=e.querySelector('button').getBoundingClientRect(),r=e.getBoundingClientRect();return h.right<=b.left&&Math.abs(b.right-r.right)<1&&b.width>0&&e.scrollWidth<=e.clientWidth+1}'''),(width,lang)
                     actions=note.locator('.note-head-actions')
                     expect(actions.locator('button')).to_have_count(3)
