@@ -7,7 +7,8 @@ import {childId} from '../permission-registry/resource-id.mjs';
 import {openChatStore} from '../chat/storage.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 export const noteResource=id=>'mindmap:'+id;
-export const attachmentResource=n=>'mindmap-file:'+JSON.stringify(n.ownedFile?['upload',n.note,n.id]:[n.ref?.roomId??n.roomId,n.ref?.seq??n.seq,n.ref?.fileId??n.fileId]);
+// Note-owned uploads inherit the note root. Legacy external references keep their source guard.
+export const attachmentResource=n=>n.ownedFile?noteResource(n.note):'mindmap-file:'+JSON.stringify([n.ref?.roomId??n.roomId,n.ref?.seq??n.seq,n.ref?.fileId??n.fileId]);
 const integer=(s,defaultValue=null,min=0,max=Number.MAX_SAFE_INTEGER)=>{if(s===undefined&&defaultValue!==null)return defaultValue;if(typeof s!=='string'||!/^\d+$/.test(s)||!Number.isSafeInteger(+s)||+s<min||+s>max)throw fail('INVALID_ARGUMENT');return +s};
 const parseJSON=s=>{try{return JSON.parse(s)}catch{throw fail('INVALID_ARGUMENT')}};
 const plainNode=({actor,cx,cy,...node})=>node;
@@ -51,7 +52,7 @@ export function createMindMapApi({actorId,registry}){
     });
    }
    const {row,g}=await graphFor(a.note),resource=noteResource(a.note);
-   let permissionTarget=resource;if(a.id&&op.startsWith('permission.')){const n=(await g.read(a.id)).node;permissionTarget=n.type==='chat'?childId(resource,'chat-'+n.id):attachmentResource(n)}
+   let permissionTarget=resource;if(a.id&&op.startsWith('permission.')){const n=(await g.read(a.id)).node;if(n.ownedFile&&op==='permission.set')throw fail('INVALID_ARGUMENT');permissionTarget=n.type==='chat'?childId(resource,'chat-'+n.id):attachmentResource(n)}
    if(op==='permission.get'&&context.owner)return {policy:encodeHex(await registry.get(permissionTarget))};
    if(op==='permission.set'){
     if(!context.owner||a.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
@@ -83,7 +84,7 @@ export function createMindMapApi({actorId,registry}){
      }else{
       if(n.type!=='attachment')throw fail('INVALID_NODE_TYPE');
       // External room/file references are separately denied by default.
-      const fileCheck=await grant(attachmentResource(n),['R']);await fileCheck();
+      const fileCheck=n.ownedFile?check:await grant(attachmentResource(n),['R']);await fileCheck();
       if(!n.ownedFile&&a.file!==undefined)throw fail('INVALID_ARGUMENT');const s=await chat(),offset=integer(a.offset,0),length=integer(a.length,65536,1,65536);
       const f=n.ownedFile?ownedMember((await g.ownedDescriptor(n.id)).node,a.file??null):await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
       if(offset>f.size)throw fail('INVALID_RANGE');const end=Math.min(f.size,offset+length);let bytes=new Uint8Array(end-offset);

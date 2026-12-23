@@ -152,7 +152,15 @@ def main():
             expect(peer_canvas.locator('.mm-edge path')).to_have_attribute('d',__import__('re').compile('M.*L'))
             page.bring_to_front()
             start_x=a.evaluate('e=>parseFloat(e.style.left)')
-            box=a.bounding_box();page.mouse.move(box['x']+5,box['y']+25);page.mouse.down();page.mouse.move(box['x']+45,box['y']+40,steps=5);page.mouse.up()
+            box=a.bounding_box();page.mouse.move(box['x']+5,box['y']+25);page.mouse.down();edge_before=canvas.locator('.mm-edge path').get_attribute('d')
+            page.mouse.move(box['x']+45,box['y']+40,steps=5)
+            # The SVG endpoints follow the live cards BEFORE the write commits.
+            edge_during=canvas.locator('.mm-edge path').get_attribute('d')
+            assert edge_during!=edge_before
+            def endpoints():
+                return canvas.evaluate(r'''root=>{const ns=[...root.querySelectorAll(".mm-node")].map(n=>[parseFloat(n.style.left)+92,parseFloat(n.style.top)+36]);const coords=root.querySelector(".mm-edge path").getAttribute("d").match(/-?\d+(?:\.\d+)?/g).map(Number);return coords.length===4&&ns.every(n=>[[coords[0],coords[1]],[coords[2],coords[3]]].some(p=>n.every((x,i)=>Math.abs(x-p[i])<.1)))}''')
+            assert endpoints()
+            page.mouse.up()
             page.wait_for_function('x=>Array.from(document.querySelectorAll(".mm-node")).find(e=>e.textContent.includes("Node A updated")).style.left===x+"px"',arg=start_x+40)
             peer.wait_for_function('x=>Math.abs(parseFloat(Array.from(document.querySelectorAll(".mm-node")).find(e=>e.textContent.includes("Node A updated")).style.left)-x)<.1',arg=start_x+40)
             peer.close()
@@ -166,9 +174,21 @@ def main():
             chooser.value.set_files({'name':'owned.md','mimeType':'text/markdown','buffer':b'# Uploaded note'})
             expect(canvas.locator('.mm-node')).to_have_count(3)
             expect(canvas.locator('.mm-node .attachment-badge')).to_have_text('MD')
+            expect(canvas.get_by_role('button',name='⚙ 權限')).to_have_count(0)
+            selected=canvas.locator('.mm-node[aria-pressed=true]')
+            expect(selected).to_have_count(1)
+            expect(selected).to_have_css('border-top-width','3px')
+            page.wait_for_function('()=>{const e=document.querySelector(".mm-node[aria-pressed=true]"),u=document.querySelector(".mm-node[aria-pressed=false]");return e&&u&&getComputedStyle(e).backgroundColor!==getComputedStyle(u).backgroundColor}')
             canvas.get_by_role('button',name='↗ 開啟').click()
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_be_visible(timeout=10000)
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_contain_text('Uploaded note')
+            expect(canvas).to_be_visible()
+            expect(page.locator('#notesWorkspace')).to_have_attribute('inert','')
+            expect(page.locator('#workspaceMapName')).to_have_text('Map test')
+            expect(page.locator('#workspaceChatName')).to_be_hidden()
+            expect(chat.locator('#workspace')).to_be_hidden()
+            expect(chat.locator('.footer')).to_be_hidden()
+            expect(chat.locator('body')).to_have_css('background-color','rgba(0, 0, 0, 0)')
             chat.locator('#mdv-mode').click()
             expect(chat.locator('#mdv-source')).to_have_value('# Uploaded note')
             chat.locator('#mdv-source').fill('# Uploaded note\n\nEdited')
@@ -178,9 +198,11 @@ def main():
             chat.locator('#mdv-mode').click()
             expect(chat.locator('#mdv-document')).to_contain_text('Edited')
             page.go_back(wait_until='commit')
+            expect(page.locator('#chatWorkspace')).to_be_hidden()
             expect(canvas).to_be_visible()
+            expect(page.locator('#notesWorkspace')).not_to_have_attribute('inert','')
             # Actual CommandCore read of the existing encrypted Chat and
-            # attachment; source RWXD must be granted separately.
+            # attachment; note-owned files must inherit only the root policy.
             cli_reads=page.evaluate('''async actor=>{
               const {openDb}=await import('/assets/mind-map-note/loading.mjs');
               const {createGraphStore}=await import('/assets/mind-map-note/graph.mjs');
@@ -197,9 +219,15 @@ def main():
                  const result=await core.execute('MindMap chat read --note '+note+' --id '+chat.id);
                  if(result.status!=='SUCCESS'||!result.result.messages.some(m=>m.text.includes('MindMap fixture reply')))throw Error(JSON.stringify(result));
                  const command='MindMap attachment read --note '+note+' --id '+file.id;
+                 await registry.set(noteResource(note),{R:'-',W:'-',X:'-',D:'-'});
                  const denied=await core.execute(command);if(denied.error!=='RWXD_DENIED')throw Error(JSON.stringify(denied));
                  if(!file.ownedFile||file.fileVersion!==2||file.ref||file.chatId)throw Error('Upload must not reference a chat');
-                 await registry.set(attachmentResource(file),p);
+                 // A stale pre-upgrade node grant must not bypass the root.
+                 await registry.set('mindmap-file:'+JSON.stringify(['upload',note,file.id]),p);
+                 const stillDenied=await core.execute(command);if(stillDenied.error!=='RWXD_DENIED')throw Error(JSON.stringify(stillDenied));
+                 await registry.set(noteResource(note),p);
+                 const inherited=await core.execute('MindMap permission get --note '+note+' --id '+file.id);
+                 if(inherited.status!=='SUCCESS'||inherited.result.policy!=='08')throw Error(JSON.stringify(inherited));
                  const allowed=await core.execute(command+' --offset 0 --length 5');if(allowed.status!=='SUCCESS'||atob(allowed.result.data)!=='# Upl'||allowed.result.next!==5)throw Error(JSON.stringify(allowed));
                  const encrypted=await new Promise((ok,no)=>{const q=db.transaction('map-file-data').objectStore('map-file-data').get([actor,note,file.id,0]);q.onsuccess=()=>ok(q.result);q.onerror=()=>no(q.error)});
                  if(!encrypted?.iv||!(encrypted.data instanceof ArrayBuffer)||new TextDecoder().decode(encrypted.data).includes('Uploaded note'))throw Error('Unencrypted file');
@@ -254,13 +282,17 @@ def main():
               const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs');
               const {openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),{createMindMapApi,attachmentResource,noteResource}=await import('/assets/mind-map-note/cli.mjs'),{createCommandCore}=await import('/assets/command-core/index.mjs');
               const note=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId,db=await L.openDb(),ps=await openPermissionStorage(),registry=createPermissionRegistry({store:ps,actorId:actor});
-              const g=G.createGraphStore(db,actor,note),node=(await g.list()).nodes.find(n=>n.files?.length===2),core=createCommandCore({actorId:actor,storage:localStorage,engine:{execute(){throw Error('wrong engine')}},approve:async()=> 'once',audit:()=>true,mindMapApi:createMindMapApi({actorId:actor,registry})});
+              let resourceQueries=0;const g=G.createGraphStore(db,actor,note),node=(await g.list()).nodes.find(n=>n.files?.length===2),core=createCommandCore({actorId:actor,storage:localStorage,engine:{execute(){throw Error('wrong engine')}},approve:async d=>{if(d.kind==='resource')resourceQueries++;return 'once'},audit:()=>true,mindMapApi:createMindMapApi({actorId:actor,registry})});
               try{
                if(node.ref||node.chatId||node.files[0].id===node.files[1].id)throw Error('invalid group identity');
                const cmd='MindMap attachment read --note '+note+' --id '+node.id+' --file '+node.files[1].id;
+               await registry.set(noteResource(note),{R:'-',W:'-',X:'-',D:'-'});
                const denied=await core.execute(cmd);if(denied.error!=='RWXD_DENIED')throw Error(JSON.stringify(denied));
-               const p={R:'A',W:'-',X:'-',D:'-'};await registry.set(noteResource(note),p);await registry.set(attachmentResource(node),p);
+               const p={R:'A',W:'-',X:'-',D:'-'};await registry.set(noteResource(note),p);
                const got=await core.execute(cmd+' --offset 2 --length 4');if(got.status!=='SUCCESS'||atob(got.result.data)!=='Beta')throw Error(JSON.stringify(got));
+               await registry.set(noteResource(note),{...p,R:'Q'});
+               const queried=await core.execute(cmd+' --offset 2 --length 4');if(queried.status!=='SUCCESS'||resourceQueries!==1)throw Error('Expected a single note approval: '+JSON.stringify(queried)+' / '+resourceQueries);
+               await registry.set(noteResource(note),p);
                return true;
               }finally{core.dispose();registry.dispose();ps.close();db.close()}
             }''',actor)
@@ -272,6 +304,9 @@ def main():
             group.locator('.attachment-arrow').click()
             collection=chat.locator('.attachment-dialog:modal')
             expect(collection.locator('.attachment-title')).to_have_text('My files')
+            expect(canvas).to_be_visible()
+            expect(chat.locator('#workspace')).to_be_hidden()
+            expect(page.locator('#workspaceMapName')).to_have_text('Map test')
             expect(collection.locator('.attachment-list .attachment-row')).to_have_count(2)
             collection.get_by_text('beta.md',exact=True).click()
             expect(chat.locator('#mdv-document')).to_contain_text('Beta')
@@ -281,6 +316,7 @@ def main():
             expect(chat.locator('#mdv-status')).to_have_text('已儲存')
             chat.locator('#mdv-close').click();expect(collection).to_be_visible()
             collection.get_by_role('button',name='關閉').click()
+            expect(page.locator('#chatWorkspace')).to_be_hidden()
             expect(canvas).to_be_visible()
             manager()
             with page.expect_download() as dl:
@@ -307,7 +343,10 @@ def main():
                 expect(canvas.locator('.mm-node')).to_have_count(3)
                 canvas.get_by_role('button',name='↗ 開啟').click()
                 expect(chat.locator(selector).first).to_be_visible(timeout=15000)
+                expect(canvas).to_be_visible()
+                expect(chat.locator('#workspace')).to_be_hidden()
                 page.go_back(wait_until='commit')
+                expect(page.locator('#chatWorkspace')).to_be_hidden()
                 expect(canvas).to_be_visible()
                 with page.expect_download() as dl:
                     canvas.get_by_role('button',name='↓ 下載').click()

@@ -30,7 +30,7 @@
     const shade=mix(bg,black,.80);
     const vars={bg:css(bg),panel:css(panel),fg:css(ink),muted:css(accessible(mix(bg,ink,.65))),
       border:css(border),'control-border':css(controlBorder),hover:css(hover),selected:css(selected),
-      pressed:css(pressed),'selected-fg':css(ink),'selected-edge':css(accessible(mix(selected,ink,.35),[selected,panel],3)),
+      pressed:css(pressed),'selected-fg':css(ink),'map-selected':css(ink===white?pressed:mix(bg,black,.60)),'map-selected-fg':css(white),'selected-edge':css(accessible(mix(selected,ink,.35),[selected,panel],3)),
       accent:css(accent),error:css(accessible([235,70,85])),
       shadow:`rgba(${shade.join(',')},.28)`,scrim:`rgba(${shade.join(',')},.48)`};
     return {vars,scheme:ink===white?'dark':'light',safe:target=>css(accessible(target))};

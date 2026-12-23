@@ -109,7 +109,9 @@ const mapSpecs={
 };
 const mapDescriptions={
  'node create':['Create chat node; attachments require a local user upload','建立聊天室節點；附件由使用者本機上傳','Créer un chat ; joindre un fichier via import local','チャットノード作成；添付はユーザーがアップロード','Crear nodo de chat; los adjuntos requieren carga local','चैट नोड बनाएँ; अटैचमेंट के लिए स्थानीय अपलोड आवश्यक है'],
- 'attachment read':['Read a Note attachment by byte range (RWXD)','按位元組範圍讀取筆記附件（RWXD）','Lire une pièce jointe par plage d’octets (RWXD)','ノート添付をバイト範囲で読み取る (RWXD)','Leer adjunto por intervalo de bytes (RWXD)','बाइट सीमा से नोट अटैचमेंट पढ़ें (RWXD)']
+ 'attachment read':['Read attachment byte range using note RWXD; legacy references also require source access','按位元組範圍讀取附件（沿用筆記 RWXD；舊引用另需來源權限）','Lire les octets avec les droits de la note ; les anciennes références exigent aussi les droits source','ノートのRWXDで添付のバイト範囲を読み取る（旧参照は元の権限も必要）','Leer bytes con RWXD de la nota; las referencias antiguas requieren acceso de origen','नोट के RWXD से अटैचमेंट पढ़ें; पुराने संदर्भों को स्रोत अनुमति भी चाहिए'],
+ 'permission get':['Read permission; uploads inherit the note','查詢權限；上傳附件沿用筆記權限','Lire les droits ; les fichiers importés héritent de la note','権限確認；アップロード添付はノートから継承','Consultar permisos; los archivos cargados heredan los de la nota','अनुमति पढ़ें; अपलोड नोट की अनुमति पाते हैं'],
+ 'permission set':['Set note permissions; no separate permission for uploads','設定筆記權限；上傳附件無獨立權限','Définir les droits de la note ; aucun droit séparé pour les imports','ノート権限を設定；アップロード添付の個別権限なし','Configurar derechos de la nota; sin permisos separados para cargas','नोट की अनुमति सेट करें; अपलोड की अलग अनुमति नहीं है']
 };
 export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,[required,optional,operation]])=>Object.freeze({
  id:'MindMap '+path,action:'mindmap.'+path.replace(' ','.'),operation,engine:'MindMap',mode:'MINDMAP',version:VERSION,
