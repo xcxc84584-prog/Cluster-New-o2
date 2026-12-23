@@ -239,10 +239,19 @@ test('quota-capped incomplete stream settles reported use, emits a recoverable e
 });
 
 test('exact count unavailable fails without estimating, reserving or generating',async()=>{
- for(const count of [()=>new Response(null,{status:403}),()=>Response.json({input_tokens:'12'}),()=>{throw Error('unreachable')} ]){
+ const cases=[
+  [()=>new Response(null,{status:403}),422,'MODEL_ACCESS_DENIED'],
+  [()=>Response.json({input_tokens:'12'}),502,'MODEL_TOKEN_COUNT_INVALID_COUNT'],
+  [()=>{throw Error('unreachable')},503,'MODEL_TOKEN_COUNT_UNAVAILABLE'],
+ ];
+ for(const [count,status,code] of cases){
   const f=fixture();
   const result=await chatRoute(req(base()),env,f.db,{count,fetcher:()=>assert.fail('must not generate without a count')});
-  assert.equal(result.status,503);assert.equal((await result.json()).error.code,'MODEL_TOKEN_COUNT_UNAVAILABLE');assert.equal(f.admitted(),0);
+  assert.equal(result.status,status);
+  const body=await result.json();
+  assert.equal(body.error.code,code);
+  assert.equal(body.error.diagnostic.stage,'TOKEN_COUNT');
+  assert.equal(f.admitted(),0);
  }
 });
 

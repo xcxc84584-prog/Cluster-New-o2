@@ -64,7 +64,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
       meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
      },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1,plugin?{imagine:true,web:true}:null);
      let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
-     try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+     try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model,round:meter.rounds});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
      }finally{addUsage(roundUsage)}
      const result=response.result();log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
      if(result.finish!=='tool_calls'){
@@ -142,7 +142,13 @@ export function createChatLinker({request,tool,audit=()=>true}){
         result=await plugin({source:'chat',command:d.command,payload:d.payload,taskId:runId,callId:id,signal,onProgress:evt=>emitPlugin({state:'running',intermediate:true,...evt})});
         if(!result||typeof result.status!=='string')result=toolFailure({code:'PLUGIN_UNAVAILABLE'},d);
         else if(result.status!=='SUCCESS'){
-         const error=toolFailure({code:result.error?.code||result.error_code||(typeof result.error==='string'?result.error:'PLUGIN_EXECUTION_FAILED')},d);
+         const errCode=result.error?.code||result.error_code||(typeof result.error==='string'?result.error:'PLUGIN_EXECUTION_FAILED');
+         const error=toolFailure({
+          code:errCode,
+          ...(Array.isArray(result.error?.missing)?{missing:result.error.missing}:{}),
+         },d);
+         const safeHint=typeof (result.error?.hint||result.error?.repair_hint)==='string'?String(result.error.hint||result.error.repair_hint).slice(0,200):null;
+         if(safeHint&&!error.error.hint)error.error.hint=safeHint;
          result={...result,summary:null,error:error.error,error_code:error.error.code};
         }
        }catch(e){result=toolFailure({code:signal.aborted?'PLUGIN_CANCELLED':e?.code||'PLUGIN_UNAVAILABLE'},d);}
@@ -183,10 +189,23 @@ export function createChatLinker({request,tool,audit=()=>true}){
    throw Object.assign(Error('TOOL_ROUND_LIMIT'),{code:'TOOL_ROUND_LIMIT'});
   }catch(e){
    const error=timer.aborted&&!userSignal.aborted?fault(PROFILE_ERRORS.deadline):e;
-   log('chain',userSignal.aborted?'CANCELLED':'ERROR',error.code||'CHAT_FAILED');
-   // The Worker explicitly rejected or settled a quota-limited round. There is
-   // no active provider call to recover or tool continuation to replay.
-   try{await checkpointState(error.code==='DAILY_QUOTA_EXCEEDED'?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':userSignal.aborted?'CANCELLED':'FAILED',{error:error.code||'CHAT_FAILED'});}catch{}
+   const code=error.code||'CHAT_FAILED';
+   const KNOWN_MODEL_FAILURES=new Set([
+    'API_KEY_INVALID','MODEL_ACCESS_DENIED','MODEL_ENDPOINT_UNSUPPORTED','MODEL_REDIRECT_BLOCKED',
+    'MODEL_TOKEN_COUNT_UNSUPPORTED','MODEL_TOKEN_COUNT_INVALID_REQUEST','MODEL_TOKEN_COUNT_INVALID_RESPONSE',
+    'MODEL_TOKEN_COUNT_INVALID_COUNT','MODEL_TOKEN_COUNT_UNAVAILABLE','MODEL_RATE_LIMITED',
+    'MODEL_OUTPUT_LIMIT_REACHED','MODEL_INCOMPLETE','MODEL_PROVIDER_FAILED','MODEL_RESPONSE_INVALID',
+    'PROVIDER_REJECTED','PROVIDER_UNAVAILABLE','WEB_MODEL_UNAVAILABLE','DAILY_QUOTA_EXCEEDED',
+    'COLLAB_BUDGET_EXCEEDED','INVALID_MODEL_CAP','INVALID_MESSAGES','INVALID_REQUEST','INVALID_RESPONSE_ITEMS',
+    'TOOLS_DISABLED',PROFILE_ERRORS.tools,PROFILE_ERRORS.budget,PROFILE_ERRORS.loop,PROFILE_ERRORS.request,
+    PROFILE_ERRORS.history,
+   ]);
+   const status=userSignal.aborted?'CANCELLED':KNOWN_MODEL_FAILURES.has(code)?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':'FAILED';
+   log('chain',userSignal.aborted?'CANCELLED':'ERROR',code);
+   try{emit({type:'error',code,status,diagnostic:error.diagnostic??null});}catch{}
+   // The Worker explicitly rejected or settled a quota-limited / known-failed round.
+   // There is no active provider call to recover or tool continuation to replay.
+   try{await checkpointState(status,{error:code,...(error.diagnostic?{diagnostic:error.diagnostic}:{})});}catch{}
    throw error;
   }
  }});
