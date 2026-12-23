@@ -1,15 +1,21 @@
 // Owner-local merge preparation. No filesystem mutation in this module.
 // A divergent text merge accepts only disjoint edits; ambiguous changes fail closed.
 import {digest,encode,fail,scan} from '../stream/core.mjs';
+import {compactTextRanges} from '../artifact/text-collab.mjs';
 import {TRANSFER_POLICY as policy} from '../core/ai-main-core.mjs';
 const utf8=new TextEncoder();
 const decode=b=>{try{return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(b)}catch{throw fail('UNSUPPORTED_ENCODING')}};
 const valid=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 export const NATIVE_MERGE_ENABLED=true;
+const low=(s,i)=>{const n=s.charCodeAt(i);return n>=0xdc00&&n<=0xdfff};
+const wellFormed=s=>typeof s==='string'&&(s.isWellFormed?s.isWellFormed():decode(utf8.encode(s))===s);
 function edit(base,next){
  let start=0,end=base.length,nextEnd=next.length;
  while(start<end&&start<nextEnd&&base[start]===next[start])start++;
+ // A shared high or low surrogate is not an independently editable byte.
+ if(start>0&&(low(base,start)||low(next,start)))start--;
  while(end>start&&nextEnd>start&&base[end-1]===next[nextEnd-1]){end--;nextEnd--}
+ if(low(base,end)||low(next,nextEnd)){end++;nextEnd++;}
  return {start,end,value:next.slice(start,nextEnd)};
 }
 // Use bounded line LCS for independent hunks, with character-level refinement
@@ -42,19 +48,22 @@ function edits(base,next){
  flush();return hunks;
 }
 export function mergeText(base,local,proposed){
+ if(![base,local,proposed].every(wellFormed))throw fail('UNSUPPORTED_ENCODING');
  if(local===proposed||proposed===base)return local;
  if(local===base)return proposed;
- const a=edits(base,local),b=edits(base,proposed);
- const all=[...a];
- for(const next of b){
-  let duplicate=false;
-  for(const prior of a){
-   if(prior.start===next.start&&prior.end===next.end&&prior.value===next.value){duplicate=true;break}
-   if(prior.start===next.start||!(prior.end<=next.start||next.end<=prior.start))throw fail('COLLAB_MERGE_CONFLICT');
-  }
-  if(!duplicate)all.push(next);
+ const changes=[...edits(base,local),...edits(base,proposed)];
+ // Convert all edit boundaries in one linear pass without repeated prefix
+ // encoding or a whole-document offset table. The shared planner uses bytes.
+ const boundaries=[...new Set(changes.flatMap(e=>[e.start,e.end]))].sort((a,b)=>a-b),positions=new Map();
+ let at=0,bytes=0;
+ for(const boundary of boundaries){
+  while(at<boundary){const cp=base.codePointAt(at);bytes+=cp<0x80?1:cp<0x800?2:cp<0x10000?3:4;at+=cp>0xffff?2:1;}
+  if(at!==boundary)throw fail('UNSUPPORTED_ENCODING');positions.set(boundary,bytes);
  }
- all.sort((x,y)=>x.start-y.start);
+ const asRange=e=>({...e,range:{offset:positions.get(e.start),delete_length:positions.get(e.end)-positions.get(e.start)}});
+ const {accepted:all,conflicts}=compactTextRanges(changes.map(asRange),
+  {identical:(a,b)=>a.start===b.start&&a.end===b.end&&a.value===b.value});
+ if(conflicts.length)throw fail('COLLAB_MERGE_CONFLICT');
  let cursor=0;const out=[];
  for(const e of all){if(e.start<cursor)throw fail('COLLAB_MERGE_CONFLICT');out.push(base.slice(cursor,e.start),e.value);cursor=e.end}
  out.push(base.slice(cursor));return out.join('');

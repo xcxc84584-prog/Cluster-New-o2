@@ -7,7 +7,7 @@ import {PDF_STYLES} from './pdf-compose.mjs';
 import {PDF_NODES,PDF_COMMANDS} from './registry.mjs';
 import {encode,scan,digest as byteDigest} from '../stream/core.mjs';
 const enc=new TextEncoder();
-export const pdfUsage=d=>d.draftSize+(d.commit?.size??0)+(d.rendered?.size??0);
+export const pdfUsage=d=>d.draftSize+(d.commit?.size??0)+(d.rendered?.size??0)+(d.historyBytes??(d.history??[]).reduce((n,h)=>n+(h.size??0),0));
 function assertBudget(state,next,limit){if(state.docs.reduce((sum,d)=>sum+pdfUsage(d.id===next.id?next:d),0)>limit)throw artifactError('ARTIFACT_ROOM_LIMIT')}
 function source(s,limit){if(typeof s!=='string'||s.includes('\0')||/[\uD800-\uDFFF]/u.test(s))throw artifactError('ARTIFACT_INVALID_MARKDOWN');if(enc.encode(s).length>limit)throw artifactError('ARTIFACT_TOO_LARGE');return s}
 const fileName=s=>{if(typeof s!=='string'||s!==s.trim()||s.length>128||!/^.+\.pdf$/i.test(s)||s.startsWith('.')||s.includes('..')||/[\\/<>:"|?*\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/u.test(s)||/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./i.test(s))throw artifactError('ARTIFACT_INVALID_NAME');return s.normalize('NFC')};

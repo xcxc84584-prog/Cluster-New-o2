@@ -178,7 +178,7 @@ def build(*, pages_only=False, worker_only=False):
             (out/"workspace.html").write_text(workspace,encoding="utf-8")
             shutil.copyfile(ROOT/"ui"/"workspace-sidebar.js",out/"assets"/"workspace-sidebar.js")
             shutil.copyfile(ROOT/"ui"/"permission-host.mjs",out/"assets"/"permission-host.mjs")
-            shutil.copyfile(ROOT/"ui"/"agent-bridge.mjs",out/"assets"/"agent-bridge.mjs")
+            (out/"assets"/"agent-bridge.mjs").write_text((ROOT/"ui"/"agent-bridge.mjs").read_text(encoding="utf-8").replace("../modules/core/ai-main-core.mjs","./core/ai-main-core.mjs"),encoding="utf-8")
             permission = out/"assets"/"permission-registry"
             permission.mkdir(exist_ok=True)
             for name in ("index.mjs","resource-id.mjs","inheritance.mjs","storage.mjs","mounts.mjs","mount-storage.mjs","bridge.mjs","panel.mjs","panel.css"):

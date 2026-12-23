@@ -179,6 +179,43 @@ async function exerciseOutbox(sendA,sendB,admin){
  assert.equal(n.n,2);
 }
 
+async function exerciseBatchOutbox(sendA,sendB,admin){
+ const actor=id(),otherId=id();
+ const authority=createCollabAuthority({query:sendA,verifiedActorId:actor});
+ const otherAuthority=createCollabAuthority({query:sendB,verifiedActorId:otherId});
+ await authority.create(first());
+ for(let revision=0;revision<31;revision++)await authority.enqueue({treeId:'tree',expected:revision,operationId:id(),taskId:'batch-'+revision});
+ await otherAuthority.create(first());
+ let trips=0;
+ const outbox=createCollabOutbox({query:async(sql,args)=>{trips++;return sendA(sql,args)},verifiedActorId:actor});
+ assert.deepEqual(await outbox.drainBatched(),{delivered:32,retried:0,stale:0,round_trips:1,mode:'SQL_ATOMIC_BATCH'});
+ assert.equal(trips,1);
+ const inbox=await admin('SELECT revision FROM cluster_o2_collab.event_inbox WHERE actor_id=$1 ORDER BY revision',[actor]);
+ assert.deepEqual(inbox,Array.from({length:32},(_,revision)=>({revision})));
+ assert.equal((await outbox.drainBatched()).delivered,0);
+ const [otherCount]=await admin('SELECT count(*)::int AS n FROM cluster_o2_collab.event_inbox WHERE actor_id=$1',[otherId]);
+ assert.equal(otherCount.n,0);
+ // Lost response after commit: next drain cannot re-deliver.
+ await authority.enqueue({treeId:'tree',expected:31,operationId:id(),taskId:'lost-response'});
+ const lost=createCollabOutbox({query:async(sql,args)=>{await sendA(sql,args);throw Error('fixture lost response')},verifiedActorId:actor});
+ await assert.rejects(lost.drainBatched(),/fixture lost response/);
+ assert.equal((await outbox.drainBatched()).delivered,0);
+ // Actual database trigger failure in the second event rolls back all
+ // deliveries and claims in this SQL transaction; retry preserves order.
+ await authority.enqueue({treeId:'tree',expected:32,operationId:id(),taskId:'first-retry'});
+ await authority.enqueue({treeId:'tree',expected:33,operationId:id(),taskId:'second-retry'});
+ await admin(`CREATE FUNCTION cluster_o2_collab.test_batch_abort() RETURNS trigger LANGUAGE plpgsql AS $fixture$
+ BEGIN IF NEW.delivered_at IS NOT NULL AND NEW.revision=34 THEN RAISE EXCEPTION 'fixture batch abort'; END IF; RETURN NEW; END $fixture$;
+ CREATE TRIGGER test_batch_abort BEFORE UPDATE ON cluster_o2_collab.outbox_delivery FOR EACH ROW EXECUTE FUNCTION cluster_o2_collab.test_batch_abort()`,[]);
+ try{
+  await assert.rejects(outbox.drainBatched(),/fixture batch abort/);
+  const [n]=await admin('SELECT count(*)::int AS n FROM cluster_o2_collab.event_inbox WHERE actor_id=$1 AND revision>=33',[actor]);
+  assert.equal(n.n,0);
+ }finally{await admin('DROP TRIGGER test_batch_abort ON cluster_o2_collab.outbox_delivery; DROP FUNCTION cluster_o2_collab.test_batch_abort()',[]);}
+ assert.equal((await outbox.drainBatched()).delivered,2);
+ assert.equal((await outbox.drainBatched()).delivered,0);
+}
+
 async function exerciseCertificates(sendA,sendB,admin){
  const actor=id(),otherActor=id(),baseVersion='a'.repeat(64),treeId='tree',taskId='proof-task';
  for(const [query,owner] of [[sendA,actor],[sendB,otherActor]]){
@@ -317,6 +354,7 @@ test('PostgreSQL Collab authority: competing connections, tenant scope, idempote
   await exerciseLeases(a,b,admin);
   const outbox=await readFile(outboxMigration,'utf8');await admin(outbox);await admin(outbox);
   await exerciseOutbox(a,b,admin);
+  await exerciseBatchOutbox(a,b,admin);
   const cert=await readFile(certificateMigration,'utf8');await admin(cert);await admin(cert);
   await exerciseCertificates(a,b,admin);
   await fixtureAuditSchema(admin);
@@ -340,6 +378,7 @@ test('local PostgreSQL engine smoke with the same SQL and fixture (not separate 
   await exerciseLeases(query,query,query);
   const outbox=await readFile(outboxMigration,'utf8');await db.exec(outbox);await db.exec(outbox);
   await exerciseOutbox(query,query,query);
+  await exerciseBatchOutbox(query,query,query);
   const cert=await readFile(certificateMigration,'utf8');await db.exec(cert);await db.exec(cert);
   await exerciseCertificates(query,query,query);
   await fixtureAuditSchema(sql=>db.exec(sql));

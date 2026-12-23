@@ -18,7 +18,7 @@ body{margin:8px;font:14px system-ui;--fg:#231a35;--bg:#f6e9ff;--border:#876caa;-
 SETUP = """async()=>{
  const {createCommandCore}=await import('/modules/command-core/index.mjs');
  const {mountWpsPanel}=await import('/modules/wps/panel.mjs');
- const {ARTIFACT_COMMANDS}=await import('/modules/artifact/registry.mjs');
+ const {ARTIFACT_COMMANDS,TEXT_COMMANDS}=await import('/modules/artifact/registry.mjs');
  let panel, received, seq=0;
  const events=[],collabCalls=[];
  const note=event=>{events.unshift(event);panel?.refreshHistory();return true;};
@@ -26,7 +26,7 @@ SETUP = """async()=>{
    approve:detail=>panel.authorization(detail),audit:note,collabApi:async(op,args)=>{collabCalls.push({op,args});return {runtimeEnabled:true,mergeEnabled:false,mode:'READ_ONLY'}}});
  panel=mountWpsPanel(document.querySelector('#host'),{core,mounts:{list:async()=>[]},readLogs:()=>events,
   executeArtifact:async({command,content,signal})=>{
-   const commandPath=command.trim().split(/\\s+/).slice(0,3).join(' '), descriptor=ARTIFACT_COMMANDS.find(c=>c.path===commandPath);
+   const commandPath=command.trim().split(/\\s+/).slice(0,3).join(' '), descriptor=[...ARTIFACT_COMMANDS,...TEXT_COMMANDS].find(c=>c.path===commandPath);
    if(!descriptor)throw Error('UNKNOWN');
    const operation_id='op-'+(++seq);
    const attrs={command:descriptor.path,source_channel:'web',artifact_id:'art_fixture'};
@@ -41,7 +41,7 @@ SETUP = """async()=>{
    return {status,error};
   }});
  window.fixture={review:()=>{window.reviewResult=null;void core.authorizeArtifact({source:'chat',commandId:'artifact.pdf.review-page',
-  roomId:'room-a',artifactId:'art_review',page:2,revision:4},{verify:()=>true}).then(g=>{window.reviewResult=g();});},localize:i=>panel.setLanguage(i),received:()=>received,collabCalls:()=>collabCalls,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale]};
+  roomId:'room-a',artifactId:'art_review',page:2,revision:4},{verify:()=>true}).then(g=>{window.reviewResult=g();});},localize:i=>panel.setLanguage(i),received:()=>received,collabCalls:()=>collabCalls,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale],textDescription:(locale)=>TEXT_COMMANDS.find(x=>x.path==='artifact text read-range').description[locale]};
 }"""
 
 
@@ -205,6 +205,38 @@ def main():
         page.evaluate('fixture.review()')
         page.wait_for_function('reviewResult === true')
         expect(control('auth')).to_be_hidden()
+        # Text uses the same registry, localized search, permissions and gateway.
+        control('search').fill('artifact text')
+        expect(page.locator('[data-command^="artifact text "]')).to_have_count(11)
+        actions=('create','write','append','read','read-range','inspect','patch','validate','commit','export','delete')
+        for action in actions:
+            expect(row('artifact text '+action).locator('.wps-mode')).to_have_text('AUTO')
+            assert '## artifact text '+action in exported
+        for i, locale in enumerate(('zh','en','fr','ja','es','hi')):
+            page.evaluate('i=>fixture.localize(i)',i)
+            description=page.evaluate('l=>fixture.textDescription(l)',locale)
+            control('search').fill(description)
+            expect(row('artifact text read-range')).to_contain_text(description)
+        page.evaluate('fixture.localize(1)')
+        control('search').fill('artifact text patch')
+        row('artifact text patch').locator('.wps-mode').click()
+        control('choices').locator('button').filter(has_text='DENY').click()
+        control('save').first.click()
+        expect(row('artifact text patch').locator('.wps-mode')).to_have_text('DENY')
+        control('input').fill('artifact text patch --id art_fixture --offset 0 --delete-length 0')
+        expect(control('payload')).to_be_visible()
+        expect(control('mounts')).to_be_hidden()
+        control('payload').fill('native text')
+        control('run').click()
+        expect(control('output')).to_contain_text('DENIED')
+        row('artifact text patch').locator('.wps-mode').click()
+        control('choices').locator('button').filter(has_text='QUERY').click()
+        control('save').first.click()
+        control('run').click()
+        expect(control('auth')).to_contain_text('room-a')
+        control('once').click()
+        expect(control('output')).to_contain_text('SUCCESS')
+        assert page.evaluate('fixture.received().content')=='native text'
         browser.close()
 
 

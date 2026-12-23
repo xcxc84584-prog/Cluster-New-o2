@@ -5,13 +5,14 @@ import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX
 import {pdfArtifactPlugin,pdfUsage} from './pdf.mjs';
 import {templateArtifactPlugin} from './templates.mjs';
 import {referenceArtifactPlugin} from './references.mjs';
-export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin]);
+import {textArtifactPlugin,textMetadata} from './text.mjs';
+export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin,textArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
 // MCP calls are accepted only through the trusted browser host authorization.
 const sources=new Set(['chat','web','mcp']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
-const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render','repair']);
+const writes=new Set(['create','write','append','patch','validate','commit','export','delete','compose','render','repair']);
 function tokens(input){
  if(typeof input!=='string'||!input.trim()||input.length>MAX_ARTIFACT_COMMAND_CHARS||/[\u0000-\u0008\u000a-\u001f\u007f]/u.test(input))throw artifactError('ARTIFACT_INVALID_COMMAND');
  const out=[];let i=0;
@@ -123,7 +124,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
      ...(route?.command.chatOnly&&Number.isSafeInteger(ctx.page)?{pdf_review_page:ctx.page,pdf_review_revision:ctx.revision}:{}),
      ...(stage==='END'&&wasmBytes?{wasm_linear_bytes:wasmBytes}:{}),
      ...(stage==='END'&&Number.isSafeInteger(answer?.version)?{published_version:answer.version}:{}),
-     location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+     location:stage==='END'&&answer?.error?.location?answer.error.location:'modules/artifact/cli.mjs:runOne'}}))!==false;
   }catch{return false;/* No document content or transport exception enters logs. */}};
 
   let began=false;
@@ -168,9 +169,11 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     if(!error&&route.command.parts[2]==='template'&&route.command.action==='use')progress('PDF_TEMPLATE_LOADED');
     answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
-   const saved=await store.load(guard);
+   const scoped=typeof store.openScoped==='function'?await store.openScoped(route.params.id??null,guard,{action:route.command.action,params:route.params}):null;
+   const saved=scoped?scoped.state:await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
-   const state=saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
+   const state=scoped?saved:saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
+   const persist=(changedId=null)=>scoped?scoped.save(state,guard,changedId):store.save(state,guard);
    const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]);
    const key=ctx.callId&&writes.has(route.command.action)?JSON.stringify([ctx.source,ctx.taskId,ctx.callId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]):null;
    const fingerprint=key?(await artifactDigest(JSON.stringify([ctx.commandId,ctx.messageId,Object.entries(route.params).sort(([a],[b])=>a.localeCompare(b)),content??null]))).sha256:null;
@@ -190,7 +193,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    // Legacy or manually created drafts have no AI owner. Published content stays
    // readable/exportable, but another task may not mutate its working copy.
    const owned=state.docs.find(d=>d.id===route.params.id);
-   const edits= !['create','read','inspect','check','stream-read','export','review-page'].includes(route.command.action);
+   const edits= !['create','read','read-range','inspect','check','stream-read','export','review-page'].includes(route.command.action);
    if(ctx.source==='mcp'&&edits&&owned&&(owned.ownerMcpSession!==ctx.agentSession||owned.published))throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
    if(ctx.source==='chat'&&edits&&owned&&(!ctx.taskId||owned.ownerTask!==ctx.taskId||owned.published))
     throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
@@ -212,20 +215,28 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     else state.repairAttempts.push({task,count:1,updated:now()});
     state.receipts.push({key,fingerprint,answer:result(ctx.command,ctx.artifactId,null,'PDF_REPAIR_RESULT_UNKNOWN')});
     if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.shift();
-    guard();await store.save(state,guard);guard();
+    guard();await persist();guard();
     progress('PDF_REPAIR',count+1,PDF_QUALITY_POLICY.repairAttempts);
    }
    const pdfAction=route.command.parts[1]==='pdf'?route.command.action:null;
    if(pdfAction==='commit')progress('PDF_COMMITTING');
    if(pdfAction==='export')progress('PDF_EXPORTING');
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary,binaryTextChunks:scoped?.binaryTextChunks===true});
    if(out.dirty&&out.doc){
     if(route.command.action==='create'){out.doc.ownerTask=ctx.source==='chat'?ctx.taskId:null;if(ctx.source==='mcp')out.doc.ownerMcpSession=ctx.agentSession;}
     else if(edits&&ctx.source==='web'){out.doc.ownerTask=null;delete out.doc.ownerMcpSession;}
     if(route.command.action==='export'&&!out.error)out.doc.published=true;
    }
-   const artifact=artifactMetadata(out.doc);
+   const baseArtifact=artifactMetadata(out.doc);
+   const artifact=out.doc?.kind==='text'?{...baseArtifact,...textMetadata(out.doc)}:baseArtifact;
    answer=result(ctx.command,artifact.id,artifact,out.error);
+   if(out.doc?.kind==='text'){
+    answer.revision=out.doc.revision;
+    if(answer.error&&out.doc.validation){
+     const diagnostic=!out.doc.validation.integrity?.ok?out.doc.validation.integrity:out.doc.validation.version_availability;
+     if(diagnostic?.error_code===answer.error.code){answer.error.location=diagnostic.location;answer.error.repair_hint=diagnostic.repair_hint;}
+    }
+   }
    if(out.content!==undefined)answer.content=out.content;
    if(out.quality){answer.quality={...out.quality};delete answer.quality.textFingerprint;measureQuality(out.quality);}
    if(out.range)answer.range=out.range;
@@ -235,7 +246,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(guardedRepair){const reserved=state.receipts.find(x=>x.key===key);reserved.answer=answer;}
    else if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.splice(0,state.receipts.length-CHAT_POLICY.artifactReceipts);}
    guard();
-   if(out.dirty||guardedRepair||key&&!out.error)await store.save(state,guard);
+   if(out.dirty||guardedRepair||key&&!out.error)await persist(out.dirty?out.doc?.id??null:null);
    if(!out.error){
     if(['write','append','compose'].includes(pdfAction))progress('PDF_SOURCE_SAVED');
     if(pdfAction==='commit'&&out.dirty)progress('PDF_COMMITTED');
@@ -243,7 +254,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    }
    return answer;
   }catch(error){
-   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
+   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);if(typeof error?.location==='string')answer.error.location=error.location;if(typeof error?.repair_hint==='string')answer.error.repair_hint=error.repair_hint;return answer;
   }finally{
    if(repairStarted)observePdf('PDF_REPAIR_END');
    if(!began)await log('START',null,ctx.artifactId);
@@ -253,7 +264,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
  return Object.freeze({run(input){
   if(queued>=CHAT_POLICY.artifactQueue)return Promise.resolve(result(null,null,null,'ARTIFACT_BUSY'));
   queued++;
-  const pending=tail.then(()=>runOne(input)).finally(()=>{queued--;});
+  const pending=tail.then(()=>typeof store.runExclusive==='function'?store.runExclusive(()=>runOne(input)):runOne(input)).finally(()=>{queued--;});
   tail=pending.catch(()=>{});
   return pending;
  }});

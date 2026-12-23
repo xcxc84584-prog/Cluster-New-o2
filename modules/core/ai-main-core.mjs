@@ -104,3 +104,49 @@ export const COLLAB_CERTIFICATE_POLICY=Object.freeze({leaseTtlSeconds:60});
 
 // Bounds for the staged System Log projection; mirror the ceiling in migration 015.
 export const COLLAB_AUDIT_POLICY=Object.freeze({batchSize:32,maxBatchSize:128});
+
+// Text Plugin V1.3 authority policy (Standard 11: MainCore is the single source
+// of truth for thresholds, limits, polling cadence, and supported formats).
+// Values are benchmark-tunable defaults, never hardcoded inside Task logic cores.
+// Claim polling is a scheduling hint only; server session/fence verification
+// remains authoritative and all active-task validation is unchanged.
+export const AGENT_CLAIM_POLICY=Object.freeze({
+ baseMs:second,idleStepMs:second,idleMaxMs:10*second,failureMaxMs:30*second,
+ jitterMs:250,offlineMs:10*second,heartbeatMs:15*second,concurrency:4
+});
+
+export const TEXT_PLUGIN_POLICY=Object.freeze({
+ schemaVersion:1,
+ directBlobMaxBytes:64*KiB,
+ chunkBytes:64*KiB,
+ streamThresholdBytes:8*MiB,
+ maxFileBytes:STORAGE_POLICY.artifactFileBytes,
+ maxReadRangeBytes:512*KiB,
+ maxDocuments:STORAGE_POLICY.artifactDocuments,
+ maxHistoryVersions:32,
+ maxOutboxBatch:32,
+ maxOutboxLimit:128,
+ collabSnapshotMaxBytes:900000,
+ gcGraceMs:24*60*minute,
+ rwxdaBits:5,
+ pollIntervalsMs:Object.freeze({active:3000,waitingPermission:5000,idle:10000,agedMs:60*second,backoffFactor:1.5,backoffMax:15000,offlineMs:10000}),
+ supportedExtensions:Object.freeze([
+  '.txt','.log','.csv','.c','.cpp','.h','.hpp','.py','.js','.mjs','.cjs',
+  '.ts','.tsx','.jsx','.html','.htm','.css','.svg','.json','.jsonl',
+  '.xml','.yaml','.yml','.toml','.ini','.conf','.sql','.sh','.bat',
+  '.rs','.go','.java','.kt','.swift','.cs','.rb','.php','.typ','.tex','.cfg'
+ ]),
+ sandboxExtensions:Object.freeze(['.html','.htm','.svg']),
+});
+
+// Unified logging policy contract (Standard 12). High-frequency PERF events may
+// be sampled; SECURITY and COMMIT records must never be dropped by sampling.
+export const PLUGIN_LOGGING_POLICY=Object.freeze({
+ schemaVersion:1,
+ categories:Object.freeze(['EC','HTTP','PERF','SECURITY']),
+ severities:Object.freeze(['TRACE','DEBUG','INFO','WARN','ERROR','FATAL']),
+ maxMessageChars:512,
+ maxLocationChars:256,
+ redactedKeys:Object.freeze(['authorization','cookie','set-cookie','api_key','apikey','token','secret','password','private_key','o2_flow_key','o2_database_url','content','text','payload']),
+});
+

@@ -3,6 +3,7 @@
 import {CHAT_POLICY} from '../core/ai-profile.mjs';
 import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 import {createArtifactCli} from '../artifact/cli.mjs';
+import {defaultTextFormats,isValidTextAttachment} from '../artifact/text-engine.mjs';
 import {analyzeExample} from './pdf-analysis.mjs';
 import {renderPdf} from './pdf-render.mjs';
 const mdType='text/markdown';
@@ -10,6 +11,8 @@ const enc=new TextEncoder();
 const decoder=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
 const fail=code=>Object.assign(new Error(code),{code});
 export const isMarkdownFile=file=>/\.(md|markdown)$/i.test(file?.name||'')&&Number.isSafeInteger(file?.size)&&file.size>=0&&file.size<=(file.artifactId?CHAT_POLICY.artifactFileBytes:STORAGE_POLICY.attachmentUploadBytes);
+export const isTextFile=file=>!isMarkdownFile(file)&&isValidTextAttachment(file);
+export const textMimeFor=name=>defaultTextFormats.mimeFor(name);
 export function markdownText(file,{preview=false}={}){
  if(!isMarkdownFile(file)||typeof file.data!=='string')throw fail('INVALID_MARKDOWN');
  const comma=file.data.indexOf(',');
@@ -30,6 +33,13 @@ export function markdownText(file,{preview=false}={}){
 function fileFor(record){
  if(record.kind==='pdf'&&record.blob instanceof Blob)return {name:record.name,type:'application/pdf',size:record.size,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID(),_blob:record.blob};
  if(record.kind==='pdf'){const raw=atob(record.data),bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));if(bytes.length!==record.size)throw fail('PDF_SIZE_MISMATCH');return {name:record.name,type:'application/pdf',size:record.size,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID(),_blob:new Blob([bytes],{type:'application/pdf'})};}
+ if(record.kind==='text'){
+  const mime=record.mimeType||defaultTextFormats.mimeFor(record.name);
+  const meta={name:record.name,type:mime,size:record.size,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID(),...(record.security?.sandbox_required?{_sandbox:true,_noExecute:true}:{})};
+  const blob=record.blob instanceof Blob?record.blob:new Blob([enc.encode(record.text??'')],{type:mime});
+  if(blob.size!==record.size)throw fail('TEXT_SIZE_MISMATCH');
+  return {...meta,_blob:blob};
+ }
  const bytes=enc.encode(record.text);
  const meta={name:record.name,type:mdType,size:bytes.length,artifactId:record.artifact_id,artifactVersion:record.version,artifactHash:record.sha256,_file:crypto.randomUUID()};
  if(bytes.length>RENDER_POLICY.markdownRenderBytes)return {...meta,_blob:new Blob([bytes],{type:mdType})};

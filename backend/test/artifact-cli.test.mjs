@@ -23,7 +23,7 @@ const fixture=(options={})=>{
 };
 
 test('Markdown registry, localized descriptors, and strict argument grammar',()=>{
- assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf','artifact.pdf.template','artifact.pdf.reference']);
+ assert.deepEqual(artifactCliRegistry.nodes.map(x=>x.id),['artifact','artifact.md','artifact.pdf','artifact.pdf.template','artifact.pdf.reference','artifact.text']);
  assert.equal(artifactCliRegistry.commands.filter(c=>c.mode==='md').length,9);
  for(const entry of artifactCliRegistry.commands)for(const lang of ['zh','en','fr','ja','es','hi'])assert.ok(entry.description[lang]);
  assert.equal(parseArtifactCommand('artifact md create --name "雙語 README.md"').params.name,'雙語 README.md');

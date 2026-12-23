@@ -1,0 +1,11 @@
+dialog.textv{position:fixed;inset:0;width:100%;height:100dvh;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0;box-sizing:border-box;background:var(--bg);color:var(--ink);overflow:hidden}
+dialog.textv[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.textv-header,.textv-footer{display:grid;grid-template-columns:44px minmax(0,1fr) 44px;align-items:center;gap:8px;padding:8px 12px;background:var(--surface);min-width:0}
+.textv-header{border-bottom:1px solid var(--line);padding-top:max(8px,env(safe-area-inset-top))}
+.textv-footer{border-top:1px solid var(--line);padding-bottom:max(8px,env(safe-area-inset-bottom))}
+.textv-title,.textv-position{text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.textv .textv-button{width:44px;height:44px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);cursor:pointer}
+.textv-button:disabled{opacity:.55;cursor:default}
+.textv-button svg{width:19px;height:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.textv-forward svg{transform:rotate(180deg)}
+.textv-content{margin:0;padding:16px;overflow:auto;overscroll-behavior:contain;min-width:0;min-height:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.65 ui-monospace,SFMono-Regular,Consolas,monospace;background:var(--bg);color:var(--ink);tab-size:4}

@@ -100,7 +100,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(op!=='room'){
       if(!/^[A-Za-z0-9_-]{1,180}$/.test(args.room||''))throw fail('ARTIFACT_ROOM_UNAVAILABLE');
       try{route=parseArtifactCommand(args.command)}catch(e){throw fail(e.artifactCode||"INVALID_ARGUMENT")}
-      if(!['md','pdf'].includes(route.command.parts[1])||route.command.chatOnly||(op==='run'?['template','reference'].includes(route.command.parts[2]):mcpArtifactCatalog(route.command)!==op))throw fail('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
+      if(!['md','pdf','text'].includes(route.command.parts[1])||route.command.chatOnly||(op==='run'?['template','reference'].includes(route.command.parts[2]):mcpArtifactCatalog(route.command)!==op))throw fail('COLLAB_MCP_ARTIFACT_UNSUPPORTED');
       if(args['content-base64']!==undefined){
        const value=args['content-base64'];
        if(value.length%4||!/^[A-Za-z0-9+/]*={0,2}$/.test(value))throw fail('INVALID_ARGUMENT');

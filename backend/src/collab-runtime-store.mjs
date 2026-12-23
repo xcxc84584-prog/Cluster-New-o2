@@ -1,6 +1,8 @@
 // Trusted internal port only. Distinct from the V41 authority and never exposed
 // to HTTP/MCP. Only the schema owner can use migration 016.
 import {digest} from '../../modules/stream/core.mjs';
+import {COLLAB_FACTOR,TEXT_PLUGIN_POLICY as textPolicy} from '../../modules/core/ai-main-core.mjs';
+import {assertRuntimeReferencePayload} from '../../modules/artifact/text-collab.mjs';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const id=/^[A-Za-z0-9_-]{1,128}$/;
 const fail=code=>Object.assign(Error(code),{code});
@@ -9,10 +11,50 @@ export function createRuntimeStore({query,verifiedActorId,treeId}){
  const actorId=verifiedActorId.toLowerCase();
  return Object.freeze({
   async read(){const [row]=await query('SELECT state FROM cluster_o2_collab_runtime.runtime_state WHERE actor_id=$1::uuid AND tree_id=$2',[actorId,treeId]);return row?.state??null;},
+  // Staging owner port only: use the same advisory lock and receipt/CAS as
+  // commit_runtime. The full state never crosses the Worker/SQL boundary.
+  // We still update a JSONB snapshot in PostgreSQL; this is not a separate
+  // persisted lease table or an assertion of reduced PostgreSQL write I/O.
+  async renew({taskId,agentId,fence,generation},operationId=crypto.randomUUID()){
+   if(!id.test(taskId||'')||!id.test(agentId||'')||!Number.isSafeInteger(fence)||fence<1||
+    !Number.isSafeInteger(generation)||generation<1||!uuid.test(operationId))throw fail('COLLAB_INVALID_RUNTIME');
+   const fingerprint=digest(JSON.stringify(['TASK_LEASE_RENEWED',actorId,treeId,taskId,agentId,fence,generation]));
+   const sql=`WITH lock AS MATERIALIZED (
+    SELECT pg_advisory_xact_lock(hashtextextended('o2-runtime:'||$1::uuid::text||':'||$2,0))
+   ), current_state AS MATERIALIZED (
+    SELECT r.revision,r.state,floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS instant
+    FROM lock CROSS JOIN cluster_o2_collab_runtime.runtime_state r
+    WHERE r.actor_id=$1::uuid AND r.tree_id=$2
+   ), eligible AS MATERIALIZED (
+    SELECT s.*,t.ordinality-1 AS task_index,
+     least((s.state->>'deadline')::bigint,s.instant+(s.state->'limits'->>'leaseSeconds')::bigint*1000) AS expiry
+    FROM current_state s CROSS JOIN LATERAL jsonb_array_elements(s.state->'tasks') WITH ORDINALITY t(task,ordinality)
+    CROSS JOIN LATERAL jsonb_array_elements(s.state->'agents') a(agent)
+    WHERE s.revision<2147483647 AND s.state->>'mode' IS DISTINCT FROM 'READ_ONLY'
+     AND (s.state->>'deadline')::bigint>s.instant AND (s.state->'limits'->>'leaseSeconds')::bigint BETWEEN $7::int AND $8::int
+     AND t.task->>'id'=$3 AND t.task->>'agentId'=$4 AND t.task->>'state'='RUNNING'
+     AND (t.task->>'fence')::bigint=$5::bigint AND (t.task->>'expiresAt')::bigint>s.instant
+     AND a.agent->>'id'=$4 AND a.agent->>'state'<>'TERMINATED' AND (a.agent->>'generation')::bigint=$6::bigint
+   ), prepared AS MATERIALIZED (
+    SELECT revision,jsonb_set(jsonb_set(state,ARRAY['tasks',task_index::text,'expiresAt'],to_jsonb(expiry),false),
+      ARRAY['revision'],to_jsonb(revision+1),false) AS state FROM eligible
+   ) SELECT COALESCE((SELECT CASE WHEN octet_length(state::text)>$11::int THEN 'COLLAB_SNAPSHOT_LIMIT'
+     ELSE cluster_o2_collab_runtime.commit_runtime($1::uuid,$2,revision,$9::uuid,$10,state,'TASK_LEASE_RENEWED') END
+     FROM prepared),'STALE_FENCING_TOKEN') AS status`;
+   const {min,max}=COLLAB_FACTOR.leaseSeconds;
+   for(let retry=0;retry<16;retry++){
+    const [row]=await query(sql,[actorId,treeId,taskId,agentId,String(fence),String(generation),min,max,operationId,fingerprint,textPolicy.collabSnapshotMaxBytes]);
+    if(['COMMITTED','REPLAYED'].includes(row?.status))return row.status;
+    if(row?.status==='STATE_CONFLICT')continue;
+    throw fail(['STALE_FENCING_TOKEN','COLLAB_SNAPSHOT_LIMIT','IDEMPOTENCY_CONFLICT'].includes(row?.status)?row.status:'COLLAB_COMMIT_UNKNOWN');
+   }
+   throw fail('COLLAB_STATE_CONFLICT');
+  },
   async commit(expected,state,event,operationId=crypto.randomUUID()){
    if(state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
+   assertRuntimeReferencePayload(state);
    const payload=JSON.stringify(state);
-   if(new TextEncoder().encode(payload).length>900000)throw fail('COLLAB_SNAPSHOT_LIMIT');
+   if(new TextEncoder().encode(payload).length>textPolicy.collabSnapshotMaxBytes)throw fail('COLLAB_SNAPSHOT_LIMIT');
    const fingerprint=digest(JSON.stringify([expected,event.type,payload]));
    const [row]=await query('SELECT cluster_o2_collab_runtime.commit_runtime($1::uuid,$2,$3::int,$4::uuid,$5,$6::jsonb,$7) AS status',[actorId,treeId,expected,operationId,fingerprint,payload,event.type]);
    if(!['COMMITTED','REPLAYED','STATE_CONFLICT','IDEMPOTENCY_CONFLICT'].includes(row?.status))throw fail('COLLAB_COMMIT_UNKNOWN');
@@ -69,8 +111,9 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
   async commit(expected,state,event,operationId=crypto.randomUUID()){
    if(state.mode!=='READ_ONLY'||state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
    if(remote&&state.remoteSessionId!==remoteSessionId)throw fail('COLLAB_REMOTE_DENIED');
+   assertRuntimeReferencePayload(state);
    const payload=JSON.stringify(await transform(state,true));
-   if(encoder.encode(payload).length>900000)throw fail('COLLAB_SNAPSHOT_LIMIT');
+   if(encoder.encode(payload).length>textPolicy.collabSnapshotMaxBytes)throw fail('COLLAB_SNAPSHOT_LIMIT');
    const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(JSON.stringify([expected,event.type,state]))));
    const fn='cluster_o2_collab_runtime.commit_session_tree($1,$2,$3::int,$4::uuid,$5,$6::jsonb,$7)';
    const [row]=await query(remote?claim(8,9,10)+`SELECT CASE WHEN EXISTS(SELECT 1 FROM claim) THEN ${fn} ELSE 'COLLAB_REMOTE_DENIED' END AS status`:`SELECT ${fn} AS status`,

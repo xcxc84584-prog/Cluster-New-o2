@@ -84,9 +84,9 @@ export function createChatLinker({request,tool,audit=()=>true}){
      if(call.function?.name==='artifact_cli'){
       const started=performance.now(),id=call.id;
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
-       const match=typeof args?.command==='string'?args.command.match(/^artifact (md|pdf) (create|read|inspect|write|append|validate|commit|export|delete|compose|render|repair|check|review-page|template)\b/):null;
+       const match=typeof args?.command==='string'?args.command.match(/^artifact (md|pdf|text) (create|read-range|read|inspect|write|append|patch|validate|commit|export|delete|compose|render|repair|check|review-page|template)\b/):null;
        const action=match?.[2];
-       const op=({read:'READ',inspect:'SEARCH',write:'UPDATE',append:'UPDATE',create:'WRITE',delete:'DELETE'})[action]||'USE';
+       const op=({read:'READ','read-range':'READ',inspect:'SEARCH',write:'UPDATE',append:'UPDATE',patch:'UPDATE',create:'WRITE',delete:'DELETE'})[action]||'USE';
        const emitArtifact=data=>emit({type:'tool',id,op,target:action?match[1].toUpperCase()+' · '+action:'artifact_cli',data});
       emitArtifact({state:'running'});
       if(!artifact || ++meter.artifactCalls>CHAT_POLICY.maxArtifactCalls)result={status:'ERROR',error:{code:artifact?'ARTIFACT_CALL_LIMIT':'ARTIFACT_UNAVAILABLE'}};

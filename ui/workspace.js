@@ -98,7 +98,7 @@ Object.assign(dict,{chat:['聊天室','Chat','Discussion','チャット','Chat',
 let loadingJobs=new Map(),showTimer,hideTimer,shownAt=0;
 function progressJob(total,immediate=false){const key=Symbol();loadingJobs.set(key,{done:0,total});clearTimeout(hideTimer);if(loadingJobs.size===1&&$('globalLoader').hidden){clearTimeout(showTimer);showTimer=setTimeout(()=>{if(loadingJobs.size){$('globalLoader').hidden=false;shownAt=performance.now();updateLoading()}},160);}if(immediate&&$('globalLoader').hidden){clearTimeout(showTimer);$('globalLoader').hidden=false;shownAt=performance.now()}updateLoading();return {step(){const job=loadingJobs.get(key);if(job){job.done=Math.min(job.total,job.done+1);updateLoading();}},finish(){loadingJobs.delete(key);if(loadingJobs.size)updateLoading();else{clearTimeout(showTimer);window.clusterProgress?.(1,1);if(!$('globalLoader').hidden){$('globalProgress').value=100;$('globalPercent').textContent='100%';hideTimer=setTimeout(()=>{if(!loadingJobs.size)$('globalLoader').hidden=true},Math.max(0,250-(performance.now()-shownAt)));}}}};}
 function updateLoading(){let done=0,total=0;for(const j of loadingJobs.values()){done+=j.done;total+=j.total;}if(!total)return;const p=Math.round(done/total*100);$('globalProgress').value=p;$('globalPercent').textContent=p+'%';window.clusterProgress?.(done,total);}
-let permissionWorkspace=null,permissionLoading=false,permissionEpoch=0,workspaceViewKey=null;
+let permissionWorkspace=null,permissionLoading=null,permissionEpoch=0,workspaceViewKey=null;
 if('scrollRestoration' in history)history.scrollRestoration='manual';
 function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).catch(()=>{});mapStorePromise=null;noteChat=null;$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();}
 let currentPage='logs';
@@ -276,18 +276,31 @@ function switchPage(page){
  syncNoteToolbar();syncChatToolbar();syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='chat')openChat();else if(page==='notes'){void openNotes();if(noteChat)void resumeMapChat();}else if(account)load();}
 }
 async function openModule(page,e){
- e.preventDefault();if(!account)return;if(page)switchPage(page);if(permissionLoading||permissionWorkspace)return;
- const progress=progressJob(4);permissionLoading=true;const epoch=permissionEpoch;$('permissionError').hidden=true;$('wpsError').hidden=true;
- try{
- const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
- const attached=await attachPermissionWorkspace($('permissionHost'),{account,language:+$('lang').value,wpsHost:$('wpsHost'),collector,executeArtifact:options=>{
-   const execute=$('chatFrame').contentWindow?.clusterArtifactWeb;
-   if(typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
-    return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
-   return execute(options);
-  },onProgress:()=>progress.step(),onEvent:(type,message)=>collector?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})});
- if(epoch!==permissionEpoch)attached.dispose();else {permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();}
- }catch{collector?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;}finally{permissionLoading=false;progress.finish();}
+ e.preventDefault();if(!account)return;if(page)switchPage(page);if(permissionWorkspace)return permissionWorkspace;
+ // Chat tools and OAuth/focus recovery may arrive while the first caller is
+ // loading authority. Join the same promise instead of returning early.
+ if(permissionLoading)return permissionLoading;
+ const progress=progressJob(4),epoch=permissionEpoch,owner=account,log=collector;
+ const live=()=>epoch===permissionEpoch&&account?.id===owner.id&&account?.kind===owner.kind;
+ $('permissionError').hidden=true;$('wpsError').hidden=true;
+ const job=(async()=>{
+  try{
+   const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
+   if(!live())return null;
+   const attached=await attachPermissionWorkspace($('permissionHost'),{account:owner,language:+$('lang').value,wpsHost:$('wpsHost'),collector:log,executeArtifact:options=>{
+    const execute=$('chatFrame').contentWindow?.clusterArtifactWeb;
+    if(!live()||typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
+     return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
+    return execute(options);
+   },onProgress:()=>progress.step(),onEvent:(type,message)=>{if(live())log?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})}});
+   if(!live()){attached.dispose();return null;}
+   permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();
+   return attached;
+  }catch{if(live()){log?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;}return null;}
+  finally{if(permissionLoading===job)permissionLoading=null;progress.finish();}
+ })();
+ permissionLoading=job;
+ return job;
 }
 // OAuth often completes in a different tab. Start the executor on the existing
 // workspace without requiring a navigation to WPS or Permissions.
@@ -376,7 +389,7 @@ function syncChatModal(){
   if(open)noteAttachmentOpened=true;
   else if(noteAttachmentOpened&&!noteChatBusy){noteAttachmentOpened=false;queueMicrotask(()=>{if(noteAttachmentVisible()&&!$('chatFrame').contentDocument?.querySelector('dialog:modal'))void returnFromMapChat()})}
  }
- const full=Boolean(doc?.querySelector('dialog.mdv:modal'));
+ const full=Boolean(doc?.querySelector('dialog.mdv:modal,dialog.textv:modal'));
  const wasFull=document.body.hasAttribute('data-chat-document');
  if(full&&!wasFull){
   const viewport=doc.getElementById('workspace');

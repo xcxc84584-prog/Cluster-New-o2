@@ -14,6 +14,9 @@ ROOT=Path(__file__).resolve().parents[1]
 FIRST='# Generated document\n\n| A | B |\n|---|---|\n| 1 | 2 |\n'
 LAST='\n## Second section\n\nMath: $x^2$ and retained source.\n'
 FULL=FIRST+LAST
+TEXT_FIRST='A'*65534+'😀<script>window.textViewerExecuted=true</script>'
+TEXT_LAST='\n native text attachment\n'
+TEXT_FULL=TEXT_FIRST+TEXT_LAST
 
 def main():
     with TemporaryDirectory() as tmp, sync_playwright() as p:
@@ -49,7 +52,9 @@ def main():
                     if b['op']!='stream':
                         route.fulfill(json={'output':{'used':0,'limit':100000}})
                         return
-                    vals=[json.loads(x['content']) for x in b['messages'] if x['role']=='tool']
+                    last_user=max(i for i,x in enumerate(b['messages']) if x['role']=='user')
+                    text_mode='Generate a Text attachment.' in str(b['messages'][last_user]['content'])
+                    vals=[json.loads(x['content']) for x in b['messages'][last_user+1:] if x['role']=='tool']
                     results[:]=vals
                     assert b['tools'] is True
                     assert all(x['status']=='SUCCESS' for x in vals), vals
@@ -62,14 +67,23 @@ def main():
                         (f'artifact md commit --id {ident}',None),
                         (f'artifact md export --id {ident} --target chat',None),
                     ]
+                    if text_mode:
+                        cmds=[
+                            ('artifact text create --name native.html',None),
+                            (f'artifact text write --id {ident} --content-ref content_inline',TEXT_FIRST),
+                            (f'artifact text append --id {ident} --content-ref content_inline',TEXT_LAST),
+                            (f'artifact text validate --id {ident}',None),
+                            (f'artifact text commit --id {ident}',None),
+                            (f'artifact text export --id {ident} --target chat',None),
+                        ]
                     i=len(vals)
                     if i<len(cmds):
                         command,content=cmds[i]
-                        delta={'tool_calls':[{'index':0,'id':f'artifact-test-{i}','function':
+                        delta={'tool_calls':[{'index':0,'id':f'artifact-{"text" if text_mode else "md"}-{i}','function':
                             {'name':'artifact_cli','arguments':json.dumps({'command':command,'content':content})}}]}
                         finish='tool_calls'
                     else:
-                        delta={'content':'The Markdown file is attached.'}
+                        delta={'content':'The Text file is attached.' if text_mode else 'The Markdown file is attached.'}
                         finish='stop'
                     data={'choices':[{'delta':delta,'finish_reason':finish}]}
                     route.fulfill(content_type='text/event-stream',body='data: '+json.dumps(data)+'\n\ndata: [DONE]\n\n')
@@ -84,7 +98,29 @@ def main():
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
-            registered=f.locator('body').evaluate("""el=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template register-text --name Notes --text "# Study notes"'})""")
+            # Reproduce a real permission initialization race: opening WPS starts
+            # the shared module import; a Chat Artifact call arrives before that
+            # import completes. Hold only the module response, not auth or policy.
+            pending_module=[]
+            page.route('**/assets/permission-host.mjs',lambda route:pending_module.append(route))
+            page.evaluate("()=>{document.querySelector('#wpsNav').click();document.querySelector('#chatNav').click()}")
+            for _ in range(100):
+                if pending_module: break
+                page.wait_for_timeout(20)
+            assert len(pending_module)==1, 'permission import not observed'
+            page.evaluate("""()=>{
+              const w=document.querySelector('#chatFrame').contentWindow;
+              window.artifactInitResult=null;
+              window.artifactInitCall=w.clusterArtifactWeb({command:'artifact pdf template register-text --name Notes --text "# Study notes"'}).then(r=>(window.artifactInitResult=r));
+            }""")
+            page.wait_for_timeout(250)
+            # The call must join the pending authority initializer, not fail
+            # prematurely or bypass authorization.
+            early=page.evaluate('window.artifactInitResult')
+            pending_module[0].continue_()
+            page.unroute('**/assets/permission-host.mjs')
+            assert early is None, ('permission initialization returned prematurely',early)
+            registered=page.evaluate('window.artifactInitCall')
             assert registered['status']=='SUCCESS', registered
             template_id=registered['template']['id']
             prompt=f.locator('body').evaluate("""(el,id)=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template use --template-id '+id})""",template_id)
@@ -208,6 +244,36 @@ def main():
             pdfcard.locator('button.attachment-hit').click()
             expect(f.locator('.pdfv:visible .pdfv-text')).to_contain_text('學習筆記')
             f.locator('.pdfv [data-p=close]').click()
+            # Real Chat/Agent tool fixture produces a native HTML source file,
+            # larger than the Direct limit; preview remains literal and bounded.
+            f.locator('#msg').fill('Generate a Text attachment.')
+            f.locator('#send').click()
+            expect(f.get_by_text('The Text file is attached.',exact=True)).to_be_visible(timeout=25000)
+            assert len(results)==6 and results[-1]['artifact']['mime_type']=='text/html', (results,failures)
+            assert results[-1]['size']==len(TEXT_FULL.encode()) and results[-1]['sha256']==hashlib.sha256(TEXT_FULL.encode()).hexdigest()
+            tcard=f.locator('.attachment-card').filter(has_text='native.html')
+            expect(tcard).to_be_visible()
+            tcard.locator('button.attachment-hit').click()
+            tv=f.locator('dialog.textv')
+            expect(tv).to_be_visible()
+            expect(tv.locator('.textv-content')).to_contain_text('😀')
+            assert tv.locator('.textv-content').text_content().endswith('😀')
+            tv.get_by_role('button',name='Next page').click()
+            expect(tv.locator('.textv-content')).to_contain_text('<script>window.textViewerExecuted=true</script>')
+            expect(tv.locator('script')).to_have_count(0)
+            assert f.locator('body').evaluate('e=>e.ownerDocument.defaultView.textViewerExecuted===undefined')
+            with page.expect_download() as text_download:
+                tv.get_by_role('button',name='Download').click()
+            assert text_download.value.suggested_filename=='native.html'
+            assert Path(text_download.value.path()).read_bytes()==TEXT_FULL.encode()
+            tv.get_by_role('button',name='Close').click()
+            page.reload()
+            expect(tcard).to_be_visible()
+            tcard.locator('button.attachment-hit').click()
+            expect(tv).to_be_visible()
+            tv.get_by_role('button',name='Next page').click()
+            expect(tv.locator('.textv-content')).to_contain_text('native text attachment')
+            tv.get_by_role('button',name='Close').click()
             assert not errors and not failures, (errors,failures)
             # Neither original nor edited document bodies go in unified logs.
             audit=page.evaluate("()=>Object.keys(localStorage).filter(k=>k.startsWith('cluster-o2:user-log:')).map(k=>localStorage.getItem(k)).join('')")
