@@ -119,7 +119,7 @@ selection or entry; additional pages are requested on browsing near the bottom
 or by Load more notes. Search is explicitly marked partial until all available
 pages have been processed. No background loop loads the entire folder.
 
-Node management → Commit & backup retains Full (replace this note's baseline),
+Node management → Commit & backup retains Full (replace this note's baseline if changed),
 Differential (relative to full baseline), Incremental (relative to last commit).
 Both delta modes reject conflicting or absent synchronization baselines.
 Every read/write checks existing root and derived child RWXD permissions.
@@ -129,8 +129,10 @@ Other notes' files are not read or rewritten by a single-note commit.
 
 My Notes → Local backup offers three modes in an equal-sized single-row modal.
 It is strictly browser → selected folder, never an import. An explicit batch
-uses metadata cursor pages and one note snapshot at a time. Full rewrites each
-matching local note's backup baseline; folder-only files and unrelated files
+uses metadata cursor pages and one note snapshot at a time. Full rewrites a matching local note's backup baseline only when its verified
+materialized content differs; identical snapshots skip native writable creation
+(and keep the existing valid delta chain). This applies to single-note full
+backup and whole-repository full backup; folder-only files and unrelated files
 are preserved (some notes may not have been imported yet). Differential and
 incremental use the recorded per-note baseline, create full baselines for new
 local notes, skip identical verified snapshots, and preserve both existing

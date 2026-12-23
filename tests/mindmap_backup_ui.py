@@ -80,6 +80,10 @@ def main():
                 return page.evaluate(READ,ids["note"])
             open_menu();expect(canvas.locator('[data-action=submit]')).to_contain_text('未同步')
             full=commit('完整備份')
+            page.evaluate('''()=>{window.backupWrites=[];const original=FileSystemFileHandle.prototype.createWritable;FileSystemFileHandle.prototype.createWritable=function(...args){window.backupWrites.push(this.name);return original.apply(this,args)}}''')
+            assert commit('完整備份')==full
+            assert page.evaluate('window.backupWrites')==[]
+
             assert 'fixture-secret-never-exported' not in full and 'fixture-checkpoint-never-exported' not in full
             repo=json.loads(full);assert len(repo['notes'])==1 and repo['notes'][0]['deltas']==[]
             open_menu();expect(canvas.locator('[data-action=submit] .mm-sync-status')).to_have_count(0)
@@ -118,13 +122,23 @@ def main():
             assert json.loads(second)['notes'][0]['full']['records']['meta']['name']=='Second local'
             assert page.evaluate(READ,'folder-only')==folder_only
             assert page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{return await L.readProject(db,actor,'folder-only')}finally{db.close()}}''',actor) is None
-            bulk('完整備份','已寫入 2')
+            page.evaluate('window.backupWrites=[]')
+            bulk('完整備份','已寫入 1 · 無變更 1')
+            assert page.evaluate('window.backupWrites')==['cluster-note-'+ids['note']+'.cluster-notes']
+
             final=page.evaluate(READ,ids['note'])
             assert page.evaluate(READ,'folder-only')==folder_only
             bulk('差異備份','無變更 2')
             page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{await L.manageProject(db,actor,await L.readProject(db,actor,'second'),'Second changed')}finally{db.close()}}''',actor)
             bulk('差異備份','已寫入 1')
             assert json.loads(page.evaluate(READ,'second'))['notes'][0]['deltas'][0]['kind']=='differential'
+            assert page.evaluate(READ,ids['note'])==final
+            # Full uses the verified materialized head, including a valid delta chain.
+            second_with_delta=page.evaluate(READ,'second')
+            page.evaluate('window.backupWrites=[]')
+            bulk('完整備份','已寫入 0 · 無變更 2')
+            assert page.evaluate('window.backupWrites')==[]
+            assert page.evaluate(READ,'second')==second_with_delta
             assert page.evaluate(READ,ids['note'])==final
 
 

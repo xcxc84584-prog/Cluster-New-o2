@@ -111,10 +111,12 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
    // A new local note needs a full baseline even in a whole-repository delta.
    // Missing or externally changed previously synchronized files are conflicts.
    if(bulk&&mode!=='full'&&!existing&&base)throw fault('BACKUP_CONFLICT');
-   if(bulk&&mode!=='full'&&existing?.hash===snapshot.hash){
+   // Full backup also skips a verified identical materialized snapshot.
+   if((bulk||mode==='full')&&existing?.hash===snapshot.hash){
     await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
     const latest=await findFile(cap,note);if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).raw!==original.raw||snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('BACKUP_CONFLICT');
     mark(mount.id,note,{hash:snapshot.hash,stamp:snapshot.stamp});remember(mount.id,note,original,snapshot.hash);
+    if(!bulk)onChange();
     return {hash:snapshot.hash,unchanged:true};
    }
    const effective=bulk&&!existing?'full':mode;
