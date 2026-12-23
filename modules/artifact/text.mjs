@@ -145,6 +145,10 @@ function collectActiveManifests(doc){
  return list;
 }
 
+// All three mutations invalidate prior validation while preserving commit/history.
+function draftMutation(doc,fields,now){
+ return {...doc,...fields,revision:doc.revision+1,state:'DRAFT',validated:null,validation:null,updated:now()};
+}
 // Keep draft persistence, budget enforcement and chunk GC identical across edits.
 function finishDraftMutation(state,index,next,roomLimit){
  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
@@ -240,21 +244,15 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    manifest=buildChunkManifest({artifactId:doc.id,filename:doc.name,revision:nextRevision,version:doc.commit?.version??0,bytes,chunkStore:chunkMap});
    draftSha=manifest.sha256;
   }
-  const next={
-   ...doc,
+  const next=draftMutation(doc,{
    storageMode:mode,
    draft,
    draftSize:bytes.byteLength,
    draftSha,
    manifest,
    textChunks,
-   revision:nextRevision,
-   state:'DRAFT',
-   validated:null,
-   validation:null,
    security:securityFor(doc.name,mode==='DIRECT_BLOB'?draft:content,draftSha),
-   updated:now(),
-  };
+  },now);
   return finishDraftMutation(state,i,next,roomLimit);
  }
 
@@ -286,21 +284,15 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    manifest=appendToManifest({manifest:doc.manifest,appendBytes,chunkStore:chunkMap,revision:nextRevision});
    draftSha=null; // Deferred until full-file streaming SHA-256 on validate/commit.
   }
-  const next={
-   ...doc,
+  const next=draftMutation(doc,{
    storageMode:nextMode,
    draft,
    draftSize:nextSize,
    draftSha,
    manifest,
    textChunks,
-   revision:nextRevision,
-   state:'DRAFT',
-   validated:null,
-   validation:null,
    security:securityFor(doc.name,nextMode==='DIRECT_BLOB'?draft:null,draftSha),
-   updated:now(),
-  };
+  },now);
   return finishDraftMutation(state,i,next,roomLimit);
  }
 
@@ -353,21 +345,15 @@ async function execute({action},params,{state,content,request,exportAttachment,g
     security=securityFor(doc.name,draft,draftSha);
    }
   }
-  const next={
-   ...doc,
+  const next=draftMutation(doc,{
    storageMode:nextMode,
    draft,
    draftSize:nextSize,
    draftSha,
    manifest,
    textChunks,
-   revision:nextRevision,
-   state:'DRAFT',
-   validated:null,
-   validation:null,
    security,
-   updated:now(),
-  };
+  },now);
   return finishDraftMutation(state,i,next,roomLimit);
  }
 

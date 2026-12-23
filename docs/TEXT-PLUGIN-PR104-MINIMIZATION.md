@@ -176,8 +176,9 @@ Enumerated 135 named exports in changed source modules. Review explicit module p
 
 | Checkpoint | Status |
 |---|---|
-| 01 | Baseline recorded; PR-01 acceptance tests passed; new-head CI pending |
-| 02–10 | Pending sequential implementation/acceptance |
+| 01 | Committed as 31fd23a; local acceptance passed; new-head CI pending |
+| 02 | Local implementation and regression complete; CI pending |
+| 03–10 | Pending sequential implementation/acceptance |
 
 ### PR-01 baseline results (2026-12-23, before production changes)
 
@@ -194,3 +195,20 @@ Enumerated 135 named exports in changed source modules. Review explicit module p
 | 16,777,216 | 3071.0/5019.7 | 37.7/50.4 | 12.4/46.9 | 255/256 | 2 | 150,168,869 |
 
 All sizes: one document body read per operation, inspect zero chunks, range at most two chunks. Gate A baseline complete for local/CI evidence. Production peak memory and cloud requests remain explicitly unmeasured; no production changes. PR-01 changed no production code; rollback is test/document-only revert.
+
+## PR-02 — Draft state consolidation
+
+- Base: `31fd23a` ([PR #104](https://github.com/xcxc84584-prog/Cluster-New-o2/pull/104)). Production change restricted to `modules/artifact/text.mjs`, 545 → 531 physical lines (−14), 23,091 → 23,061 bytes (−30). Whole counted code: 20,505 → 20,491 lines. Three independent revision/state/validation invalidation blocks now use one pure `draftMutation` helper; `finishDraftMutation` still owns budget/GC/save. Append remains incremental, Patch retains range/UTF-8 and CoW, Write retains full scan; no CLI, storage, permission, schema or dependency changes.
+- Existing and new 51/51 targeted Node tests passed before and after, including real CLI direct 64 KiB → chunk → >8 MiB Stream, repeated patch, validation invalidation, security stale metadata, commit history/GC and exact original UTF-8. Build and actual Chromium scoped storage test passed both runs. 96-doc fixture: ciphertext read/write exactly 73,753 / 35,716 bytes both runs; one doc read/write; range one chunk read, append one tail read/write; corruption persistence, rollback, shared GC, no-op passed.
+- Same local Chromium 158 benchmark, synthetic corpus, two writes and five reads/inspect per size. IO limits identical. No performance improvement claimed: short measurements vary across runs, and JS heap samples are not process peak.
+
+| bytes | write before p50/p95 | write after p50/p95 | range before → after p50/p95 | inspect before → after p50/p95 | write observed heap before → after bytes |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 46.9/68.0 | 16.4/26.2 | 70.7/102.7 → 6.5/7.7 | 42.9/76.1 → 4.1/139.7 | 2,548,637 → 2,564,603 |
+| 65,536 | 235.6/241.9 | 36.5/37.1 | 25.0/30.2 → 5.7/9.5 | 12.9/54.0 → 6.2/8.4 | 4,240,141 → 4,050,731 |
+| 1,048,576 | 240.4/388.6 | 217.9/396.3 | 27.8/58.2 → 18.4/28.5 | 8.8/25.7 → 10.2/15.5 | 21,840,087 → 20,294,589 |
+| 4,194,304 | 442.7/906.0 | 488.4/1073.8 | 29.7/52.3 → 20.2/24.2 | 10.6/19.8 → 8.4/11.2 | 85,302,782 → 85,213,100 |
+| 8,388,608 | 1833.6/2681.8 | 1804.3/2263.7 | 31.9/45.8 → 20.6/33.7 | 16.0/20.4 → 9.5/12.9 | 107,232,284 → 121,515,462 |
+| 16,777,216 | 3071.0/5019.7 | 4496.4/4896.4 | 37.7/50.4 → 24.6/29.8 | 12.4/46.9 → 12.9/18.7 | 150,168,869 → 164,471,507 |
+
+No changed byte-processing algorithm or storage operation. 16 MiB write p50 and sampled heap increased in this run while p95 and range decreased; do not infer a statistically significant speedup or memory regression from two samples. Future PR-03/04 must investigate high transient allocation without relaxing integrity. Full cloud/physical device metrics remain NOT_MEASURED. Rollback: revert this single source/test-document commit; no DB version or data migration. Next: PR-03 shared verified-manifest core after CI/checkpoint.
