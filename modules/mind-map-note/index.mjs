@@ -56,7 +56,11 @@ function installStyle(host){
  #notesWorkspace .note-title-row h2{min-width:0;overflow-wrap:anywhere}
  #notesWorkspace .note-title-row .note-local-storage{width:auto;min-height:40px;min-width:0;max-width:50%;flex:none;padding:5px 8px;border:0;background:transparent}
  #notesWorkspace .note-storage-copy{display:grid;gap:2px;text-align:center}
- #notesWorkspace .note-storage-copy small{font-size:10px;color:var(--muted)}
+ #notesWorkspace .note-storage-copy small{font-size:10px;color:var(--muted);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ #notesWorkspace .note-repository-footer{display:grid;gap:4px;text-align:center;margin-top:8px}
+ #notesWorkspace .note-repository-footer[hidden],#notesWorkspace .note-repository-footer [hidden]{display:none}
+ #notesWorkspace .note-repository-hint{font-size:12px;color:var(--muted);margin:0;overflow-wrap:anywhere}
+ #notesWorkspace .note-repository-footer button{justify-self:center;min-height:36px;font-size:12px}
  #notesWorkspace .note-backup-dialog{width:min(420px,calc(100vw - 28px));max-height:85dvh;overflow:auto;box-sizing:border-box;border:1px solid var(--border);border-radius:16px;background:var(--panel);color:var(--fg);padding:20px}
  #notesWorkspace .note-backup-dialog::backdrop{background:transparent;backdrop-filter:blur(4px)}
  #notesWorkspace .note-backup-body{display:grid;gap:8px}
@@ -332,7 +336,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   const remembered=resumeId;
   if(remembered){const row=await readProject(db,accountId,remembered);if(disposed||!db)return;
    if(resumeId===remembered){active=row;resumeId=null;savePosition()}}
-  await refresh(true);void buildIndex();void backupUI.autoSync();
+  await refresh(true);void buildIndex();if(!active)void backupUI.autoSync();
  }catch{if(!disposed){ready=false;showError();render()}}})();
  const style=installStyle(host);
  const shell=document.createElement('div');shell.className='note-shell';host.append(shell);host.dataset.noteMounted='true';
@@ -340,8 +344,8 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
  const btn=(label,svg,fn)=>{const b=make('button','note-btn');b.type='button';b.innerHTML=svg;const s=make('span','',label);b.append(s);b.addEventListener('click',fn);return b};
  const openModal=d=>interaction?interaction.open(d):d.showModal();
  let localStorageButton=null;
- const backupUI=createBackupUI(host,{actor:accountId,getDb:()=>db,getChats:mapHost.getChats,language:lang,interaction,openMounts:mapHost.openMounts,audit:mapHost.auditBackup,
-  onImport:(id,rev)=>{broadcast(id,rev);void refresh(true)},
+ const backupUI=createBackupUI(host,{actor:accountId,getDb:()=>db,getChats:mapHost.getChats,language:lang,interaction,audit:mapHost.auditBackup,
+  onImport:(id,rev)=>{broadcast(id,rev);scheduleRefresh()},
   onChange:()=>{if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);mapCanvas?.refreshBackup?.()}});
 
  const dialog=make('dialog','note-dialog');dialog.setAttribute('aria-modal','true');const form=make('form');form.method='dialog';
@@ -384,6 +388,15 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   current.scroll=grid.scrollTop;
   if(!scrollFrame)scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;renderRows();maybeLoad()});
  },{passive:true});
+ // Bounded repository pages only on actual browsing, not on render/resize.
+ let repoGestureUntil=0,lastRepoScroll=0;
+ function browseRepository(){if(active||disposed||current.after||current.busy||current.dirty||!current.loaded)return;
+  if(grid.scrollHeight-grid.scrollTop-grid.clientHeight>policy.rowHeight*3)return;
+  const now=performance.now();if(now>repoGestureUntil||now-lastRepoScroll<700)return;lastRepoScroll=now;repoGestureUntil=0;backupUI.loadMore()
+ }
+ grid.addEventListener('wheel',()=>{repoGestureUntil=performance.now()+750;browseRepository()},{passive:true});
+ grid.addEventListener('touchend',()=>{repoGestureUntil=performance.now()+1800;browseRepository()},{passive:true});
+ grid.addEventListener('scroll',browseRepository,{passive:true});
  const resize=new ResizeObserver(()=>{if(!active){paintKey='';renderRows();maybeLoad()}});resize.observe(grid);
  function openEditorDialog(target=null){
   if(!ready||writing||disposed)return;
@@ -460,7 +473,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   const titleRow=make('div','note-title-row');localStorageButton=make('button','note-btn');localStorageButton.disabled=!ready;backupUI.decorate(localStorageButton);
   titleRow.append(make('h2','',tr('title',lang)),localStorageButton);copy.append(titleRow,make('p','note-intro',tr('intro',lang)));
   const create=btn(tr('create',lang),plus,()=>openEditorDialog());create.dataset.action='create-note';create.disabled=!ready;const tools=make('div','note-head-actions');tools.append(create);const unify=btn(tr('unify',lang),'',()=>void editNotePermissions());unify.disabled=!ready;unify.prepend(permissionSlidersIcon());tools.append(unify);const recycle=btn(tr('recycle',lang),trash,()=>openRecycle());recycle.dataset.action='recycle';recycle.disabled=!ready;tools.append(recycle);head.append(copy,tools);
-  search.value=query;search.disabled=!ready;shell.append(head,search,grid,empty,status);paintKey='';renderRows(true);
+  search.value=query;search.disabled=!ready;shell.append(head,search,grid,empty,status,backupUI.footer);paintKey='';renderRows(true);
   if(searchFocused){search.focus({preventScroll:true});try{search.setSelectionRange(start,end)}catch{}}
  }
  async function applyManagement(target,name){
@@ -496,6 +509,6 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    onNoteChanged:(id,revision)=>{broadcast(id,revision);void refresh(true)},audit:mapHost.auditRecycle,onClose:()=>{recycleManager=null}});
  }
  function returnToList(){if(disposed||(!active&&!resumeId))return;active=null;resumeId=null;savePosition();render();void ensureView();void backupUI.autoSync()}
- const instance={returnToList,refreshBackup(){if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);void backupUI.autoSync();mapCanvas?.refreshBackup?.()},toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;backupUI.setLanguage(lang);localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();backupUI.dispose();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
+ const instance={returnToList,refreshBackup(){if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);if(!active)void backupUI.autoSync();mapCanvas?.refreshBackup?.()},toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;backupUI.setLanguage(lang);localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();backupUI.dispose();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
  instances.set(host,{accountId,instance});localize();return instance;
 }
