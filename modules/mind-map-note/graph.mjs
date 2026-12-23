@@ -43,6 +43,12 @@ function validateUpload(upload){
     !Array.isArray(parts)||parts.length!==Math.ceil(meta.size/fileChunkBytes))throw fault('INVALID_ATTACHMENT_UPLOAD');
  for(const [i,record] of parts.entries())if(!(record?.iv instanceof Uint8Array)||record.iv.length!==12||!(record.data instanceof ArrayBuffer)||record.data.byteLength!==Math.min(fileChunkBytes,meta.size-i*fileChunkBytes)+16)throw fault('INVALID_ATTACHMENT_UPLOAD');
 }
+// V6 single-file records retain their original encryption namespace and key.
+export function ownedFiles(n){return Array.isArray(n.files)?n.files:n.file?[{...n.file,id:null,version:n.fileVersion}]:[]}
+export function ownedMember(n,member=null){
+ const rows=ownedFiles(n);if(!n.ownedFile||!rows.length)throw fault('MINDMAP_ATTACHMENT_MISSING');
+ const f=rows.find(x=>x.id===member);if(!f)throw fault(rows.length>1&&member===null?'ATTACHMENT_MEMBER_REQUIRED':'MINDMAP_ATTACHMENT_MISSING');return f;
+}
 const cleanName=v=>{if(typeof v!=='string'||!v.trim()||v.trim().length>120)throw fault('INVALID_NAME');return v.trim()};
 export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
  if(typeof actor!=='string'||!actor||!validId(note))throw fault('INVALID_NOTE');
@@ -72,32 +78,32 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
   info:()=>transact('readonly',async()=>({note})),
   read:id=>transact('readonly',async ns=>({node:await fetchNode(ns,id)})),
   ownedDescriptor:id=>transact('readonly',async(ns,es,state,trash,archived,files)=>{
-   const n=await fetchNode(ns,id);
-   if(!n.ownedFile||!n.file||await req(files.count(range(key(id))))!==Math.ceil(n.file.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING');
+   const n=await fetchNode(ns,id),entries=ownedFiles(n);
+   if(!n.ownedFile||!entries.length||entries.length>STORAGE_POLICY.attachmentGroupFiles)throw fault('MINDMAP_ATTACHMENT_MISSING');
+   for(const f of entries){const prefix=f.id===null?key(id):[...key(id),f.id];if(await req(files.count(range(prefix)))!==Math.ceil(f.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING')}
    return {node:n};
   }),
-  ownedChunks:async(id,codec,begin=0,end=null)=>{
+  ownedChunks:async(id,codec,begin=0,end=null,member=null)=>{
    const {node}=await transact('readonly',async(ns,es,state,trash,archived,files)=>{
-    const n=await fetchNode(ns,id);if(!n.ownedFile||!n.file||await req(files.count(range(key(id))))!==Math.ceil(n.file.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING');return {node:n}
-   });
-   end=end??node.file.size;
-   if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||begin>end||end>node.file.size)throw fault('INVALID_RANGE');
+    const n=await fetchNode(ns,id),f=ownedMember(n,member),prefix=member===null?key(id):[...key(id),member];
+    if(await req(files.count(range(prefix)))!==Math.ceil(f.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING');return {node:n}
+   }),f=ownedMember(node,member),prefix=member===null?key(id):[...key(id),member];
+   end=end??f.size;if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||begin>end||end>f.size)throw fault('INVALID_RANGE');
    const result=[];
    for(let i=Math.floor(begin/fileChunkBytes);i<Math.ceil(end/fileChunkBytes);i++){
-    const at=i*fileChunkBytes,record=await req(db.transaction(F,'readonly').objectStore(F).get([...key(id),i])),bytes=record?await codec.open(i,record):null;
-    if(!bytes||bytes.length!==Math.min(fileChunkBytes,node.file.size-at))throw fault('MINDMAP_ATTACHMENT_MISSING');
-    result.push(bytes.subarray(Math.max(0,begin-at),Math.min(bytes.length,end-at)));
+    const at=i*fileChunkBytes,record=await req(db.transaction(F,'readonly').objectStore(F).get([...prefix,i])),bytes=record?await codec.open(i,record):null;
+    if(!bytes||bytes.length!==Math.min(fileChunkBytes,f.size-at))throw fault('MINDMAP_ATTACHMENT_MISSING');result.push(bytes.subarray(Math.max(0,begin-at),Math.min(bytes.length,end-at)));
    }
-   // Detect concurrent removal/replacement before delivering a file or range.
-   const current=await transact('readonly',async ns=>({node:await fetchNode(ns,id)}));
-   if(current.node.file.size!==node.file.size||current.node.file.name!==node.file.name||current.node.fileVersion!==node.fileVersion)throw fault('VERSION_CONFLICT');
-   return {node,parts:result};
+   const current=await transact('readonly',async ns=>({node:await fetchNode(ns,id)})),latest=ownedMember(current.node,member);
+   if(latest.size!==f.size||latest.name!==f.name||latest.version!==f.version)throw fault('VERSION_CONFLICT');return {node,file:f,parts:result};
   },
-  replaceOwned:(expected,id,version,upload)=>transact('readwrite',async(ns,es,state,trash,archived,files)=>{
-   const n=await fetchNode(ns,id);if(!n.ownedFile||n.fileVersion!==version||upload.meta.name!==n.file.name)throw fault('VERSION_CONFLICT');
-   validateUpload(upload);
-   await req(files.delete(range(key(id))));for(const [i,record] of upload.chunks.entries())await req(files.add(record,[...key(id),i]));
-   n.file={...upload.meta};n.fileVersion++;await req(ns.put(n));return {node:n};
+  replaceOwned:(expected,id,version,upload,member=null)=>transact('readwrite',async(ns,es,state,trash,archived,files)=>{
+   const n=await fetchNode(ns,id),f=ownedMember(n,member);if(f.version!==version||upload.meta.name!==f.name)throw fault('VERSION_CONFLICT');
+   validateUpload(upload);if(ownedFiles(n).reduce((sum,x)=>sum+x.size,0)-f.size+upload.meta.size>STORAGE_POLICY.attachmentPendingBytes)throw fault('ATTACHMENT_LIMIT');
+   const prefix=member===null?key(id):[...key(id),member];await req(files.delete(range(prefix)));for(const [i,record] of upload.chunks.entries())await req(files.add(record,[...prefix,i]));
+   if(member===null){n.file={...upload.meta};n.fileVersion++}
+   else n.files=n.files.map(x=>x.id===member?{...upload.meta,id:member,version:version+1}:x);
+   await req(ns.put(n));return {node:n};
   },expected),
   list:({after=null,limit=P.page}={})=>transact('readonly',async ns=>{
    const {rows,more}=await slice(ns,range(prefix,after?[checkedId(after)]:null),clip(limit,P.page));
@@ -175,9 +181,14 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
       const row={actor,note,id,type:op.type,name:cleanName(op.name),x:op.x,y:op.y};
       if(op.type==='chat')row.chatId=crypto.randomUUID();
       else if(uploads.has(id)){
-       const upload=uploads.get(id);validateUpload(upload);
-       row.ownedFile=true;row.file={...upload.meta};row.fileVersion=1;
-       for(const [i,record] of upload.chunks.entries())await req(files.add(record,[...key(id),i]));
+       const upload=uploads.get(id);row.ownedFile=true;
+       if(Array.isArray(upload)){
+        if(upload.length<2||upload.length>STORAGE_POLICY.attachmentGroupFiles||new Set(upload.map(x=>x.id)).size!==upload.length)throw fault('INVALID_ATTACHMENT_UPLOAD');
+        let total=0;row.files=[];
+        for(const part of upload){validateUpload(part);if(!validId(part.id))throw fault('INVALID_ATTACHMENT_UPLOAD');total+=part.meta.size;if(total>STORAGE_POLICY.attachmentPendingBytes)throw fault('ATTACHMENT_LIMIT');
+         row.files.push({...part.meta,id:part.id,version:1});for(const [i,record] of part.chunks.entries())await req(files.add(record,[...key(id),part.id,i]));
+        }
+       }else{validateUpload(upload);row.file={...upload.meta};row.fileVersion=1;for(const [i,record] of upload.chunks.entries())await req(files.add(record,[...key(id),i]))}
       }else throw fault('ATTACHMENT_UPLOAD_REQUIRED');
       await put(row);state.count++;
      }else{
@@ -186,7 +197,7 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
        await req(trash.add({...row,deletedAt:Date.now()}));
        for(const e of await edgesFor(es,id)){await req(archived.put(e));await req(es.delete(edgeKey(e.from,e.to)))}
        await req(ns.delete(key(id)));state.count--;changed.push(id);
-      }else if(op.op==='rename'){row.name=cleanName(op.name);if(row.ownedFile){const ext=/\.[^.]+$/.exec(row.file.name)?.[0]||'';const next=row.name;if(/[\x00-\x1f\x7f/\\]/.test(next))throw fault('INVALID_NAME');row.file={...row.file,name:ext&&!next.toLowerCase().endsWith(ext.toLowerCase())?next+ext:next};row.name=row.file.name.slice(0,120)}await put(row)}
+      }else if(op.op==='rename'){row.name=cleanName(op.name);if(row.ownedFile&&row.file){const ext=/\.[^.]+$/.exec(row.file.name)?.[0]||'';const next=row.name;if(/[\x00-\x1f\x7f/\\]/.test(next))throw fault('INVALID_NAME');row.file={...row.file,name:ext&&!next.toLowerCase().endsWith(ext.toLowerCase())?next+ext:next};row.name=row.file.name.slice(0,120)}await put(row)}
       else if(op.op==='move'){if(!coordinate(op.x)||!coordinate(op.y))throw fault('INVALID_COORDINATE');row.x=op.x;row.y=op.y;await put(row)}
       else if(op.op==='connect'||op.op==='disconnect'){
        const to=checkedId(op.to);if(to===id)throw fault('INVALID_EDGE');await fetchNode(ns,to);

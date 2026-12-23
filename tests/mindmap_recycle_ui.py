@@ -84,6 +84,13 @@ def main():
                 const span=await gf.ownedChunks('file',chats.mindMapFileCodec('owned-files','file'),393208,393224);
                 assert(span.parts.length===2&&span.parts.flatMap(x=>[...x]).every((b,i)=>b===source[393208+i]),'chunk boundary range');
                 const foreign=await openChatStore('other-account');try{let denied=false;try{await foreign.mindMapFileCodec('owned-files','file').open(0,upload.chunks[0])}catch{denied=true}assert(denied,'actor AAD/key isolation')}finally{foreign.close()}
+                const grouped=[];
+                for(const member of ['member-a','member-b'])grouped.push({id:member,...await G.prepareOwnedAttachment(new File([member],'same.txt'),chats.mindMapFileCodec('owned-files','group',1,member))});
+                await gf.mutate((await gf.info()).revision,[{op:'create',type:'attachment',id:'group',name:'Group',x:20,y:20}],()=>{},new Map([['group',grouped]]));
+                const memberRead=async id=>{const data=await gf.ownedChunks('group',chats.mindMapFileCodec('owned-files','group',1,id),0,null,id);return new Blob(data.parts).text()};
+                assert(await memberRead('member-a')==='member-a'&&await memberRead('member-b')==='member-b','independent member identity, identical filename');
+                await gf.mutate((await gf.info()).revision,[{op:'delete',id:'group'}]);await service.restoreNode(by(await collect('nodes'),'group'));
+                assert(await memberRead('member-b')==='member-b','group restore retains every member');out.groups=true;
                 let owned=await L.readProject(db,actor,'owned-files');await L.manageProject(db,actor,owned,null);await service.purgeNote(by(await collect('notes'),'owned-files'));
                 const fileCount=await new Promise((ok,no)=>{const r=db.transaction('map-file-data').objectStore('map-file-data').count(IDBKeyRange.bound([actor,'owned-files'],[actor,'owned-files',[]],true,true));r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
                 assert(fileCount===0,'note permanent purge reclaimed only its own data');out.ownedFiles=true;

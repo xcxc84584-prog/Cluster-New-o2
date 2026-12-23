@@ -103,7 +103,7 @@ const mapSpecs={
  'node move':[['note','id','if-version','x','y'],[],'W'],'node batch':[['note','if-version','data'],[],'W'],
  'tree read':[['note'],['cursor','limit'],'R'],'tree query':[['note','id'],['cursor','limit','direction'],'R'],
  'chat read':[['note','id'],['cursor','limit','seq','offset','length'],'R'],'attachment list':[['note'],['cursor','limit'],'R'],
- 'attachment read':[['note','id'],['offset','length'],'R'],
+ 'attachment read':[['note','id'],['offset','length','file'],'R'],
  'permission get':[['note'],['id'],'R'],'permission set':[['note','policy','confirm'],['id'],'X'],
  'permission unify':[['policy','confirm','count'],[],'X']
 };

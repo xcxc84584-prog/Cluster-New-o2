@@ -1,6 +1,8 @@
 import {prepareOwnedAttachment,createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
-import {attachmentBadge,attachmentMetadata} from '../chat/attachment-cards.mjs';
+import {attachmentBadge,attachmentMetadata,attachmentGroupContent} from '../chat/attachment-cards.mjs';
+import {STORAGE_POLICY} from '../core/ai-main-core.mjs';
 const labels={
+ grid:['背景格點','Background grid','Grille de fond','背景グリッド','Cuadrícula de fondo','पृष्ठभूमि ग्रिड'],
  chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
  attachment:['附件','Attachment','Pièce jointe','添付','Adjunto','अटैचमेंट'],
  permission:['權限','Permissions','Droits','権限','Permisos','अनुमतियाँ'],
@@ -29,27 +31,28 @@ const labels={
 };
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,onPanelChange,interaction,audit,onError}){
+export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,editAttachmentPermission,onGraphChange,onPanelChange,interaction,startLoading,audit,onError}){
  let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
- const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
+ let gridVisible=saved.gridVisible!==false;const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
  const root=make('div','mm-root'),view=make('div','mm-view'),layer=make('div','mm-layer'),side=make('aside','mm-side'),status=make('span','mm-status');
  const edges=document.createElementNS('http://www.w3.org/2000/svg','svg');edges.classList.add('mm-edge');edges.setAttribute('aria-hidden','true');layer.append(edges);view.append(layer);view.tabIndex=0;
- side.id='mindMapActions';root.append(view,side);root.setAttribute('aria-busy','false');host.append(root);side.hidden=!saved.sideOpen;multi=Boolean(saved.multi);status.setAttribute('role','status');
- const style=document.createElement('link');style.rel='stylesheet';style.href='/assets/mind-map-note/canvas.css';root.prepend(style);const attachmentStyle=document.createElement('link');attachmentStyle.rel='stylesheet';attachmentStyle.href='/assets/chat/attachment-cards.css';root.prepend(attachmentStyle);
+ side.id='mindMapActions';root.append(view,side);root.setAttribute('aria-busy','false');host.append(root);side.hidden=!saved.sideOpen;side.inert=side.hidden;root.style.visibility='hidden';view.toggleAttribute('data-no-grid',!gridVisible);multi=Boolean(saved.multi);status.setAttribute('role','status');
+ const loading=startLoading?.(),stylesReady=Promise.all(['/assets/mind-map-note/canvas.css','/assets/chat/attachment-cards.css'].map(href=>new Promise(resolve=>{const link=document.createElement('link');link.rel='stylesheet';link.href=href;link.onload=link.onerror=()=>resolve();root.prepend(link)})));
+ let finishedLoading=false,styleReady=false;function finishLoading(){if(finishedLoading)return;finishedLoading=true;root.style.visibility='';loading?.finish()}
  const channelName='cluster-o2:mindmap:'+JSON.stringify([actor,note]);let channel;try{channel=new BroadcastChannel(channelName)}catch{}
  const graph=createGraphStore(db,actor,note,{onCommit:r=>{try{channel?.postMessage({revision:r});audit?.(r)}catch{}}});
  const t=k=>labels[k]?.[lang]||labels[k]?.[1]||k;
 
  function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
- function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,sideOpen:!side.hidden,multi,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
+ function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,sideOpen:!side.hidden,gridVisible,multi,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
  const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':code==='ATTACHMENT_LIMIT'?'limit':'unavailable');setPanel(true);onError?.(code)};
  function transform(){layer.style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;view.style.backgroundSize=20*v.k+'px '+20*v.k+'px';view.style.backgroundPosition=`${v.x}px ${v.y}px`}
  function rect(){return view.getBoundingClientRect()}
  function world(x,y){const r=rect();return {x:(x-r.left-v.x)/v.k,y:(y-r.top-v.y)/v.k}}
  function zoom(k,cx,cy,anchor=world(cx,cy)){const r=rect();v.k=Math.max(P.minZoom,Math.min(P.maxZoom,k));v.x=cx-r.left-anchor.x*v.k;v.y=cy-r.top-anchor.y*v.k;transform();schedule()}
- function schedule(){if(!active||raf||drag?.kind==='nodes')return;raf=requestAnimationFrame(()=>{raf=0;void refresh()})}
+ function schedule(){if(!active||!styleReady||raf||drag?.kind==='nodes')return;raf=requestAnimationFrame(()=>{raf=0;void refresh()})}
  const cards=new Map(),titleCache=new Map();let lastEdges=[];
  function paintEdges(){const lines=[];for(const e of lastEdges){const a=loaded.get(e.from),b=loaded.get(e.to);if(a&&b)lines.push(`M${a.x+P.width/2} ${a.y+P.height/2} L${b.x+P.width/2} ${b.y+P.height/2}`)}const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',lines.join(' '));path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','2');edges.replaceChildren(path)}
  function paint(rows,links){
@@ -58,7 +61,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   for(const n of rows){
    let b=cards.get(n.id);if(!b){b=make('button','mm-node');b.type='button';b.dataset.node=n.id;cards.set(n.id,b);layer.append(b)}
    b.style.left=n.x+'px';b.style.top=n.y+'px';b.setAttribute('aria-pressed',String(selected.has(n.id)));b.title=n.name;
-   const signature=JSON.stringify([n.name,n.file?.size,lang]);if(b.dataset.name!==signature||!b.firstChild){b.dataset.name=signature;b.replaceChildren();if(n.type==='attachment'){b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},['zh','en','fr','ja','es','hi'][lang]||'en'))}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
+   const signature=JSON.stringify([n.name,n.file?.size,n.files?.map(f=>[f.id,f.size,f.version]),lang]);if(b.dataset.name!==signature||!b.firstChild){b.dataset.name=signature;b.replaceChildren();if(n.type==='attachment'){const locale=['zh','en','fr','ja','es','hi'][lang]||'en';if(n.files?.length>1){b.classList.add('mm-attachment-group');b.append(...attachmentGroupContent(n.files,locale,{name:n.name}))}else{b.classList.remove('mm-attachment-group');b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},locale))}}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
    if(selected.has(n.id))selected.set(n.id,n);
   }paintEdges()
  }
@@ -81,8 +84,8 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   catch(e){report(e.code);return false}
   finally{pending=false;if(active){await refresh();drawSide();root.setAttribute('aria-busy','false')}}
  }
- function setPanel(open){side.hidden=!open;onPanelChange?.(open);save()}
- function select(n,append){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;setPanel(true);for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
+ function setPanel(open){side.inert=!open;side.hidden=!open;onPanelChange?.(open);save()}
+ function select(n,append,open=true){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;setPanel(open);for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
  function clearSelection(){selected.clear();confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
  // Use the shared modal guard rather than an inline rename field.
  const renameDialog=make('dialog','mm-rename-dialog'),renameForm=make('form'),renameHeading=make('h3'),renameInput=make('input'),renameError=make('p','mm-rename-error'),renameActions=make('div','mm-rename-actions');
@@ -110,21 +113,27 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    button(side,'＋ '+t('chat'),()=>drawSide('chat'));button(side,'＋ '+t('attachment'),()=>drawSide('attachment'));
    const m=button(side,t('multi'),()=>{multi=!multi;drawSide();save()});m.setAttribute('aria-pressed',String(multi));
    button(side,t('resetZoom'),()=>{const r=rect();zoom(1,r.left+r.width/2,r.top+r.height/2);save()});
+   const grid=button(side,t('grid'),()=>{gridVisible=!gridVisible;view.toggleAttribute('data-no-grid',!gridVisible);grid.setAttribute('aria-pressed',String(gridVisible));save()});grid.setAttribute('aria-pressed',String(gridVisible));
    return;
   }
   if(mode){
    button(side,'← '+t('cancel'),()=>drawSide());const name=make('input');name.placeholder=t('name');name.maxLength=120;side.append(name);
    const input=mode==='attachment'?make('input'):null;
-   if(input){input.type='file';input.className='mm-file-input';input.setAttribute('aria-label',t('upload'));side.append(input)}
+   if(input){input.type='file';input.multiple=true;input.className='mm-file-input';input.setAttribute('aria-label',t('upload'));side.append(input)}
    const add=button(side,'＋ '+t(input?'upload':'add'),async()=>{
     if(pending||add.disabled)return;
     const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2),expected=rev;
     const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value||t(mode),x:pos.x-P.width/2,y:pos.y-P.height/2};
     const uploads=new Map();
     if(input){
-     const file=input.files?.[0];if(!file){input.click();return}
+     const files=Array.from(input.files||[]);if(!files.length){input.click();return}
      add.disabled=true;input.disabled=true;
-     try{const store=await getChats();const upload=await prepareOwnedAttachment(file,store.mindMapFileCodec(note,n.id));if(!active)return;n.name=name.value.trim()||file.name.slice(0,120);uploads.set(n.id,upload)}
+     try{
+      if(files.length>STORAGE_POLICY.attachmentGroupFiles||files.reduce((sum,f)=>sum+f.size,0)>STORAGE_POLICY.attachmentPendingBytes||files.some(f=>f.size>STORAGE_POLICY.attachmentUploadBytes))throw Object.assign(Error('ATTACHMENT_LIMIT'),{code:'ATTACHMENT_LIMIT'});
+      const store=await getChats();if(files.length===1){uploads.set(n.id,await prepareOwnedAttachment(files[0],store.mindMapFileCodec(note,n.id)));n.name=name.value.trim()||files[0].name.slice(0,120)}
+      else{const parts=[];for(const file of files){const id=crypto.randomUUID();parts.push({id,...await prepareOwnedAttachment(file,store.mindMapFileCodec(note,n.id,1,id))})}uploads.set(n.id,parts);n.name=name.value.trim()||t('attachment')}
+      if(!active)return;
+     }
      catch(e){report(e.code);return}finally{add.disabled=false;input.disabled=false}
     }
     if(await execute([n],expected,uploads)){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
@@ -149,7 +158,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   if(points.size===2){if(drag?.kind==='nodes')paint([...loaded.values()],lastEdges);drag=null;const [a,b]=[...points.values()];pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),k:v.k,anchor:world((a.x+b.x)/2,(a.y+b.y)/2)};return}
   if(points.size>2)return;
   const n=pending?null:loaded.get(e.target.closest('[data-node]')?.dataset.node);
-  drag={kind:n?'nodes':'pan',node:n,x:e.clientX,y:e.clientY,vx:v.x,vy:v.y,moved:false,rev,append:multi||e.ctrlKey||e.shiftKey,rows:n?(selected.has(n.id)?[...selected.values()]:[n]):[]};
+  drag={kind:n?'nodes':'pan',node:n,groupArrow:!!n?.files&&!!e.target.closest('.attachment-arrow'),panelWasOpen:!side.hidden,x:e.clientX,y:e.clientY,vx:v.x,vy:v.y,moved:false,rev,append:multi||e.ctrlKey||e.shiftKey,rows:n?(selected.has(n.id)?[...selected.values()]:[n]):[]};
  });
  view.addEventListener('pointermove',e=>{
   if(!points.has(e.pointerId))return;points.set(e.pointerId,{x:e.clientX,y:e.clientY});
@@ -165,15 +174,17 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   if(cancel){transform();paint([...loaded.values()],lastEdges);schedule();return}
   if(d.kind==='nodes'){
    if(d.moved){const dx=(e.clientX-d.x)/v.k,dy=(e.clientY-d.y)/v.k;await execute(d.rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy})),d.rev)}
-   else select(d.node,d.append);
-  }else if(!d.moved)clearSelection();save();schedule()
+   else if(d.groupArrow){if(d.panelWasOpen)setPanel(false);void openAttachment?.(d.node).catch(()=>report())}
+   else select(d.node,d.append,!d.panelWasOpen);
+  }else if(!d.moved){clearSelection();if(d.panelWasOpen)setPanel(false)}save();schedule()
  }
  view.addEventListener('pointerup',e=>void end(e));view.addEventListener('pointercancel',e=>void end(e,true));view.addEventListener('lostpointercapture',e=>void end(e,true));
  view.addEventListener('dblclick',e=>{const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);if(n)void Promise.resolve(n.type==='chat'?openChat?.(n):openAttachment?.(n)).catch(()=>report())});
  view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
+ const outside=e=>{if(e.isTrusted&&!side.hidden&&!root.contains(e.target)&&!e.target.closest('#workspaceMapToggle')&&!renameDialog.open)setPanel(false)};document.addEventListener('click',outside,true);
  const resize=new ResizeObserver(schedule);resize.observe(view);
  const invalidateTitles=()=>{titleCache.clear();onGraphChange?.();if(!drag&&!pending)schedule()};if(channel)channel.onmessage=invalidateTitles;window.addEventListener('focus',invalidateTitles);
- drawSide();localizeRename();onPanelChange?.(!side.hidden);transform();void refresh();
+ drawSide();localizeRename();onPanelChange?.(!side.hidden);transform();void stylesReady.then(async()=>{if(!active)return;styleReady=true;loading?.step();await refresh();loading?.step();finishLoading()}).catch(()=>finishLoading());
  for(const id of (Array.isArray(saved.selected)?saved.selected:[]).slice(0,P.batch))void graph.read(id).then(r=>{if(active){selected.set(id,r.node);drawSide();schedule()}}).catch(()=>{});
- return {root,togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
+ return {root,togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;finishLoading();document.removeEventListener('click',outside,true);if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
 }
