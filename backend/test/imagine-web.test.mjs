@@ -145,7 +145,7 @@ test('S2-S3 PRD-07..15: Image validator, local processor, Viewer attachment adap
    analyze:async({meta})=>({text:`Image ${meta.width}x${meta.height}`,usage:{tokens:15}}),
   },
  });
- const gateway=createPluginGateway({handlers:{imagine:handler}});
+ const gateway=createPluginGateway({handlers:{imagine:handler},authorize:async()=>true});
  const gen=await gateway.dispatch({source:'chat',actorId:'actorA',command:'imagine generate --prompt "mountain" --count 2'});
  assert.equal(gen.status,'SUCCESS');
  assert.equal(gen.summary.count,2);
@@ -192,6 +192,7 @@ test('S4-S5 PRD-16..25: SSRF blocks private/metadata/rebinding/redirects, Extrac
   safeFetch({
    url:'https://public.example.com/start',
    resolveHost:async()=>['93.184.216.34'],
+   allowUnpinnedFetch:true,
    fetcher:async()=>new Response(null,{status:302,headers:{location:'http://10.0.0.1/secret'}}),
   }),
   {code:'WEB_SSRF_BLOCKED'}
@@ -249,10 +250,11 @@ test('S4-S5 PRD-16..25: SSRF blocks private/metadata/rebinding/redirects, Extrac
  const webHandler=createWebHandler({
   searchProvider:async()=>({provider:'mock',results:[{title:'One',url:'https://example.com/1',snippet:'S1'},{title:'Dup',url:'https://example.com/1',snippet:'S1'}]}),
   resolveHost:async()=>['93.184.216.34'],
+  allowUnpinnedFetch:true,
   fetcher:async()=>new Response(html,{status:200,headers:{'content-type':'text/html'}}),
   modelServerStore:msStore,
  });
- const webGateway=createPluginGateway({handlers:{web:webHandler.handle}});
+ const webGateway=createPluginGateway({handlers:{web:webHandler.handle},authorize:async()=>true});
  const searchRes=await webGateway.dispatch({source:'chat',actorId:'actorA',command:'web search --query "cluster"'});
  assert.equal(searchRes.status,'SUCCESS');
  assert.equal(searchRes.summary.total,1); // deduplicated
@@ -340,6 +342,7 @@ test('S7 PRD-31/33/34 & S8 PRD-36: Task ledger, Stream chunk staging, Collab han
  const chatPlugins=createChatPlugins({
   actorId:'actorA',
   roomId:'roomA',
+  authorize:async()=>true,
   publish:async(_target,att)=>{published.push(att);},
   providers:{
    imagine:{

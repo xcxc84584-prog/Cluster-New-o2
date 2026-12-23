@@ -41,15 +41,33 @@ export function toChatImageAttachment({id,name,bytes,meta,sourceRef=null,taskId=
  * PRD-10: Versioned thumbnail/image cache keyed by SHA-256 hash so deleted or
  * superseded images never leave stale readable thumbnails behind.
  */
-export function createImageRefStore({maxEntries=64}={}){
- const blobs=new Map(); // refId -> { refId, sha256, mime, width, height, size, name, bytes, artifactId, version }
- const thumbs=new Map(); // sha256 -> thumbnailBytes
+export function createImageRefStore({maxEntries=64,maxThumbnailBytes=8*1024*1024}={}){
+ const blobs=new Map(); // refId -> entry
+ const thumbs=new Map(); // `${sha256}:${paramsKey}` -> { sha256, bytes, size }
  const byTask=new Map(); // taskId -> Set<refId>
+ let authoritativeBytes=0;
+ let thumbnailBytes=0;
+ let cacheHits=0,cacheMisses=0,evictions=0;
+
+ function thumbKey(sha,paramsKey='default'){
+  return `${sha}:${String(paramsKey||'default')}`;
+ }
+
+ function evictThumbsToBudget(){
+  while(thumbnailBytes>maxThumbnailBytes&&thumbs.size>0){
+   const oldestKey=thumbs.keys().next().value;
+   const old=thumbs.get(oldestKey);
+   thumbs.delete(oldestKey);
+   thumbnailBytes=Math.max(0,thumbnailBytes-(old?.size||0));
+   evictions++;
+  }
+ }
 
  return Object.freeze({
   put({bytes,name=null,sourceRef=null,taskId=null,artifactId=null,version=1}){
    const meta=validateImageBytes(bytes);
    const refId=`img_${crypto.randomUUID().replaceAll('-','')}`;
+   const copied=bytes.slice();
    const entry=Object.freeze({
     ref_id:refId,
     name:name||`${refId}.${meta.format==='jpeg'?'jpg':meta.format}`,
@@ -63,9 +81,10 @@ export function createImageRefStore({maxEntries=64}={}){
     task_id:taskId,
     artifact_id:artifactId,
     version,
-    bytes:bytes.slice(),
+    bytes:copied,
    });
    blobs.set(refId,entry);
+   authoritativeBytes+=copied.byteLength;
    if(taskId){
     if(!byTask.has(taskId))byTask.set(taskId,new Set());
     byTask.get(taskId).add(refId);
@@ -73,6 +92,7 @@ export function createImageRefStore({maxEntries=64}={}){
    while(blobs.size>maxEntries){
     const oldest=blobs.keys().next().value;
     this.delete(oldest);
+    evictions++;
    }
    return entry;
   },
@@ -83,12 +103,33 @@ export function createImageRefStore({maxEntries=64}={}){
    const e=blobs.get(refId);
    return e?e.bytes.slice():null;
   },
-  setThumbnail(sha,thumbBytes){
-   thumbs.set(sha,thumbBytes.slice());
+  setThumbnail(sha,thumbBytes,paramsKey='default'){
+   if(!(thumbBytes instanceof Uint8Array)){
+    throw createLocatedError('IMAGINE_INVALID_THUMBNAIL','modules/imagine/adapter.mjs:setThumbnail','Thumbnail must be a Uint8Array');
+   }
+   const key=thumbKey(sha,paramsKey);
+   if(thumbs.has(key)){
+    const prev=thumbs.get(key);
+    thumbnailBytes=Math.max(0,thumbnailBytes-prev.size);
+    thumbs.delete(key);
+   }
+   const copied=thumbBytes.slice();
+   thumbs.set(key,{sha256:sha,paramsKey:String(paramsKey||'default'),bytes:copied,size:copied.byteLength});
+   thumbnailBytes+=copied.byteLength;
+   evictThumbsToBudget();
   },
-  getThumbnail(sha){
-   const t=thumbs.get(sha);
-   return t?t.slice():null;
+  getThumbnail(sha,paramsKey='default'){
+   const key=thumbKey(sha,paramsKey);
+   const t=thumbs.get(key);
+   if(!t){
+    cacheMisses++;
+    return null;
+   }
+   // Refresh LRU recency
+   thumbs.delete(key);
+   thumbs.set(key,t);
+   cacheHits++;
+   return t.bytes.slice();
   },
   listForTask(taskId){
    const ids=byTask.get(taskId);
@@ -98,10 +139,18 @@ export function createImageRefStore({maxEntries=64}={}){
    const entry=blobs.get(refId);
    if(!entry)return false;
    blobs.delete(refId);
+   authoritativeBytes=Math.max(0,authoritativeBytes-entry.bytes.byteLength);
    if(entry.task_id&&byTask.has(entry.task_id))byTask.get(entry.task_id).delete(refId);
-   // Remove thumbnail if no other entry shares the same sha256.
+   // Remove all derived thumbnails for sha256 if no remaining entry references it.
    const stillReferenced=[...blobs.values()].some(e=>e.sha256===entry.sha256);
-   if(!stillReferenced)thumbs.delete(entry.sha256);
+   if(!stillReferenced){
+    for(const [k,t] of [...thumbs.entries()]){
+     if(t.sha256===entry.sha256){
+      thumbs.delete(k);
+      thumbnailBytes=Math.max(0,thumbnailBytes-t.size);
+     }
+    }
+   }
    return true;
   },
   clearTask(taskId){
@@ -111,6 +160,16 @@ export function createImageRefStore({maxEntries=64}={}){
   },
   size:()=>blobs.size,
   thumbnailCount:()=>thumbs.size,
+  getStats:()=>Object.freeze({
+   entries:blobs.size,
+   thumbnail_entries:thumbs.size,
+   authoritative_bytes:authoritativeBytes,
+   thumbnail_bytes:thumbnailBytes,
+   max_thumbnail_bytes:maxThumbnailBytes,
+   cache_hits:cacheHits,
+   cache_misses:cacheMisses,
+   evictions,
+  }),
  });
 }
 
@@ -358,4 +417,131 @@ export function createCollabPluginHandoff({taskId,plugin,action,resultRef=null,s
  };
  return buildBoundedRuntimeSnapshot(base);
 }
+
+/**
+ * PRD-06: Controlled remote Imagine Provider Adapter (generate / edit / analyze).
+ * Keeps API keys strictly inside the executing backend/trusted host, validates
+ * returned binary image headers, enforces abort/timeout, reports split timing
+ * (`provider_ms`, `validate_ms`, `storage_ms`), and fails explicitly with
+ * `IMAGINE_PROVIDER_UNAVAILABLE` when unconfigured.
+ */
+function base64ToBytes(b64){
+ const clean=String(b64||'').replace(/^data:[^;]+;base64,/i,'').trim();
+ if(!clean)return new Uint8Array(0);
+ const bin=atob(clean);
+ const out=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+ return out;
+}
+
+export function createRemoteImagineProvider({
+ endpoint=null,
+ apiKey=null,
+ model='default',
+ fetcher=globalThis.fetch,
+ timeoutMs=IMAGINE_WEB_POLICY.providerTimeoutMs??30000,
+ now=()=>performance.now(),
+}={}){
+ function ensureConfigured(){
+  if(!endpoint||!apiKey||typeof fetcher!=='function'){
+   throw createLocatedError(
+    'IMAGINE_PROVIDER_UNAVAILABLE',
+    'modules/imagine/adapter.mjs:createRemoteImagineProvider',
+    'Remote Imagine provider requires endpoint, apiKey, and fetcher'
+   );
+  }
+ }
+
+ async function callJson(path,body,signal){
+  ensureConfigured();
+  const timeoutCtrl=new AbortController();
+  const timerId=setTimeout(()=>timeoutCtrl.abort(),timeoutMs);
+  const combined=signal?AbortSignal.any([signal,timeoutCtrl.signal]):timeoutCtrl.signal;
+  const started=now();
+  let res;
+  try{
+   res=await fetcher(`${String(endpoint).replace(/\/+$/,'')}${path}`,{
+    method:'POST',
+    headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},
+    body:JSON.stringify(body),
+    signal:combined,
+   });
+  }catch(err){
+   if(signal?.aborted)throw createLocatedError('PLUGIN_CANCELLED','modules/imagine/adapter.mjs:createRemoteImagineProvider','Provider call cancelled');
+   if(timeoutCtrl.signal.aborted)throw createLocatedError('IMAGINE_PROVIDER_TIMEOUT','modules/imagine/adapter.mjs:createRemoteImagineProvider',`Provider timed out after ${timeoutMs} ms`);
+   throw createLocatedError('IMAGINE_PROVIDER_ERROR','modules/imagine/adapter.mjs:createRemoteImagineProvider',err?.message||'Provider request failed');
+  }finally{
+   clearTimeout(timerId);
+  }
+  const provider_ms=Math.max(0,Math.round((now()-started)*1000)/1000);
+  if(!res.ok){
+   const errCode=res.status===401||res.status===403?'IMAGINE_AUTH_FAILED':res.status===429?'IMAGINE_RATE_LIMITED':`IMAGINE_HTTP_${res.status}`;
+   throw createLocatedError(errCode,'modules/imagine/adapter.mjs:createRemoteImagineProvider',`Provider returned HTTP ${res.status}`);
+  }
+  const data=await res.json();
+  return {data,provider_ms};
+ }
+
+ async function decodeAndValidateImages(rawItems,provider_ms){
+  const vStart=now();
+  const images=[];
+  for(const item of (Array.isArray(rawItems)?rawItems:[]).slice(0,IMAGINE_WEB_POLICY.maxImagesPerTask)){
+   let bytes=null;
+   if(item?.bytes instanceof Uint8Array){
+    bytes=item.bytes;
+   }else if(typeof item?.b64_json==='string'){
+    bytes=base64ToBytes(item.b64_json);
+   }else{
+    throw createLocatedError('IMAGINE_INVALID_PROVIDER_OUTPUT','modules/imagine/adapter.mjs:createRemoteImagineProvider','Provider image item must contain bytes or b64_json');
+   }
+   const meta=validateImageBytes(bytes);
+   images.push(Object.freeze({bytes,meta,name:item?.name||null}));
+  }
+  const validate_ms=Math.max(0,Math.round((now()-vStart)*1000)/1000);
+  if(!images.length){
+   throw createLocatedError('IMAGINE_EMPTY_RESULT','modules/imagine/adapter.mjs:createRemoteImagineProvider','Provider returned no valid images');
+  }
+  return {images,timing:{provider_ms,validate_ms,storage_ms:0}};
+ }
+
+ return Object.freeze({
+  configured:Boolean(endpoint&&apiKey),
+  async generate({prompt,model:reqModel,size,format,count=1,seed,signal}={}){
+   const {data,provider_ms}=await callJson('/images/generations',{
+    model:reqModel||model,
+    prompt,
+    size,
+    output_format:format,
+    n:count,
+    ...(seed!==undefined?{seed}:{}),
+   },signal);
+   const decoded=await decodeAndValidateImages(data?.data||data?.images,provider_ms);
+   return {images:decoded.images,usage:data?.usage??null,timing:decoded.timing};
+  },
+  async edit({prompt,sourceBytes,sourceMeta,mask=null,model:reqModel,size,format,count=1,signal}={}){
+   const {data,provider_ms}=await callJson('/images/edits',{
+    model:reqModel||model,
+    prompt,
+    size,
+    output_format:format,
+    n:count,
+    image_sha256:sourceMeta?.sha256??null,
+    image_b64:sourceBytes?bytesToBase64(sourceBytes):null,
+    ...(mask?{mask}:{}),
+   },signal);
+   const decoded=await decodeAndValidateImages(data?.data||data?.images,provider_ms);
+   return {images:decoded.images,usage:data?.usage??null,timing:decoded.timing};
+  },
+  async analyze({bytes,meta,prompt,model:reqModel,signal}={}){
+   const {data,provider_ms}=await callJson('/images/analyze',{
+    model:reqModel||model,
+    prompt,
+    mime:meta?.mime??'image/png',
+    image_b64:bytes?bytesToBase64(bytes):null,
+   },signal);
+   return {text:String(data?.text||data?.output_text||''),usage:data?.usage??null,timing:{provider_ms,validate_ms:0,storage_ms:0}};
+  },
+ });
+}
+
 
