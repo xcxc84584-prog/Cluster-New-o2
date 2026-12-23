@@ -351,7 +351,7 @@ export function normalizeOpenAiNativeOutput(outputItems,{provider='openai',maxCi
  const queries=[];
  const rawSources=[];
  const rawCitations=[];
- const textParts=[];
+ const textParts=[],searchIds=new Set();
  let webSearchCalls=0;
  if(!Array.isArray(outputItems)){
   return Object.freeze({
@@ -367,7 +367,7 @@ export function normalizeOpenAiNativeOutput(outputItems,{provider='openai',maxCi
  for(const item of outputItems){
   if(!item||typeof item!=='object')continue;
   if(item.type==='web_search_call'){
-   webSearchCalls++;
+   if(!item.id||!searchIds.has(item.id)){webSearchCalls++;if(item.id)searchIds.add(item.id);}
    const q=item.action?.query;
    if(typeof q==='string'&&q.trim()&&!queries.includes(q.trim()))queries.push(q.trim().slice(0,256));
    if(Array.isArray(item.action?.sources)){

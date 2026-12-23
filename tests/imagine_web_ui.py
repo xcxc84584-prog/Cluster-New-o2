@@ -47,6 +47,7 @@ def main():
             errors = []
             failures = []
             diagnostics = []
+            image_requests = []
             page.on('pageerror', lambda e: errors.append(str(e)))
             page.on('requestfailed', lambda r: diagnostics.append(f'{r.failure} {r.url}') if r.failure != 'net::ERR_ABORTED' else None)
             page.on('response', lambda r: diagnostics.append(f'{r.status} {r.url}') if r.status >= 400 and not (r.status == 401 and r.url.endswith('/api/v1/auth/session')) else None)
@@ -54,6 +55,17 @@ def main():
             def model(route):
                 try:
                     b = route.request.post_data_json
+                    if b['op'] == 'verify':
+                        route.fulfill(json={'output': {'modelId': 'gpt-6-luna'}})
+                        return
+                    if b['op'] == 'image_generate':
+                        image_requests.append(b)
+                        assert b['key'] == 'fixture-imagine-own-key', b.get('model')
+                        assert b['model'] == 'luna' and b['imageModel'] == 'gpt-image-2.6-flare'
+                        assert b['prompt'] == '嘗試生成一張星空圖片'
+                        assert b['provider'] == 'openai'
+                        route.fulfill(json={'output': {'images': [{'mime': 'image/png', 'sha256': hashlib.sha256(base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aMkAAAAASUVORK5CYII=')).hexdigest(), 'base64': 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aMkAAAAASUVORK5CYII='}], 'usage': {'tokens': 123}}})
+                        return
                     if b['op'] != 'stream':
                         route.fulfill(json={'output': {'used': 0, 'limit': 100000}})
                         return
@@ -62,7 +74,15 @@ def main():
                     assert b.get('plugins') == {'imagine': True, 'web': True}, b.get('plugins')
                     step = len(tool_vals)
                     absent = b['messages'][last_user]['content'] == 'Search without provider.'
-                    if absent:
+                    if b['messages'][last_user]['content'] == '嘗試生成一張星空圖片':
+                        if step:
+                            assert tool_vals[-1]['status'] == 'SUCCESS', tool_vals
+                            assert tool_vals[-1]['usage']['tokens'] == 123
+                            delta, finish = {'content': 'Generated via ModelServer.'}, 'stop'
+                        else:
+                            delta, finish = {'tool_calls': [{'index': 0, 'id': 'model-server-image-call', 'function': {
+                                'name': 'imagine_cli', 'arguments': json.dumps({'command': 'imagine generate --prompt "嘗試生成一張星空圖片"', 'payload': None})}}]}, 'tool_calls'
+                    elif absent:
                         for tv in tool_vals:
                             assert tv['error']['code'] == 'WEB_SEARCH_PROVIDER_UNAVAILABLE', tv
                             assert tv['error']['retryable'] is False
@@ -194,13 +214,33 @@ def main():
             expect(f.get_by_text('Search provider is not configured.', exact=True)).to_be_visible(timeout=25000)
             assert not failures, failures
 
+            # Production-like path: remove injected Imagine provider, bind the
+            # existing user key, and verify the normal Chat UI calls Worker.
+            f.locator('body').evaluate("(el)=>{delete el.ownerDocument.defaultView.clusterPluginProviders.imagine}")
+            if f.locator('#plus').get_attribute('aria-expanded') == 'true':
+                f.locator('#plus').click()
+            f.locator('#plus').click()
+            f.locator('#tools button').filter(has_text='Agent').click()
+            f.locator('#tools button').filter(has_text='Model setup').click()
+            f.locator('#modelPickerToggle').click()
+            f.locator('#modelOptions [data-mode="luna"]').click()
+            f.locator('#key').fill('fixture-imagine-own-key')
+            f.locator('#bind').click()
+            expect(f.locator('#status')).to_contain_text('Verified')
+            f.locator('#config [data-close=config]').first.click()
+            f.locator('#msg').fill('嘗試生成一張星空圖片')
+            f.locator('#send').click()
+            expect(f.get_by_text('Generated via ModelServer.', exact=True)).to_be_visible(timeout=25000)
+            assert len(image_requests) == 1
+            expect(f.locator('.msgrow:not(.self) .attachment-image')).to_have_count(2)
+            assert not failures, failures
             # Persistence across reload via encrypted IndexedDB
             page.reload()
             f = page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready', 'true')
             img_tile = f.locator('.msgrow:not(.self) .attachment-image')
-            expect(img_tile).to_have_count(1, timeout=10000)
-            img_tile.click()
+            expect(img_tile).to_have_count(2, timeout=10000)
+            img_tile.last.click()
             viewer = f.locator('dialog.civ[open]')
             expect(viewer.locator('.civ-image img[data-ready]')).to_be_visible(timeout=10000)
             viewer.locator('[data-civ="close"]').click()

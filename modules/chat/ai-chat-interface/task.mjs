@@ -1,7 +1,7 @@
 import {CHAT_POLICY,assertRequestSize} from "../../core/ai-profile.mjs";
 const fail=(code,diagnostic=null)=>Object.assign(Error(code),{code,...(diagnostic?{diagnostic}:{})});
 export async function* streamResponse(response,signal){
- if(!response.ok){let code='API_ERROR',diagnostic=null;try{const body=await response.json();code=body?.error?.code||code;diagnostic=body?.error?.diagnostic??null}catch{}throw fail(code,diagnostic)}
+ if(!response.ok){let code='API_ERROR',diagnostic=null;try{const body=await response.json();code=body?.error?.code||code;diagnostic=body?.error?.diagnostic??null}catch{}if(diagnostic?.network_search_usage){const {network_search_usage,...rest}=diagnostic;yield {networkSearchUsage:network_search_usage};diagnostic=rest;}throw fail(code,diagnostic)}
  if(!response.body)throw fail('EMPTY_STREAM');
  const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',done=false;
  const abort=()=>{void reader.cancel(signal.reason).catch(()=>{})};
@@ -49,6 +49,6 @@ export async function requestModel(request,config,messages,tools,signal,contexts
   for(const c of delta?.tool_calls||[]){if(!Number.isInteger(c.index)||c.index<0||c.index>=CHAT_POLICY.maxCallsPerResponse)throw fail('TOOL_LIMIT');const prev=calls.get(c.index)||{id:'',type:'function',function:{name:'',arguments:''}};if(c.id)prev.id+=c.id;if(c.function?.name)prev.function.name+=c.function.name;if(c.function?.arguments)prev.function.arguments+=c.function.arguments;if(prev.function.arguments.length>CHAT_POLICY.maxToolArgumentBytes)throw fail('TOOL_LIMIT');calls.set(c.index,prev)}
   const part=delta?.content||'';text+=part;
   const u=event.usage,usage=u&&[u.prompt_tokens,u.completion_tokens,u.prompt_tokens_details?.cached_tokens??0].every(n=>Number.isSafeInteger(n)&&n>=0)?usageOf(u):null;
-  return {part,usage,model,snapshot:event.snapshot??null,budgetSource:event.budgetSource??null,requestOutputLimit:Number.isSafeInteger(event.requestOutputLimit)&&event.requestOutputLimit>=0?event.requestOutputLimit:null,nativeWebSearch:event.nativeWebSearch??null};
+  return {part,usage,model,snapshot:event.snapshot??null,budgetSource:event.budgetSource??null,requestOutputLimit:Number.isSafeInteger(event.requestOutputLimit)&&event.requestOutputLimit>=0?event.requestOutputLimit:null,nativeWebSearch:event.nativeWebSearch??null,networkSearchUsage:event.networkSearchUsage??null};
  },result(){if(!finish)throw fail('STREAM_INTERRUPTED',{stage:'SSE_STREAM',retryable:true,hint:'Missing terminal finish_reason.'});return {text,calls:[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v),finish,model,providerItems,nativeWebSearch}}};
 }

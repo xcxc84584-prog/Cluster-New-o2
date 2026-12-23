@@ -71,7 +71,7 @@ export function parseImageHeader(bytes){
 /**
  * Validate image bytes against binary header, declared MIME, pixel limits, and size limits.
  */
-export function validateImageBytes(bytes,{
+export function validateImageMetadata(bytes,{
  declaredMime=null,
  maxBytes=IMAGINE_WEB_POLICY.maxImageBytes,
  maxSide=IMAGINE_WEB_POLICY.maxImageSide,
@@ -103,6 +103,9 @@ export function validateImageBytes(bytes,{
   height:header.height,
   pixels:header.width*header.height,
   size:bytes.byteLength,
-  sha256:sha256(bytes),
  });
+}
+
+export function validateImageBytes(bytes,options){
+ return Object.freeze({...validateImageMetadata(bytes,options),sha256:sha256(bytes)});
 }

@@ -17,6 +17,7 @@ dialog{width:min(420px,calc(100% - 28px));max-height:85dvh;overflow:auto;border:
 
 .topbar{display:grid;grid-template-columns:42px minmax(0,1fr) 42px;align-items:center;gap:10px}.topbar #chatName{width:100%;box-sizing:border-box;height:42px;border-radius:999px;text-align:center}.topbar #historyButton,.topbar #newChat{width:42px;height:42px;display:flex;align-items:center;justify-content:center;padding:0;border-radius:12px;background:var(--soft);color:var(--ink);border:1px solid var(--line)}.topbar #historyButton svg,.topbar #newChat svg{width:25px;height:25px}
 
+#usage .usage-records-label{display:flex;align-items:center;gap:8px;min-width:0}#searchUsage{display:inline-flex;align-items:center;gap:4px;min-width:0;font-size:12px;font-weight:normal;color:var(--muted);overflow-wrap:anywhere}#searchUsage svg{width:16px;height:16px;flex:none}#searchUsageCount{white-space:nowrap;color:var(--ink)}
 #config header{margin-bottom:10px;padding-bottom:10px}#config .field{margin:8px 0}#config #binding{margin-top:8px;overflow-wrap:anywhere}#config .bottom{margin-top:10px}
 </style>
 <style>.msgrow{display:flex;align-items:flex-end;gap:6px;margin:10px 0;min-width:0}.msgrow.self{justify-content:flex-end}.msgrow .message{margin:0;max-width:min(78%,600px);min-width:0;touch-action:pan-y}.msgrow:not(.self) .message{background:color-mix(in srgb,var(--soft) 55%,var(--bg))}.msgtime{font-size:11px;color:var(--muted);white-space:nowrap;padding-bottom:3px}.pick{flex:none;width:24px;height:24px;border-radius:50%;padding:0;margin-right:auto;align-self:center}.pick.on{background:var(--ink);color:var(--bg)}.selectbar{display:flex;gap:8px;align-items:center}.selectbar button{padding:8px}.selectbar .commit{flex:1}.selectbar .danger{background:#d93445;color:white;border-color:#d93445}.opgrid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}.opgrid button{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 2px;font-size:11px}.opgrid svg{width:20px;height:20px}#selection[hidden],.footer.selecting .compose,.footer.selecting .tool-shell,.footer.selecting .pending,.footer.selecting .notice{display:none}</style><style>
@@ -131,7 +132,7 @@ dialog{max-height:min(85dvh,calc(100dvh - 16px));overscroll-behavior:contain}
 <dialog id="modelPicker" aria-labelledby="modelPickerTitle"><header><span id="modelPickerTitle" data-t="chooseModel"></span><button type="button" class="iconbtn close" data-close="modelPicker"></button></header><div id="modelOptions" role="listbox" aria-labelledby="modelPickerTitle"></div></dialog>
 <dialog id="usage"><header><span class="heading-icon" data-icon="usage"></span><span data-t="usageTitle"></span><button class="iconbtn close" data-close="usage"></button></header>
   <p class="muted" data-t="totalDescription"></p><div id="stats" class="stats"></div>
-  <div class="section-label" data-t="history"></div><div class="range-head"><span id="rangeLabel"></span><button id="rangeReset" type="button"></button></div><div class="range"><label><span id="startLabel"></span><input id="rangeStart" type="date"></label><label><span id="endLabel"></span><input id="rangeEnd" type="date"></label></div><div id="rangeStatus" class="range-status" role="status"></div><button id="usageRetry" type="button" hidden></button><div class="bill"><div><b data-t="invoice"></b><div class="muted" data-t="invoiceDescription"></div></div><button id="billDownload"></button></div>
+  <div class="section-label usage-records-label"><span data-t="history"></span><span id="searchUsage" aria-live="polite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span id="searchUsageLabel"></span> <strong id="searchUsageCount">—</strong></span></div><div class="range-head"><span id="rangeLabel"></span><button id="rangeReset" type="button"></button></div><div class="range"><label><span id="startLabel"></span><input id="rangeStart" type="date"></label><label><span id="endLabel"></span><input id="rangeEnd" type="date"></label></div><div id="rangeStatus" class="range-status" role="status"></div><button id="usageRetry" type="button" hidden></button><div class="bill"><div><b data-t="invoice"></b><div class="muted" data-t="invoiceDescription"></div></div><button id="billDownload"></button></div>
 </dialog>
 <dialog id="chatHistory" aria-labelledby="historyTitle">
  <header><span id="historyTitle" data-t="chatHistory"></span><button type="button" id="historyClose" class="iconbtn close" autofocus></button></header>
@@ -196,9 +197,10 @@ import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
 import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,isTextFile,markdownText} from "./artifact-host.mjs";
-import {createChatPlugins} from "./plugin-host.mjs";
+import {createChatPlugins,createWorkerImagineProvider,createWorkerNativeWebProviders} from "./plugin-host.mjs";
 import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,virtualRange} from './loading.mjs';
 import {isMindMapRoom,openChatStore} from "./storage.mjs";
+import {aggregateSearchUsage,usageInvoiceRows} from "./usage-ledger.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
 const paths={menu:'M4 6h16M4 12h16M4 18h16',plus:'M12 5v14M5 12h14',close:'M6 6l12 12M18 6 6 18',send:'m4 4 17 8-17 8 4-8z M8 12h13',back:'M20 12H4m6-6-6 6 6 6',agent:'M12 2l2.8 7.2L22 12l-7.2 2.8L12 22l-2.8-7.2L2 12l7.2-2.8z M19 2v4m-2-2h4',usage:'M3 20h18M5 17v-5m5 5V9m5 8v-7m5 7V3M3 9l6-5 5 3 7-5',file:'M3 6h7l2 3h9v11H3z',chat:'M3 4h18v13H9l-6 4z M7 8h10M7 12h6',attach:'m8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L13 2M6 15l9-9',enter:'M3 12h17m-6-6 6 6-6 6',newline:'M20 4v10H4m5-5-5 5 5 5',image:'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1',doc:'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8m-8 4h8',favorite:'M6 3h12v18l-6-4-6 4z',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',upload:'M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5',model:'M12 3l9 5-9 5-9-5z M3 12l9 5 9-5 M3 16l9 5 9-5'};
@@ -1319,7 +1321,31 @@ $('bind').onclick=async()=>{if(!ready||roomObserver||hasWork()||storageFailed)re
  }catch(e){$('status').textContent=t('apiError')+' · '+(e.code||'UNAVAILABLE')}finally{configuring=false;$('key').value='';syncModel()}};
 $('config').addEventListener('close',()=>{if($('modelPicker').open)$('modelPicker').close();$('key').value='';syncModel()});
 const pct=(cached,input)=>input?(cached/input*100).toFixed(2)+'%':'—';
-let accountUsage=[], billingState='idle', billingGeneration=0;
+let accountUsage=[], accountSearchUsage=[], billingState='idle', billingGeneration=0,searchUsageChannel=null;
+const searchBillingWords={
+ zh:['網路搜索次數','未記錄','部分紀錄，未取得完整計數'],
+ en:['Network Search Count','Not recorded','Partial count; complete total unavailable'],
+ fr:['Recherches réseau','Non enregistré','Nombre partiel, total inconnu'],
+ ja:['ネット検索回数','未記録','一部のみ、総数は不明'],
+ es:['Búsquedas web','Sin registrar','Recuento parcial; total desconocido'],
+ hi:['वेब खोज संख्या','दर्ज नहीं','आंशिक संख्या; कुल अज्ञात'],
+};
+async function recordSearchUsage(targetStore,receipt){
+ if(!targetStore||disposed||targetStore!==store)return;
+ try{
+  if(await targetStore.recordSearchUsage(receipt)){
+   searchUsageChannel?.postMessage({changed:true});
+   if($('usage').open)void refreshUsage();
+  }
+ }catch{if(!disposed)setNotice('storageError');throw Error('SEARCH_USAGE_STORAGE_FAILED')}
+}
+function initSearchUsageChannel(){
+ if(typeof BroadcastChannel!=='function')return;
+ try{
+  searchUsageChannel=new BroadcastChannel('cluster-o2:search-usage:'+host.actor);
+  searchUsageChannel.onmessage=()=>{if($('usage').open&&!disposed)void refreshUsage()};
+ }catch{}
+}
 const billingWords={
  zh:['載入全域用量…','無法載入全域用量。','重新載入'],
  en:['Loading account usage…','Could not load account usage.','Reload'],
@@ -1334,9 +1360,9 @@ async function refreshUsage(){
  billingState='loading';renderUsage();
  try{
   await flushChat();
-  const rows=await store.usage();
+  const [rows,searchRows]=await Promise.all([store.usage(),store.searchUsage()]);
   if(generation!==billingGeneration||!$('usage').open)return;
-  accountUsage=rows;billingState='ready';
+  accountUsage=rows;accountSearchUsage=searchRows;billingState='ready';
  }catch{
   if(generation!==billingGeneration||!$('usage').open)return;
   billingState='error';
@@ -1373,17 +1399,22 @@ function renderRange(){
  ['rangeLabel','rangeReset','startLabel','endLabel'].forEach((id,i)=>$(id).textContent=w[i]);
  $('rangeStatus').textContent=billingState==='loading'?billing[0]:billingState==='error'?billing[1]:bad?w[5]:w[4]+': '+rows.length+' · UTC+08:00';
  $('usageRetry').textContent=billing[2];$('usageRetry').hidden=billingState!=='error';
- $('billDownload').disabled=bad||!rows.length;
+ const text=searchBillingWords[lang]||searchBillingWords.en;
+ const searches=billingState==='ready'&&!bad?aggregateSearchUsage(accountSearchUsage,{start:a,end:b}):{count:null,known:0,unknown:0,rows:[]};
+ $('searchUsageLabel').textContent=text[0];
+ $('searchUsageCount').textContent=searches.count==null?'—':searches.count.toLocaleString(document.documentElement.lang)+(searches.unknown?'+':'');
+ $('searchUsage').title=searches.count==null?text[1]:searches.unknown?text[2]:'';
+ $('billDownload').disabled=bad||(!rows.length&&!searches.rows.length);
 }
 $('rangeStart').onchange=$('rangeEnd').onchange=renderRange;
 $('rangeReset').onclick=()=>{$('rangeStart').value=$('rangeEnd').value='';renderRange()};
 $('usageRetry').onclick=()=>void refreshUsage();
-$('usage').addEventListener('close',()=>{billingGeneration++;billingState='idle';accountUsage=[]});
+$('usage').addEventListener('close',()=>{billingGeneration++;billingState='idle';accountUsage=[];accountSearchUsage=[]});
 $('billDownload').onclick=()=>{
  const a=$('rangeStart').value,b=$('rangeEnd').value;
  if(billingState!=='ready'||a&&b&&a>b)return;
- const selected=selectedRows();if(!selected.length)return;
- const rows=['Time,Model,Input Token,Output Token,Cached Token,Cache Hit Rate,Data Type',...selected.map(r=>[...r,r[4]==null?'—':pct(r[4],r[2]),'API'].join(','))];
+ const selected=selectedRows(),searches=aggregateSearchUsage(accountSearchUsage,{start:a,end:b}).rows;if(!selected.length&&!searches.length)return;
+ const rows=usageInvoiceRows(selected,searches,{unrecorded:(searchBillingWords[lang]||searchBillingWords.en)[1],hitRate:pct});
  download(new Blob(['\ufeff'+rows.join('\r\n')],{type:'text/csv;charset=utf-8'}),'Cluster-Usage-'+(a||'all')+'_'+(b||'all')+'.csv');
 };
 
@@ -1942,7 +1973,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  };
  const roomPlugins=()=>{
   needsRoom();
-  return runPlugins??=createRoomPlugins(id,needsRoom,persist,flush);
+  return runPlugins??=createRoomPlugins(id,needsRoom,persist,flush,config);
  };
  const linker=createChatLinker({
   request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;return host.request(...args);},
@@ -1956,6 +1987,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  try{
  const outcome=await linker.run({beforeToolRound:canContinue,messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),emit:event=>{
   if(disposed||!execution.current())return;
+  if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
   if(event.type==='snapshot'){run.snapshot=event.snapshot;persist();}
   if(event.type==='tool'){
    if(foreground()&&event.data?.state==='running'&&!event.data.intermediate)collapsed=false;
@@ -2105,19 +2137,21 @@ function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush){
   },
  });
 }
-function createRoomPlugins(room,verifyRoom,persist,flush){
- verifyRoom();
+function createRoomPlugins(room,verifyRoom,persist,flush,modelConfig){
+ verifyRoom();const roomStore=store;
  const rawProviders=window.clusterPluginProviders||{};
- const nativeWebEnabled=window.O2_NATIVE_WEB_SEARCH===true||rawProviders.nativeWebSearch===true;
+ const nativeWebEnabled=window.O2_NATIVE_WEB_SEARCH!==false&&rawProviders.nativeWebSearch!==false;
  const workerWeb=nativeWebEnabled&&typeof host.request==='function'
-  ?createWorkerNativeWebProviders({request:host.request,getModelConfig:()=>config||{model:'web'}})
+  ?createWorkerNativeWebProviders({request:host.request,getModelConfig:()=>modelConfig||{model:'web'},onSearchUsage:receipt=>recordSearchUsage(roomStore,receipt)})
   :null;
+ const workerImagine=typeof host.request==='function'?createWorkerImagineProvider({request:host.request,getModelConfig:()=>modelConfig}):null;
+ const imageProviders={...rawProviders,...(Object.hasOwn(rawProviders,'imagine')||!workerImagine?{}:{imagine:workerImagine})};
  const providers=workerWeb?{
-  ...rawProviders,
+  ...imageProviders,
   ...(Object.hasOwn(rawProviders,'search')?{}:{search:workerWeb.search}),
   ...(Object.hasOwn(rawProviders,'probe')?{}:{probe:workerWeb.probe}),
   ...(Object.hasOwn(rawProviders,'testRunner')?{}:{testRunner:workerWeb.testRunner}),
- }:rawProviders;
+ }:imageProviders;
  const safeStorage=(()=>{
   try{
    const ls=window.localStorage;
@@ -2131,7 +2165,7 @@ function createRoomPlugins(room,verifyRoom,persist,flush){
    channel=new BroadcastChannel('cluster-o2:plugin-invalidation:'+host.actor);
   }
  }catch{}
- const plugins=createChatPlugins({actorId:host.actor,roomId:room,providers,storage:safeStorage,
+ const plugins=createChatPlugins({actorId:host.actor,roomId:room,providers,storage:safeStorage,onSearchUsage:receipt=>recordSearchUsage(roomStore,receipt),
   onInvalidate:sig=>{try{channel?.postMessage({kind:sig.kind,id:sig.id,version:sig.version});}catch{}},
   authorize:async ctx=>{
    verifyRoom();
@@ -2147,7 +2181,8 @@ function createRoomPlugins(room,verifyRoom,persist,flush){
    guard();verifyRoom();
    if(!items.length)return;
    const msg=target.choose(items[0]);
-   for(const next of items){
+   const oldFiles=msg.files.slice(),oldUpdated=target.updated;
+   try{for(const next of items){
     const at=msg.files.findIndex(f=>f._file===next._file);
     if(at>=0)msg.files.splice(at,1,next);else msg.files.push(next);
     target.updated=next;
@@ -2155,6 +2190,7 @@ function createRoomPlugins(room,verifyRoom,persist,flush){
    target.attach();
    await persist();
    await flush();
+   }catch(error){msg.files.splice(0,msg.files.length,...oldFiles);target.updated=oldUpdated;throw error;}
    if(room===chatId&&view!=='chat'&&!fileIO&&!selectionMode){resetLibrary();void loadLibrary();}
   },
  });
@@ -2316,7 +2352,7 @@ window.clusterMindMapPreview=async function(node){
 window.clusterChatInit=async function(init){
  if(host)return;host=init;
  try{
-  store=await openChatStore(init.actor);
+  store=await openChatStore(init.actor);initSearchUsageChannel();
   if(disposed){store.close();return}
   roomReplica=createRoomReplica({actor:init.actor,onHandoff:yieldRoom,read:id=>store.observe(id,{since:appliedRevision}),apply:applyRoomReplica,onCommit:id=>historyUI.refreshRoom(id),onError:()=>{if(roomObserver){replicaMessage=4;renderReplicaComposer();}}});
   tabRoomKey='cluster-o2:chat-tab-room:'+init.actor;
@@ -2345,7 +2381,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- disposed=true;roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();textViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=null;pagingEpoch++;ready=false;
+ disposed=true;searchUsageChannel?.close();roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();textViewer.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=null;pagingEpoch++;ready=false;
  for(const entry of detachedRuns.values())entry.detached.checkpoint.cancel();
  return Promise.allSettled([saving,...[...detachedRuns.values()].map(entry=>entry.detached.queue)]).then(()=>store?.close());
 };
