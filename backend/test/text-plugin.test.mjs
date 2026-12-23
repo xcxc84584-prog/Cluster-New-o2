@@ -328,6 +328,46 @@ test('Text CLI handles large (>64 KiB) chunked append, validation, commit, and e
  assert.equal(replay.artifact_id,id);
 });
 
+test('Draft mutations invalidate validation without changing committed history across storage modes',async()=>{
+ let time=1000;
+ const {run,store}=cliFixture({now:()=>++time});
+ const id=(await run('create --name document.html')).artifact_id;
+ const mutate=async(action,content,extra,mode,stale)=>{
+  const before=(await store.load()).docs[0];
+  const result=await run(action+' --id '+id+' --content-ref content_inline '+extra,{content});
+  assert.equal(result.status,'SUCCESS',JSON.stringify(result.error));
+  const doc=(await store.load()).docs[0];
+  assert.equal(doc.revision,before.revision+1);
+  assert.equal(doc.state,'DRAFT');assert.equal(doc.validated,null);assert.equal(doc.validation,null);
+  assert.equal(doc.storageMode,mode);assert.equal(doc.security.stale,stale);
+  assert.ok(doc.updated>before.updated);
+  assert.deepEqual(doc.commit,before.commit);assert.deepEqual(doc.history,before.history);
+  assert.equal(doc.commitSeq,before.commitSeq);
+  assert.equal((await run('commit --id '+id)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+  return doc;
+ };
+ const direct=TEXT_PLUGIN_POLICY.directBlobMaxBytes;
+ let body='中文😀'+ 'x'.repeat(direct-10);
+ await mutate('write',body,'','DIRECT_BLOB',false);
+ assert.equal((await run('validate --id '+id)).status,'SUCCESS');
+ assert.equal((await run('commit --id '+id)).status,'SUCCESS');
+ await mutate('append','y','','CHUNK_MANIFEST',true);
+ // Use the actual policy boundary, not a hard-coded test-only threshold.
+ const big='a'.repeat(TEXT_PLUGIN_POLICY.streamThresholdBytes);
+ await mutate('write',big,'','CHUNK_MANIFEST',false);
+ await mutate('append','中','','STREAM_MANIFEST',true);
+ for(const replacement of ['Z','Q']){
+  await mutate('patch',replacement,'--offset 0 --delete-length 1','STREAM_MANIFEST',true);
+  assert.equal((await run('read-range --id '+id+' --offset 0 --length 1')).content,replacement);
+ }
+ await mutate('write','final','', 'DIRECT_BLOB',false);
+ assert.equal((await run('validate --id '+id)).status,'SUCCESS');
+ assert.equal((await run('commit --id '+id)).status,'SUCCESS');
+ const final=(await store.load()).docs[0];
+ assert.equal(final.commit.version,2);
+ assert.ok(final.history.length>=1);
+});
+
 test('Standard 04: HTML/SVG safety scan and AEAD envelope reject wrong key, tampering, untrusted context, and revoked key',async()=>{
  const htmlSec=inspectTextSecurity('page.html','<div onclick="alert(1)"><script>evil()</script></div>');
  assert.equal(htmlSec.sandbox_required,true);
@@ -342,7 +382,7 @@ test('Standard 04: HTML/SVG safety scan and AEAD envelope reject wrong key, tamp
  assert.equal(await openTextEnvelope(env,{key:key1,actorId:'actorA',artifactId:'art_1',version:1}),'secret code 中文');
  await assert.rejects(openTextEnvelope(env,{key:key2,actorId:'actorA',artifactId:'art_1',version:1}),{code:'DECRYPT_FAILED'});
  await assert.rejects(openTextEnvelope(env,{key:key1,actorId:'actorB',artifactId:'art_1',version:1}),{code:'DECRYPT_FAILED'});
- await assert.rejects(openTextEnvelope({...env,ciphertext:env.ciphertext.slice(0,-2)+'00'},{key:key1,actorId:'actorA',artifactId:'art_1',version:1}),{code:'DECRYPT_FAILED'});
+ await assert.rejects(openTextEnvelope({...env,ciphertext:(env.ciphertext[0]==='0'?'1':'0')+env.ciphertext.slice(1)},{key:key1,actorId:'actorA',artifactId:'art_1',version:1}),{code:'DECRYPT_FAILED'});
  await assert.rejects(openTextEnvelope(env,{key:key1,actorId:'actorA',artifactId:'art_1',version:1,trusted:false}),{code:'UNTRUSTED_DECRYPT_DENIED'});
  await assert.rejects(openTextEnvelope(env,{key:key1,actorId:'actorA',artifactId:'art_1',version:1,revokedKeys:new Set(['k1'])}),{code:'KEY_REVOKED'});
 });
