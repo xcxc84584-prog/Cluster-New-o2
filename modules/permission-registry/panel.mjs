@@ -66,7 +66,8 @@ export async function showPermissionEditor({title,policy,language=0,save,guard,c
  const resource=document.createElement('div');resource.className='pp-note-resource';
  const name=document.createElement('span');name.className='pp-note-name';name.textContent=title;name.title=title;resource.append(name);
  if(confirmCount!==null){const count=document.createElement('span');count.className='pp-note-count';count.textContent='('+confirmCount+')';resource.append(count)}
- const hex=document.createElement('div');hex.className='pp-hex';header.append(h,resource,hex);
+ const hex=document.createElement('div');hex.className='pp-hex';
+ const close=document.createElement('button');close.type='button';close.className='pp-note-close';close.setAttribute('aria-label',t('close'));close.title=t('close');close.append(policyIcon(['M6 6l12 12M18 6L6 18']));header.append(h,resource,hex,close);
  const cards=document.createElement('div');cards.className='pp-cards';const status=document.createElement('p');status.className='pp-note-status';status.setAttribute('role','status');
  d.setAttribute('aria-label',t('edit')+' · '+title+(confirmCount===null?'':' ('+confirmCount+')'));
  const button=document.createElement('button');button.textContent=t('save');const bar=document.createElement('div');bar.className='pp-save';bar.append(button);d.append(header,cards,status,bar);document.body.append(d);
@@ -74,9 +75,9 @@ export async function showPermissionEditor({title,policy,language=0,save,guard,c
  let busy=false;function draw(){hex.textContent=encodeHex(draft);policyCards(cards,draft,t,draw)}draw();
  return new Promise(resolve=>{
   let finished=false;const finish=value=>{if(finished)return;finished=true;if(d.open)d.close();d.remove();resolve(value)};
-  d.addEventListener('close',()=>finish(false));d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
-  button.onclick=async()=>{if(busy)return;busy=true;button.disabled=true;for(const c of cards.children)c.disabled=true;
-   try{await save({...draft});finish(true)}catch{status.textContent=t('error');busy=false;button.disabled=false;draw()}};
+  d.addEventListener('close',()=>finish(false));d.addEventListener('cancel',e=>{if(busy)e.preventDefault()});close.onclick=()=>{if(!busy)finish(false)};
+  button.onclick=async()=>{if(busy)return;busy=true;button.disabled=close.disabled=true;for(const c of cards.children)c.disabled=true;
+   try{await save({...draft});finish(true)}catch{status.textContent=t('error');busy=false;button.disabled=close.disabled=false;draw()}};
   if(guard)guard.open(d);else d.showModal()
  });
 }

@@ -66,19 +66,20 @@ function installStyle(host){
  #notesWorkspace .note-permission{position:absolute;right:8px;top:17px;width:42px;height:42px;border:0;background:transparent;color:var(--fg);display:grid;place-items:center;padding:0}
  #notesWorkspace .note-permission[data-policy]::after{content:attr(data-policy);font-size:9px;color:var(--muted);line-height:1}
  #notesWorkspace .note-permission svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round}
- #notesWorkspace .note-recycle{width:min(540px,94vw);max-width:calc(100vw - 16px);max-height:85dvh;padding:clamp(12px,4vw,20px);border:1px solid var(--border);border-radius:22px;background:var(--bg);color:var(--fg);overflow:hidden;box-sizing:border-box}
+ #notesWorkspace .note-recycle{--recycle-pad:clamp(12px,4vw,20px);width:min(540px,94vw);max-width:calc(100vw - 16px);height:min(85dvh,calc(310px + 2 * var(--recycle-pad) + 148px));max-height:85dvh;padding:var(--recycle-pad);border:1px solid var(--border);border-radius:22px;background:var(--bg);color:var(--fg);overflow:hidden;box-sizing:border-box}
  #notesWorkspace .note-recycle[open]{display:flex;flex-direction:column}
  #notesWorkspace .note-recycle::backdrop{background:transparent;backdrop-filter:blur(4px)}
- #notesWorkspace .note-recycle>header{display:flex;flex:none;align-items:center;justify-content:space-between;position:static;gap:8px;margin:0 0 12px;padding:0 0 10px;border-bottom:1px solid var(--border);font-size:18px;line-height:1.2}
- #notesWorkspace .note-recycle>header strong{min-width:0;overflow-wrap:anywhere;font-weight:550}
+ #notesWorkspace .note-recycle>header{display:flex;flex:none;align-items:center;justify-content:space-between;flex-wrap:nowrap;position:relative;inset:auto;z-index:auto;gap:8px;width:100%!important;max-width:none;margin:0 0 12px!important;padding:0 0 10px;border:0;font-size:18px;line-height:1.2}
+ #notesWorkspace .note-recycle>header::after{content:"";position:absolute;bottom:0;inset-inline:calc(-1 * var(--recycle-pad));height:1px;background:var(--border);pointer-events:none}
+ #notesWorkspace .note-recycle>header strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:start;font-weight:550}
  #notesWorkspace .note-recycle>header button{flex:none;width:42px;height:42px;padding:0;border:none;background:transparent;font-size:24px}
  #notesWorkspace .note-recycle-search{flex:none;display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1.85fr);gap:7px;margin-bottom:8px}
  #notesWorkspace .note-recycle-search :is(select,input){height:44px;min-width:0;width:100%;margin:0;border:1px solid var(--control-border);border-radius:10px;background:var(--hover);color:var(--fg);font:inherit;font-size:clamp(11px,3.5vw,14px);padding:4px 6px;box-sizing:border-box}
  #notesWorkspace .note-recycle-search select{text-overflow:ellipsis}
  #notesWorkspace .note-recycle-search input::placeholder{color:var(--muted)}
- #notesWorkspace .note-recycle-list{height:clamp(145px,55dvh,310px);min-height:0;flex:0 1 auto;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:var(--control-border) transparent;padding:0}
+ #notesWorkspace .note-recycle-list{height:auto;min-height:0;flex:1 1 0;scrollbar-gutter:stable;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;overflow-anchor:none;touch-action:pan-y;scrollbar-width:thin;scrollbar-color:var(--control-border) transparent;padding:0}
  #notesWorkspace .note-recycle-row{display:block;margin:0;padding:0;border:0;border-bottom:1px solid var(--border);border-radius:0;background:transparent;min-width:0}
- #notesWorkspace .note-recycle-entry{display:flex;align-items:center;gap:8px;width:100%;min-height:54px;text-align:start;background:transparent;color:var(--fg);border:0;border-radius:0;box-shadow:none;padding:10px 5px;font:inherit;user-select:none;touch-action:pan-y}
+ #notesWorkspace .note-recycle-entry{display:flex;align-items:center;gap:8px;width:100%;height:54px;min-height:54px;text-align:start;background:transparent;color:var(--fg);border:0;border-radius:0;box-shadow:none;padding:10px 5px;font:inherit;line-height:1.25;user-select:none;touch-action:pan-y}
  #notesWorkspace .note-recycle-entry:is(:hover,:active,[aria-expanded=true]){transform:none;background:var(--hover)}
  #notesWorkspace .note-recycle-entry:focus-visible{outline-offset:-2px}
  #notesWorkspace .note-recycle-content{flex:1;min-width:0}
@@ -98,7 +99,7 @@ function installStyle(host){
  #notesWorkspace :is(.note-recycle-batch,.note-recycle-popup) .note-recycle-danger{background:color-mix(in srgb,var(--bg) 88%,#f14658)}
  #notesWorkspace .note-recycle-popup{width:min(340px,calc(100vw - 38px));box-sizing:border-box;padding:16px;border-radius:18px;background:var(--bg);color:var(--fg);border:1px solid var(--border);max-height:85dvh;overflow:auto}
  #notesWorkspace .note-recycle-popup::backdrop{background:transparent;backdrop-filter:blur(4px)}
- #notesWorkspace .note-recycle-popup>header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:0 0 10px;padding:0 0 10px;border-bottom:1px solid var(--border);position:static;font-size:18px}
+ #notesWorkspace .note-recycle-popup>header{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%!important;margin:0 0 10px!important;padding:0 0 10px;border-bottom:1px solid var(--border);position:static;font-size:18px}
  #notesWorkspace .note-recycle-popup>header button{flex:none;width:42px;height:42px;border:0;background:transparent;font-size:24px;color:var(--fg);padding:0}
  #notesWorkspace .note-recycle-ops{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:4px}
  #notesWorkspace .note-recycle-ops button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:7px;min-height:70px;min-width:0;padding:12px 4px;text-align:center;overflow-wrap:anywhere;color:var(--fg);background:transparent;border:0;box-shadow:none;font:inherit;border-radius:10px}
@@ -107,8 +108,8 @@ function installStyle(host){
  #notesWorkspace .note-recycle-popup>p{color:var(--muted);font-size:13px;overflow-wrap:anywhere}
  #notesWorkspace .note-recycle-more{width:100%;min-height:36px;border:0;background:transparent;color:var(--muted);font:inherit;font-size:12px}
  #notesWorkspace :is(.note-recycle,.note-recycle-popup) button:disabled{opacity:.5}
- #notesWorkspace .note-recycle-status{flex:none;margin:8px 0 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
- @media(max-height:465px){#notesWorkspace .note-recycle{padding:9px 12px}#notesWorkspace .note-recycle>header{margin-bottom:6px;padding-bottom:3px}#notesWorkspace .note-recycle-search{margin-bottom:4px}}
+ #notesWorkspace .note-recycle-status{flex:0 0 32px;height:32px;min-height:32px;margin:8px 0 0;color:var(--muted);font-size:12px;line-height:16px;overflow-wrap:anywhere;overflow:auto;scrollbar-gutter:stable}
+ @media(max-height:465px){#notesWorkspace .note-recycle{--recycle-pad:12px;padding:9px var(--recycle-pad)}#notesWorkspace .note-recycle>header{margin-bottom:6px!important;padding-bottom:3px}#notesWorkspace .note-recycle-search{margin-bottom:4px}}
  #notesWorkspace .note-head-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:min(100%,520px);justify-self:end;align-items:stretch}
  @media(min-width:950px){#notesWorkspace .note-head{grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);align-items:center}}
  #notesWorkspace .note-card{border-bottom:1px solid var(--border)}

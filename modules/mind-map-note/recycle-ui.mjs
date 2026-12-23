@@ -57,7 +57,7 @@ const actions={
 const icons={restore:'M3 11a9 9 0 1 0 2-6M3 3v8h8',purge:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15',recycle:'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15',repair:'M4 12l6 6 10-12'};
 function icon(key){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');path.setAttribute('d',icons[key]);svg.append(path);return svg}
 export function openRecycleManager(host,options){
- let lang=options.language||0,kind='notes',cursor=null,more=true,loading=false,mutating=false,selectingAll=false,alive=true,serial=0,rows=[],seen=new Set(),query='',timer=0,scheduled=0,failed=false,resultMessage='',target=null,mode=null,allChosen=false;
+ let lang=options.language||0,kind='notes',cursor=null,more=true,loading=false,mutating=false,selectingAll=false,alive=true,serial=0,rows=[],seen=new Set(),query='',timer=0,scheduled=0,failed=false,resultMessage='',initialPending=true,target=null,mode=null,allChosen=false;
  const selected=new Map(),t=k=>labels[k]?.[lang]||labels[k]?.[1]||k;
  const d=el('dialog');d.className='note-recycle';d.setAttribute('aria-label',t('title'));
  const header=el('header'),title=el('strong',t('title')),close=el('button','×');close.type='button';header.append(title,close);
@@ -85,9 +85,10 @@ export function openRecycleManager(host,options){
   for(let i=0;i<rows.length;i++){const b=entries.children[i]?.querySelector('button');if(!b)continue;const checked=selected.has(rowKey(rows[i]));b.classList.toggle('note-recycle-selected',checked);b.disabled=mutating||selectingAll||!!(mode&&isLocked(rows[i]));if(mode)b.setAttribute('aria-pressed',String(checked));else b.removeAttribute('aria-pressed');const circle=b.querySelector('.note-recycle-circle');circle.hidden=!mode;circle.textContent=checked?'✓':''}
  }
  function updateControls(){
-  category.disabled=search.disabled=mutating||!!mode;close.disabled=mutating;sentinel.disabled=loading||mutating||selectingAll;sentinel.hidden=!more&&!failed&&!loading;sentinel.textContent=loading?t('loading'):failed?t('retry'):t('more');
+  category.disabled=search.disabled=mutating||!!mode;close.disabled=mutating;sentinel.disabled=loading||mutating||selectingAll;sentinel.hidden=initialPending&&!failed||!more&&!failed&&!loading;sentinel.textContent=loading?t('loading'):failed?t('retry'):t('more');
   list.setAttribute('aria-busy',String(loading||mutating||selectingAll));
-  status.textContent=mutating||loading||selectingAll?t(selectingAll?'selecting':'loading'):failed?resultMessage:resultMessage||(!more&&!rows.length?t('empty'):String(rows.length)+(more?' · '+t('more'):''));
+  status.textContent=mutating||selectingAll?t(selectingAll?'selecting':'loading'):failed?resultMessage:initialPending?t('loading'):resultMessage||(!more&&!rows.length?t('empty'):String(rows.length)+(more?' · '+t('more'):''));
+  status.title=status.textContent;
   updateSelection();
  }
  function localize(){
@@ -133,14 +134,15 @@ export function openRecycleManager(host,options){
    const page=await service.list(requestedKind,requestedCursor,{limit:P.page,cancelled:()=>!alive||version!==serial});
    if(!alive||version!==serial)return;
    if(page.next!==null&&JSON.stringify(page.next)===JSON.stringify(requestedCursor))throw Error('INVALID_CURSOR');
-   cursor=page.next;more=cursor!==null;
-   for(const row of page.rows){const key=rowKey(row);if(seen.has(key)||!matches(row))continue;seen.add(key);rows.push(row);entries.append(makeRow(row))}
+   cursor=page.next;more=cursor!==null;const fragment=document.createDocumentFragment();
+   for(const row of page.rows){const key=rowKey(row);if(seen.has(key)||!matches(row))continue;seen.add(key);rows.push(row);fragment.append(makeRow(row))}
+   entries.append(fragment);if(rows.length||!more)initialPending=false;
   }catch(e){if(alive&&version===serial){failed=true;resultMessage=t('error')+' '+(e.code||e.message||'STORAGE_ERROR')}}
   finally{if(alive&&version===serial){loading=false;updateControls();schedule()}}
  }
  function clearMode(){serial++;loading=false;selectingAll=false;selected.clear();mode=null;allChosen=false;updateControls();schedule()}
  function reset(message='',delay=0){
-  serial++;clearTimeout(timer);clearTimeout(scheduled);timer=scheduled=0;loading=false;failed=false;cursor=null;more=true;rows=[];seen.clear();selected.clear();mode=null;allChosen=false;selectingAll=false;resultMessage=message;
+  serial++;clearTimeout(timer);clearTimeout(scheduled);timer=scheduled=0;loading=false;failed=false;initialPending=true;cursor=null;more=true;rows=[];seen.clear();selected.clear();mode=null;allChosen=false;selectingAll=false;resultMessage=message;
   query=normalize(search.value).trim();entries.replaceChildren();list.scrollTop=0;updateControls();
   if(delay)timer=setTimeout(()=>{timer=0;void load()},delay);else void load()
  }
