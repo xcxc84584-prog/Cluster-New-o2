@@ -217,5 +217,84 @@ export function createChatPlugins({
   getSchedulerStats:()=>scheduler.getStats(),
   getAuthStats:()=>gateway.getAuthStats(),
   getSingleflightStats:()=>webHandler.getSingleflightStats(),
+  getWebCacheStats:()=>webHandler.getCacheStats(),
  });
+}
+
+/**
+ * Trusted Worker native web search bridge delegating to authenticated `/api/v1/chat`.
+ * Server API keys never leave the Worker; `shareable = false` prevents cross-request coalescing.
+ */
+export function createWorkerNativeWebProviders({request,getModelConfig=()=>({model:'web'})}={}){
+ const callOp=async(body,signal)=>{
+  if(typeof request!=='function'){
+   throw createLocatedError('WEB_SEARCH_PROVIDER_UNAVAILABLE','modules/chat/plugin-host.mjs:createWorkerNativeWebProviders','Worker chat request hook is unavailable');
+  }
+  const res=await request(body,signal);
+  let data=null;
+  try{data=await res.json();}catch{}
+  if(!res.ok){
+   const code=data?.error?.code||'WEB_SEARCH_PROVIDER_UNAVAILABLE';
+   const err=createLocatedError(code,'modules/chat/plugin-host.mjs:createWorkerNativeWebProviders',data?.error?.diagnostic?.repair_hint||code);
+   if(data?.error?.diagnostic)err.diagnostic=data.error.diagnostic;
+   throw err;
+  }
+  return data?.output;
+ };
+ const search=async function workerNativeWebSearch({query,provider,mode='system',traceId=null,operationId=null,modelServerStore=null,actorId=null,signal=null}={}){
+  const mc=getModelConfig()||{};
+  let customConfig=null;
+  if(mode==='custom'&&modelServerStore&&typeof modelServerStore.inspect==='function'){
+   try{customConfig=modelServerStore.inspect(actorId,provider||'openai-web-search')?.config||null;}catch{}
+  }
+  return callOp({
+   op:'web_search',
+   mode,
+   query,
+   model:mc.model||'web',
+   ...(mc.modelId?{modelId:mc.modelId}:{}),
+   ...(mc.key?{key:mc.key}:{}),
+   ...(provider?{provider}:{}),
+   ...(customConfig?{customConfig}:{}),
+   ...(traceId?{taskId:traceId}:{}),
+   ...(operationId?{requestId:operationId}:{}),
+  },signal);
+ };
+ search.shareable=false;
+ search.isNativeModelTool=true;
+ const probe=async(config,signal)=>{
+  const mc=getModelConfig()||{};
+  try{
+   const out=await callOp({
+    op:'web_probe',
+    mode:'custom',
+    model:mc.model||'web',
+    ...(mc.modelId?{modelId:mc.modelId}:{}),
+    ...(mc.key?{key:mc.key}:{}),
+    customConfig:config,
+    confirmLiveProbe:true,
+   },signal);
+   return {ok:Boolean(out?.ok),evidence:out};
+  }catch(e){
+   return {ok:false,error_code:e?.code||'WEB_CALIBRATION_FAILED',retryable:Boolean(e?.diagnostic?.retryable),repair_hint:e?.diagnostic?.repair_hint};
+  }
+ };
+ const testRunner=async({config,query,signal})=>{
+  const mc=getModelConfig()||{};
+  try{
+   const out=await callOp({
+    op:'web_search',
+    mode:'custom',
+    query,
+    model:mc.model||'web',
+    ...(mc.modelId?{modelId:mc.modelId}:{}),
+    ...(mc.key?{key:mc.key}:{}),
+    customConfig:config,
+   },signal);
+   return {ok:true,results:out?.results,citations:out?.citations,result_kind:out?.result_kind,usage:out?.usage};
+  }catch(e){
+   return {ok:false,error_code:e?.code||'WEB_TEST_FAILED',retryable:Boolean(e?.diagnostic?.retryable),repair_hint:e?.diagnostic?.repair_hint};
+  }
+ };
+ return Object.freeze({search,probe,testRunner});
 }

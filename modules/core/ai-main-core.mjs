@@ -167,6 +167,17 @@ export const IMAGINE_WEB_POLICY=Object.freeze({
  imagineTimeoutMs:60*second,
  activityThrottleMs:120,
  maxToolRefSummaryChars:2048,
+ webRefCacheMaxEntries:128,
+ webRefCacheMaxBytes:4*MiB,
+ webRefCacheTtlMs:5*minute,
+ nativeWebMaxRetries:2,
+ nativeWebRetryBaseMs:250,
+ nativeWebRetryMaxMs:4000,
+ nativeWebMaxCitations:50,
+ nativeWebMaxResponseBytes:2*MiB,
+ nativeWebTimeoutMs:25*second,
+ nativeWebMaxQueryChars:1000,
+ nativeWebProbeMaxTokens:64,
 });
 
 

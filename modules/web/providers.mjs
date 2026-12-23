@@ -1,32 +1,48 @@
 // S5 (PRD-21..PRD-25): Default Web Provider Catalog, `web model_server` store,
 // controlled calibration state machine, reproducible diagnostics, and rollback safety.
 import {createLocatedError} from '../artifact/text-security.mjs';
-import {safeFetch} from './ssrf.mjs';
+import {assertSafeHttpUrl,safeFetch} from './ssrf.mjs';
+import {NATIVE_PROTOCOLS,executeNativeWebSearch,probeNativeWebSearch} from './native-search.mjs';
 
 export const DEFAULT_WEB_PROVIDERS=Object.freeze([
  Object.freeze({
   id:'openai-web-search',
   kind:'NATIVE_WEB_TOOL',
   provider:'openai',
+  protocol:'openai_responses',
   toolName:'web_search',
-  schemaVersion:1,
+  schemaVersion:2,
   configured:false,
   status:'UNCONFIGURED',
-  capabilities:Object.freeze({search:true,citations:true,domains:true}),
-  requestSchema:Object.freeze({type:'web_search',queryField:'query'}),
-  responseSchema:Object.freeze({resultsPath:'output.results',titleField:'title',urlField:'url',snippetField:'snippet'}),
+  capabilities:Object.freeze({search:true,citations:true,sources:true,domains:true}),
+  requestSchema:Object.freeze({type:'web_search',protocol:'openai_responses',queryField:'input'}),
+  responseSchema:Object.freeze({resultsPath:'output',titleField:'title',urlField:'url',snippetField:'snippet'}),
  }),
  Object.freeze({
   id:'anthropic-web-search',
   kind:'NATIVE_WEB_TOOL',
   provider:'anthropic',
+  protocol:'anthropic_messages',
   toolName:'web_search_20250305',
-  schemaVersion:1,
+  schemaVersion:2,
   configured:false,
   status:'UNCONFIGURED',
-  capabilities:Object.freeze({search:true,citations:true,maxUses:true}),
-  requestSchema:Object.freeze({type:'web_search_20250305',queryField:'query'}),
-  responseSchema:Object.freeze({resultsPath:'content',titleField:'title',urlField:'url',snippetField:'encrypted_content'}),
+  capabilities:Object.freeze({search:true,citations:true,maxUses:true,domains:true}),
+  requestSchema:Object.freeze({type:'web_search_20250305',protocol:'anthropic_messages',queryField:'messages'}),
+  responseSchema:Object.freeze({resultsPath:'content',titleField:'title',urlField:'url',snippetField:'cited_text'}),
+ }),
+ Object.freeze({
+  id:'gemini-google-search',
+  kind:'NATIVE_WEB_TOOL',
+  provider:'google',
+  protocol:'gemini_generate_content',
+  toolName:'google_search',
+  schemaVersion:2,
+  configured:false,
+  status:'UNCONFIGURED',
+  capabilities:Object.freeze({search:true,grounding:true,citations:true}),
+  requestSchema:Object.freeze({type:'google_search',protocol:'gemini_generate_content',queryField:'contents'}),
+  responseSchema:Object.freeze({resultsPath:'candidates.0.groundingMetadata.groundingChunks',titleField:'title',urlField:'uri',snippetField:'snippet'}),
  }),
  Object.freeze({
   id:'external-search-api',
@@ -42,7 +58,7 @@ export const DEFAULT_WEB_PROVIDERS=Object.freeze([
  }),
 ]);
 
-const SECRET_FIELDS=new Set(['apikey','api_key','token','secret','authorization','bearer','x-api-key']);
+const SECRET_FIELDS=new Set(['apikey','api_key','token','secret','authorization','bearer','x-api-key','x-goog-api-key','x-auth-token']);
 
 function stripSecrets(obj){
  if(!obj||typeof obj!=='object')return obj;
@@ -67,6 +83,15 @@ function validateConfigShape(cfg){
  }
  if(!cfg.requestSchema||typeof cfg.requestSchema!=='object'||!cfg.responseSchema||typeof cfg.responseSchema!=='object'){
   throw createLocatedError('WEB_INVALID_CONFIG','modules/web/providers.mjs:validateConfigShape','requestSchema and responseSchema must be objects');
+ }
+ if(cfg.protocol!==undefined&&cfg.kind==='NATIVE_WEB_TOOL'&&!NATIVE_PROTOCOLS.includes(cfg.protocol)){
+  throw createLocatedError('WEB_NATIVE_UNSUPPORTED_PROTOCOL','modules/web/providers.mjs:validateConfigShape',`Unsupported native protocol: ${String(cfg.protocol)}`);
+ }
+ if(cfg.endpoint!==undefined&&cfg.endpoint!==null&&cfg.endpoint!==''){
+  const parsed=assertSafeHttpUrl(String(cfg.endpoint));
+  if(parsed.protocol!=='https:'){
+   throw createLocatedError('WEB_UNSAFE_PROTOCOL','modules/web/providers.mjs:validateConfigShape','Custom endpoint must use HTTPS');
+  }
  }
 }
 
@@ -284,9 +309,11 @@ export async function calibrateModelServer({
  id,
  probe,
  apply=false,
+ dryRun=false,
  ifVersion=null,
  onProgress=()=>{},
  signal=null,
+ traceId=null,
 }){
  onProgress({phase:'LOADING_DEFAULT',state:'running'});
  const current=store.inspect(actorId,id);
@@ -297,6 +324,40 @@ export async function calibrateModelServer({
   stages.push({stage:'VALIDATING_SCHEMA',ok:true});
 
   if(signal?.aborted)throw createLocatedError('PLUGIN_CANCELLED','modules/web/providers.mjs:calibrateModelServer','Calibration cancelled');
+  if(dryRun){
+   if(current.config.kind==='NATIVE_WEB_TOOL'||NATIVE_PROTOCOLS.includes(current.config.protocol)){
+    const dry=await probeNativeWebSearch({
+     mode:'custom',modelServerStore:store,actorId,id,dryRun:true,traceId,signal,
+    });
+    stages.push({stage:'DRY_RUN_VALIDATED',ok:true});
+    return Object.freeze({
+     status:'SUCCESS',
+     stage:'DONE',
+     dry_run:true,
+     schema_valid:true,
+     live_probe_ok:false,
+     applied:false,
+     provider:dry.provider,
+     protocol:dry.protocol,
+     model:dry.model,
+     capability:dry.capability,
+     request_preview:dry.request_preview,
+     stages:Object.freeze(stages),
+    });
+   }
+   stages.push({stage:'DRY_RUN_VALIDATED',ok:true});
+   return Object.freeze({
+    status:'SUCCESS',
+    stage:'DONE',
+    dry_run:true,
+    schema_valid:true,
+    live_probe_ok:false,
+    applied:false,
+    provider:current.config.provider,
+    stages:Object.freeze(stages),
+   });
+  }
+
   onProgress({phase:'PROBING_PROVIDER',state:'running'});
   if(typeof probe!=='function'){
    throw createLocatedError('WEB_PROBE_UNAVAILABLE','modules/web/providers.mjs:calibrateModelServer','Provider probe hook is unavailable');
@@ -304,18 +365,28 @@ export async function calibrateModelServer({
   const probeResult=await probe(current.config,signal);
   stages.push({stage:'PROBING_PROVIDER',ok:Boolean(probeResult?.ok),error_code:probeResult?.error_code??null});
   if(!probeResult?.ok){
-   const errCode=probeResult?.error_code||'WEB_PROBE_FAILED';
+   const errCode=probeResult?.error_code||'WEB_CALIBRATION_FAILED';
    const hints={
     AUTH_FAILED:'Verify API key is configured on the server/trusted execution host (never in exported config)',
+    WEB_PROVIDER_AUTH_FAILED:'Verify API key is configured on the server/trusted execution host (never in exported config)',
     RATE_LIMITED:'Wait for provider rate-limit reset before retrying calibration',
+    WEB_PROVIDER_RATE_LIMITED:'Wait for provider rate-limit reset before retrying calibration',
     UNSUPPORTED_TOOL:'Check toolName matches the provider capability schema',
+    WEB_NATIVE_TOOL_REJECTED:'Check toolName matches the provider capability schema',
+    WEB_NATIVE_UNSUPPORTED_MODEL:'Select a model verified to support native web search',
+    WEB_NATIVE_UNSUPPORTED_PROTOCOL:'Verify the configured native web search protocol',
     INVALID_RESPONSE_SCHEMA:'Inspect raw provider response and adjust responseSchema.resultsPath',
+    WEB_NATIVE_INVALID_RESPONSE:'Inspect raw provider response format',
    };
    return Object.freeze({
     status:'ERROR',
     stage:'PROBING_PROVIDER',
+    provider:current.config.provider,
+    protocol:current.config.protocol??null,
+    model:current.config.model??null,
+    retryable:Boolean(probeResult?.retryable??/RATE_LIMITED/.test(errCode)),
     location:'modules/web/providers.mjs:calibrateModelServer',
-    repair_hint:hints[errCode]||'Inspect provider endpoint, credentials, and network egress policy',
+    repair_hint:probeResult?.repair_hint||hints[errCode]||'Inspect provider endpoint, credentials, and network egress policy',
     schema_valid:true,
     live_probe_ok:false,
     applied:false,
@@ -358,9 +429,13 @@ export async function calibrateModelServer({
  }catch(err){
   return Object.freeze({
    status:'ERROR',
-   stage:stages.at(-1)?.stage||'LOADING_DEFAULT',
+   stage:err?.diagnostic?.stage||stages.at(-1)?.stage||'LOADING_DEFAULT',
+   provider:current.config.provider,
+   protocol:current.config.protocol??null,
+   model:current.config.model??null,
+   retryable:Boolean(err?.diagnostic?.retryable??false),
    location:err?.location||'modules/web/providers.mjs:calibrateModelServer',
-   repair_hint:'Verify provider configuration schema and probe hook availability',
+   repair_hint:err?.diagnostic?.repair_hint||'Verify provider configuration schema and probe hook availability',
    schema_valid:stages.some(s=>s.stage==='VALIDATING_SCHEMA'&&s.ok),
    live_probe_ok:false,
    applied:false,
@@ -374,15 +449,52 @@ export async function calibrateModelServer({
 /**
  * PRD-24: Reproducible diagnostic test for a configured model_server.
  */
-export async function testModelServer({store,actorId,id,query='cluster test',runner,signal=null,now=Date.now}){
+export async function testModelServer({store,actorId,id,query='cluster test',runner,dryRun=false,signal=null,now=Date.now,traceId=null}){
  const started=now();
  const info=store.inspect(actorId,id);
+ if(dryRun){
+  try{
+   validateConfigShape(info.config);
+   if(info.config.kind==='NATIVE_WEB_TOOL'||NATIVE_PROTOCOLS.includes(info.config.protocol)){
+    const dry=await probeNativeWebSearch({mode:'custom',modelServerStore:store,actorId,id,dryRun:true,traceId,signal});
+    return Object.freeze({
+     status:'SUCCESS',
+     dry_run:true,
+     id,
+     provider:dry.provider,
+     protocol:dry.protocol,
+     model:dry.model,
+     tool:info.config.toolName,
+     capability:dry.capability,
+     request_preview:dry.request_preview,
+     duration_ms:Math.max(0,now()-started),
+     error_code:null,
+    });
+   }
+   return Object.freeze({
+    status:'SUCCESS',dry_run:true,id,provider:info.config.provider,tool:info.config.toolName,
+    duration_ms:Math.max(0,now()-started),error_code:null,
+   });
+  }catch(err){
+   return Object.freeze({
+    status:'ERROR',dry_run:true,id,provider:info.config.provider,protocol:info.config.protocol??null,
+    model:info.config.model??null,tool:info.config.toolName,retryable:false,
+    error_code:err?.code||'WEB_CALIBRATION_FAILED',
+    location:err?.location||'modules/web/providers.mjs:testModelServer',
+    repair_hint:err?.diagnostic?.repair_hint||err?.message||'Inspect provider configuration',
+    duration_ms:Math.max(0,now()-started),
+   });
+  }
+ }
  if(typeof runner!=='function'){
   return Object.freeze({
    status:'ERROR',
    id,
    provider:info.config.provider,
+   protocol:info.config.protocol??null,
+   model:info.config.model??null,
    tool:info.config.toolName,
+   retryable:false,
    error_code:'WEB_UNSUPPORTED_TOOL',
    location:'modules/web/providers.mjs:testModelServer',
    suggestion:'Configure a provider runner before testing',
@@ -397,17 +509,25 @@ export async function testModelServer({store,actorId,id,query='cluster test',run
    const code=res?.error_code||'WEB_TEST_FAILED';
    const suggestions={
     UNSUPPORTED_TOOL:'Verify toolName and provider capabilities',
+    WEB_NATIVE_TOOL_REJECTED:'Verify toolName and provider capabilities',
+    WEB_NATIVE_UNSUPPORTED_MODEL:'Select a model verified to support native web search',
     AUTH_FAILED:'Check API credentials in server environment',
+    WEB_PROVIDER_AUTH_FAILED:'Check API credentials in server environment',
     RATE_LIMITED:'Retry after provider rate-limit cooldown',
+    WEB_PROVIDER_RATE_LIMITED:'Retry after provider rate-limit cooldown',
     EMPTY_RESULT:'Try a broader test query or inspect responseSchema',
     INVALID_RESPONSE_SCHEMA:'Run web model_server calibrate to update responseSchema',
+    WEB_NATIVE_INVALID_RESPONSE:'Run web model_server calibrate to verify provider response shape',
    };
-   const hint=suggestions[code]||'Inspect provider response';
+   const hint=res?.repair_hint||suggestions[code]||'Inspect provider response';
    return Object.freeze({
     status:'ERROR',
     id,
     provider:info.config.provider,
+    protocol:info.config.protocol??null,
+    model:info.config.model??null,
     tool:info.config.toolName,
+    retryable:Boolean(res?.retryable??/RATE_LIMITED/.test(code)),
     error_code:code,
     location:'modules/web/providers.mjs:testModelServer',
     suggestion:hint,
@@ -419,8 +539,12 @@ export async function testModelServer({store,actorId,id,query='cluster test',run
    status:'SUCCESS',
    id,
    provider:info.config.provider,
+   protocol:info.config.protocol??null,
+   model:info.config.model??null,
    tool:info.config.toolName,
-   result_count:Array.isArray(res.results)?res.results.length:0,
+   result_count:Array.isArray(res.results)?res.results.length:(Array.isArray(res.citations)?res.citations.length:0),
+   result_kind:res.result_kind??null,
+   usage:res.usage??null,
    duration_ms,
    error_code:null,
   });
@@ -429,10 +553,13 @@ export async function testModelServer({store,actorId,id,query='cluster test',run
    status:'ERROR',
    id,
    provider:info.config.provider,
+   protocol:info.config.protocol??null,
+   model:info.config.model??null,
    tool:info.config.toolName,
+   retryable:Boolean(err?.diagnostic?.retryable??false),
    error_code:err?.code||'WEB_TEST_FAILED',
    location:err?.location||'modules/web/providers.mjs:testModelServer',
-   repair_hint:err?.message||'Inspect provider connectivity and credentials',
+   repair_hint:err?.diagnostic?.repair_hint||err?.message||'Inspect provider connectivity and credentials',
    duration_ms:Math.max(0,now()-started),
   });
  }
@@ -521,38 +648,69 @@ export function createNativeWebToolAdapter({
  modelServerStore,
  actorId,
  id='openai-web-search',
+ protocol=null,
+ model=null,
+ mode='custom',
  endpoint=null,
  apiKey=null,
+ strictProtocol=false,
  fetcher=globalThis.fetch,
+ audit=null,
 }={}){
- return async function nativeWebSearch({query,signal=null}={}){
+ const nativeWebSearch=async function nativeWebSearch({query,signal=null,traceId=null,operationId=null,options={}}={}){
   if(!endpoint||!apiKey){
    throw createLocatedError('WEB_SEARCH_PROVIDER_UNAVAILABLE','modules/web/providers.mjs:createNativeWebToolAdapter','Native web tool endpoint and apiKey are required');
   }
   const info=modelServerStore.inspect(actorId,id);
   const cfg=info.config;
+  const resolvedProtocol=protocol||cfg.protocol||null;
+  const useStrict=strictProtocol||Boolean(protocol||model||cfg.model);
+  if(useStrict&&resolvedProtocol&&NATIVE_PROTOCOLS.includes(resolvedProtocol)){
+   return executeNativeWebSearch({
+    query,
+    mode,
+    customConfig:{...cfg,protocol:resolvedProtocol,...(model?{model}:{}),endpoint},
+    modelServerStore,
+    actorId,
+    id,
+    apiKey,
+    fetcher,
+    signal,
+    traceId,
+    operationId,
+    audit,
+    options,
+   });
+  }
+  // Legacy custom endpoint compatibility (e.g. pre-V2 mock returning `{output:{results:[...]}}`).
+  const safeUrl=assertSafeHttpUrl(endpoint);
+  if(safeUrl.protocol!=='https:'){
+   throw createLocatedError('WEB_UNSAFE_PROTOCOL','modules/web/providers.mjs:createNativeWebToolAdapter','Native web tool endpoint must use HTTPS');
+  }
   const queryField=cfg.requestSchema?.queryField||'query';
-  const res=await fetcher(endpoint,{
+  const res=await fetcher(safeUrl.href,{
    method:'POST',
    headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},
    body:JSON.stringify({tool:cfg.toolName,[queryField]:String(query||'')}),
+   redirect:'manual',
    signal,
   });
   if(!res.ok){
-   const code=res.status===401||res.status===403?'AUTH_FAILED':res.status===429?'RATE_LIMITED':`WEB_HTTP_${res.status}`;
+   const code=res.status===401||res.status===403?'WEB_PROVIDER_AUTH_FAILED':res.status===429?'WEB_PROVIDER_RATE_LIMITED':`WEB_HTTP_${res.status}`;
    throw createLocatedError(code,'modules/web/providers.mjs:createNativeWebToolAdapter',`Native web tool returned HTTP ${res.status}`);
   }
   const data=await res.json();
-  const path=cfg.responseSchema?.resultsPath||'output.results';
+  const path=cfg.responseSchema?.resultsPath==='output'?'output.results':(cfg.responseSchema?.resultsPath||'output.results');
   const rawList=readByPath(data,path);
   if(!Array.isArray(rawList)){
-   throw createLocatedError('INVALID_RESPONSE_SCHEMA','modules/web/providers.mjs:createNativeWebToolAdapter',`Missing array at response path "${path}"`);
+   throw createLocatedError('WEB_NATIVE_INVALID_RESPONSE','modules/web/providers.mjs:createNativeWebToolAdapter',`Missing array at response path "${path}"`);
   }
   const titleField=cfg.responseSchema?.titleField||'title';
   const urlField=cfg.responseSchema?.urlField||'url';
   const snippetField=cfg.responseSchema?.snippetField||'snippet';
   return {
    provider:cfg.provider||id,
+   result_kind:'citations',
    results:rawList.map(r=>({
     title:r?.[titleField]??r?.[urlField]??'',
     url:r?.[urlField],
@@ -562,4 +720,7 @@ export function createNativeWebToolAdapter({
    })).filter(r=>typeof r.url==='string'),
   };
  };
+ nativeWebSearch.shareable=false;
+ nativeWebSearch.isNativeModelTool=true;
+ return nativeWebSearch;
 }
