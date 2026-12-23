@@ -5,7 +5,7 @@ export const PROFILE_VERSION='3';
 export const PROFILE_LEVELS=Object.freeze(['L0','L1','L2','L3','L4','L5','L6','L7','INF']);
 export const DEFAULT_PROFILE='L3';
 export const MODEL_MODES=Object.freeze(['none','web','luna','sol','custom']);
-export const STORAGE_POLICY=Object.freeze({attachmentUploadBytes:20*MiB,attachmentPendingBytes:32*MiB,markdownAttachmentChunkBytes:384*KiB,artifactFileBytes:16*MiB,artifactRoomBytes:128*MiB,artifactDocuments:96});
+export const STORAGE_POLICY=Object.freeze({attachmentUploadBytes:20*MiB,attachmentPendingBytes:32*MiB,attachmentGroupFiles:64,markdownAttachmentChunkBytes:384*KiB,artifactFileBytes:16*MiB,artifactRoomBytes:128*MiB,artifactDocuments:96});
 export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSourcePreviewBytes:512*KiB,markdownMathReflowNodes:160,markdownMathReflowBatch:24,pdfCanvasPixels:4*MiB,pdfMaxPages:2000,
  pdfViewer:Object.freeze({low:Object.freeze({canvasBytes:32*MiB,dpr:1.5,marginPx:0}),standard:Object.freeze({canvasBytes:64*MiB,dpr:2,marginPx:420}),high:Object.freeze({canvasBytes:128*MiB,dpr:3,marginPx:760})}),
  pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096,maxIdentifiers:8})

@@ -350,13 +350,13 @@ async function downloadNative(room,files){
  }
 }
 async function readMapFileRange(file,begin=0,end=file.size){
- const scope=file._mindMapUpload,{openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore}=await import('../mind-map-note/graph.mjs'),db=await openDb();
+ const scope=file._mindMapUpload,{openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore,ownedMember}=await import('../mind-map-note/graph.mjs'),db=await openDb();
  try{
   if(disposed||!scope)throw Error('SESSION_CLOSED');
-  const graph=createGraphStore(db,host.actor,scope.note),node=(await graph.ownedDescriptor(scope.id)).node;
-  if(node.fileVersion!==scope.version||node.file.size!==file.size||node.file.name!==file.name)throw Error('VERSION_CONFLICT');
-  const result=await graph.ownedChunks(scope.id,store.mindMapFileCodec(scope.note,scope.id,scope.version),begin,end);
-  if(disposed||result.node.fileVersion!==scope.version)throw Error('VERSION_CONFLICT');
+  const graph=createGraphStore(db,host.actor,scope.note),node=(await graph.ownedDescriptor(scope.id)).node,f=ownedMember(node,scope.member??null);
+  if(f.version!==scope.version||f.size!==file.size||f.name!==file.name)throw Error('VERSION_CONFLICT');
+  const result=await graph.ownedChunks(scope.id,store.mindMapFileCodec(scope.note,scope.id,scope.version,scope.member??null),begin,end,scope.member??null);
+  if(disposed||result.file.version!==scope.version)throw Error('VERSION_CONFLICT');
   return result.parts;
  }finally{db.close()}
 }
@@ -364,7 +364,12 @@ async function downloadExactFile(file){
  if(file._mindMapUpload){const parts=await readMapFileRange(file);download(new Blob(parts,{type:fileMime(file)}),file.name);return}
  return downloadNative(chatId,[file]);
 }
-const loadFile=async f=>typeof f.data==='string'?f:store.file(chatId,f);
+const loadFile=async f=>{
+ if(typeof f.data==='string')return f;
+ if(!f._mindMapUpload)return store.file(chatId,f);
+ const blob=new Blob(await readMapFileRange(f),{type:f.type||'application/octet-stream'});
+ const data=await new Promise((ok,no)=>{const r=new FileReader();r.onload=()=>ok(r.result);r.onerror=()=>no(r.error);r.readAsDataURL(blob)});return {...f,data};
+};
 const imageViewer=createImageViewer({language:()=>lang,download,load:loadFile,preview:async(file,alive)=>loadThumbnail(file,CHAT_LOADING_POLICY.previewSide,alive)});
 const previewable=new WeakMap();
 function canPreviewImage(file){
@@ -676,7 +681,7 @@ function loadThumbnail(file,side,valid=()=>true){
   if(!isWanted())return null;
   if(ref&&target){const cached=await target.thumbnailRead(room,ref,side).catch(()=>null);if(cached)return cached;}
   if(!isWanted())return null;
-  const full=typeof file.data==='string'?file:await target.file(room,file);
+  const full=typeof file.data==='string'?file:file._mindMapUpload?await loadFile(file):await target.file(room,file);
   if(!isWanted()||!isViewableImage(full))return null;
   const blob=await resizeThumbnailOffThread(full,side,{alive:isWanted,timeoutMs:lp.thumbnailTimeoutMs});
   if(blob&&ref&&target&&isWanted())await target.thumbnailWrite(room,ref,side,blob).catch(()=>{});
@@ -2015,17 +2020,19 @@ function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush){
 const pendingMarkdownEdits=new WeakMap();
 async function saveMarkdownAttachment(file,value){
  if(file._mindMapUpload){
-  const scope=file._mindMapUpload,{openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore,prepareOwnedAttachment}=await import('../mind-map-note/graph.mjs'),db=await openDb();
+  const scope=file._mindMapUpload,{openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore,prepareOwnedAttachment,ownedMember,ownedFiles}=await import('../mind-map-note/graph.mjs'),db=await openDb();
   try{
    if(!ready||disposed)throw Error('SESSION_CLOSED');
    const updated=await navigator.locks.request('cluster-o2:mindmap-policy:'+host.actor,async()=>{
     const graph=createGraphStore(db,host.actor,scope.note),current=await graph.read(scope.id),node=current.node;
-    if(!node.ownedFile||node.fileVersion!==scope.version||!isMarkdownFile(node.file))throw Error('VERSION_CONFLICT');
-    const native=new File([value],node.file.name,{type:node.file.type||'text/markdown'}),upload=await prepareOwnedAttachment(native,store.mindMapFileCodec(scope.note,scope.id,scope.version+1));
+    const member=scope.member??null,f=ownedMember(node,member);
+    if(f.version!==scope.version||!isMarkdownFile(f))throw Error('VERSION_CONFLICT');
+    const native=new File([value],f.name,{type:f.type||'text/markdown'}),upload=await prepareOwnedAttachment(native,store.mindMapFileCodec(scope.note,scope.id,scope.version+1,member));
     if(disposed)throw Error('SESSION_CLOSED');
-    const r=await graph.replaceOwned(current.revision,scope.id,scope.version,upload);
+    const r=await graph.replaceOwned(current.revision,scope.id,scope.version,upload,member);
     try{const c=new BroadcastChannel('cluster-o2:mindmap:'+JSON.stringify([host.actor,scope.note]));c.postMessage({revision:r.revision});c.close()}catch{}
-    return {...r.node.file,_blob:native,_mindMapUpload:{note:scope.note,id:scope.id,version:r.node.fileVersion}};
+    if(r.node.files)attachmentCards.updateCollection(mapFileDescriptors(r.node,ownedFiles(r.node)));
+    const next=ownedMember(r.node,member);return {...next,_blob:native,_mindMapUpload:{note:scope.note,id:scope.id,version:next.version,member}};
    });
    return updated;
   }finally{db.close()}
@@ -2109,29 +2116,39 @@ window.clusterMindMapRoom=async function(node){
  if(!mindMapFrameContext)return true;
  const ok=await switchChat(mindMapNormalRoom);if(ok)mindMapFrameContext=false;return ok;
 };
-window.clusterMindMapClosePreview=()=>{imageViewer.close();pdfViewer.close();markdownViewer.close()};
+let mapFileActions=null;
+function mapFileDescriptors(node,rows){return rows.map(f=>({...f,_viewable:/\.(jpe?g|png)$/i.test(f.name)||/^image\/(jpeg|png)$/i.test(f.type),_mindMapUpload:{note:node.note,id:node.id,member:f.id,version:f.version}}))}
+function showMapFileActions(file){
+ if(mapFileActions?.open)return;
+ const d=document.createElement('dialog');d.className='attachment-dialog';mapFileActions=d;
+ const title=document.createElement('strong');title.textContent=file.name;d.append(title);
+ const actions=document.createElement('div');actions.className='attachment-header-actions';
+ const cancel=document.createElement('button'),save=document.createElement('button');cancel.textContent=t('cancel');save.textContent=t('download');actions.append(cancel,save);d.append(actions);
+ cancel.onclick=()=>d.close();save.onclick=async()=>{save.disabled=true;try{await downloadExactFile(file);d.close()}catch{save.disabled=false;setNotice('error')}};
+ d.addEventListener('close',()=>{d.remove();if(mapFileActions===d)mapFileActions=null});document.body.append(d);modalGuard.open(d);
+}
+async function previewMapFile(file,files=[file]){
+ if(disposed)return false;
+ if(isPdfFile(file)){auditAttachment('OPEN');void pdfViewer.open(file);return true}
+ if(isMarkdownFile(file)){
+  const limit=file.size<=RENDER_POLICY.markdownRenderBytes?file.size:RENDER_POLICY.markdownSourcePreviewBytes,text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await new Blob(await readMapFileRange(file,0,Math.min(file.size,limit))).arrayBuffer(),{stream:file.size>limit});
+  if(disposed)return false;auditAttachment('OPEN');return markdownViewer.open({file,text,editable:true})!==false;
+ }
+ if(file._viewable){
+  const loaded=await loadFile(file);if(disposed||!isViewableImage(loaded))return false;auditAttachment('OPEN');
+  return imageViewer.open(files.map(f=>f===file?loaded:f),files.indexOf(file))!==false;
+ }
+ return false;
+}
+window.clusterMindMapClosePreview=()=>{if(mapFileActions?.open)mapFileActions.close();imageViewer.close();pdfViewer.close();markdownViewer.close();attachmentCards.close()};
 window.clusterMindMapPreview=async function(node){
  if(!ready||disposed||!node)return false;
  if(node.ownedFile){
-  const {openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore}=await import('../mind-map-note/graph.mjs'),db=await openDb();
-  let file;
-  try{
-   const graph=createGraphStore(db,host.actor,node.note),current=(await graph.ownedDescriptor(node.id)).node;
-   if(disposed)throw Error('SESSION_CLOSED');
-   file={...current.file,_mindMapUpload:{note:node.note,id:node.id,version:current.fileVersion}};
-   if(!isPdfFile(file)&&!isMarkdownFile(file)){
-    const blob=new Blob(await readMapFileRange(file),{type:file.type||'application/octet-stream'});
-    file.data=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob)});
-   }
-  }finally{db.close()}
-  if(disposed||!canPreview(file)){setNotice('attachmentUnsupported');return false}
-  auditAttachment('OPEN');
-  if(isPdfFile(file)){void pdfViewer.open(file);return true}
-  if(isMarkdownFile(file)){
-   const limit=file.size<=RENDER_POLICY.markdownRenderBytes?file.size:RENDER_POLICY.markdownSourcePreviewBytes,text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await new Blob(await readMapFileRange(file,0,Math.min(file.size,limit))).arrayBuffer(),{stream:file.size>limit});
-   if(disposed)return false;return markdownViewer.open({file,text,editable:true})!==false;
-  }
-  imageViewer.open([file],0);return true;
+  const {openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore,ownedFiles}=await import('../mind-map-note/graph.mjs'),db=await openDb();
+  let current,files;
+  try{const graph=createGraphStore(db,host.actor,node.note);current=(await graph.ownedDescriptor(node.id)).node;if(disposed)return false;files=mapFileDescriptors(current,ownedFiles(current))}finally{db.close()}
+  if(files.length>1)return attachmentCards.openCollection(files,{name:current.name,previewFile:async (file,index,currentFiles)=>{try{if(!await previewMapFile(file,currentFiles))showMapFileActions(file)}catch{showMapFileActions(file)}},onHold:showMapFileActions});
+  if(!await previewMapFile(files[0])){setNotice('attachmentUnsupported');return false}return true;
  }
  const ref=node.ref;
  if(!ref||navigationBusy())return false;

@@ -742,9 +742,9 @@ export async function openChatStore(actor) {
    active, read, summaries, close,
    // Independent Note attachments use the existing non-exportable actor key,
    // with a distinct authenticated namespace. No room or message is created.
-   mindMapFileCodec(note,node,version=1){
-    if(closed||!validMapScope({note,node})||!Number.isSafeInteger(version)||version<1)throw fault('INVALID_ATTACHMENT_REFERENCE');
-    const aad=i=>JSON.stringify(['mindmap-upload.v1',actor,note,node,version,i]);
+   mindMapFileCodec(note,node,version=1,member=null){
+    if(closed||!validMapScope({note,node})||!Number.isSafeInteger(version)||version<1||member!==null&&!/^[a-zA-Z0-9_-]{1,128}$/.test(member))throw fault('INVALID_ATTACHMENT_REFERENCE');
+    const aad=i=>JSON.stringify(member===null?['mindmap-upload.v1',actor,note,node,version,i]:['mindmap-upload-group.v1',actor,note,node,member,version,i]);
     const check=i=>{if(closed||!Number.isSafeInteger(i)||i<0)throw fault('INVALID_ATTACHMENT_REFERENCE')};
     return Object.freeze({seal:async(i,bytes)=>{check(i);return sealBytes(aad(i),bytes)},open:async(i,record)=>{check(i);return unsealBytes(aad(i),record)}});
    },

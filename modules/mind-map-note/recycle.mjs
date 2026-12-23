@@ -67,7 +67,7 @@ export function createRecycleService({db,actor,getChats,alive=()=>true,onNoteCha
   }),
   recycleBroken:row=>run(async()=>{
    const s=await chatStore(),g=graph(row.note),r=await g.read(row.id),n=r.node;
-   if(n.type!==row.type||n.chatId!==row.chatId||JSON.stringify(n.ref)!==JSON.stringify(row.ref)||n.fileVersion!==row.fileVersion)throw fault('VERSION_CONFLICT');
+   if(n.type!==row.type||n.chatId!==row.chatId||JSON.stringify(n.ref)!==JSON.stringify(row.ref)||n.fileVersion!==row.fileVersion||JSON.stringify(n.files)!==JSON.stringify(row.files))throw fault('VERSION_CONFLICT');
    let broken=false;
    try{if(n.type==='chat')broken=await s.mapTitle(n.chatId,{note:n.note,node:n.id})===null;else if(n.ownedFile)await g.ownedDescriptor(n.id);else await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId)}
    catch(e){if(['CHAT_ATTACHMENT_MISSING','CHAT_SCOPE_MISMATCH','CHAT_MESSAGE_MISSING','MINDMAP_ATTACHMENT_MISSING'].includes(e.code))broken=true;else throw e}

@@ -175,3 +175,11 @@ export function nativeFileNames(names) {
   }
  });
 }
+
+// A plain native-files ZIP for independent MindMap groups, not a Chat import archive.
+export async function buildNativeFilesZip(files,readChunks){
+ if(!Array.isArray(files)||!files.length)throw corrupt();
+ const zip=writer(),names=nativeFileNames(files.map(f=>f.name));
+ for(const [i,file] of files.entries())await zip.add(names[i],file.size,await readChunks(file));
+ return zip.finish();
+}

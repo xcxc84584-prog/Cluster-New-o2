@@ -1,6 +1,6 @@
 // Runs only in the authenticated browser via CommandCore. The Worker/Agent
 // receives bounded results, never an IndexedDB handle or encryption key.
-import {createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
+import {createGraphStore,ownedMember,GRAPH_POLICY as P} from './graph.mjs';
 import {openDb,readProject,listSlice,readIndexState} from './loading.mjs';
 import {decodeHex,encodeHex} from '../permission-registry/index.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
@@ -84,11 +84,11 @@ export function createMindMapApi({actorId,registry}){
       if(n.type!=='attachment')throw fail('INVALID_NODE_TYPE');
       // External room/file references are separately denied by default.
       const fileCheck=await grant(attachmentResource(n),['R']);await fileCheck();
-      const s=await chat(),offset=integer(a.offset,0),length=integer(a.length,65536,1,65536);
-      const f=n.ownedFile?(await g.ownedDescriptor(n.id)).node.file:await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
+      if(!n.ownedFile&&a.file!==undefined)throw fail('INVALID_ARGUMENT');const s=await chat(),offset=integer(a.offset,0),length=integer(a.length,65536,1,65536);
+      const f=n.ownedFile?ownedMember((await g.ownedDescriptor(n.id)).node,a.file??null):await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
       if(offset>f.size)throw fail('INVALID_RANGE');const end=Math.min(f.size,offset+length);let bytes=new Uint8Array(end-offset);
       if(end>offset){
-       if(n.ownedFile){const r=await g.ownedChunks(n.id,s.mindMapFileCodec(n.note,n.id,n.fileVersion),offset,end);let at=0;for(const part of r.parts){bytes.set(part,at);at+=part.length}}
+       if(n.ownedFile){const r=await g.ownedChunks(n.id,s.mindMapFileCodec(n.note,n.id,f.version,f.id),offset,end,f.id);let at=0;for(const part of r.parts){bytes.set(part,at);at+=part.length}}
        else if(f._chunked)bytes=await s.fileRange(n.ref.roomId,f,offset,end);
        else{const full=await s.file(n.ref.roomId,f);const raw=atob(full.data.slice(full.data.indexOf(',')+1));bytes=Uint8Array.from(raw.slice(offset,end),v=>v.charCodeAt(0))}
       }

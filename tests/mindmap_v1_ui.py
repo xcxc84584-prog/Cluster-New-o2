@@ -30,8 +30,9 @@ def main():
             actor=page.evaluate(SEED)
             page.locator('#notesNav').evaluate('e=>e.click()')
             note=page.locator('#notesWorkspace');expect(note.locator('.note-head')).to_be_visible()
+            page.evaluate('''()=>{window.mapLoadObserved=false;new MutationObserver(()=>{const root=document.querySelector('.mm-root'),loader=document.querySelector('#globalLoader');if(root&&loader&&!loader.hidden&&root.style.visibility==='hidden')window.mapLoadObserved=true}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['hidden','style']})}''')
             note.locator('[data-action=create-note]').click();note.locator('.note-dialog input').fill('Map test');note.locator('.note-dialog button[type=submit]').click()
-            canvas=note.locator('.mm-root');expect(canvas).to_be_visible()
+            canvas=note.locator('.mm-root');expect(canvas).to_be_visible();assert page.evaluate('mapLoadObserved')
             toggle=page.locator('#workspaceMapToggle')
             expect(page.locator('#workspaceMapName')).to_have_text('Map test')
             expect(canvas.locator('.mm-tools')).to_have_count(0)
@@ -54,7 +55,17 @@ def main():
                 toggle.click();expect(toggle).to_have_attribute('aria-expanded','false')
                 expect(canvas.locator('.mm-side')).to_be_hidden()
             manager()
-            expect(canvas.locator('.mm-side button')).to_have_count(4)
+            expect(canvas.locator('.mm-side button')).to_have_count(5)
+            grid=canvas.get_by_role('button',name='背景格點')
+            expect(grid).to_have_attribute('aria-pressed','true')
+            grid.click();expect(canvas.locator('.mm-view')).to_have_attribute('data-no-grid','')
+            vr=canvas.locator('.mm-view').bounding_box()
+            page.mouse.click(vr['x']+20,vr['y']+20)
+            expect(toggle).to_have_attribute('aria-expanded','false')
+            expect(canvas.locator('.mm-side')).to_be_hidden()
+            manager();expect(grid).to_have_attribute('aria-pressed','false')
+            grid.click();expect(grid).to_have_attribute('aria-pressed','true')
+
             for lang,label in enumerate(('節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन')):
                 page.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
                 expect(toggle).to_have_accessible_name(label)
@@ -229,6 +240,58 @@ def main():
               }finally{db.close();store.close()}
             }''',actor)
             expect(canvas).to_have_attribute('data-revision',str(final_revision))
+            # Multi-file upload uses the actual shared Chat group presentation and dialog.
+            manager(clear=True)
+            canvas.get_by_role('button',name='＋ 附件').click()
+            canvas.locator('.mm-side input:not([type=file])').fill('My files')
+            with page.expect_file_chooser() as chooser:
+                canvas.get_by_role('button',name='＋ 上傳文件').click()
+            chooser.value.set_files([{'name':'alpha.md','mimeType':'text/markdown','buffer':b'# Alpha'}, {'name':'beta.md','mimeType':'text/markdown','buffer':b'# Beta'}])
+            group=canvas.locator('.mm-attachment-group');expect(group).to_be_visible()
+            expect(group.locator('strong')).to_have_text('My files');expect(group.locator('small')).to_contain_text('2 個檔案')
+            expect(group.locator('.attachment-stack svg')).to_be_visible();expect(group.locator('.attachment-arrow svg')).to_be_visible()
+            group_cli=page.evaluate('''async actor=>{
+              const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs');
+              const {openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),{createMindMapApi,attachmentResource,noteResource}=await import('/assets/mind-map-note/cli.mjs'),{createCommandCore}=await import('/assets/command-core/index.mjs');
+              const note=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId,db=await L.openDb(),ps=await openPermissionStorage(),registry=createPermissionRegistry({store:ps,actorId:actor});
+              const g=G.createGraphStore(db,actor,note),node=(await g.list()).nodes.find(n=>n.files?.length===2),core=createCommandCore({actorId:actor,storage:localStorage,engine:{execute(){throw Error('wrong engine')}},approve:async()=> 'once',audit:()=>true,mindMapApi:createMindMapApi({actorId:actor,registry})});
+              try{
+               if(node.ref||node.chatId||node.files[0].id===node.files[1].id)throw Error('invalid group identity');
+               const cmd='MindMap attachment read --note '+note+' --id '+node.id+' --file '+node.files[1].id;
+               const denied=await core.execute(cmd);if(denied.error!=='RWXD_DENIED')throw Error(JSON.stringify(denied));
+               const p={R:'A',W:'-',X:'-',D:'-'};await registry.set(noteResource(note),p);await registry.set(attachmentResource(node),p);
+               const got=await core.execute(cmd+' --offset 2 --length 4');if(got.status!=='SUCCESS'||atob(got.result.data)!=='Beta')throw Error(JSON.stringify(got));
+               return true;
+              }finally{core.dispose();registry.dispose();ps.close();db.close()}
+            }''',actor)
+            assert group_cli
+            # The chevron opens the same collection directly; selecting the node
+            # and opening it from the drawer remains available.
+            if toggle.get_attribute('aria-expanded')=='true':
+                toggle.click();expect(toggle).to_have_attribute('aria-expanded','false')
+            group.locator('.attachment-arrow').click()
+            collection=chat.locator('.attachment-dialog:modal')
+            expect(collection.locator('.attachment-title')).to_have_text('My files')
+            expect(collection.locator('.attachment-list .attachment-row')).to_have_count(2)
+            collection.get_by_text('beta.md',exact=True).click()
+            expect(chat.locator('#mdv-document')).to_contain_text('Beta')
+            chat.locator('#mdv-mode').click()
+            chat.locator('#mdv-source').fill('# Beta modified')
+            chat.locator('#mdv-save').click()
+            expect(chat.locator('#mdv-status')).to_have_text('已儲存')
+            chat.locator('#mdv-close').click();expect(collection).to_be_visible()
+            collection.get_by_role('button',name='關閉').click()
+            expect(canvas).to_be_visible()
+            manager()
+            with page.expect_download() as dl:
+                canvas.get_by_role('button',name='↓ 下載').click()
+            import zipfile
+            assert dl.value.suggested_filename=='My files.zip'
+            with zipfile.ZipFile(dl.value.path()) as z:
+                assert z.read('alpha.md')==b'# Alpha' and z.read('beta.md')==b'# Beta modified'
+            canvas.get_by_role('button',name='− 刪除').click()
+            canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
+            expect(canvas.locator('.mm-node')).to_have_count(2)
             # The same existing image and PDF viewers accept direct uploads.
             import base64
             from pdf_viewer_ui import fixture_pdf
@@ -322,6 +385,7 @@ def main():
                 expect(row).to_be_visible(timeout=10000)
                 start=time.monotonic();row.click()
                 expect(canvas).to_have_attribute('data-total-nodes',str(count),timeout=10000)
+                expect(page.locator('#globalLoader')).to_be_hidden()
                 visible=canvas.locator('.mm-node').count()
                 first=round((time.monotonic()-start)*1000)
                 start=time.monotonic();vr=canvas.locator('.mm-view').bounding_box();page.mouse.move(vr['x']+40,vr['y']+80);page.mouse.wheel(0,-180)
