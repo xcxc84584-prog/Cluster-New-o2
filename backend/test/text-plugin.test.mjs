@@ -463,3 +463,48 @@ test('S6/S7: Collab settlements, compaction, fencing, bounded snapshot, adaptive
  assert.equal(batched.round_trips,2);
  assert.equal(batched.mode,'BATCHED');
 });
+
+test('Text final security metadata detects cross-append and patch content; invalid drafts persist',async()=>{
+ const {run,store}=cliFixture();
+ const created=await run('create --name file.html'),id=created.artifact_id;
+ const head='x'.repeat(TEXT_PLUGIN_POLICY.chunkBytes-4)+'<scr';
+ assert.equal((await run('write --id '+id+' --content-ref content_inline',{content:head})).status,'SUCCESS');
+ const append=await run('append --id '+id+' --content-ref content_inline',{content:'ipt>demo</script>'});
+ assert.equal(append.artifact.security.stale,true);
+ assert.equal(append.artifact.security.active_content_detected,null);
+ const verified=await run('validate --id '+id);
+ assert.equal(verified.status,'SUCCESS');
+ assert.ok(verified.artifact.security.findings.includes('SCRIPT_TAG'));
+ assert.equal(verified.artifact.security.sha256,verified.sha256);
+ const commit=await run('commit --id '+id);
+ assert.equal(commit.version,1);
+ const patch=await run('patch --id '+id+' --offset 0 --delete-length 1 --content-ref content_inline',{content:'<iframe>'});
+ assert.equal(patch.artifact.security.stale,true);
+ const validated=await run('validate --id '+id);
+ assert.ok(validated.artifact.security.findings.includes('IFRAME_TAG'));
+ const corrupt=await store.load(),draft=corrupt.docs[0];
+ delete draft.textChunks[draft.manifest.chunks[0].sha256];
+ await store.save(corrupt);
+ const failure=await run('validate --id '+id);
+ assert.equal(failure.status,'ERROR');
+ assert.equal(failure.error.code,'TEXT_CHUNK_MISSING');
+ const persisted=(await store.load()).docs[0];
+ assert.equal(persisted.state,'DRAFT');assert.equal(persisted.validated,null);
+ assert.equal(persisted.validation.integrity.ok,false);assert.equal(persisted.commit.version,1);
+ assert.equal((await run('commit --id '+id)).error.code,'ARTIFACT_VALIDATE_REQUIRED');
+});
+
+test('Text identical commit does not advance history/sequence; prior direct history keeps bytes',async()=>{
+ const {run,store}=cliFixture();
+ const id=(await run('create --name history.txt')).artifact_id;
+ const write=text=>run('write --id '+id+' --content-ref content_inline',{content:text});
+ const commit=async()=>{assert.equal((await run('validate --id '+id)).status,'SUCCESS');return run('commit --id '+id)};
+ await write('v1');const first=await commit();assert.equal(first.version,1);
+ await write('v1');const noop=await commit();
+ assert.equal(noop.version,1);assert.equal(noop.artifact.commit_seq,first.artifact.commit_seq);
+ assert.equal(noop.artifact.history_count,0);
+ await write('v2');const next=await commit();assert.equal(next.version,2);
+ const doc=(await store.load()).docs[0];
+ assert.equal(doc.history[0].text,'v1');assert.equal(doc.history[0].sha256,sha256Hex(enc.encode('v1')));
+ assert.equal(doc.changeLog.length,2);
+});

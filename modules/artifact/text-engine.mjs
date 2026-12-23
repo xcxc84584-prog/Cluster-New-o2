@@ -332,6 +332,7 @@ export function appendToManifest({
   if(last.length<chunkBytes){
    const prevBytes=chunkStore.get(last.sha256);
    if(!prevBytes)throw createLocatedError('TEXT_CHUNK_MISSING','modules/artifact/text-engine.mjs:appendToManifest',`Missing chunk ${last.sha256} during append`);
+   if(prevBytes.byteLength!==last.length||sha256Hex(prevBytes)!==last.sha256)throw createLocatedError('TEXT_CHUNK_CORRUPT','modules/artifact/text-engine.mjs:appendToManifest','Current tail integrity mismatch');
    const take=Math.min(chunkBytes-last.length,appendBytes.byteLength);
    const merged=new Uint8Array(last.length+take);
    merged.set(prevBytes,0);
@@ -425,7 +426,7 @@ export function reconstructFromManifest(manifest,chunkEntries,{expectedVersion=n
  */
 export function verifyAndSealManifest(manifest,chunkStore){
  const entries=manifest.chunks.map(c=>({index:c.index,version:c.version,bytes:chunkStore.get(c.sha256)}));
- const rebuilt=reconstructFromManifest(manifest,entries,{verifyFullSha:false});
+ const rebuilt=reconstructFromManifest(manifest,entries,{verifyFullSha:true});
  return {
   bytes:rebuilt.bytes,
   text:decStrict.decode(rebuilt.bytes),
@@ -447,6 +448,14 @@ export function readManifestRange(manifest,chunkStore,offset,length,maxRange=TEX
  if(offset>=size||length===0){
   return Object.freeze({offset:Math.min(offset,size),length:0,total_size:size,adjusted:false,text:'',chunks_read:0});
  }
+ // Metadata must describe every byte exactly once, even when only a small
+ // range is needed. A missing span must never be returned as zero-filled text.
+ if(manifest.schema!==TEXT_PLUGIN_POLICY.schemaVersion||!Array.isArray(manifest.chunks))throw createLocatedError('TEXT_MANIFEST_INVALID','modules/artifact/text-engine.mjs:readManifestRange','Invalid manifest');
+ let covered=0;for(const [index,chunk] of manifest.chunks.entries()){
+  if(chunk.index!==index||chunk.offset!==covered||!Number.isSafeInteger(chunk.length)||chunk.length<1||chunk.length>manifest.chunk_bytes||chunk.version!==manifest.version||!(/^[0-9a-f]{64}$/).test(chunk.sha256))throw createLocatedError('TEXT_MANIFEST_GAP','modules/artifact/text-engine.mjs:readManifestRange','Incomplete or invalid range manifest');
+  covered+=chunk.length;
+ }
+ if(covered!==size)throw createLocatedError('TEXT_SIZE_MISMATCH','modules/artifact/text-engine.mjs:readManifestRange','Manifest size mismatch');
  // Expand slightly by up to 3 bytes on either side so multi-byte UTF-8 boundaries stay clean.
  const fetchStart=Math.max(0,offset-3);
  const fetchEnd=Math.min(size,offset+length+3);
@@ -459,6 +468,7 @@ export function readManifestRange(manifest,chunkStore,offset,length,maxRange=TEX
   if(!bytes||bytes.byteLength!==meta.length){
    throw createLocatedError('TEXT_CHUNK_MISSING','modules/artifact/text-engine.mjs:readManifestRange',`Missing chunk ${meta.index}`);
   }
+  if(sha256Hex(bytes)!==meta.sha256)throw createLocatedError('TEXT_CHUNK_CORRUPT','modules/artifact/text-engine.mjs:readManifestRange','Chunk hash mismatch');
   const lo=Math.max(fetchStart,meta.offset);
   const hi=Math.min(fetchEnd,cEnd);
   window.set(bytes.subarray(lo-meta.offset,hi-meta.offset),lo-fetchStart);
@@ -488,7 +498,7 @@ export function patchManifestBytes({manifest,chunkStore,offset,deleteLength,inse
  if(offset+deleteLength>manifest.size){
   throw createLocatedError('ARTIFACT_INVALID_RANGE','modules/artifact/text-engine.mjs:patchManifestBytes','Patch range exceeds document size');
  }
- const original=reconstructFromManifest(manifest,manifest.chunks.map(c=>({index:c.index,version:c.version,bytes:chunkStore.get(c.sha256)})),{verifyFullSha:false}).bytes;
+ const original=reconstructFromManifest(manifest,manifest.chunks.map(c=>({index:c.index,version:c.version,bytes:chunkStore.get(c.sha256)})),{verifyFullSha:true}).bytes;
  const nextSize=original.byteLength-deleteLength+insertBytes.byteLength;
  if(nextSize>TEXT_PLUGIN_POLICY.maxFileBytes){
   throw createLocatedError('ARTIFACT_TOO_LARGE','modules/artifact/text-engine.mjs:patchManifestBytes',`Patched document exceeds ${TEXT_PLUGIN_POLICY.maxFileBytes} bytes`);

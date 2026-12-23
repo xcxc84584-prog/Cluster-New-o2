@@ -124,7 +124,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
      ...(route?.command.chatOnly&&Number.isSafeInteger(ctx.page)?{pdf_review_page:ctx.page,pdf_review_revision:ctx.revision}:{}),
      ...(stage==='END'&&wasmBytes?{wasm_linear_bytes:wasmBytes}:{}),
      ...(stage==='END'&&Number.isSafeInteger(answer?.version)?{published_version:answer.version}:{}),
-     location:'modules/artifact/cli.mjs:runOne'}}))!==false;
+     location:stage==='END'&&answer?.error?.location?answer.error.location:'modules/artifact/cli.mjs:runOne'}}))!==false;
   }catch{return false;/* No document content or transport exception enters logs. */}};
 
   let began=false;
@@ -169,7 +169,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     if(!error&&route.command.parts[2]==='template'&&route.command.action==='use')progress('PDF_TEMPLATE_LOADED');
     answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
-   const scoped=typeof store.openScoped==='function'?await store.openScoped(route.params.id??null,guard):null;
+   const scoped=typeof store.openScoped==='function'?await store.openScoped(route.params.id??null,guard,{action:route.command.action,params:route.params}):null;
    const saved=scoped?scoped.state:await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
    const state=scoped?saved:saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
@@ -230,7 +230,13 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    const baseArtifact=artifactMetadata(out.doc);
    const artifact=out.doc?.kind==='text'?{...baseArtifact,...textMetadata(out.doc)}:baseArtifact;
    answer=result(ctx.command,artifact.id,artifact,out.error);
-   if(out.doc?.kind==='text')answer.revision=out.doc.revision;
+   if(out.doc?.kind==='text'){
+    answer.revision=out.doc.revision;
+    if(answer.error&&out.doc.validation){
+     const diagnostic=!out.doc.validation.integrity?.ok?out.doc.validation.integrity:out.doc.validation.version_availability;
+     if(diagnostic?.error_code===answer.error.code){answer.error.location=diagnostic.location;answer.error.repair_hint=diagnostic.repair_hint;}
+    }
+   }
    if(out.content!==undefined)answer.content=out.content;
    if(out.quality){answer.quality={...out.quality};delete answer.quality.textFingerprint;measureQuality(out.quality);}
    if(out.range)answer.range=out.range;

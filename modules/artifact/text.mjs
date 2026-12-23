@@ -48,13 +48,14 @@ function base64ToBytes(str){
  * Lazy JSON-safe chunk map adapter over doc.textChunks (base64 encoded values).
  * Only decodes chunks actually requested (so read-range never loads untouched chunks).
  */
-function createDocChunkMap(backing){
+function createDocChunkMap(backing,errors={}){
  const decoded=new Map();
  return {
-  has:hash=>decoded.has(hash)||Object.hasOwn(backing,hash),
+  has:hash=>decoded.has(hash)||typeof backing[hash]==='string',
   get(hash){
    if(decoded.has(hash))return decoded.get(hash);
-   if(!Object.hasOwn(backing,hash))return undefined;
+   if(errors[hash])throw createLocatedError(errors[hash],'modules/artifact/text.mjs:createDocChunkMap','Stored chunk failed verification');
+   if(typeof backing[hash]!=='string')return undefined;
    const bytes=base64ToBytes(backing[hash]);
    decoded.set(hash,bytes);
    return bytes;
@@ -62,7 +63,7 @@ function createDocChunkMap(backing){
   set(hash,bytes){
    const copy=bytes instanceof Uint8Array?bytes.slice():new Uint8Array(bytes);
    decoded.set(hash,copy);
-   if(!Object.hasOwn(backing,hash))backing[hash]=bytesToBase64(copy);
+   if(typeof backing[hash]!=='string')backing[hash]=bytesToBase64(copy);delete errors[hash];
   },
   delete(hash){
    decoded.delete(hash);
@@ -73,7 +74,15 @@ function createDocChunkMap(backing){
 }
 
 function docUsage(doc){
- return (doc.draftSize??0)+(doc.commit?.size??0)+(doc.rendered?.size??0);
+ return (doc.draftSize??0)+(doc.commit?.size??0)+(doc.rendered?.size??0)+(doc.historyBytes??(doc.history??[]).reduce((sum,v)=>sum+(v.size??0),0));
+}
+function securityFor(name,full,hash){
+ const security=inspectTextSecurity(name,full);
+ return {...security,stale:typeof full!=='string',sha256:typeof full==='string'?hash:null,...(typeof full!=='string'&&security.sandbox_required?{active_content_detected:null}:{})};
+}
+function invalidDraft(doc,err,params,now){
+ const validation=evaluateValidation({integrityOk:false,integrityCode:err?.artifactCode||err?.code||'TEXT_INTEGRITY_FAILED',integrityLocation:err?.location||'modules/artifact/text.mjs:validate',integrityRepair:err?.repair_hint||'Fix corrupted content or re-write draft',requestedRevision:params['if-revision']!==undefined?Number(params['if-revision']):null,actualRevision:doc.revision,committed:true});
+ return {doc:{...doc,state:'DRAFT',validated:null,validation,security:securityFor(doc.name,null,null),updated:now()},dirty:true,error:validation.integrity.error_code};
 }
 function checkRoomBudget(state,candidate,max=MAX_TOTAL_BYTES){
  let total=0;
@@ -99,10 +108,13 @@ function parseNonNegInt(value,field){
 function readFullDraft(doc){
  if(doc.storageMode==='DIRECT_BLOB'||!doc.manifest){
   const bytes=encodeValidUtf8(doc.draft??'',TEXT_PLUGIN_POLICY.maxFileBytes);
+  if(bytes.byteLength!==doc.draftSize||doc.draftSha&&sha256Hex(bytes)!==doc.draftSha)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:readFullDraft','Direct text content changed');
   return {bytes,text:doc.draft??'',manifest:null};
  }
- const chunks=createDocChunkMap(doc.textChunks||{});
- return verifyAndSealManifest(doc.manifest,chunks);
+ const chunks=createDocChunkMap(doc.textChunks||{},doc.textChunkErrors||{});
+ const verified=verifyAndSealManifest(doc.manifest,chunks);
+ if(verified.bytes.byteLength!==doc.draftSize||doc.draftSha&&doc.draftSha!==verified.manifest.sha256)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:readFullDraft','Draft hash or size mismatch');
+ return verified;
 }
 
 export function textMetadata(doc){
@@ -113,7 +125,7 @@ export function textMetadata(doc){
   storage_mode:doc.storageMode??selectStorageMode(doc.draftSize??0),
   sha256_state:doc.manifest?.sha256_state??(doc.draftSha?'VERIFIED':'DEFERRED'),
   chunk_count:doc.manifest?.chunks?.length??0,
-  security:doc.security??inspectTextSecurity(doc.name,doc.storageMode==='DIRECT_BLOB'?doc.draft:null),
+  security:doc.security??securityFor(doc.name,doc.storageMode==='DIRECT_BLOB'?doc.draft:null,doc.draftSha),
   validation:doc.validation??null,
   commit_seq:doc.commitSeq??0,
   history_count:doc.history?.length??0,
@@ -164,7 +176,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    changeLog:[],
    validated:null,
    validation:null,
-   security:inspectTextSecurity(name,''),
+   security:securityFor(name,'',emptySha),
    updated:now(),
   };
   state.docs.push(doc);
@@ -198,7 +210,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    const sliced=sliceUtf8Bytes(bytes,offset,length);
    return {doc,content:sliced.text,range:{offset:sliced.offset,length:sliced.length,total_size:sliced.total_size,adjusted:sliced.adjusted,chunks_read:0}};
   }
-  const chunkMap=createDocChunkMap(doc.textChunks||{});
+  const chunkMap=createDocChunkMap(doc.textChunks||{},doc.textChunkErrors||{});
   const sliced=readManifestRange(doc.manifest,chunkMap,offset,length);
   return {doc,content:sliced.text,range:{offset:sliced.offset,length:sliced.length,total_size:sliced.total_size,adjusted:sliced.adjusted,chunks_read:sliced.chunks_read}};
  }
@@ -207,8 +219,8 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const bytes=encodeValidUtf8(content,fileLimit);
   const mode=selectStorageMode(bytes.byteLength);
   const nextRevision=doc.revision+1;
-  const textChunks=doc.commit?.manifest?{...(doc.textChunks||{})}:{};
-  const chunkMap=createDocChunkMap(textChunks);
+  const textChunks={...(doc.textChunks||{})};
+  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})});
   let draft='',manifest=null,draftSha=null;
   if(mode==='DIRECT_BLOB'){
    draft=content;
@@ -229,12 +241,10 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    state:'DRAFT',
    validated:null,
    validation:null,
-   security:inspectTextSecurity(doc.name,mode==='DIRECT_BLOB'?draft:content),
+   security:securityFor(doc.name,mode==='DIRECT_BLOB'?draft:content,draftSha),
    updated:now(),
   };
-  if(next.textChunks&&Object.keys(next.textChunks).length){
-   collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
-  }
+  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
   checkRoomBudget(state,next,roomLimit);
   state.docs[i]=next;
   return {doc:next,dirty:true};
@@ -249,7 +259,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const nextRevision=doc.revision+1;
   const nextMode=selectStorageMode(nextSize);
   const textChunks={...(doc.textChunks||{})};
-  const chunkMap=createDocChunkMap(textChunks);
+  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})});
   let draft='',manifest=null,draftSha=null;
   if(nextMode==='DIRECT_BLOB'&&!doc.manifest){
    draft=(doc.draft??'')+content;
@@ -280,9 +290,10 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    state:'DRAFT',
    validated:null,
    validation:null,
-   security:inspectTextSecurity(doc.name,nextMode==='DIRECT_BLOB'?draft:content),
+   security:securityFor(doc.name,nextMode==='DIRECT_BLOB'?draft:null,draftSha),
    updated:now(),
   };
+  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
   checkRoomBudget(state,next,roomLimit);
   state.docs[i]=next;
   return {doc:next,dirty:true};
@@ -294,7 +305,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const insertBytes=encodeValidUtf8(content,fileLimit);
   const nextRevision=doc.revision+1;
   const textChunks={...(doc.textChunks||{})};
-  const chunkMap=createDocChunkMap(textChunks);
+  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})});
   let draft='',manifest=null,draftSha=null,nextSize=0,nextMode='DIRECT_BLOB',security=doc.security;
   if(!doc.manifest){
    const original=encodeValidUtf8(doc.draft??'',fileLimit);
@@ -321,10 +332,12 @@ async function execute({action},params,{state,content,request,exportAttachment,g
     manifest=buildChunkManifest({artifactId:doc.id,filename:doc.name,revision:nextRevision,version:doc.commit?.version??0,bytes:merged,chunkStore:chunkMap});
     draftSha=manifest.sha256;
    }
-   security=inspectTextSecurity(doc.name,mergedText);
+   security=securityFor(doc.name,mergedText,draftSha);
   }else{
    manifest=patchManifestBytes({manifest:doc.manifest,chunkStore:chunkMap,offset,deleteLength,insertBytes,revision:nextRevision});
    nextSize=manifest.size;
+   if(nextSize>fileLimit)throw createLocatedError('ARTIFACT_TOO_LARGE','modules/artifact/text.mjs:patch','Patched document exceeds active file limit');
+   security=securityFor(doc.name,null,null);
    nextMode=manifest.storage_mode;
    draftSha=manifest.sha256;
    if(nextSize<=TEXT_PLUGIN_POLICY.directBlobMaxBytes){
@@ -332,7 +345,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
     draft=rebuilt.text;
     manifest=null;
     nextMode='DIRECT_BLOB';
-    security=inspectTextSecurity(doc.name,draft);
+    security=securityFor(doc.name,draft,draftSha);
    }
   }
   const next={
@@ -350,6 +363,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    security,
    updated:now(),
   };
+  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
   checkRoomBudget(state,next,roomLimit);
   state.docs[i]=next;
   return {doc:next,dirty:true};
@@ -360,21 +374,12 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   try{
    verified=readFullDraft(doc);
   }catch(err){
-   const validation=evaluateValidation({
-    integrityOk:false,
-    integrityCode:err?.artifactCode||err?.code||'TEXT_INTEGRITY_FAILED',
-    integrityLocation:err?.location||'modules/artifact/text.mjs:validate',
-    integrityRepair:err?.repair_hint||'Fix corrupted content or re-write draft',
-    requestedRevision:params['if-revision']!==undefined?Number(params['if-revision']):null,
-    actualRevision:doc.revision,
-    committed:true,
-   });
-   return {doc:{...doc,validation},error:validation.integrity.error_code};
+   const failed=invalidDraft(doc,err,params,now);state.docs[i]=failed.doc;return failed;
   }
   const format=defaultTextFormats.get(extensionOf(doc.name));
   const syntax=format?format.validate(verified.text):{ok:true,warnings:[]};
-  const security=inspectTextSecurity(doc.name,verified.text);
   const draftSha=verified.manifest?verified.manifest.sha256:sha256Hex(verified.bytes);
+  const security=securityFor(doc.name,verified.text,draftSha);
   const validation=evaluateValidation({
    integrityOk:syntax.ok,
    integrityCode:syntax.ok?null:syntax.error_code,
@@ -400,7 +405,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   }
   if(doc.state==='READY'||doc.state==='EXPORTED'){
    state.docs[i]=next;
-   return {doc:next,dirty:next.draftSha!==doc.draftSha};
+   return {doc:next,dirty:next.draftSha!==doc.draftSha||JSON.stringify(doc.security)!==JSON.stringify(next.security)||JSON.stringify(doc.validation)!==JSON.stringify(next.validation)};
   }
   next.state='VALIDATING';
   next.validated=draftSha;
@@ -409,11 +414,23 @@ async function execute({action},params,{state,content,request,exportAttachment,g
  }
 
  if(action==='commit'){
-  if((doc.state==='READY'||doc.state==='EXPORTED')&&doc.commit)return {doc};
+  if((doc.state==='READY'||doc.state==='EXPORTED')&&doc.commit){
+   let verified;try{verified=readFullDraft(doc)}catch(err){const failed=invalidDraft(doc,err,params,now);state.docs[i]=failed.doc;return failed}
+   const security=securityFor(doc.name,verified.text,doc.draftSha);
+   if(JSON.stringify(security)!==JSON.stringify(doc.security)){const next={...doc,security};state.docs[i]=next;return {doc:next,dirty:true}}
+   return {doc};
+  }
   if(doc.state!=='VALIDATING'||!doc.validated||doc.validated!==doc.draftSha){
    throw createLocatedError('ARTIFACT_VALIDATE_REQUIRED','modules/artifact/text.mjs:commit','Validate the current draft before committing','Run artifact text validate --id '+doc.id);
   }
+  let verified;
+  try{verified=readFullDraft(doc);if((verified.manifest?.sha256??sha256Hex(verified.bytes))!==doc.validated)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:commit','Draft changed after validation')}catch(err){const failed=invalidDraft(doc,err,params,now);state.docs[i]=failed.doc;return failed}
   const previous=doc.commit;
+  const security=securityFor(doc.name,verified.text,doc.draftSha);
+  if(previous?.sha256===doc.draftSha){
+   const next={...doc,state:'READY',security,manifest:doc.manifest,updated:now()};
+   state.docs[i]=next;return {doc:next,dirty:true};
+  }
   const nextVersion=(previous?.version??0)+1;
   const nextCommitSeq=(doc.commitSeq??0)+1;
   let commitRecord=previous;
@@ -438,7 +455,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   }
   const history=Array.isArray(doc.history)?doc.history.slice():[];
   if(previous&&(!history.length||history.at(-1).version!==previous.version)){
-   history.push({version:previous.version,size:previous.size,sha256:previous.sha256,manifest:previous.manifest??null,committedAt:previous.committedAt??null});
+   history.push({version:previous.version,size:previous.size,sha256:previous.sha256,text:previous.text??null,manifest:previous.manifest??null,committedAt:previous.committedAt??null});
    if(history.length>TEXT_PLUGIN_POLICY.maxHistoryVersions)history.splice(0,history.length-TEXT_PLUGIN_POLICY.maxHistoryVersions);
   }
   const changeLog=Array.isArray(doc.changeLog)?doc.changeLog.slice():[];
@@ -456,6 +473,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const next={
    ...doc,
    commit:commitRecord,
+   security,
    commitSeq:nextCommitSeq,
    manifest:commitRecord.manifest??doc.manifest,
    history,
@@ -463,6 +481,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    state:'READY',
    updated:now(),
   };
+  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
   checkRoomBudget(state,next,roomLimit);
   state.docs[i]=next;
   return {doc:next,dirty:true};
@@ -480,11 +499,13 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    exportedText=doc.commit.text??doc.draft??'';
    exportedBytes=encodeValidUtf8(exportedText,fileLimit);
   }else{
-   const chunkMap=createDocChunkMap(doc.textChunks||{});
+   const chunkMap=createDocChunkMap(doc.textChunks||{},doc.textChunkErrors||{});
    const rebuilt=reconstructFromManifest(doc.commit.manifest,doc.commit.manifest.chunks.map(c=>({index:c.index,version:c.version,bytes:chunkMap.get(c.sha256)})),{verifyFullSha:true});
    exportedBytes=rebuilt.bytes;
    exportedText=decStrict.decode(exportedBytes);
   }
+  if(exportedBytes.byteLength!==doc.commit.size||sha256Hex(exportedBytes)!==doc.commit.sha256)throw createLocatedError('TEXT_SHA256_MISMATCH','modules/artifact/text.mjs:export','Committed text integrity mismatch');
+  const security=securityFor(doc.name,exportedText,doc.commit.sha256);
   guard();
   try{
    await exportAttachment({
@@ -497,7 +518,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
     sha256:doc.commit.sha256,
     text:exportedText,
     blob:exportedBytes.byteLength>TEXT_PLUGIN_POLICY.directBlobMaxBytes?new Blob([exportedBytes],{type:doc.mimeType}):undefined,
-    security:doc.security,
+    security,
     request,
     guard,
    });
@@ -507,7 +528,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    state.docs[i]=failed;
    return {doc:failed,dirty:true,error:'ARTIFACT_EXPORT_FAILED'};
   }
-  const exported={...doc,state:'EXPORTED',updated:now()};
+  const exported={...doc,security,state:'EXPORTED',updated:now()};
   state.docs[i]=exported;
   return {doc:exported,dirty:true};
  }

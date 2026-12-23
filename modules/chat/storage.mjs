@@ -5,7 +5,7 @@ import {isMarkdownFile,isTextFile,textMimeFor} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 import {scan,digest} from '../stream/core.mjs';
 import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
-import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY,NOTE_BACKUP_POLICY} from '../core/ai-main-core.mjs';
+import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY,NOTE_BACKUP_POLICY,TEXT_PLUGIN_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -16,7 +16,7 @@ const committed = t => new Promise((resolve, reject) => {
  t.oncomplete = resolve;
  t.onabort = () => reject(t.error || Error('CHAT_TRANSACTION_ABORTED'));
 });
-const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams', 'artifactDocuments', 'libraryIndex', 'libraryProgress', 'thumbnailCache'];
+const stores = ['actors', 'rooms', 'history', 'search', 'messagePages', 'fileBodies', 'fileChunks', 'artifactChunks', 'artifactStreams', 'artifactDocuments', 'artifactTextChunks', 'libraryIndex', 'libraryProgress', 'thumbnailCache'];
 export const MESSAGE_PAGE = CHAT_LOADING_POLICY.pageMessages;
 const enc = new TextEncoder(), dec = new TextDecoder();
 const text = value => String(value ?? '');
@@ -54,7 +54,7 @@ export async function openChatStore(actor) {
   guard();
  };
  try {
-  const r = indexedDB.open('cluster-o2-chat-v1', 10);
+  const r = indexedDB.open('cluster-o2-chat-v1', 11);
   let abandoned = false;
   r.onupgradeneeded = ev => {
    if (abandoned) { r.transaction.abort(); return; }
@@ -74,6 +74,7 @@ export async function openChatStore(actor) {
    if(ev.oldVersion<8)r.result.createObjectStore('thumbnailCache');
    if(ev.oldVersion<5){r.result.createObjectStore('artifactChunks');r.result.createObjectStore('artifactStreams');}
    if(ev.oldVersion<10)r.result.createObjectStore('artifactDocuments');
+   if(ev.oldVersion<11)r.result.createObjectStore('artifactTextChunks');
   };
   db = await new Promise((resolve, reject) => {
    r.onblocked = () => { abandoned = true; reject(Error('CHAT_CLOSE_OLD_TAB')); };
@@ -313,11 +314,52 @@ export async function openChatStore(actor) {
    // and explicit rollback, not for normal CLI reads.
    const docKey=docId=>[actor,id,docId],docRange=()=>IDBKeyRange.bound([actor,id],[actor,id,[]],true,true);
    const docAAD=docId=>JSON.stringify(['artifact-document.v2',actor,id,docId]);
+   const textKey=hash=>[actor,id,hash],textRange=docRange;
+   const textAAD=hash=>JSON.stringify(['artifact-text-chunk.v1',actor,id,hash]);
+   const hashPattern=/^[0-9a-f]{64}$/;
+   const refsFor=d=>{
+    const refs=Object.hasOwn(d,'textChunks')?Object.keys(d.textChunks||{}):d.textChunkRefs??d.chunkRefs??[];
+    if(!Array.isArray(refs)||refs.some(h=>!hashPattern.test(h))||new Set(refs).size!==refs.length)throw fault('ARTIFACT_STORAGE_SCHEMA');
+    return refs.slice().sort();
+   };
+   const textRefs=rows=>new Set(rows.flatMap(d=>d.chunkRefs??[]));
+   const decodeChunk=(encoded,hash)=>{
+    if(typeof encoded!=='string')throw fault('TEXT_CHUNK_MISSING');
+    let bytes;try{bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))}catch{throw fault('TEXT_CHUNK_CORRUPT')}
+    if(bytes.length>TEXT_PLUGIN_POLICY.chunkBytes||digest(bytes)!==hash)throw fault('TEXT_CHUNK_CORRUPT');
+    return bytes;
+   };
+   const encodeChunk=bytes=>{let raw='';for(let at=0;at<bytes.length;at+=8192)raw+=String.fromCharCode(...bytes.subarray(at,at+8192));return btoa(raw)};
+   async function readTextChunk(hash,verify){
+    assertOwner();verify();const record=await get('artifactTextChunks',textKey(hash));if(!record)throw fault('TEXT_CHUNK_MISSING');
+    let bytes;try{bytes=await unsealBytes(textAAD(hash),record)}catch{throw fault('TEXT_CHUNK_CORRUPT')}
+    assertOwner();verify();if(!bytes||bytes.length>TEXT_PLUGIN_POLICY.chunkBytes||digest(bytes)!==hash)throw fault('TEXT_CHUNK_CORRUPT');
+    return bytes;
+   }
+   function storedDoc(doc){
+    if(doc.kind!=='text')return doc;
+    const {textChunks,textChunkErrors,...rest}=doc;
+    return {...rest,textChunkRefs:refsFor(doc)};
+   }
+   // Select only chunks needed by this command. Metadata and delete need none,
+   // append needs at most an incomplete tail; patch/full validation read draft.
+   function requiredTextChunks(doc,action,params){
+    const manifest=action==='export'?doc.commit?.manifest:doc.manifest;
+    const chunks=manifest?.chunks??[];
+    if(action==='append')return chunks.length&&chunks.at(-1).length<TEXT_PLUGIN_POLICY.chunkBytes?[chunks.at(-1)]:[];
+    if(action==='read-range'){
+     const offset=Number(params?.offset),length=Number(params?.length);
+     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(length)||length<=0||length>TEXT_PLUGIN_POLICY.maxReadRangeBytes)return [];
+     const lo=Math.max(0,offset-3),hi=Math.min(manifest?.size??0,offset+length+3);
+     return chunks.filter(c=>c.offset+c.length>lo&&c.offset<hi);
+    }
+    return ['read','patch','validate','commit','export'].includes(action)?chunks:[];
+   }
    const catalog=async()=>unseal(artifactKey(id),await get('actors',artifactKey(id)));
    const project=d=>{
     if(typeof d?.id!=='string'||!d.id||d.id.length>180||!Number.isSafeInteger(d.draftSize)||d.draftSize<0)throw fault('ARTIFACT_STORAGE_SCHEMA');
     const meta=record=>record?{size:record.size,sha256:record.sha256??null,version:record.version??null,...(record.stream?{stream:record.stream}:{})}:null;
-    return {id:d.id,kind:d.kind??'md',draftSize:d.draftSize,revision:d.revision??0,draftSha:d.draftSha??null,commit:meta(d.commit),rendered:meta(d.rendered)};
+    return {id:d.id,kind:d.kind??'md',draftSize:d.draftSize,revision:d.revision??0,draftSha:d.draftSha??null,commit:meta(d.commit),rendered:meta(d.rendered),...(d.kind==='text'?{chunkRefs:refsFor(d),historyBytes:d.historyBytes??(d.history??[]).reduce((n,h)=>n+(h.size??0),0)}:{})};
    };
    const checked=state=>{
     if(!state||![1,2].includes(state.schema)||!Array.isArray(state.docs)||!Array.isArray(state.receipts))throw fault('ARTIFACT_STORAGE_SCHEMA');
@@ -327,9 +369,22 @@ export async function openChatStore(actor) {
     }
     return state;
    };
-   async function readDoc(meta,verify){
+   async function readDoc(meta,verify,{action=null,params=null,all=false}={}){
     assertOwner();verify();const body=await unseal(docAAD(meta.id),await get('artifactDocuments',docKey(meta.id)));
-    assertOwner();verify();if(!body||JSON.stringify(project(body))!==JSON.stringify(meta))throw fault('ARTIFACT_STORAGE_SCHEMA');
+    assertOwner();verify();if(!body)throw fault('ARTIFACT_STORAGE_SCHEMA');
+    const projection=project(body);if(!Object.hasOwn(meta,'chunkRefs'))delete projection.chunkRefs;if(!Object.hasOwn(meta,'historyBytes'))delete projection.historyBytes;
+    if(JSON.stringify(projection)!==JSON.stringify(meta))throw fault('ARTIFACT_STORAGE_SCHEMA');
+    // Older schema-2 preview builds stored inline chunks. Only migration reads
+    // those; a published v1 split catalog always contains independent records.
+    if(body.kind!=='text'||!Object.hasOwn(body,'textChunkRefs'))return body;
+    const refs=refsFor(body),wanted=all?refs:requiredTextChunks(body,action,params).map(c=>c.sha256);
+    const textChunks=Object.fromEntries(refs.map(h=>[h,null])),textChunkErrors={};
+    for(const hash of new Set(wanted)){
+     if(!Object.hasOwn(textChunks,hash)){if(all)throw fault('TEXT_CHUNK_MISSING');continue}
+     try{textChunks[hash]=encodeChunk(await readTextChunk(hash,verify))}
+     catch(e){if(all||!['TEXT_CHUNK_MISSING','TEXT_CHUNK_CORRUPT'].includes(e.code))throw e;textChunkErrors[hash]=e.code}
+    }
+    delete body.textChunkRefs;body.textChunks=textChunks;if(Object.keys(textChunkErrors).length)body.textChunkErrors=textChunkErrors;
     return body;
    }
    async function save(state,verify=()=>{}){
@@ -345,7 +400,7 @@ export async function openChatStore(actor) {
      assertOwner();verify();const value=await catalog();assertOwner();
      if(value)checked(value);
      if(value?.schema===2){
-      const docs=[];for(const row of value.docs)docs.push(await readDoc(row,verify));
+      const docs=[];for(const row of value.docs)docs.push(await readDoc(row,verify,{all:true}));
       const current=await catalog();if(current?.schema!==2||current.epoch!==value.epoch||current.generation!==value.generation)throw fault('ARTIFACT_VERSION_CONFLICT');
       return {schema:1,docs,receipts:value.receipts,...(value.repairAttempts?{repairAttempts:value.repairAttempts}:{})};
      }
@@ -362,29 +417,36 @@ export async function openChatStore(actor) {
      return value;
    }
    async function ensureScoped(verify){
-    assertOwner();verify();const existing=await catalog();if(existing?.schema===2)return checked(existing);
+    assertOwner();verify();const existing=await catalog();if(existing?.schema===2&&existing.chunkFormat===1)return checked(existing);
     // Reuse the prior inline-PDF migration before document splitting. Legacy
     // records remain authoritative until the entire new transaction commits.
-    await load(verify);
+    if(existing?.schema!==2)await load(verify);
     return underMutation(async()=>{
-     assertOwner();verify();const legacy=await catalog();if(legacy?.schema===2)return checked(legacy);
-     const old=legacy?checked(legacy):{schema:1,docs:[],receipts:[]};
+     assertOwner();verify();const legacy=await catalog();if(legacy?.schema===2&&legacy.chunkFormat===1)return checked(legacy);
+     let old=legacy?checked(legacy):{schema:1,docs:[],receipts:[]};
+     if(old.schema===2){const docs=[];for(const row of old.docs)docs.push(await readDoc(row,verify,{all:true}));old={...old,docs}}
+
      const rows=old.docs.map(project);
      if(new Set(rows.map(d=>d.id)).size!==rows.length)throw fault('ARTIFACT_STORAGE_SCHEMA');
-     const header={schema:2,epoch:crypto.randomUUID(),generation:0,docs:rows,receipts:old.receipts,...(old.repairAttempts?{repairAttempts:old.repairAttempts}:{})};
-     const bodies=[];for(const d of old.docs){assertOwner();verify();bodies.push([docKey(d.id),await seal(docAAD(d.id),d)])}
+     const header={schema:2,chunkFormat:1,epoch:crypto.randomUUID(),generation:0,docs:rows,receipts:old.receipts,...(old.repairAttempts?{repairAttempts:old.repairAttempts}:{})};
+     const bodies=[],chunks=new Map();for(const d of old.docs){
+      assertOwner();verify();
+      if(d.kind==='text')for(const [hash,encoded] of Object.entries(d.textChunks||{})){const bytes=decodeChunk(encoded,hash);if(!chunks.has(hash))chunks.set(hash,await sealBytes(textAAD(hash),bytes))}
+      bodies.push([docKey(d.id),await seal(docAAD(d.id),storedDoc(d))])
+     }
      const encrypted=await seal(artifactKey(id),header);assertOwner();verify();
-     await write(['actors','artifactDocuments'],s=>{s('artifactDocuments').delete(docRange());for(const [k,v] of bodies)s('artifactDocuments').put(v,k);s('actors').put(encrypted,artifactKey(id))});
+     await write(['actors','artifactDocuments','artifactTextChunks'],s=>{s('artifactDocuments').delete(docRange());s('artifactTextChunks').delete(textRange());for(const [k,v] of bodies)s('artifactDocuments').put(v,k);for(const [hash,v] of chunks)s('artifactTextChunks').put(v,textKey(hash));s('actors').put(encrypted,artifactKey(id))});
      return header;
     });
    }
-   async function openScoped(target,verify=()=>{}){
+   async function openScoped(target,verify=()=>{},route={}){
     const header=await ensureScoped(verify);
     let generation=header.generation,priorRows=header.docs;
     // All non-target entries are metadata stubs for existing room budgets.
     // No unrelated document ciphertext or body is loaded.
-    const docs=[];for(const row of header.docs)docs.push(row.id===target?await readDoc(row,verify):structuredClone(row));
+    const docs=[];for(const row of header.docs)docs.push(row.id===target?await readDoc(row,verify,{action:route.action,params:route.params}):structuredClone(row));
     const current=await catalog();assertOwner();verify();if(current?.schema!==2||current.epoch!==header.epoch||current.generation!==generation)throw fault('ARTIFACT_VERSION_CONFLICT');
+    const loadedHashes=new Set(Object.entries(docs.find(d=>d.id===target)?.textChunks??{}).filter(([,value])=>typeof value==='string').map(([hash])=>hash));
     const state={schema:1,docs,receipts:structuredClone(header.receipts),...(header.repairAttempts?{repairAttempts:structuredClone(header.repairAttempts)}:{})};
     async function persist(next,guard=verify,changedId=null){
      assertOwner();guard();checked(next);
@@ -395,13 +457,23 @@ export async function openChatStore(actor) {
      if(JSON.stringify(rows.filter(d=>d.id!==changedId))!==JSON.stringify(priorRows.filter(d=>d.id!==changedId)))throw fault('ARTIFACT_STORAGE_SCHEMA');
      if(changedId!==null&&!target&&priorRows.some(d=>d.id===changedId))throw fault('ARTIFACT_STORAGE_SCHEMA');
      const body=changedId&&next.docs.find(d=>d.id===changedId);
-     const encryptedBody=body?await seal(docAAD(changedId),body):null;
-     const newHeader={schema:2,epoch:header.epoch,generation:generation+1,docs:rows,receipts:next.receipts,...(next.repairAttempts?{repairAttempts:next.repairAttempts}:{})};
+     const encryptedBody=body?await seal(docAAD(changedId),storedDoc(body)):null;
+     const oldRefs=textRefs(priorRows),newRefs=textRefs(rows),chunkWrites=[];
+     if(body?.kind==='text')for(const [hash,encoded] of Object.entries(body.textChunks||{})){
+      if(encoded===null){if(!oldRefs.has(hash))throw fault('TEXT_CHUNK_MISSING');continue}
+      if(oldRefs.has(hash)&&loadedHashes.has(hash))continue;
+      const bytes=decodeChunk(encoded,hash);
+      if(oldRefs.has(hash)){try{await readTextChunk(hash,guard);continue}catch(e){if(!['TEXT_CHUNK_MISSING','TEXT_CHUNK_CORRUPT'].includes(e.code))throw e}}
+      chunkWrites.push([hash,await sealBytes(textAAD(hash),bytes)]);
+     }
+     const chunkDeletes=[...oldRefs].filter(hash=>!newRefs.has(hash));
+     const newHeader={schema:2,chunkFormat:1,epoch:header.epoch,generation:generation+1,docs:rows,receipts:next.receipts,...(next.repairAttempts?{repairAttempts:next.repairAttempts}:{})};
      const encrypted=await seal(artifactKey(id),newHeader);
      return underMutation(async()=>{
       assertOwner();guard();const current=await catalog();if(current?.schema!==2||current.epoch!==header.epoch||current.generation!==generation)throw fault('ARTIFACT_VERSION_CONFLICT');
       const keys=await stale(newHeader);assertOwner();guard();
-      await write(['actors','artifactDocuments','artifactStreams','artifactChunks'],s=>{
+      await write(['actors','artifactDocuments','artifactStreams','artifactChunks','artifactTextChunks'],s=>{
+       for(const hash of chunkDeletes)s('artifactTextChunks').delete(textKey(hash));for(const [hash,value] of chunkWrites)s('artifactTextChunks').put(value,textKey(hash));
        if(changedId){if(encryptedBody)s('artifactDocuments').put(encryptedBody,docKey(changedId));else s('artifactDocuments').delete(docKey(changedId))}
        s('actors').put(encrypted,artifactKey(id));purge(s,keys)
       });
@@ -413,10 +485,10 @@ export async function openChatStore(actor) {
    async function rollback(verify=()=>{}){
     return underMutation(async()=>{
      assertOwner();verify();const header=await catalog();if(!header||header.schema===1)return;
-     checked(header);const docs=[];for(const row of header.docs)docs.push(await readDoc(row,verify));
+     checked(header);const docs=[];for(const row of header.docs)docs.push(await readDoc(row,verify,{all:true}));
      const old={schema:1,docs,receipts:header.receipts,...(header.repairAttempts?{repairAttempts:header.repairAttempts}:{})};
      const value=await seal(artifactKey(id),old);assertOwner();verify();
-     await write(['actors','artifactDocuments'],s=>{s('actors').put(value,artifactKey(id));s('artifactDocuments').delete(docRange())});
+     await write(['actors','artifactDocuments','artifactTextChunks'],s=>{s('actors').put(value,artifactKey(id));s('artifactDocuments').delete(docRange());s('artifactTextChunks').delete(textRange())});
     });
    }
    return Object.freeze({binary,load,save,openScoped,rollback,runExclusive:fn=>navigator.locks.request('cluster-o2-artifact-operation:'+JSON.stringify([actor,id]),fn)});
@@ -1062,7 +1134,7 @@ export async function openChatStore(actor) {
        for(const id of chosen){
         s('actors').delete(artifactKey(id));
         for(const name of ['rooms','history','search','libraryProgress'])s(name).delete(roomKey(id));
-        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams','artifactDocuments','libraryIndex','thumbnailCache'])s(name).delete(sliceRange(id));
+        for(const name of ['messagePages','fileBodies','fileChunks','artifactChunks','artifactStreams','artifactDocuments','artifactTextChunks','libraryIndex','thumbnailCache'])s(name).delete(sliceRange(id));
        }
        if (pointer) s('actors').put(pointer, pointerId);
        s('actors').put(credential, credentialId);

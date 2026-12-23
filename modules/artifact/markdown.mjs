@@ -29,7 +29,7 @@ function budget(state,doc,max=MAX_TOTAL_BYTES){
  let total=0;
  for(const item of state.docs){
   const value=item.id===doc.id?doc:item;
-  total+=value.draftSize+(value.commit?.size??0)+(value.rendered?.size??0);
+  total+=value.draftSize+(value.commit?.size??0)+(value.rendered?.size??0)+(value.historyBytes??(value.history??[]).reduce((n,h)=>n+(h.size??0),0));
  }
  if(total>max)throw artifactError('ARTIFACT_ROOM_LIMIT');
 }
