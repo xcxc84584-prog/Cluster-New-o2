@@ -46,16 +46,18 @@ function base64ToBytes(str){
 }
 
 /**
- * Lazy JSON-safe chunk map adapter over doc.textChunks (base64 encoded values).
- * Only decodes chunks actually requested (so read-range never loads untouched chunks).
+ * Chunk adapter: legacy full-room states use JSON-safe base64; scoped binary
+ * storage uses transient Uint8Arrays and never serializes them into documents.
+ * Only requested legacy chunks are decoded, and scoped chunks are not re-encoded.
  */
-function createDocChunkMap(backing,errors={}){
+function createDocChunkMap(backing,errors={},binary=false){
  const decoded=new Map();
  return {
-  has:hash=>decoded.has(hash)||typeof backing[hash]==='string',
+  has:hash=>decoded.has(hash)||typeof backing[hash]==='string'||backing[hash] instanceof Uint8Array,
   get(hash){
    if(decoded.has(hash))return decoded.get(hash);
    if(errors[hash])throw createLocatedError(errors[hash],'modules/artifact/text.mjs:createDocChunkMap','Stored chunk failed verification');
+   if(backing[hash] instanceof Uint8Array)return backing[hash];
    if(typeof backing[hash]!=='string')return undefined;
    const bytes=base64ToBytes(backing[hash]);
    decoded.set(hash,bytes);
@@ -64,7 +66,7 @@ function createDocChunkMap(backing,errors={}){
   set(hash,bytes){
    const copy=bytes instanceof Uint8Array?bytes.slice():new Uint8Array(bytes);
    decoded.set(hash,copy);
-   if(typeof backing[hash]!=='string')backing[hash]=bytesToBase64(copy);delete errors[hash];
+   if(typeof backing[hash]!=='string'&&!(backing[hash] instanceof Uint8Array))backing[hash]=binary?copy:bytesToBase64(copy);delete errors[hash];
   },
   delete(hash){
    decoded.delete(hash);
@@ -143,7 +145,7 @@ function collectActiveManifests(doc){
  return list;
 }
 
-async function execute({action},params,{state,content,request,exportAttachment,guard,now}){
+async function execute({action},params,{state,content,request,exportAttachment,guard,now,binaryTextChunks=false}){
  const fileLimit=Math.min(request.profileLimits?.artifactFileBytes??TEXT_PLUGIN_POLICY.maxFileBytes,TEXT_PLUGIN_POLICY.maxFileBytes);
  const roomLimit=request.profileLimits?.artifactRoomBytes??MAX_TOTAL_BYTES;
  if(!fileLimit||!roomLimit){
@@ -221,7 +223,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const mode=selectStorageMode(bytes.byteLength);
   const nextRevision=doc.revision+1;
   const textChunks={...(doc.textChunks||{})};
-  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})});
+  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})},binaryTextChunks);
   let draft='',manifest=null,draftSha=null;
   if(mode==='DIRECT_BLOB'){
    draft=content;
@@ -260,7 +262,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const nextRevision=doc.revision+1;
   const nextMode=selectStorageMode(nextSize);
   const textChunks={...(doc.textChunks||{})};
-  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})});
+  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})},binaryTextChunks);
   let draft='',manifest=null,draftSha=null;
   if(nextMode==='DIRECT_BLOB'&&!doc.manifest){
    draft=(doc.draft??'')+content;
@@ -306,7 +308,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
   const insertBytes=encodeValidUtf8(content,fileLimit);
   const nextRevision=doc.revision+1;
   const textChunks={...(doc.textChunks||{})};
-  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})});
+  const chunkMap=createDocChunkMap(textChunks,{...(doc.textChunkErrors||{})},binaryTextChunks);
   let draft='',manifest=null,draftSha=null,nextSize=0,nextMode='DIRECT_BLOB',security=doc.security;
   if(!doc.manifest){
    const original=encodeValidUtf8(doc.draft??'',fileLimit);

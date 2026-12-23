@@ -324,8 +324,8 @@ export async function openChatStore(actor) {
    };
    const textRefs=rows=>new Set(rows.flatMap(d=>d.chunkRefs??[]));
    const decodeChunk=(encoded,hash)=>{
-    if(typeof encoded!=='string')throw fault('TEXT_CHUNK_MISSING');
-    let bytes;try{bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))}catch{throw fault('TEXT_CHUNK_CORRUPT')}
+    if(typeof encoded!=='string'&&!(encoded instanceof Uint8Array))throw fault('TEXT_CHUNK_MISSING');
+    let bytes;try{bytes=encoded instanceof Uint8Array?encoded:Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))}catch{throw fault('TEXT_CHUNK_CORRUPT')}
     if(bytes.length>TEXT_PLUGIN_POLICY.chunkBytes||digest(bytes)!==hash)throw fault('TEXT_CHUNK_CORRUPT');
     return bytes;
    };
@@ -381,7 +381,7 @@ export async function openChatStore(actor) {
     const textChunks=Object.fromEntries(refs.map(h=>[h,null])),textChunkErrors={};
     for(const hash of new Set(wanted)){
      if(!Object.hasOwn(textChunks,hash)){if(all)throw fault('TEXT_CHUNK_MISSING');continue}
-     try{textChunks[hash]=encodeChunk(await readTextChunk(hash,verify))}
+     try{const bytes=await readTextChunk(hash,verify);textChunks[hash]=all?encodeChunk(bytes):bytes}
      catch(e){if(all||!['TEXT_CHUNK_MISSING','TEXT_CHUNK_CORRUPT'].includes(e.code))throw e;textChunkErrors[hash]=e.code}
     }
     delete body.textChunkRefs;body.textChunks=textChunks;if(Object.keys(textChunkErrors).length)body.textChunkErrors=textChunkErrors;
@@ -446,7 +446,7 @@ export async function openChatStore(actor) {
     // No unrelated document ciphertext or body is loaded.
     const docs=[];for(const row of header.docs)docs.push(row.id===target?await readDoc(row,verify,{action:route.action,params:route.params}):structuredClone(row));
     const current=await catalog();assertOwner();verify();if(current?.schema!==2||current.epoch!==header.epoch||current.generation!==generation)throw fault('ARTIFACT_VERSION_CONFLICT');
-    const loadedHashes=new Set(Object.entries(docs.find(d=>d.id===target)?.textChunks??{}).filter(([,value])=>typeof value==='string').map(([hash])=>hash));
+    const loadedHashes=new Set(Object.entries(docs.find(d=>d.id===target)?.textChunks??{}).filter(([,value])=>typeof value==='string'||value instanceof Uint8Array).map(([hash])=>hash));
     const state={schema:1,docs,receipts:structuredClone(header.receipts),...(header.repairAttempts?{repairAttempts:structuredClone(header.repairAttempts)}:{})};
     async function persist(next,guard=verify,changedId=null){
      assertOwner();guard();checked(next);
@@ -480,7 +480,7 @@ export async function openChatStore(actor) {
       generation=newHeader.generation;priorRows=rows;
      });
     }
-    return Object.freeze({state,save:persist});
+    return Object.freeze({state,save:persist,binaryTextChunks:true});
    }
    async function rollback(verify=()=>{}){
     return underMutation(async()=>{

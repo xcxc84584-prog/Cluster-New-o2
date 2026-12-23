@@ -221,7 +221,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    const pdfAction=route.command.parts[1]==='pdf'?route.command.action:null;
    if(pdfAction==='commit')progress('PDF_COMMITTING');
    if(pdfAction==='export')progress('PDF_EXPORTING');
-   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary});
+   const out=await route.execute(route.command,route.params,{state,content,request:ctx,exportAttachment,guard,now,progress,renderPdf,reviewPdfPage,observePdf,binaryStore:store.binary,binaryTextChunks:scoped?.binaryTextChunks===true});
    if(out.dirty&&out.doc){
     if(route.command.action==='create'){out.doc.ownerTask=ctx.source==='chat'?ctx.taskId:null;if(ctx.source==='mcp')out.doc.ownerMcpSession=ctx.agentSession;}
     else if(edits&&ctx.source==='web'){out.doc.ownerTask=null;delete out.doc.ownerMcpSession;}

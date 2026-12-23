@@ -7,7 +7,7 @@ from pathlib import Path
 import threading
 from playwright.sync_api import sync_playwright
 
-ROOT=Path(__file__).resolve().parents[1]/'backend/dist'
+ROOT=Path(os.environ.get('O2_TEST_DIST',str(Path(__file__).resolve().parents[1]/'backend/dist')))
 INIT="""async()=>{
  const {openChatStore}=await import('/assets/chat/storage.mjs');
  const {createArtifactCli}=await import('/assets/artifact/cli.mjs');
@@ -109,6 +109,14 @@ def main():
           const write=async id=>{const r=await run('write --id '+id+' --content-ref content_inline',content);if(r.status!=='SUCCESS')throw Error(JSON.stringify(r))};
           chunkIO={reads:0,writes:0};await write(x);if(chunkIO.writes!==3)throw Error('initial chunk writes '+JSON.stringify(chunkIO));
           chunkIO={reads:0,writes:0};await write(y);if(chunkIO.writes!==0)throw Error('shared chunk duplicated '+JSON.stringify(chunkIO));
+          const binaryScope=await a.openScoped(x,()=>{},{action:'read-range',params:{offset:'0',length:'16'}});
+          const bytes=Object.values(binaryScope.state.docs.find(d=>d.id===x).textChunks).filter(v=>v!==null);
+          if(binaryScope.binaryTextChunks!==true||bytes.length!==1||!(bytes[0] instanceof Uint8Array))throw Error('scoped chunks are not native bytes');
+          // Legacy rollback must still materialize JSON-safe base64, then remigrate
+          // atomically and preserve both shared content hashes.
+          const pre=await a.load();await a.rollback();
+          if(JSON.stringify(await a.load())!==JSON.stringify(pre))throw Error('Text rollback changed legacy representation');
+          if((await run('read --id '+y)).content!==content)throw Error('Text remigration changed content');
           chunkIO={reads:0,writes:0};const range=await run('read-range --id '+x+' --offset 0 --length 16');
           if(range.content!=='A'.repeat(16)||chunkIO.reads!==1||chunkIO.writes!==0)throw Error('range not bounded '+JSON.stringify({range,chunkIO}));
           chunkIO={reads:0,writes:0};const appended=await run('append --id '+x+' --content-ref content_inline','more');if(appended.status!=='SUCCESS'||chunkIO.reads!==1||chunkIO.writes!==1)throw Error('append not bounded '+JSON.stringify({appended,chunkIO}));

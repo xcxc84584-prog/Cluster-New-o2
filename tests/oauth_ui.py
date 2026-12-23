@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit, urlencode, parse_qs
-import hashlib, base64
+import hashlib, base64, time
 from playwright.sync_api import sync_playwright, expect
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -354,6 +354,66 @@ def main():
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 token=token1
                 assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
+                # Same authenticated MCP endpoint, real claimed browser task,
+                # existing command gateway and encrypted Chat artifact store.
+                page.locator("#explorerToggle").click()
+                page.locator("#chatNav").click(); page.locator('#explorerToggle').click()
+                expect(chat.locator("body")).to_have_attribute("data-ready","true")
+                def mcp_task(command):
+                    queued=call({"command":command})
+                    assert queued["status"]=="QUEUED", queued
+                    assert 0 < queued["poll_after_ms"] <= 15000
+                    next_poll=time.monotonic()+queued["poll_after_ms"]/1000
+                    end=time.monotonic()+35
+                    current=queued
+                    while time.monotonic()<end:
+                        if approval.is_visible() and approval.locator('[data-id=once]').is_enabled():
+                            approval.locator('[data-id=once]').click()
+                        if time.monotonic()>=next_poll:
+                            current=call({"task_id":queued["task_id"]})
+                            if current["status"] not in ("QUEUED","CLAIMED","WAITING_FOR_PERMISSION","RUNNING"):
+                                return current
+                            next_poll=time.monotonic()+current.get("poll_after_ms",3000)/1000
+                        page.wait_for_timeout(100)
+                    raise AssertionError(f"MCP Text task timeout: {command} {current}")
+                discovered=mcp_task("wps collab remote-artifact room")
+                assert discovered["status"]=="SUCCESS",discovered
+                room=discovered["result"]["roomId"]
+                def artifact(command,content=None,room_id=room):
+                    encoded="" if content is None else " --content-base64 "+base64.b64encode(content.encode()).decode()
+                    return mcp_task(f"wps collab remote-artifact run --room {room_id} --command '{command}'"+encoded)
+                created=artifact("artifact text create --name MCP-native.txt")
+                assert created["status"]=="SUCCESS",created
+                art=created["result"]["artifact_id"]
+                sample="MCP native fixture: 中文😀"
+                assert artifact("artifact text write --id "+art+" --content-ref content_inline",sample)["status"]=="SUCCESS"
+                token=token2
+                denied=artifact("artifact text append --id "+art+" --content-ref content_inline","wrong session")
+                assert denied["error"]=="ARTIFACT_TASK_OWNERSHIP_DENIED",denied
+                token=token1
+                wrong_room=artifact("artifact text inspect --id "+art,room_id="missing-room")
+                assert wrong_room["error"]=="ARTIFACT_ROOM_UNAVAILABLE",wrong_room
+                assert artifact("artifact text validate --id "+art)["status"]=="SUCCESS"
+                committed=artifact("artifact text commit --id "+art)
+                assert committed["status"]=="SUCCESS",committed
+                exported=artifact("artifact text export --id "+art+" --target chat")
+                assert exported["status"]=="SUCCESS",exported
+                assert exported["result"]["sha256"]==hashlib.sha256(sample.encode()).hexdigest()
+                card=chat.locator(".attachment-card").filter(has_text="MCP-native.txt")
+                expect(card).to_have_count(1)
+                card.locator("button.attachment-hit").click()
+                viewer=chat.locator("dialog.textv")
+                expect(viewer.locator(".textv-content")).to_have_text(sample)
+                expect(viewer).to_have_attribute("data-modal-state","ACTIVE")
+                with page.expect_download() as downloaded:
+                    viewer.locator("header button").last.click()
+                assert downloaded.value.suggested_filename=="MCP-native.txt"
+                assert Path(downloaded.value.path()).read_bytes()==sample.encode()
+                viewer.locator("header button").first.click()
+                expect(viewer).to_be_hidden()
+                page.locator("#explorerToggle").click()
+                page.locator("#wpsNav").click();page.locator("#explorerToggle").click()
+                print("OAuth MCP -> claimed browser -> encrypted Text attachment, native bytes, denied wrong room/session passed",flush=True)
                 panel.locator(".wps-tabs [data-tab=settings]").click()
                 expect(panel.locator("[data-id=agentlist]")).to_contain_text("Browser test")
                 expect(panel.locator("[data-id=agentlist]")).to_contain_text("Second client")

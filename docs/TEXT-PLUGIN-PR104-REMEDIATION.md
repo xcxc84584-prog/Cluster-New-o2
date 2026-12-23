@@ -130,3 +130,37 @@ CI for 2d2269b (run 51317827155) completed with Verify and Chromium both success
 * R19: the browser Agent uses MainCore scheduling limits and a short account-scoped Web Lock solely during the bounded claim request. Shared idle/failure cooldown prevents each same-origin tab from independently polling; successful claim clears cooldown for immediate refill, offline delays, online/new authorization wakes, no browser-lifetime leader lock. No security/heartbeat check was removed, and browsers without Web Locks retain the previous independent behavior. Real Chromium four-tab test observed one initial request, zero additional requests during shared idle cooldown, later retry, active refill, failure backoff and different account isolation. Node Agent parallel execution and validation retry pass. External MCP client adherence is not enforceable by server hint; real Worker/Neon request/latency/cost instrumentation remains open.
 
 Latest targeted Node tests: Text/native merge/Agent bridge 27 passed; broader internal runtime/profile and native/Text 37 passed, 2 explicitly skipped DB cases subsequently exercised separately with local PGlite owner renewal; standalone PostgreSQL multi-connection suite is CI-only here. Local Chromium claim and native merge/OAuth previous scope tests exited successfully. No production changes or SQL migration; rollback is a source commit revert with no schema state change. Full G-D and G-E gates remain open.
+
+## R05 local browser baseline on df38277
+
+Reproduce with `python scripts/build.py` then `python tests/text_storage_benchmark.py` (optional CHROMIUM_EXECUTABLE); each size runs actual authorized CLI against encrypted IndexedDB with distinct synthetic 64 KiB blocks, two full writes, five 4 KiB range reads and five inspect calls. Percentiles are nearest-rank; n=2/5 means p95=p99=max and does not estimate production tail latency. Observed JS heap samples are not renderer/process peak memory. Run on the same local browser environment as prior 96-document fixture. Baseline results (ms):
+
+| Bytes | write p50 / p95=p99 | range p50 / p95=p99 | inspect p50 / p95=p99 | max chunks read by range |
+|---:|---:|---:|---:|---:|
+| 1024 | 22.6 / 27.2 | 12.8 / 16.0 | 13.4 / 30.8 | 0 |
+| 65536 | 48.5 / 52.6 | 9.3 / 30.6 | 11.3 / 25.5 | 0 |
+| 1048576 | 767.1 / 808.6 | 41.3 / 75.6 | 8.5 / 16.9 | 2 |
+| 4194304 | 1994.1 / 2465.0 | 69.2 / 246.0 | 14.0 / 84.9 | 2 |
+| 8388608 | 3183.9 / 3853.8 | 45.6 / 109.4 | 30.6 / 39.0 | 2 |
+| 16777216 | 5562.5 / 9630.9 | 76.4 / 123.7 | 23.3 / 57.2 | 2 |
+
+All cases read exactly one document body per operation; inspect read zero independent content chunks. 16 MiB range read 218,575 ciphertext bytes maximum including catalog/manifest, inspect 87,471, full replacement read 16,820,745 and wrote 16,851,269 ciphertext bytes maximum. Full replacement's observed JS heap was 186,899,219 bytes; high transient cost merits eliminating Base64 intermediate copies, not raising device limits. Hash CPU instrumentation, browser process peak, physical phone, Worker CPU, Neon CU-hours, egress: NOT_MEASURED. The existing pure-engine benchmark now includes 4 MiB; its Free Plan model is illustrative assumptions only, not measured cloud quota or current plan pricing.
+
+## Native-byte scoped optimization and real OAuth/MCP browser acceptance
+
+The scoped storage adapter now explicitly advertises native transient chunks. Text engine accepts Uint8Array directly (no base64 re-encode/decode when moving between the encrypted Chunk Store and scoped command). New chunks remain bytes during the command and are sealed separately; persisted document still contains only hash references. The compatibility whole-room reader and rollback deliberately retain the original JSON-safe base64 form; old stored data needs no migration or schema bump. Actual Chromium scoped regression checks a native Uint8Array range, then exact legacy JSON rollback/remigration, shared refs, bounded append, persistent corruption rejection and no-op. Targeted Text/MD Node suite passed 35/35.
+
+Re-running the identical browser benchmark with the modified assets produced the following descriptive numbers (different concurrent runner load; n=2 writes, n=5 other calls):
+
+| Bytes | write p50 / p95=p99 (ms) | range p50 / p95=p99 (ms) | inspect p50 / p95=p99 (ms) |
+|---:|---:|---:|---:|
+| 1024 | 65.5 / 96.0 | 23.2 / 44.4 | 14.4 / 90.5 |
+| 65536 | 88.3 / 101.8 | 17.4 / 52.4 | 25.3 / 37.7 |
+| 1048576 | 204.2 / 251.0 | 66.6 / 98.5 | 19.0 / 66.8 |
+| 4194304 | 945.5 / 1296.5 | 37.0 / 57.1 | 16.6 / 30.2 |
+| 8388608 | 1590.2 / 3759.6 | 108.9 / 183.1 | 147.9 / 254.6 |
+| 16777216 | 3767.7 / 5167.4 | 22.2 / 33.7 | 15.7 / 34.2 |
+
+16 MiB observed JS heap during writes: 148,322,559 bytes vs 186,899,219 on the previous run; ciphertext I/O unchanged and bounded range still at most 2 chunks. Smaller results vary and some regress in wall time; do not claim uniform CPU/FPS improvement or a real device memory ceiling. Benchmark now runs in Chromium CI for correctness/resource bounds; descriptive timings are not a flaky hardware-dependent pass threshold. Whole 16 MiB write still has substantial allocation; further incremental patch/storage and export peak instrumentation remain open.
+
+R13 actual local OAuth/PKCE consent fixture now uses the sole MCP `wps` tool, real HTTPS route, task queue, browser claim and approvals, real Chat room discovery, Text create/write/validate/commit/export, encrypted IndexedDB and native file viewer/download; it also checks another independently authorized OAuth session cannot mutate the draft and a wrong room is rejected. The test respects returned adaptive `poll_after_ms`. Captured file's SHA-256 and downloaded native bytes equal input. This is a real local browser/HTTP integration using disposable fixture authentication and storage, not an external production MCP client, production provider, or large mounted Stream/resume validation.

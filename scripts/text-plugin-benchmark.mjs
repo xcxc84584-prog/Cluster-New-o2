@@ -92,7 +92,7 @@ function capacityModel({workerRequestsPerTask=130,reservedFraction=0.3,egressByt
 }
 
 const memBefore=process.memoryUsage().heapUsed;
-const sizes=[1024,65536,1048576,8388608,16777216];
+const sizes=[1024,65536,1048576,4194304,8388608,16777216];
 const buildResults=[];
 for(const size of sizes){
  const payload=makeText(size);
