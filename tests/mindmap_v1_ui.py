@@ -41,8 +41,8 @@ def main():
                 if toggle.get_attribute('aria-expanded')!='true':
                     toggle.click()
                     expect(toggle).to_have_attribute('aria-expanded','true')
-                if clear and canvas.get_by_role('button',name='× 取消選取').is_visible():
-                    canvas.get_by_role('button',name='× 取消選取').click()
+                if clear and canvas.get_by_role('button',name='取消選取',exact=True).is_visible():
+                    canvas.get_by_role('button',name='取消選取',exact=True).click()
             # Global toolbar only; canvas consumes the complete workspace even
             # when the compact content-sized right sidebar overlays it.
             for width in (320,390,768,1024):
@@ -77,7 +77,7 @@ def main():
             page.wait_for_function(r'()=>parseFloat(document.querySelector(".mm-layer").style.transform.match(/scale\(([^)]+)/)[1])>1.2')
             canvas.get_by_role('button',name='縮放還原').click()
             page.wait_for_function('()=>document.querySelector(".mm-layer").style.transform.endsWith("scale(1)")')
-            canvas.get_by_role('button',name='＋ 聊天室').click();canvas.locator('.mm-side input').fill('Node A');canvas.get_by_role('button',name='＋ 建立節點').click()
+            canvas.get_by_role('button',name='聊天室',exact=True).click();canvas.locator('.mm-side input').fill('Node A');canvas.get_by_role('button',name='建立節點',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(1)
             expect(canvas.locator('.mm-node')).to_have_text('Node A')
             # Short press opens on desktop, right click selects, and touch
@@ -87,7 +87,7 @@ def main():
             first_node.click(button='right')
             expect(first_node).to_have_attribute('aria-pressed','true')
             expect(toggle).to_have_attribute('aria-expanded','true')
-            canvas.get_by_role('button',name='× 取消選取').click()
+            canvas.get_by_role('button',name='取消選取',exact=True).click()
             toggle.click()
             box=first_node.bounding_box();x=box['x']+20;y=box['y']+25
             page.mouse.move(x,y);page.mouse.down()
@@ -95,7 +95,7 @@ def main():
             page.mouse.up()
             expect(page.locator('#chatWorkspace')).to_be_hidden()
             expect(first_node).to_have_attribute('aria-pressed','true')
-            canvas.get_by_role('button',name='× 取消選取').click();toggle.click()
+            canvas.get_by_role('button',name='取消選取',exact=True).click();toggle.click()
             cdp=context.new_cdp_session(page)
             cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y,'id':1}]})
             expect(toggle).to_have_attribute('aria-expanded','true')
@@ -131,7 +131,7 @@ def main():
             page.locator('#notesNav').evaluate('e=>e.click()');expect(canvas).to_be_visible()
             # Create a second node and use the shared selection and group-move mechanism.
             manager(clear=True)
-            canvas.get_by_role('button',name='＋ 聊天室').click();canvas.locator('.mm-side input').fill('Node B');canvas.get_by_role('button',name='＋ 建立節點').click()
+            canvas.get_by_role('button',name='聊天室',exact=True).click();canvas.locator('.mm-side input').fill('Node B');canvas.get_by_role('button',name='建立節點',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(2)
             a=canvas.locator('.mm-node').filter(has_text='Node A updated')
             b=canvas.locator('.mm-node').filter(has_text='Node B')
@@ -139,12 +139,12 @@ def main():
             expect(canvas.locator('.mm-side input')).to_have_count(0)
             for direction in ('←','→','↑','↓'):
                 expect(canvas.get_by_role('button',name=direction,exact=True)).to_have_count(0)
-            canvas.get_by_role('button',name='✎ 重新命名').click()
+            canvas.get_by_role('button',name='重新命名',exact=True).click()
             rename=canvas.locator('.mm-rename-dialog')
             expect(rename).to_be_visible();expect(rename.locator('input')).to_have_value('Node B')
             rename.locator('input').fill('Discard me');rename.get_by_role('button',name='取消').click()
             expect(b).to_have_text('Node B')
-            canvas.get_by_role('button',name='✎ 重新命名').click()
+            canvas.get_by_role('button',name='重新命名',exact=True).click()
             rename.locator('input').fill('Node B revised');rename.get_by_role('button',name='儲存').click()
             expect(rename).to_be_hidden()
             b=canvas.locator('.mm-node').filter(has_text='Node B revised');expect(b).to_be_visible()
@@ -160,6 +160,7 @@ def main():
             canvas.get_by_role('button',name='多選').click()
             a.click(position={'x':5,'y':30});b.click(position={'x':10,'y':30})
             expect(canvas.locator('.mm-side h3')).to_have_text('節點管理 · 2')
+            expect(canvas.get_by_role('button',name='建立子節點',exact=True)).to_have_count(0)
             vr=canvas.locator('.mm-view').bounding_box()
             page.mouse.click(vr['x']+12,vr['y']+20)
             expect(toggle).to_have_attribute('aria-expanded','true')
@@ -170,7 +171,7 @@ def main():
             before=[a.evaluate('e=>parseFloat(e.style.left)'),b.evaluate('e=>parseFloat(e.style.left)')]
             drag_node(a,30)
             page.wait_for_function('(before)=>Array.from(document.querySelectorAll(".mm-node")).map(e=>parseFloat(e.style.left)).sort((a,b)=>a-b).every((v,i)=>v===before.slice().sort((a,b)=>a-b)[i]+30)',arg=before)
-            canvas.get_by_role('button',name='↔ 連線').click()
+            canvas.get_by_role('button',name='連線',exact=True).click()
             expect(canvas.locator('.mm-edge path')).to_have_attribute('d',__import__('re').compile('M.*L'))
             # A second local tab sees graph commits without remounting its canvas.
             peer=context.new_page();peer.goto(origin+'/cloud/workspace')
@@ -196,9 +197,9 @@ def main():
 
             manager(clear=True)
             # The file chooser uploads an independent Note-owned artifact.
-            canvas.get_by_role('button',name='＋ 附件').click()
+            canvas.get_by_role('button',name='附件',exact=True).click()
             with page.expect_file_chooser() as chooser:
-                canvas.get_by_role('button',name='＋ 上傳文件').click()
+                canvas.get_by_role('button',name='上傳文件',exact=True).click()
             chooser.value.set_files({'name':'owned.md','mimeType':'text/markdown','buffer':b'# Uploaded note'})
             expect(canvas.locator('.mm-node')).to_have_count(3)
             expect(canvas.locator('.mm-node .attachment-badge')).to_have_text('MD')
@@ -211,7 +212,7 @@ def main():
             # not a dark/inverted card. The foreground remains legible.
             palettes=page.evaluate(r'''()=>['#f7f4e6','#ffffff','#20232b','#000000','#7856b0','#ffff00','#808080'].map(c=>{const v=ClusterPalette.derive(c).vars,r=x=>x.match(/\d+/g).map(Number),a=r(v.panel),b=r(v['map-selected']),f=r(v['map-selected-fg']),l=x=>x.map(y=>y/255).map(y=>y<=.04045?y/12.92:((y+.055)/1.055)**2.4).reduce((s,y,i)=>s+y*[.2126,.7152,.0722][i],0);return {delta:Math.max(...a.map((x,i)=>Math.abs(x-b[i]))),contrast:(Math.max(l(b),l(f))+.05)/(Math.min(l(b),l(f))+.05)}})''')
             assert all(0<r['delta']<=35 and r['contrast']>=4.5 for r in palettes),palettes
-            canvas.get_by_role('button',name='↗ 開啟').click()
+            canvas.get_by_role('button',name='開啟',exact=True).click()
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_be_visible(timeout=10000)
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_contain_text('Uploaded note')
             expect(canvas).to_be_visible()
@@ -270,11 +271,11 @@ def main():
             assert cli_reads
             # Native download uses the uploaded file, not any Chat record.
             with page.expect_download() as dl:
-                canvas.get_by_role('button',name='↓ 下載').click()
+                canvas.get_by_role('button',name='下載',exact=True).click()
             assert dl.value.suggested_filename=='owned.md' and Path(dl.value.path()).read_bytes()==b'# Uploaded note\n\nEdited'
             # Soft delete preserves the uploaded bytes in recycle; Chat originals stay intact.
-            canvas.get_by_role('button',name='− 刪除').click()
-            canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
+            canvas.get_by_role('button',name='刪除',exact=True).click()
+            canvas.get_by_role('button',name='確認刪除選取節點？',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(2)
             has_file=page.evaluate('''async actor=>{const {openChatStore}=await import('/assets/chat/storage.mjs');const s=await openChatStore(actor);try{let cursor;do{const p=await s.page('paging-fixture',cursor,20,false);for(const m of p.messages)for(const f of m.files)if(f.name==='old note.md')return (await s.file('paging-fixture',f)).data.includes(btoa('# Saved note'));cursor=p.older}while(cursor!==null);return false}finally{s.close()}}''',actor)
             assert has_file
@@ -302,10 +303,10 @@ def main():
             expect(canvas).to_have_attribute('data-revision',str(final_revision))
             # Multi-file upload uses the actual shared Chat group presentation and dialog.
             manager(clear=True)
-            canvas.get_by_role('button',name='＋ 附件').click()
+            canvas.get_by_role('button',name='附件',exact=True).click()
             canvas.locator('.mm-side input:not([type=file])').fill('My files')
             with page.expect_file_chooser() as chooser:
-                canvas.get_by_role('button',name='＋ 上傳文件').click()
+                canvas.get_by_role('button',name='上傳文件',exact=True).click()
             chooser.value.set_files([{'name':'alpha.md','mimeType':'text/markdown','buffer':b'# Alpha'}, {'name':'beta.md','mimeType':'text/markdown','buffer':b'# Beta'}])
             group=canvas.locator('.mm-attachment-group');expect(group).to_be_visible()
             expect(group.locator('strong')).to_have_text('My files');expect(group.locator('small')).to_contain_text('2 個檔案')
@@ -376,13 +377,13 @@ def main():
             expect(canvas).to_be_visible()
             manager()
             with page.expect_download() as dl:
-                canvas.get_by_role('button',name='↓ 下載').click()
+                canvas.get_by_role('button',name='下載',exact=True).click()
             import zipfile
             assert dl.value.suggested_filename=='My files.zip'
             with zipfile.ZipFile(dl.value.path()) as z:
                 assert z.read('alpha.md')==b'# Alpha' and z.read('beta.md')==b'# Beta modified'
-            canvas.get_by_role('button',name='− 刪除').click()
-            canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
+            canvas.get_by_role('button',name='刪除',exact=True).click()
+            canvas.get_by_role('button',name='確認刪除選取節點？',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(2)
             # The same existing image and PDF viewers accept direct uploads.
             import base64
@@ -392,12 +393,12 @@ def main():
               ('owned.png','image/png',png,'.civ-image img[data-ready]'),
               ('owned.pdf','application/pdf',fixture_pdf(),'.pdfv-sheet canvas')):
                 manager(clear=True)
-                canvas.get_by_role('button',name='＋ 附件').click()
+                canvas.get_by_role('button',name='附件',exact=True).click()
                 with page.expect_file_chooser() as chooser:
-                    canvas.get_by_role('button',name='＋ 上傳文件').click()
+                    canvas.get_by_role('button',name='上傳文件',exact=True).click()
                 chooser.value.set_files({'name':filename,'mimeType':mime,'buffer':content})
                 expect(canvas.locator('.mm-node')).to_have_count(3)
-                canvas.get_by_role('button',name='↗ 開啟').click()
+                canvas.get_by_role('button',name='開啟',exact=True).click()
                 expect(chat.locator(selector).first).to_be_visible(timeout=15000)
                 expect(canvas).to_be_visible()
                 expect(chat.locator('#workspace')).to_be_hidden()
@@ -405,10 +406,10 @@ def main():
                 expect(page.locator('#chatWorkspace')).to_be_hidden()
                 expect(canvas).to_be_visible()
                 with page.expect_download() as dl:
-                    canvas.get_by_role('button',name='↓ 下載').click()
+                    canvas.get_by_role('button',name='下載',exact=True).click()
                 assert dl.value.suggested_filename==filename and Path(dl.value.path()).read_bytes()==content
-                canvas.get_by_role('button',name='− 刪除').click()
-                canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
+                canvas.get_by_role('button',name='刪除',exact=True).click()
+                canvas.get_by_role('button',name='確認刪除選取節點？',exact=True).click()
                 expect(canvas.locator('.mm-node')).to_have_count(2)
             # Batch delete from the right manager, with explicit confirmation.
             manager(clear=True)
@@ -417,9 +418,79 @@ def main():
             b=canvas.locator('.mm-node').filter(has_text='Node B revised')
             a.click(position={'x':5,'y':25});b.click(position={'x':170,'y':35})
             expect(canvas.locator('.mm-side h3')).to_have_text('節點管理 · 2')
-            canvas.get_by_role('button',name='− 刪除').click()
-            canvas.get_by_role('button',name='− 確認刪除選取節點？').click()
+            canvas.get_by_role('button',name='刪除',exact=True).click()
+            canvas.get_by_role('button',name='確認刪除選取節點？',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(0)
+            # Child management uses meaningful, equal-size SVGs, with no
+            # Unicode glyphs in accessible labels. Both child types use the
+            # existing creation flow and commit a directed edge atomically.
+            manager(clear=True)
+            canvas.get_by_role('button',name='聊天室',exact=True).click()
+            canvas.locator('.mm-side input:not([type=file])').fill('Child parent')
+            canvas.get_by_role('button',name='建立節點',exact=True).click()
+            parent=canvas.locator('.mm-node').filter(has_text='Child parent')
+            expect(parent).to_be_visible()
+            expect(canvas.locator('.mm-side button').first).to_have_text('建立子節點')
+            def assert_icons():
+                assert canvas.locator('.mm-side').evaluate("""e=>{const buttons=[...e.querySelectorAll('button')],paths=buttons.map(b=>b.querySelector('svg path')?.getAttribute('d'));return buttons.length>0&&new Set(paths).size===buttons.length&&paths.every(Boolean)&&buttons.every(b=>{const i=b.querySelector('svg'),t=b.querySelector('.mm-action-label'),r=i.getBoundingClientRect(),q=t.getBoundingClientRect();return i.getAttribute('aria-hidden')==='true'&&r.width===20&&r.height===20&&q.left>=r.right&&getComputedStyle(i).stroke===getComputedStyle(b).color})}""")
+            assert_icons()
+            for width in (320,390,768,1280):
+                page.set_viewport_size({'width':width,'height':800})
+                for lang,label in enumerate(('建立子節點','Create child node','Créer un nœud enfant','子ノード作成','Crear nodo hijo','चाइल्ड नोड बनाएँ')):
+                    page.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
+                    expect(canvas.locator('.mm-side button').first).to_have_text(label)
+                    assert_icons()
+                    assert canvas.locator('.mm-side').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+            page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+            page.set_viewport_size({'width':1024,'height':800})
+            canvas.get_by_role('button',name='建立子節點',exact=True).click()
+            expect(canvas.locator('.mm-side button')).to_have_count(3)
+            expect(canvas.locator('.mm-side button').nth(1)).to_have_text('聊天節點')
+            expect(canvas.locator('.mm-side button').nth(2)).to_have_text('附件節點')
+            assert_icons()
+            canvas.get_by_role('button',name='返回',exact=True).click()
+            expect(canvas.locator('.mm-side button').first).to_have_text('建立子節點')
+            canvas.get_by_role('button',name='建立子節點',exact=True).click()
+            canvas.get_by_role('button',name='聊天節點',exact=True).click()
+            canvas.locator('.mm-side input').fill('Child chat')
+            canvas.get_by_role('button',name='建立節點',exact=True).click()
+            child=canvas.locator('.mm-node').filter(has_text='Child chat')
+            expect(child).to_be_visible()
+            expect(canvas.locator('.mm-edge path')).to_have_attribute('d',__import__('re').compile('M.*L'))
+            # Creating another child of the original parent does not replace
+            # the first relation or create an unrelated root.
+            toggle.click()
+            parent.click(button='right')
+            canvas.get_by_role('button',name='建立子節點',exact=True).click()
+            canvas.get_by_role('button',name='附件節點',exact=True).click()
+            with page.expect_file_chooser() as chooser:
+                canvas.get_by_role('button',name='上傳文件',exact=True).click()
+            chooser.value.set_files({'name':'child.md','mimeType':'text/markdown','buffer':b'# Child attachment'})
+            attachment=canvas.locator('.mm-node').filter(has_text='child.md')
+            expect(attachment).to_be_visible()
+            expect(canvas.locator('.mm-edge path')).to_have_attribute('d',__import__('re').compile('M.*L.*M.*L'))
+            assert_icons()
+            # Inspect persisted relations, encrypted upload bytes and stable
+            # chat identity rather than merely checking the painted edge.
+            child_graph=page.evaluate("""async actor=>{
+              const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs');
+              const db=await L.openDb(),store=await openChatStore(actor),note=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId;
+              try{const g=G.createGraphStore(db,actor,note),nodes=(await g.list()).nodes,p=nodes.find(n=>n.name==='Child parent'),c=nodes.find(n=>n.name==='Child chat'),a=nodes.find(n=>n.name==='child.md'),edges=(await g.relations({id:p.id})).edges;
+                const bytes=await g.ownedChunks(a.id,store.mindMapFileCodec(note,a.id,a.fileVersion));
+                return {count:nodes.length,linked:edges.length===2&&edges.every(e=>e.from===p.id)&&edges.some(e=>e.to===c.id)&&edges.some(e=>e.to===a.id),independent:!!c.chatId&&c.chatId!==p.chatId,content:await new Blob(bytes.parts).text(),positions:new Set([p,c,a].map(n=>n.x+','+n.y)).size};
+              }finally{db.close();store.close()}
+            }""",actor)
+            assert child_graph=={'count':3,'linked':True,'independent':True,'content':'# Child attachment','positions':3},child_graph
+            # A stale parent revision fails closed, without leaving an orphan.
+            toggle.click();parent.click(button='right')
+            canvas.get_by_role('button',name='建立子節點',exact=True).click()
+            canvas.get_by_role('button',name='聊天節點',exact=True).click()
+            canvas.locator('.mm-side input').fill('Stale child')
+            page.evaluate("""async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs'),db=await L.openDb(),note=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId;try{const g=G.createGraphStore(db,actor,note),p=(await g.list()).nodes.find(n=>n.name==='Child parent');await g.mutate((await g.info()).revision,[{op:'move',id:p.id,x:p.x+1,y:p.y}])}finally{db.close()}}""",actor)
+            canvas.get_by_role('button',name='建立節點',exact=True).click()
+            expect(canvas.locator('.mm-status')).to_have_text('資料已變更，請重試')
+            expect(canvas.locator('.mm-node').filter(has_text='Stale child')).to_have_count(0)
+            expect(canvas).to_have_attribute('data-total-nodes','3')
             # Verified browser storage, actor isolation, transaction rollback,
             # separate graph edges, indexed viewport and bounded exact CLI.
             result=page.evaluate('''async actor=>{

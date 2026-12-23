@@ -2,6 +2,10 @@ import {prepareOwnedAttachment,createGraphStore,GRAPH_POLICY as P} from './graph
 import {attachmentBadge,attachmentMetadata,attachmentGroupContent} from '../chat/attachment-cards.mjs';
 import {STORAGE_POLICY,INTERACTION_POLICY} from '../core/ai-main-core.mjs';
 const labels={
+ child:['建立子節點','Create child node','Créer un nœud enfant','子ノード作成','Crear nodo hijo','चाइल्ड नोड बनाएँ'],
+ childChat:['聊天節點','Chat node','Nœud de discussion','チャットノード','Nodo de chat','चैट नोड'],
+ childAttachment:['附件節點','Attachment node','Nœud de pièce jointe','添付ノード','Nodo de adjunto','अटैचमेंट नोड'],
+ back:['返回','Back','Retour','戻る','Volver','वापस'],
  grid:['背景格點','Background grid','Grille de fond','背景グリッド','Cuadrícula de fondo','पृष्ठभूमि ग्रिड'],
  chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
  attachment:['附件','Attachment','Pièce jointe','添付','Adjunto','अटैचमेंट'],
@@ -29,9 +33,29 @@ const labels={
  unavailable:['無法開啟資源','Resource unavailable','Ressource indisponible','リソース利用不可','Recurso no disponible','संसाधन उपलब्ध नहीं'],
 };
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
+// Match Explorer's currentColor, rounded 24px outline icon vocabulary.
+const actionGlyph=Object.freeze({
+ chat:'M4 4h16v12H9l-5 4z M8 8h8M8 12h5',
+ attachment:'M7 3h8l5 5v13H7z M15 3v5h5M10 13h7m-7 4h5',
+ child:'M4 3h7v6H4z M7.5 9v7H13 M13 13h7v6h-7z M16.5 14.5v3m-1.5-1.5h3',
+ multi:'M3 3h6v6H3z M15 3h6v6h-6z M3 15h6v6H3z M15 15h6v6h-6z M4.5 17.8l1.1 1.1 2-2.3',
+ resetZoom:'M4 9V4h5m6 0h5v5M20 15v5h-5M9 20H4v-5 M9 12h6m-3-3v6',
+ grid:'M4 4h16v16H4z M4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16',
+ back:'M19 12H5l6-6m-6 6 6 6',
+ upload:'M12 16V4m-5 5 5-5 5 5M4 17v4h16v-4',
+ add:'M12 5v14M5 12h14',
+ open:'M13 4h7v7m0-7-9 9M10 5H4v15h15v-6',
+ rename:'M3 5h18v14H3z M10 8h4m-2 0v8m-2 0h4 M6 9v6m12-6v6',
+ download:'M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4',
+ connect:'M10 7H8a5 5 0 0 0 0 10h2m4-10h2a5 5 0 0 1 0 10h-2m-6-5h8',
+ disconnect:'M8 7H6a4 4 0 0 0 0 8h2m8-6h2a4 4 0 0 1 0 8h-2M5 3l14 18',
+ delete:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7M14 10v7',
+ confirm:'M12 3 2 21h20L12 3z M12 10v4m0 3v.1',
+ clear:'M4 4h16v16H4z M8 8l8 8m0-8-8 8',
+});
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,onGraphChange,onPanelChange,interaction,startLoading,audit,onError}){
- let opening=false,holdTimer=0;let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
+ let opening=false,creationBusy=false,holdTimer=0;let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
  let gridVisible=saved.gridVisible!==false;const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
@@ -45,6 +69,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  const t=k=>labels[k]?.[lang]||labels[k]?.[1]||k;
 
  function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
+ function action(icon,label,fn){const b=button(side,'',fn);b.dataset.action=icon;const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',actionGlyph[icon]);svg.append(path);b.append(svg,make('span','mm-action-label',t(label)));return b}
  function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,sideOpen:!side.hidden,gridVisible,multi,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
  const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':code==='ATTACHMENT_LIMIT'?'limit':'unavailable');setPanel(true);onError?.(code)};
  function transform(){layer.style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;view.style.backgroundSize=20*v.k+'px '+20*v.k+'px';view.style.backgroundPosition=`${v.x}px ${v.y}px`}
@@ -81,9 +106,9 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  }
  async function execute(ops,expected=rev,uploads=new Map()){
   if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
-  try{const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));return true}
-  catch(e){report(e.code);return false}
-  finally{pending=false;if(active){await refresh();drawSide();root.setAttribute('aria-busy','false')}}
+  let failure;try{await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));return true}
+  catch(e){failure=e;return false}
+  finally{pending=false;if(active){await refresh();drawSide();if(failure)report(failure.code);root.setAttribute('aria-busy','false')}}
  }
  function setPanel(open){side.inert=!open;side.hidden=!open;onPanelChange?.(open);save()}
  function select(n,append,open=true){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;setPanel(open);for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
@@ -108,49 +133,81 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   }catch(err){renameError.textContent=t(err.code==='VERSION_CONFLICT'||err.message==='VERSION_CONFLICT'?'conflict':'unavailable');renameError.hidden=false}
   finally{renameBusy=false;renameSave.disabled=renameCancel.disabled=false;renameInput.readOnly=false}
  });
- function drawSide(mode){
-  side.replaceChildren();const h=make('h3','',t('manage')+' · '+selected.size);side.append(h,status);
+ // Prefer a free slot below the parent, then nearby slots to either side.
+ // Only query the small spatial neighborhood; never load the entire graph.
+ async function childPosition(parent,expected){
+  const x=parent.x,y=parent.y,w=P.width+32,h=P.height+32;
+  const clamp=n=>Math.max(-P.maxCoordinate,Math.min(P.maxCoordinate,n));
+  const near=await graph.viewport({left:clamp(x-2*w),right:clamp(x+3*w),top:clamp(y-h),bottom:clamp(y+5*h)});
+  if(near.revision!==expected)throw Object.assign(Error('VERSION_CONFLICT'),{code:'VERSION_CONFLICT'});
+  for(const [dx,dy] of [[0,1],[1,0],[-1,0],[1,1],[-1,1],[0,-1],[0,2],[1,2],[-1,2],[0,3],[2,0],[-2,0],[2,1],[-2,1],[0,4]]){
+   const p={x:clamp(x+dx*w),y:clamp(y+dy*h)};
+   if(!near.nodes.some(n=>p.x<n.x+P.width+12&&p.x+P.width+12>n.x&&p.y<n.y+P.height+12&&p.y+P.height+12>n.y))return p;
+  }
+  // Dense maps still retain a valid explicit parent edge.
+  return {x:clamp(x),y:clamp(y+5*h)}
+ }
+ function revealChild(node){
+  const r=rect(),available=Math.max(1,r.width-(side.hidden?0:side.offsetWidth));
+  const x=node.x*v.k+v.x,y=node.y*v.k+v.y;
+  if(x<0||x+P.width*v.k>available||y<0||y+P.height*v.k>r.height){
+   v.x=available/2-(node.x+P.width/2)*v.k;v.y=r.height/2-(node.y+P.height/2)*v.k;transform();save();schedule()
+  }
+ }
+ function drawSide(mode,parent=null,parentRevision=rev){
+  side.replaceChildren();const h=make('h3','',t(mode==='child'?'child':'manage')+' · '+selected.size);side.append(h,status);
   if(!mode&&!selected.size){
-   button(side,'＋ '+t('chat'),()=>drawSide('chat'));button(side,'＋ '+t('attachment'),()=>drawSide('attachment'));
-   const m=button(side,t('multi'),()=>{multi=!multi;drawSide();save()});m.setAttribute('aria-pressed',String(multi));
-   button(side,t('resetZoom'),()=>{const r=rect();zoom(1,r.left+r.width/2,r.top+r.height/2);save()});
-   const grid=button(side,t('grid'),()=>{gridVisible=!gridVisible;view.toggleAttribute('data-no-grid',!gridVisible);grid.setAttribute('aria-pressed',String(gridVisible));save()});grid.setAttribute('aria-pressed',String(gridVisible));
+   action('chat','chat',()=>drawSide('chat'));action('attachment','attachment',()=>drawSide('attachment'));
+   const m=action('multi','multi',()=>{multi=!multi;drawSide();save()});m.setAttribute('aria-pressed',String(multi));
+   action('resetZoom','resetZoom',()=>{const r=rect();zoom(1,r.left+r.width/2,r.top+r.height/2);save()});
+   const grid=action('grid','grid',()=>{gridVisible=!gridVisible;view.toggleAttribute('data-no-grid',!gridVisible);grid.setAttribute('aria-pressed',String(gridVisible));save()});grid.setAttribute('aria-pressed',String(gridVisible));
+   return;
+  }
+  if(mode==='child'){
+   action('back','back',()=>drawSide());
+   action('chat','childChat',()=>drawSide('chat',parent,parentRevision));
+   action('attachment','childAttachment',()=>drawSide('attachment',parent,parentRevision));
    return;
   }
   if(mode){
-   button(side,'← '+t('cancel'),()=>drawSide());const name=make('input');name.placeholder=t('name');name.maxLength=120;side.append(name);
+   action('back','back',()=>parent?drawSide('child',parent,parentRevision):drawSide());const name=make('input');name.placeholder=t('name');name.maxLength=120;name.setAttribute('aria-label',t('name'));side.append(name);
    const input=mode==='attachment'?make('input'):null;
    if(input){input.type='file';input.multiple=true;input.className='mm-file-input';input.setAttribute('aria-label',t('upload'));side.append(input)}
-   const add=button(side,'＋ '+t(input?'upload':'add'),async()=>{
-    if(pending||add.disabled)return;
-    const r=rect(),pos=world(r.left+r.width/2,r.top+r.height/2),expected=rev;
-    const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value||t(mode),x:pos.x-P.width/2,y:pos.y-P.height/2};
-    const uploads=new Map();
-    if(input){
-     const files=Array.from(input.files||[]);if(!files.length){input.click();return}
-     add.disabled=true;input.disabled=true;
-     try{
+   const add=action(input?'upload':'add',input?'upload':'add',async()=>{
+    if(pending||creationBusy||add.disabled||!add.isConnected||side.hidden)return;
+    const files=input?Array.from(input.files||[]):null;if(input&&!files.length){input.click();return}
+    const expected=parent?parentRevision:rev,uploads=new Map();
+    const r=rect(),center=world(r.left+r.width/2,r.top+r.height/2);
+    const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value.trim()||t(mode),x:center.x-P.width/2,y:center.y-P.height/2};
+    creationBusy=true;add.disabled=true;name.disabled=true;if(input)input.disabled=true;
+    try{
+     if(parent)Object.assign(n,await childPosition(parent,expected));
+     if(input){
       if(files.length>STORAGE_POLICY.attachmentGroupFiles||files.reduce((sum,f)=>sum+f.size,0)>STORAGE_POLICY.attachmentPendingBytes||files.some(f=>f.size>STORAGE_POLICY.attachmentUploadBytes))throw Object.assign(Error('ATTACHMENT_LIMIT'),{code:'ATTACHMENT_LIMIT'});
       const store=await getChats();if(files.length===1){uploads.set(n.id,await prepareOwnedAttachment(files[0],store.mindMapFileCodec(note,n.id)));n.name=name.value.trim()||files[0].name.slice(0,120)}
       else{const parts=[];for(const file of files){const id=crypto.randomUUID();parts.push({id,...await prepareOwnedAttachment(file,store.mindMapFileCodec(note,n.id,1,id))})}uploads.set(n.id,parts);n.name=name.value.trim()||t('attachment')}
-      if(!active)return;
      }
-     catch(e){report(e.code);return}finally{add.disabled=false;input.disabled=false}
-    }
-    if(await execute([n],expected,uploads)){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active)select(row.node,false)}
+     if(!active||!add.isConnected||side.hidden)return;
+     // Node, encrypted file chunks and directed parent edge commit together.
+     // CAS, parent existence and edge-degree validation all stay in GraphStore.
+     const ops=parent?[n,{op:'connect',id:parent.id,to:n.id}]:[n];
+     if(await execute(ops,expected,uploads)){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active){select(row.node,false);if(parent)revealChild(row.node)}}
+    }catch(e){if(active){if(e.code==='VERSION_CONFLICT'){await refresh();drawSide()}report(e.code)}}
+    finally{creationBusy=false;add.disabled=false;name.disabled=false;if(input)input.disabled=false}
    });if(input){input.hidden=true;input.onchange=()=>{if(input.files?.length)add.click()}}return;
   }
   const rows=[...selected.values()],one=rows.length===1?rows[0]:null;
   if(one){
-   if(one.type==='attachment'&&downloadAttachment)button(side,'↓ '+t('download'),()=>void downloadAttachment(one).catch(()=>report()));
-   button(side,'↗ '+t('open'),()=>void openNode(one));
-   button(side,'✎ '+t('rename'),()=>showRename(one));
-   button(side,'↔ '+t('connect'),()=>{linkStart=one.id;multi=true;status.textContent=t('connect');save()});
+   action('child','child',()=>drawSide('child',one,rev));
+   if(one.type==='attachment'&&downloadAttachment)action('download','download',()=>void downloadAttachment(one).catch(()=>report()));
+   action('open','open',()=>void openNode(one));
+   action('rename','rename',()=>showRename(one));
+   action('connect','connect',()=>{linkStart=one.id;multi=true;status.textContent=t('connect');save()});
   }
-  if(rows.length===2){for(const op of ['connect','disconnect'])button(side,'↔ '+t(op),()=>execute([{op,id:linkStart||rows[0].id,to:rows.find(n=>n.id!==(linkStart||rows[0].id)).id}]))}
+  if(rows.length===2){for(const op of ['connect','disconnect'])action(op,op,()=>execute([{op,id:linkStart||rows[0].id,to:rows.find(n=>n.id!==(linkStart||rows[0].id)).id}]))}
   if(rows.length){
-   button(side,'− '+(confirm?t('confirm'):t('delete')),async()=>{if(!confirm){confirm=true;drawSide();return}if(await execute(rows.map(n=>({op:'delete',id:n.id}))))clearSelection()});
-   button(side,'× '+t('clear'),clearSelection)
+   action(confirm?'confirm':'delete',confirm?'confirm':'delete',async()=>{if(!confirm){confirm=true;drawSide();return}if(await execute(rows.map(n=>({op:'delete',id:n.id}))))clearSelection()});
+   action('clear','clear',clearSelection)
   }
  }
  const cancelHold=()=>{clearTimeout(holdTimer);holdTimer=0};
