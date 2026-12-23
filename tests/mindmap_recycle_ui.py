@@ -28,9 +28,19 @@ def main():
             expect(note.locator('.mm-node')).to_have_count(0)
             page.locator('#workspaceNoteBack').click();expect(note.locator('.note-head')).to_be_visible()
             note.locator('[data-action=recycle]').click();d=note.locator('.note-recycle')
-            expect(d).to_be_visible();d.locator('[data-kind=nodes]').click()
+            expect(d).to_be_visible();d.locator('select').select_option('nodes')
+            manage=note.locator('.note-recycle-popup').first;confirm=note.locator('.note-recycle-popup').last
             restored=d.locator('.note-recycle-row').filter(has_text='Restore node')
-            expect(restored).to_be_visible();restored.locator('[data-action=restoreNode]').click()
+            expect(restored).to_be_visible()
+            restored.locator('.note-recycle-entry').click(button='right')
+            expect(manage).to_be_visible()
+            expect(manage.locator('.note-recycle-ops button')).to_have_count(2)
+            manage.locator('[data-action=restoreNode]').click()
+            expect(d.locator('.note-recycle-batch')).to_be_visible()
+            expect(restored.locator('button')).to_have_attribute('aria-pressed','true')
+            d.locator('.note-recycle-batch').get_by_role('button',name='還原').click()
+            expect(confirm).to_be_visible()
+            confirm.get_by_role('button',name='確認').click()
             expect(restored).to_have_count(0)
             d.get_by_role('button',name='關閉').click()
             note.locator('.note-card').filter(has_text='Recycle test UI').click()
@@ -42,8 +52,79 @@ def main():
             expect(note.locator('.note-card').filter(has_text='Recycle test UI')).to_have_count(0)
             note.locator('[data-action=recycle]').click();expect(d).to_be_visible()
             restored=d.locator('.note-recycle-row').filter(has_text='Recycle test UI');expect(restored).to_be_visible()
-            restored.locator('[data-action=restoreNote]').click();expect(restored).to_have_count(0)
+            restored.locator('.note-recycle-entry').click(button='right');manage.locator('[data-action=restoreNote]').click()
+            d.locator('.note-recycle-batch').get_by_role('button',name='還原').click();confirm.get_by_role('button',name='確認').click();expect(restored).to_have_count(0)
             d.get_by_role('button',name='關閉').click();note.locator('.note-card').filter(has_text='Recycle test UI').click()
+            expect(note.locator('.mm-node')).to_have_text('Restore node')
+            # Seed real local recycle metadata. UI initial page must stay
+            # bounded, scrolling appends, and search reaches unloaded pages.
+            page.locator('#workspaceNoteBack').click();expect(note.locator('.note-head')).to_be_visible()
+            page.evaluate('''async actor=>{
+              const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();
+              try{for(let i=0;i<36;i++){const id='ui-trash-'+String(i).padStart(2,'0'),name=i===35?'Late keyword only':'Trash '+i;await L.createProject(db,{key:actor+'|'+id,accountId:actor,id,name,createdAt:Date.now(),revision:0});await L.manageProject(db,actor,await L.readProject(db,actor,id),null)}}finally{db.close()}
+            }''',actor)
+            note.locator('[data-action=recycle]').click();expect(d).to_be_visible()
+            view=d.locator('.note-recycle-list');rows=d.locator('.note-recycle-row')
+            expect(view).to_be_visible();expect(rows.first).to_be_visible()
+            page.wait_for_function("()=>{const list=document.querySelector('.note-recycle-list');return list.scrollHeight>list.clientHeight+45&&!list.matches('[aria-busy=true]')}")
+            initial=rows.count();assert 0<initial<36
+            expect(rows.filter(has_text='Late keyword only')).to_have_count(0)
+            filters=d.locator('.note-recycle-search');before=filters.bounding_box()
+            view.evaluate('e=>e.scrollTop=e.scrollHeight')
+            page.wait_for_function('n=>document.querySelectorAll(".note-recycle-row").length>n',arg=initial)
+            assert abs(filters.bounding_box()['y']-before['y'])<1
+            # All languages, narrow viewport and palette remain within modal.
+            for width in (320,390,1280):
+                page.set_viewport_size({'width':width,'height':760})
+                assert d.evaluate('e=>{const r=e.getBoundingClientRect(),s=e.querySelector(".note-recycle-search");return r.left>=0&&r.right<=innerWidth+1&&s.scrollWidth<=s.clientWidth+1}')
+            # All six localized category lists remain usable without overflow.
+            for i,caption in enumerate(('筆記回收站','Deleted notes','Notes supprimées','削除済みノート','Notas eliminadas','हटाए नोट्स')):
+                page.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(i))
+                expect(d.locator('select option:checked')).to_have_text(caption)
+                expect(d.locator('select option')).to_have_count(6)
+                assert filters.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
+            page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+            page.set_viewport_size({'width':390,'height':760})
+            search=d.locator('input[type=search]')
+            search.fill('Late keyword only')
+            expect(rows).to_have_count(1)
+            expect(rows.first).to_contain_text('Late keyword only')
+            # Long press on touch triggers the two-icon menu without a click-through.
+            box=rows.first.locator('button').bounding_box();x=box['x']+20;y=box['y']+20
+            cdp=ctx.new_cdp_session(page)
+            cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y,'id':1}]})
+            expect(manage).to_be_visible();cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+            manage.locator('[data-action=purgeNote]').click()
+            d.locator('.note-recycle-batch').get_by_role('button',name='刪除').click();expect(confirm).to_be_visible()
+            expect(confirm).to_contain_text('無法復原')
+            confirm.get_by_role('button',name='取消').click();expect(rows).to_have_count(1)
+            d.locator('.note-recycle-batch').get_by_role('button',name='取消選取').click()
+            # Rapid category/query switch must not append old responses.
+            search.fill('Trash');d.locator('select').select_option('nodes')
+            expect(rows.filter(has_text='Trash')).to_have_count(0)
+            d.locator('select').select_option('notes');search.fill('')
+            expect(rows.first).to_be_visible()
+            rows.first.locator('button').click(button='right');manage.locator('[data-action=restoreNote]').click()
+            d.locator('.note-recycle-batch').get_by_role('button',name='全選',exact=True).click()
+            expect(d.locator('.note-recycle-batch')).to_contain_text('已選取 36 項',timeout=15000)
+            assert rows.count()<36
+            d.locator('.note-recycle-batch').get_by_role('button',name='取消全選').click()
+            expect(d.locator('.note-recycle-batch')).to_contain_text('已選取 0 項')
+            rows.nth(0).locator('button').click();rows.nth(1).locator('button').click()
+            expect(d.locator('.note-recycle-batch')).to_contain_text('已選取 2 項')
+            d.locator('.note-recycle-batch').get_by_role('button',name='還原').click();confirm.get_by_role('button',name='確認').click()
+            expect(d.locator('.note-recycle-status')).to_contain_text('成功 2 項，失敗 0 項')
+            # A concurrent restore after selection must not silently change
+            # the confirmed batch; report the stale record as a failure.
+            expect(rows.nth(1)).to_be_visible()
+            rows.first.locator('button').click(button='right');manage.locator('[data-action=restoreNote]').click()
+            rows.nth(1).locator('button').click()
+            stale=rows.first.get_attribute('data-recycle-id')
+            page.evaluate('''async ({actor,id})=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{const r=await L.recycledNote(db,actor,id);await L.restoreRecycledNote(db,actor,id,r.deletedAt)}finally{db.close()}}''',{'actor':actor,'id':stale})
+            d.locator('.note-recycle-batch').get_by_role('button',name='還原').click();confirm.get_by_role('button',name='確認').click()
+            expect(d.locator('.note-recycle-status')).to_contain_text('成功 1 項，失敗 1 項')
+            d.get_by_role('button',name='關閉').click()
+            note.locator('.note-search').fill('Recycle test UI');note.locator('.note-card').filter(has_text='Recycle test UI').click()
             expect(note.locator('.mm-node')).to_have_text('Restore node')
             report=page.evaluate('''async actor=>{
               const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs');
