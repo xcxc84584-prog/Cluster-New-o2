@@ -53,6 +53,14 @@ test('all packaged Chat JavaScript modules are exposed by the actual Worker',asy
     assert.equal(await response.text(),path);
   }
   assert.equal((await worker.fetch(get('/assets/chat/not-a-public-module.mjs'),env)).status,404);
+  // Artifact has a transitive browser dependency from WPS/Chat/notes.
+  for(const file of await walk(new URL('../../modules/artifact/',import.meta.url))){
+    const path='/assets/artifact/'+file,response=await worker.fetch(get(path),env);
+    assert.equal(response.status,200,path);
+    assert.equal(await response.text(),path);
+  }
+  assert.equal((await worker.fetch(get('/assets/artifact/not-a-public-module.mjs'),env)).status,404);
+
 });
 
 test('signed Google ID token binds issuer, audience, expiry and nonce',async()=>{
