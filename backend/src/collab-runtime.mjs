@@ -42,7 +42,7 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
   const controller=new AbortController(),key=taskId+':'+fence;
   running.set(key,controller);
   let renewing=false,lost=false;
-  const renew=async()=>{if(renewing||controller.signal.aborted)return;renewing=true;try{await change(tree.heartbeat,{taskId,fence})}catch{lost=true;controller.abort()}finally{renewing=false}};
+  const renew=async()=>{if(renewing||controller.signal.aborted)return;renewing=true;try{if(typeof store.renew==='function')await store.renew({taskId,agentId,fence,generation:agent.generation});else await change(tree.heartbeat,{taskId,fence})}catch{lost=true;controller.abort()}finally{renewing=false}};
   const timer=setInterval(()=>void renew(),state.limits.heartbeatSeconds*1000);
   try{
    if(budget<=0)throw fail('COLLAB_BUDGET_EXCEEDED');

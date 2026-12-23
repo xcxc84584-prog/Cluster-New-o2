@@ -72,6 +72,44 @@ test('ledger validates parent, task owner and stale generation before recording 
  await ledger.aggregate({agentId:'root',generation:1},{transactionId:'merged',sourceIds:['tx']});
  assert.equal((await ledger.read()).transactions[0].status,'CONSUMED');
 });
+async function exerciseRuntimeRenewal(query){
+ const actor=crypto.randomUUID(),other=crypto.randomUUID(),treeId='renewal';
+ const now=Date.now(),scope={taskId:'task',agentId:'agent',fence:2,generation:3};
+ const state={actorId:actor,id:treeId,revision:0,deadline:now+120000,limits:{leaseSeconds:60},
+  agents:[{id:'agent',state:'READY',generation:3}],tasks:[{id:'task',agentId:'agent',state:'RUNNING',fence:2,expiresAt:now+20000}],
+  metadata:'x'.repeat(256*1024)};
+ let requests=0,bytes=0;
+ const store=createRuntimeStore({query:async(sql,args)=>{requests++;bytes+=new TextEncoder().encode(JSON.stringify(args)).length;return query(sql,args)},verifiedActorId:actor,treeId});
+ assert.equal(await store.commit(-1,state,{type:'TREE_CREATED'}),'COMMITTED');
+ const initialBytes=bytes;requests=0;bytes=0;
+ await assert.rejects(store.commit(0,{...state,revision:1,workspaces:[{index:{entries:[{text:'must never reach SQL'}]}}]},{type:'WORKSPACE_ATTACHED'}),{code:'COLLAB_SNAPSHOT_FORBIDDEN_PAYLOAD'});
+ assert.equal(requests,0);
+ const op=crypto.randomUUID();
+ assert.equal(await store.renew(scope,op),'COMMITTED');
+ assert.equal(requests,1);assert.ok(bytes<1024);assert.ok(initialBytes/bytes>100);
+ const heartbeatBytes=bytes;
+ const updated=await store.read();
+ assert.equal(updated.revision,1);assert.ok(updated.tasks[0].expiresAt>state.tasks[0].expiresAt);
+ assert.equal(updated.metadata,state.metadata);
+ assert.equal(await store.renew(scope,op),'REPLAYED');
+ assert.equal((await store.read()).revision,1);
+ await assert.rejects(store.renew({...scope,fence:1}),{code:'STALE_FENCING_TOKEN'});
+ await assert.rejects(store.renew({...scope,generation:2}),{code:'STALE_FENCING_TOKEN'});
+ await assert.rejects(createRuntimeStore({query,verifiedActorId:other,treeId}).renew(scope),{code:'STALE_FENCING_TOKEN'});
+ // A new fence cannot be superseded by old heartbeat; old lease cannot renew.
+ updated.tasks[0].fence=3;updated.tasks[0].expiresAt=Date.now()-1000;updated.revision++;
+ assert.equal(await store.commit(1,updated,{type:'TASK_TAKEN_OVER'}),'COMMITTED');
+ await assert.rejects(store.renew(scope),{code:'STALE_FENCING_TOKEN'});
+ await assert.rejects(store.renew({...scope,fence:3}),{code:'STALE_FENCING_TOKEN'});
+ const final=await store.read();assert.equal(final.revision,2);assert.equal(final.tasks[0].fence,3);
+ console.info(JSON.stringify({fixture:'staging-runtime-renewal',fullCommitArgumentBytes:initialBytes,heartbeatArgumentBytes:heartbeatBytes,heartbeatQueryCount:1}));
+}
+test('local PostgreSQL engine runtime heartbeat avoids snapshot transfer',{skip:!process.env.O2_TEST_PGLITE_MODULE},async()=>{
+ const {PGlite}=await import(process.env.O2_TEST_PGLITE_MODULE),db=new PGlite();
+ try{await db.exec(await readFile(new URL('../../db/016_collab_runtime.sql',import.meta.url),'utf8'));
+  await exerciseRuntimeRenewal(async(sql,args)=>(await db.query(sql,args)).rows);
+ }finally{await db.close()}
+});
 test('PostgreSQL runtime state, journal, content and domain CAS are tenant scoped',{skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
  const clients=Array.from({length:2},()=>new Client({connectionString:process.env.O2_TEST_PG_URL}));
@@ -79,6 +117,7 @@ test('PostgreSQL runtime state, journal, content and domain CAS are tenant scope
  const [a,b]=clients.map(c=>async(sql,args=[])=>{const result=await c.query(sql,args);return result.rows});
  try{
   for(const path of ['016_collab_runtime.sql','017_collab_storage.sql']){const sql=await readFile(new URL('../../db/'+path,import.meta.url),'utf8');await a(sql);await a(sql)}
+  await exerciseRuntimeRenewal(a);
   const actor=crypto.randomUUID(),other=crypto.randomUUID(),treeId='test';
   const sa=createRuntimeStore({query:a,verifiedActorId:actor,treeId}),sb=createRuntimeStore({query:b,verifiedActorId:actor,treeId});
   const state={actorId:actor,id:treeId,revision:0};

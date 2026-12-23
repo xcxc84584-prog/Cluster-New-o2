@@ -425,19 +425,26 @@ test('S6/S7: Collab settlements, compaction, fencing, bounded snapshot, adaptive
  assert.throws(()=>verifyLeaseFence({lease:{...lease,revoked:true},currentFence:3}),{code:'COLLAB_LEASE_REVOKED'});
 
  // Non-overlapping settlements compact cleanly
- const s1=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a1',fence:3,offset:0,deleteLength:2,insertLength:3,operationId:'op1'});
- const s2=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a2',fence:3,offset:10,deleteLength:2,insertLength:2,operationId:'op2'});
- const sDup=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a1',fence:3,offset:0,deleteLength:2,insertLength:3,operationId:'op1'});
+ const s1=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a1',fence:3,offset:0,deleteLength:2,insertLength:3,insertRef:'chunk_ref_1',operationId:'op1'});
+ const s2=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a2',fence:3,offset:10,deleteLength:2,insertLength:2,insertRef:'chunk_ref_2',operationId:'op2'});
+ const sDup=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a1',fence:3,offset:0,deleteLength:2,insertLength:3,insertRef:'chunk_ref_1',operationId:'op1'});
  const txOk=compactSettlements([s1,s2,sDup],{currentRevision:1,currentFence:3});
  assert.equal(txOk.status,'READY');
  assert.equal(txOk.settlements.length,2);
  assert.equal(txOk.next_revision,2);
 
  // Overlapping settlement conflicts
- const sOverlap=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a2',fence:3,offset:1,deleteLength:2,insertLength:1,operationId:'op3'});
+ const sOverlap=createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a2',fence:3,offset:1,deleteLength:2,insertLength:1,insertRef:'chunk_ref_3',operationId:'op3'});
  const txConflict=compactSettlements([s1,sOverlap],{currentRevision:1,currentFence:3});
  assert.equal(txConflict.status,'CONFLICT');
  assert.equal(txConflict.conflicts[0].code,'COLLAB_RANGE_CONFLICT');
+ assert.throws(()=>verifyLeaseFence({lease:{...lease,fence:4},currentFence:3}),{code:'COLLAB_FENCE_STALE'});
+ assert.equal(compactSettlements([s1,{...s2,artifact_id:'other'}],{currentRevision:1,currentFence:3}).conflicts[0].code,'COLLAB_ARTIFACT_SCOPE_MISMATCH');
+ assert.equal(compactSettlements([s1,{...s2,fence:4}],{currentRevision:1,currentFence:3}).conflicts[0].code,'COLLAB_FENCE_STALE');
+ assert.equal(compactSettlements([s1,{...sDup,insert_ref:'changed'}],{currentRevision:1,currentFence:3}).conflicts[0].code,'IDEMPOTENCY_CONFLICT');
+ assert.throws(()=>createTextSettlement({artifactId:'art_1',baseRevision:1,agentId:'a1',fence:3,offset:0,deleteLength:0,insertLength:1,insertRef:'../bad'}),{code:'COLLAB_INVALID_SETTLEMENT'});
+ assert.throws(()=>buildBoundedRuntimeSnapshot({id:'t1',workspaces:[{index:{entries:[{content:'forbidden'}]}}]}),{code:'COLLAB_SNAPSHOT_FORBIDDEN_PAYLOAD'});
+
 
  // Bounded runtime snapshot rejects embedded text payloads & oversized state
  assert.throws(()=>buildBoundedRuntimeSnapshot({id:'t1',text:'forbidden'}),{code:'COLLAB_SNAPSHOT_FORBIDDEN_PAYLOAD'});

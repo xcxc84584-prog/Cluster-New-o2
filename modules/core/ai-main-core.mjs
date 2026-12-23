@@ -108,6 +108,13 @@ export const COLLAB_AUDIT_POLICY=Object.freeze({batchSize:32,maxBatchSize:128});
 // Text Plugin V1.3 authority policy (Standard 11: MainCore is the single source
 // of truth for thresholds, limits, polling cadence, and supported formats).
 // Values are benchmark-tunable defaults, never hardcoded inside Task logic cores.
+// Claim polling is a scheduling hint only; server session/fence verification
+// remains authoritative and all active-task validation is unchanged.
+export const AGENT_CLAIM_POLICY=Object.freeze({
+ baseMs:second,idleStepMs:second,idleMaxMs:10*second,failureMaxMs:30*second,
+ jitterMs:250,offlineMs:10*second,heartbeatMs:15*second,concurrency:4
+});
+
 export const TEXT_PLUGIN_POLICY=Object.freeze({
  schemaVersion:1,
  directBlobMaxBytes:64*KiB,

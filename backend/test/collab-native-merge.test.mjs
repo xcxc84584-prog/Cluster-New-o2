@@ -34,6 +34,12 @@ test('three-way disjoint edits preserve both writers; ambiguous overlapping edit
  assert.equal(mergeText(base,local,base),local);
  assert.throws(()=>mergeText(base,local,'Z\nb\nc\n'),{code:'COLLAB_MERGE_CONFLICT'});
  assert.throws(()=>mergeText('xy','xAy','xBy'),{code:'COLLAB_MERGE_CONFLICT'});
+ // The two authors change different UTF-16 halves of the same character;
+ // neither may silently produce a third character.
+ assert.throws(()=>mergeText('A🐱B','A😀B','A🠱B'),{code:'COLLAB_MERGE_CONFLICT'});
+ assert.equal(mergeText('A🐱B','A😀B','A🐱C'),'A😀C');
+ assert.throws(()=>mergeText('abc','a\uD800c','abc'),{code:'UNSUPPORTED_ENCODING'});
+
 });
 test('owner-only merge prepares durable bytes without touching original, commits once under common writer lock',async()=>{
  const f=fixture();const p=await f.prepare();assert.equal(p.status,'SUCCESS');const plan=p.result;
