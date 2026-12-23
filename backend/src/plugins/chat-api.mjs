@@ -4,12 +4,22 @@ import {defaultPluginRegistry} from '../../../modules/plugin-core/registry.mjs';
 import {sessionToken,digest} from '../google-oauth.mjs';
 import {systemEvent} from '../log-contract.mjs';
 import {CHAT_POLICY,PROFILE_VERSION,DEFAULT_PROFILE,PROFILE_ERRORS,MODEL_MODES,isByok,validModelId,resolveProfile,profileSnapshot,byteSize} from '../../../modules/core/ai-profile.mjs';
+import {NATIVE_PROTOCOLS,DEFAULT_NATIVE_ENDPOINTS,resolveNativeCapability,executeNativeWebSearch,probeNativeWebSearch,normalizeOpenAiNativeOutput,sanitizeCitationUrl} from '../../../modules/web/native-search.mjs';
 const {maxBodyBytes,guestLimit,memberLimit,defaultWebModel}=CHAT_POLICY;
 // New canonical bindings, with backward-compatible aliases for existing deployments.
 const webModel=env=>env.OPENAI_MODEL?.trim()||env.O2_CHAT_WEB_MODEL?.trim()||defaultWebModel;
 const webKey=env=>env.OPENAI_API_KEY||env.O2_CHAT_WEB_KEY;
 const validKey=key=>typeof key==='string'&&key.trim()===key&&key.length>0&&key.length<=CHAT_POLICY.maxKeyLength&&!/[\r\n]/.test(key);
 const upstream='https://api.openai.com/v1';
+const nativeWebInlineEnabled=(env,body)=>env.O2_NATIVE_WEB_SEARCH==='1'||(body.plugins?.nativeWebSearch===true&&env.O2_NATIVE_WEB_SEARCH!=='0');
+const nativeWebHttpStatus=code=>{
+ if(code==='WEB_PROVIDER_RATE_LIMITED'||code==='DAILY_QUOTA_EXCEEDED')return 429;
+ if(code==='WEB_SEARCH_PROVIDER_UNAVAILABLE')return 503;
+ if(code==='WEB_NATIVE_INVALID_RESPONSE')return 502;
+ if(code==='WEB_INVALID_CONFIG'||code==='WEB_INVALID_URL'||code==='WEB_UNSAFE_PROTOCOL'||code==='WEB_SSRF_BLOCKED'||code==='WEB_URL_CREDENTIALS_FORBIDDEN')return 400;
+ if(code==='PLUGIN_CANCELLED')return 499;
+ return 422;
+};
 
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
@@ -144,12 +154,40 @@ function responseItems(items){
    if(typeof item.encrypted_content!=='string'||typeof item.id!=='string')throw Error('INVALID_REASONING_ITEM');
    return {type:'reasoning',id:item.id,summary:[],encrypted_content:item.encrypted_content};
   }
+  if(item?.type==='web_search_call'){
+   if(typeof item.id!=='string')throw Error('INVALID_WEB_SEARCH_ITEM');
+   const out={type:'web_search_call',id:item.id,status:safeToken(item.status)||'completed'};
+   if(item.action&&typeof item.action==='object'){
+    const action={};
+    if(typeof item.action.type==='string')action.type=safeToken(item.action.type)||'search';
+    if(typeof item.action.query==='string')action.query=item.action.query.slice(0,256);
+    if(Array.isArray(item.action.sources)){
+     action.sources=item.action.sources.slice(0,50).map(s=>{
+      const url=sanitizeCitationUrl(s?.url);
+      return url?{type:'url',url,...(typeof s.title==='string'?{title:s.title.slice(0,256)}:{})}:null;
+     }).filter(Boolean);
+    }
+    out.action=action;
+   }
+   return out;
+  }
   if(item?.type==='function_call'){
    if(!validArgument(item.name,item.arguments)||!validCallId(item.call_id)||typeof item.id!=='string')throw Error('INVALID_FUNCTION_CALL');
    return {type:'function_call',id:item.id,call_id:item.call_id,name:item.name,arguments:item.arguments,status:'completed'};
   }
   if(item?.type==='message'&&item.role==='assistant'&&Array.isArray(item.content)){
-   const content=item.content.map(c=>{if(c.type==='output_text'&&typeof c.text==='string')return {type:'output_text',text:c.text,annotations:[]};if(c.type==='refusal'&&typeof c.refusal==='string')return {type:'refusal',refusal:c.refusal};throw Error('INVALID_RESPONSE_CONTENT')});
+   const content=item.content.map(c=>{
+    if(c.type==='output_text'&&typeof c.text==='string'){
+     const annotations=Array.isArray(c.annotations)?c.annotations.slice(0,50).map(a=>{
+      if(a?.type!=='url_citation')return null;
+      const url=sanitizeCitationUrl(a.url);
+      return url?{type:'url_citation',url,...(typeof a.title==='string'?{title:a.title.slice(0,256)}:{}),...(Number.isSafeInteger(a.start_index)&&a.start_index>=0?{start_index:a.start_index}:{}),...(Number.isSafeInteger(a.end_index)&&a.end_index>=0?{end_index:a.end_index}:{})}:null;
+     }).filter(Boolean):[];
+     return {type:'output_text',text:c.text,annotations};
+    }
+    if(c.type==='refusal'&&typeof c.refusal==='string')return {type:'refusal',refusal:c.refusal};
+    throw Error('INVALID_RESPONSE_CONTENT');
+   });
    return {type:'message',role:'assistant',...(typeof item.id==='string'?{id:item.id}:{}),status:'completed',content,...(['commentary','final_answer'].includes(item.phase)?{phase:item.phase}:{})};
   }
   throw Error('UNSUPPORTED_RESPONSE_ITEM');
@@ -265,6 +303,85 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST');
   try{return json({cancelled:await db.cancelChatTask(actor.id,body.taskId,body.roomId)})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  }
+ if(body.op==='web_search'||body.op==='web_probe'){
+  if(collabBudget!==null)return err('COLLAB_BUDGET_EXCEEDED',429);
+  if(env.O2_NATIVE_WEB_SEARCH==='0'){
+   return err('WEB_SEARCH_PROVIDER_UNAVAILABLE',503,{stage:'FEATURE_FLAG',retryable:false,hint:'Native web search is disabled by O2_NATIVE_WEB_SEARCH=0.'});
+  }
+  const allowedWebFields=body.op==='web_search'
+   ?new Set(['op','actorId','mode','query','provider','protocol','model','modelId','key','customConfig','taskId','requestId'])
+   :new Set(['op','actorId','mode','provider','protocol','model','modelId','key','customConfig','dryRun','confirmLiveProbe','taskId','requestId']);
+  if(Object.keys(body).some(k=>!allowedWebFields.has(k)))return err('INVALID_REQUEST',400);
+  const mode=body.mode??'system';
+  if(mode!=='system'&&mode!=='custom')return err('WEB_INVALID_CONFIG',400,{stage:'MODE_RESOLVE',retryable:false});
+  if(body.key!==undefined&&body.key!==null&&!validKey(body.key))return err('INVALID_MODEL_OR_KEY',400);
+  const traceId=uuid.test(body.taskId||'')?body.taskId:crypto.randomUUID();
+  const operationId=uuid.test(body.requestId||'')?body.requestId:crypto.randomUUID();
+  const usingServerKey=!body.key;
+  if(usingServerKey&&!(body.op==='web_probe'&&body.dryRun===true)){
+   const webQuota=actor.kind==='visitor'?guestLimit:memberLimit;
+   let usedNow;
+   try{usedNow=Number(await db.chatUsage(actor.id));}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
+   if(!Number.isSafeInteger(usedNow)||usedNow<0)return err('CHAT_STORAGE_UNAVAILABLE',503);
+   if(webQuota-usedNow<CHAT_POLICY.minOutputTokens){
+    await systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),'ERROR',{task:traceId,trace:traceId,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:'DAILY_QUOTA_EXCEEDED',route:'/api/v1/chat',method:'POST',httpStatus:429,source:'backend/src/plugins/chat-api.mjs'});
+    return err('DAILY_QUOTA_EXCEEDED',429,{stage:'QUOTA',retryable:false,hint:'Daily token quota exhausted.'});
+   }
+  }
+  const reqProtocol=body.protocol||body.customConfig?.protocol||(
+   body.provider==='anthropic'||body.customConfig?.provider==='anthropic'?'anthropic_messages':
+   (body.provider==='google'||body.provider==='gemini'||body.customConfig?.provider==='google'||body.customConfig?.provider==='gemini')?'gemini_generate_content':
+   'openai_responses'
+  );
+  if(!NATIVE_PROTOCOLS.includes(reqProtocol)){
+   return err('WEB_NATIVE_UNSUPPORTED_PROTOCOL',422,{stage:'MODE_RESOLVE',protocol:safeToken(reqProtocol),retryable:false});
+  }
+  // Never transmit Worker server API keys to a non-default custom endpoint origin.
+  const customEndpoint=body.customConfig?.endpoint;
+  if(usingServerKey&&typeof customEndpoint==='string'&&customEndpoint.trim()!==''){
+   let sameOrigin=false;
+   try{
+    sameOrigin=new URL(customEndpoint).origin===new URL(DEFAULT_NATIVE_ENDPOINTS[reqProtocol]).origin;
+   }catch{sameOrigin=false;}
+   if(!sameOrigin){
+    return err('WEB_INVALID_CONFIG',400,{stage:'CREDENTIALS',retryable:false,repair_hint:'Server API keys cannot be transmitted to custom endpoints; supply a BYOK key or use the official default endpoint.'});
+   }
+  }
+  const resolvedApiKey=body.key||(
+   reqProtocol==='anthropic_messages'?env.ANTHROPIC_API_KEY:
+   reqProtocol==='gemini_generate_content'?env.GEMINI_API_KEY:
+   webKey(env)
+  )||null;
+  const agentConfig=mode==='system'?{
+   protocol:reqProtocol,
+   provider:body.provider||(reqProtocol==='anthropic_messages'?'anthropic':reqProtocol==='gemini_generate_content'?'google':'openai'),
+   model:body.model==='web'||!body.model?(reqProtocol==='openai_responses'?webModel(env):body.modelId||''):(body.modelId||CHAT_POLICY.models[body.model]||body.model),
+   modelMode:body.model||'web',
+  }:null;
+  const webAudit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{task:traceId,trace:traceId,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
+  try{
+   if(body.op==='web_probe'){
+    const out=await probeNativeWebSearch({
+     mode,agentConfig,customConfig:body.customConfig??null,apiKey:resolvedApiKey,
+     dryRun:body.dryRun===true,confirmLiveProbe:body.confirmLiveProbe===true,
+     fetcher,signal:request.signal,traceId,
+    });
+    await webAudit('SUCCESS',null,200);
+    return json(out);
+   }
+   const out=await executeNativeWebSearch({
+    query:body.query,mode,agentConfig,customConfig:body.customConfig??null,
+    apiKey:resolvedApiKey,fetcher,signal:request.signal,traceId,operationId,
+   });
+   await webAudit('SUCCESS',null,200);
+   return json(out);
+  }catch(e){
+   const code=typeof e?.code==='string'?e.code:'WEB_SEARCH_PROVIDER_UNAVAILABLE';
+   const status=nativeWebHttpStatus(code);
+   await webAudit('ERROR',code,e?.diagnostic?.http_status??status);
+   return err(code,status,e?.diagnostic??{stage:'NATIVE_WEB',retryable:false});
+  }
+ }
  const web=body.model==='web';if(!web&&!isByok(body.model))return err('INVALID_MODEL');
  // Server-only caller option; never read token ceilings from the request body.
  if(collabBudget!==null&&(!web||body.op!=='stream'||body.tools!==false||!Number.isSafeInteger(collabBudget)||collabBudget<CHAT_POLICY.minOutputTokens))return err('COLLAB_BUDGET_EXCEEDED',429);
@@ -304,6 +421,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
    functionCalling:'UNVERIFIED',
    reasoningEncryptedContent:'UNVERIFIED',
    usageReporting:'UNVERIFIED',
+   nativeWebSearch:resolveNativeCapability({protocol:'openai_responses',model}).status,
   };
   if(body.probeTokenCount===true||body.probeCapabilities===true){
    const probeSig=AbortSignal.timeout(CHAT_POLICY.verifyMs);
@@ -396,7 +514,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||'')||!Number.isSafeInteger(body.round)||body.profileVersion!==PROFILE_VERSION||typeof body.profileLevel!=='string')return err('AI_PROFILE_UPGRADE_REQUIRED',409);
  const allowedFields=new Set(['op','actorId','requestId','model','modelId','key','messages','contexts','tools','taskId','roomId','profileLevel','profileVersion','round','pdfReviewImage','plugins']);
  if(Object.keys(body).some(k=>!allowedFields.has(k)))return err('INVALID_REQUEST');
- if(body.plugins!==undefined&&(!body.plugins||typeof body.plugins!=='object'||Array.isArray(body.plugins)||Object.keys(body.plugins).some(k=>(k!=='imagine'&&k!=='web')||typeof body.plugins[k]!=='boolean')))return err('INVALID_REQUEST');
+ if(body.plugins!==undefined&&(!body.plugins||typeof body.plugins!=='object'||Array.isArray(body.plugins)||Object.keys(body.plugins).some(k=>(k!=='imagine'&&k!=='web'&&k!=='nativeWebSearch')||typeof body.plugins[k]!=='boolean')))return err('INVALID_REQUEST');
  const limits=profile.limits;
  if(bodyBytes>limits.requestBytes)return err(PROFILE_ERRORS.request,413);
  const visionAvailable=visionModel(env,model,profile.level),image=body.pdfReviewImage;
@@ -415,8 +533,19 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  if(body.round<1||body.round>limits.rounds||usedTools>limits.tools)return err(PROFILE_ERRORS.budget,429);
  const tools=body.tools&&usedTools<limits.tools&&body.round<limits.rounds;
  const extraTools=[...(env.O2_IMAGINE_WEB==='1'||body.plugins?.imagine?[imagineTool]:[]),...(env.O2_IMAGINE_WEB==='1'||body.plugins?.web?[webTool]:[])];
- const payload={model,input,stream:true,store:false,include:['reasoning.encrypted_content'],max_output_tokens:limits.outputTokens,...(tools?{tools:[wpsTool,...(limits.artifactFileBytes?[visionAvailable?{...artifactTool,description:artifactTool.description+visionGuidance}:artifactTool]:[]),...extraTools],parallel_tool_calls:false}:{})};
- const enabledTools=new Set((payload.tools||[]).map(t=>t.name));
+ let useInlineNativeWeb=false;
+ if(tools&&nativeWebInlineEnabled(env,body)){
+  const nativeCap=resolveNativeCapability({protocol:'openai_responses',model});
+  if(nativeCap.status==='UNSUPPORTED'){
+   if(body.plugins?.nativeWebSearch===true){
+    return err('WEB_NATIVE_UNSUPPORTED_MODEL',422,{stage:'CAPABILITY',provider:'openai',protocol:'openai_responses',model,retryable:false,repair_hint:'Select a model that supports OpenAI Responses web_search.'});
+   }
+  }else useInlineNativeWeb=true;
+ }
+ const hostedTools=useInlineNativeWeb?[{type:'web_search'}]:[];
+ const includeFields=['reasoning.encrypted_content',...(useInlineNativeWeb?['web_search_call.action.sources']:[])];
+ const payload={model,input,stream:true,store:false,include:includeFields,max_output_tokens:limits.outputTokens,...(tools?{tools:[wpsTool,...(limits.artifactFileBytes?[visionAvailable?{...artifactTool,description:artifactTool.description+visionGuidance}:artifactTool]:[]),...extraTools,...hostedTools],parallel_tool_calls:false}:{})};
+ const enabledTools=new Set((payload.tools||[]).filter(t=>t.type==='function').map(t=>t.name));
  // Apply deployment-verified model capabilities, never client-supplied ceilings.
  const capsMap=parseOutputCaps(env.AI_OUTPUT_CAPS);
  if(!capsMap)return err('INVALID_MODEL_CAP',503,{stage:'CONFIG',retryable:false,hint:'AI_OUTPUT_CAPS must be a valid JSON object.'});
@@ -601,7 +730,9 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
    if(!await finish(calls.length?'READY':'COMPLETE',{calls:calls.length,next,usage,actual})){await sendError('UNKNOWN_OUTCOME','UNKNOWN_OUTCOME',usage,actual);return}
   }catch{await sendError('CHAT_STORAGE_UNAVAILABLE','UNKNOWN_OUTCOME',usage,actual);return}
   const tool_calls=calls.map((i,index)=>({index,id:i.call_id,type:'function',function:{name:i.name,arguments:i.arguments}}));
-  emit(controller,{model:r.model||model,choices:[{delta:tool_calls.length?{tool_calls}:{},finish_reason:tool_calls.length?'tool_calls':'stop'}],...(tool_calls.length?{providerItems:items}:{})});
+  const nativeWeb=normalizeOpenAiNativeOutput(r.output||[],{provider:'openai'});
+  const hasNativeWeb=nativeWeb.web_search_calls>0||nativeWeb.citations.length>0||nativeWeb.sources.length>0;
+  emit(controller,{model:r.model||model,choices:[{delta:tool_calls.length?{tool_calls}:{},finish_reason:tool_calls.length?'tool_calls':'stop'}],...(tool_calls.length?{providerItems:items}:{}),...(hasNativeWeb?{nativeWebSearch:{...nativeWeb,cost_estimate:null,billing_unit:'search_call'}}:{})});
   await audit('SUCCESS',null,response.status);controller.enqueue(encoder.encode('data: [DONE]\n\n'));
  }});
  return new Response(response.body.pipeThrough(transform),{headers:{...headers,'Content-Type':'text/event-stream; charset=utf-8'}});

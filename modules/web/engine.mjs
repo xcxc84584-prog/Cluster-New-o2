@@ -8,27 +8,95 @@ import {sha256} from '../stream/vendor/sha256.mjs';
 import {safeFetch} from './ssrf.mjs';
 import {extractWebContent} from './extractor.mjs';
 import {calibrateModelServer,createModelServerStore,testModelServer} from './providers.mjs';
+import {sanitizeCitationUrl} from './native-search.mjs';
 
-export function normalizeSearchResults(rawResults,{provider='default',queryId=null,limit=10,offset=0,now=Date.now}={}){
+function estimateValueBytes(value){
+ try{
+  if(value?.bytes instanceof Uint8Array)return value.bytes.byteLength+256;
+  return new TextEncoder().encode(JSON.stringify(value)).byteLength;
+ }catch{return 1024;}
+}
+
+/**
+ * Bounded LRU + TTL + byte-budget cache for web references (PR-08).
+ */
+export function createBoundedRefCache({
+ maxEntries=IMAGINE_WEB_POLICY.webRefCacheMaxEntries,
+ maxBytes=IMAGINE_WEB_POLICY.webRefCacheMaxBytes,
+ ttlMs=IMAGINE_WEB_POLICY.webRefCacheTtlMs,
+ now=Date.now,
+}={}){
+ const map=new Map(); // ref -> { value, bytes, expiresAt }
+ let totalBytes=0,hits=0,misses=0,evictions=0,expirations=0;
+ const remove=key=>{
+  const entry=map.get(key);
+  if(!entry)return false;
+  totalBytes=Math.max(0,totalBytes-entry.bytes);
+  return map.delete(key);
+ };
+ const pruneExpired=ts=>{
+  for(const [k,entry] of map.entries()){
+   if(entry.expiresAt<=ts){remove(k);expirations++;}
+  }
+ };
+ return Object.freeze({
+  get(key){
+   const entry=map.get(key);
+   if(!entry){misses++;return null;}
+   const ts=now();
+   if(entry.expiresAt<=ts){remove(key);expirations++;misses++;return null;}
+   // Refresh LRU position
+   map.delete(key);map.set(key,entry);
+   hits++;
+   return entry.value;
+  },
+  set(key,value){
+   const ts=now();
+   pruneExpired(ts);
+   const bytes=estimateValueBytes(value);
+   if(map.has(key))remove(key);
+   if(bytes>maxBytes){evictions++;return false;}
+   while((map.size>=maxEntries||totalBytes+bytes>maxBytes)&&map.size>0){
+    const oldest=map.keys().next().value;
+    remove(oldest);
+    evictions++;
+   }
+   map.set(key,{value,bytes,expiresAt:ts+ttlMs});
+   totalBytes+=bytes;
+   return true;
+  },
+  delete:remove,
+  clear(){map.clear();totalBytes=0;},
+  getStats:()=>Object.freeze({entries:map.size,bytes:totalBytes,max_entries:maxEntries,max_bytes:maxBytes,ttl_ms:ttlMs,hits,misses,evictions,expirations}),
+ });
+}
+
+export function normalizeSearchResults(rawResults,{provider='default',queryId=null,limit=10,offset=0,resultKind='search_results',now=Date.now}={}){
  const seen=new Set();
  const items=[];
+ let droppedUnsafe=0;
  for(const r of rawResults||[]){
   if(!r||typeof r.url!=='string')continue;
-  if(seen.has(r.url))continue;
-  seen.add(r.url);
+  const safeUrl=sanitizeCitationUrl(r.url);
+  if(!safeUrl){droppedUnsafe++;continue;}
+  if(seen.has(safeUrl))continue;
+  seen.add(safeUrl);
   items.push(Object.freeze({
-   title:String(r.title||r.url).slice(0,256),
-   url:r.url,
+   title:String(r.title||safeUrl).slice(0,256),
+   url:safeUrl,
    snippet:String(r.snippet||'').slice(0,512),
    source:r.source||provider,
    published_at:r.published_at??null,
+   result_kind:r.result_kind||resultKind,
   }));
  }
  const sliced=items.slice(offset,offset+limit);
  return Object.freeze({
   query_id:queryId||`q_${crypto.randomUUID().replaceAll('-','')}`,
   provider,
+  result_kind:resultKind,
   total:items.length,
+  dropped_unsafe_urls:droppedUnsafe,
   offset,
   limit,
   fetched_at:new Date(now()).toISOString(),
@@ -38,7 +106,9 @@ export function normalizeSearchResults(rawResults,{provider='default',queryId=nu
 
 function makeReadFlightKey(context,provider,inputObj){
  const digest=sha256(new TextEncoder().encode(JSON.stringify(inputObj))).slice(0,24);
- return `${context.actorId}:${context.permissionVersion??1}:${provider}:${digest}`;
+ const mode=inputObj?.mode||'default';
+ const configVersion=inputObj?.configVersion||'none';
+ return `${context.actorId}:${context.permissionVersion??1}:${mode}:${configVersion}:${provider}:${digest}`;
 }
 
 export function createWebHandler({
@@ -53,13 +123,16 @@ export function createWebHandler({
  probeProvider=null,
  testRunner=null,
  singleflight=createSingleflight(),
+ refCache=null,
+ cacheOptions={},
  now=Date.now,
 }={}){
- const refCache=new Map(); // web_ref -> extracted / fetched record
+ const boundedCache=refCache||createBoundedRefCache({...cacheOptions,now});
 
  return Object.freeze({
-  getRef:ref=>refCache.get(ref)||null,
+  getRef:ref=>boundedCache.get(ref),
   getSingleflightStats:()=>singleflight.getStats(),
+  getCacheStats:()=>boundedCache.getStats(),
   modelServerStore,
   async handle({spec,params,payload,context,signal,onProgress}){
    const action=spec.action;
@@ -72,16 +145,48 @@ export function createWebHandler({
     const limit=Math.min(IMAGINE_WEB_POLICY.maxWebSearchResults,Math.max(1,Number(params.limit||10)));
     const offset=Math.max(0,Number(params.offset||0));
     const providerKey=params.provider||'default';
+    const mode=params.mode==='custom'?'custom':'system';
+    let configVersion='system:v1';
+    if(mode==='custom'){
+     try{configVersion=`custom:${modelServerStore.inspect(context.actorId,providerKey).version}`;}catch{configVersion='custom:none';}
+    }
     onProgress({phase:'SEARCHING',state:'running'});
-    const flightKey=makeReadFlightKey(context,providerKey,{action:'search',query:params.query,limit,offset,locale:params.locale??null});
-    const raw=await singleflight.run(flightKey,()=>
-     searchProvider({query:params.query,provider:params.provider,limit,offset,locale:params.locale,signal})
-    );
+    const callSearch=()=>searchProvider({
+     query:params.query,
+     provider:params.provider,
+     limit,
+     offset,
+     locale:params.locale,
+     mode,
+     actorId:context.actorId,
+     modelServerStore,
+     traceId:context.taskId??null,
+     operationId:context.callId??null,
+     signal,
+    });
+    const shareable=searchProvider.shareable!==false&&!(mode==='system'&&searchProvider.isNativeModelTool===true);
+    const flightKey=makeReadFlightKey(context,providerKey,{action:'search',query:params.query,limit,offset,locale:params.locale??null,mode,configVersion});
+    const raw=shareable?await singleflight.run(flightKey,callSearch):await callSearch();
     onProgress({phase:'NORMALIZING_RESULTS',state:'running'});
-    const normalized=normalizeSearchResults(raw?.results,{provider:raw?.provider||providerKey,limit,offset,now});
+    const resultKind=raw?.result_kind||'search_results';
+    const normalized=normalizeSearchResults(raw?.results,{provider:raw?.provider||providerKey,limit,offset,resultKind,now});
     const ref=`web_${crypto.randomUUID().replaceAll('-','')}`;
-    refCache.set(ref,normalized);
-    return {phase:'DONE',status:'SUCCESS',result_ref:ref,summary:normalized,usage:{web_requests:1,provider:normalized.provider}};
+    const summary=Object.freeze({
+     ...normalized,
+     ...(Array.isArray(raw?.citations)?{citations:raw.citations}:{}),
+     ...(Array.isArray(raw?.sources)?{sources:raw.sources}:{}),
+     ...(Array.isArray(raw?.queries)?{queries:raw.queries}:{}),
+     ...(typeof raw?.answer_preview==='string'?{answer_preview:raw.answer_preview}:{}),
+     ...(raw?.mode?{mode:raw.mode}:{}),
+     ...(raw?.protocol?{protocol:raw.protocol}:{}),
+     ...(raw?.model?{model:raw.model}:{}),
+     dropped_unsafe_urls:normalized.dropped_unsafe_urls+(Number(raw?.dropped_unsafe_urls)||0),
+    });
+    boundedCache.set(ref,summary);
+    const usage=raw?.usage&&typeof raw.usage==='object'
+     ?{web_requests:1,provider:normalized.provider,...raw.usage}
+     :{web_requests:1,provider:normalized.provider,cost_estimate:null,usage_source:'unknown'};
+    return {phase:'DONE',status:'SUCCESS',result_ref:ref,summary,usage};
    }
 
    if(action==='fetch'||action==='extract'||action==='http.get'||action==='http.post'){
@@ -114,7 +219,7 @@ export function createWebHandler({
      const maxChars=Math.min(IMAGINE_WEB_POLICY.maxWebExtractChars,Math.max(256,Number(params['max-chars']||IMAGINE_WEB_POLICY.maxWebExtractChars)));
      const extracted=extractWebContent(fetched.bytes,{url:fetched.url,contentType:fetched.content_type,maxChars,now});
      const ref=`web_${crypto.randomUUID().replaceAll('-','')}`;
-     refCache.set(ref,extracted);
+     boundedCache.set(ref,extracted);
      return {
       phase:'DONE',
       status:'SUCCESS',
@@ -131,7 +236,7 @@ export function createWebHandler({
      };
     }
     const ref=`web_${crypto.randomUUID().replaceAll('-','')}`;
-    refCache.set(ref,fetched);
+    boundedCache.set(ref,fetched);
     return {
      phase:'DONE',
      status:fetched.ok?'SUCCESS':'ERROR',
@@ -167,32 +272,36 @@ export function createWebHandler({
     return {phase:'DONE',status:'SUCCESS',summary:modelServerStore.importConfig(context.actorId,payload,{ifVersion:params['if-version']}),usage:{web_requests:0}};
    }
    if(action==='model_server.calibrate'){
+    const dryRun=params['dry-run']==='yes'||params['dry-run']==='true';
     const res=await calibrateModelServer({
      store:modelServerStore,
      actorId:context.actorId,
      id:params.id,
      probe:probeProvider,
      apply:params.apply==='yes'||params.apply==='true',
+     dryRun,
      ifVersion:params['if-version'],
      onProgress,
      signal,
+     traceId:context.taskId??null,
     });
     return {
      phase:'DONE',
      status:res.status,
      summary:res,
-     error:res.status==='ERROR'?{code:res.error_code,location:'modules/web/providers.mjs:calibrateModelServer',reason:res.reason||res.error_code}:null,
-     usage:{web_requests:1},
+     error:res.status==='ERROR'?{code:res.error_code,location:res.location||'modules/web/providers.mjs:calibrateModelServer',reason:res.reason||res.error_code,hint:res.repair_hint??null}:null,
+     usage:{web_requests:dryRun?0:1},
     };
    }
    if(action==='model_server.test'){
-    const res=await testModelServer({store:modelServerStore,actorId:context.actorId,id:params.id,query:params.query,runner:testRunner,signal,now});
+    const dryRun=params['dry-run']==='yes'||params['dry-run']==='true';
+    const res=await testModelServer({store:modelServerStore,actorId:context.actorId,id:params.id,query:params.query,runner:testRunner,dryRun,signal,now,traceId:context.taskId??null});
     return {
      phase:'DONE',
      status:res.status,
      summary:res,
-     error:res.status==='ERROR'?{code:res.error_code,location:'modules/web/providers.mjs:testModelServer',reason:res.error_code}:null,
-     usage:{web_requests:1},
+     error:res.status==='ERROR'?{code:res.error_code,location:res.location||'modules/web/providers.mjs:testModelServer',reason:res.error_code,hint:res.repair_hint??null}:null,
+     usage:{web_requests:dryRun?0:1},
     };
    }
 

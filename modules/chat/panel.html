@@ -2107,7 +2107,17 @@ function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush){
 }
 function createRoomPlugins(room,verifyRoom,persist,flush){
  verifyRoom();
- const providers=window.clusterPluginProviders||{};
+ const rawProviders=window.clusterPluginProviders||{};
+ const nativeWebEnabled=window.O2_NATIVE_WEB_SEARCH===true||rawProviders.nativeWebSearch===true;
+ const workerWeb=nativeWebEnabled&&typeof host.request==='function'
+  ?createWorkerNativeWebProviders({request:host.request,getModelConfig:()=>config||{model:'web'}})
+  :null;
+ const providers=workerWeb?{
+  ...rawProviders,
+  ...(Object.hasOwn(rawProviders,'search')?{}:{search:workerWeb.search}),
+  ...(Object.hasOwn(rawProviders,'probe')?{}:{probe:workerWeb.probe}),
+  ...(Object.hasOwn(rawProviders,'testRunner')?{}:{testRunner:workerWeb.testRunner}),
+ }:rawProviders;
  const safeStorage=(()=>{
   try{
    const ls=window.localStorage;
