@@ -33,6 +33,12 @@ FIXTURE = r"""(() => {
     return Promise.resolve(new Response('data: '+event+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}}));
    }
   }
+  if(perf.noDeltaHold){
+   perf.started=(perf.started||0)+1;
+   return Promise.resolve(new Response(new ReadableStream({
+    start(out){init.signal.addEventListener('abort',()=>{try{out.error(init.signal.reason)}catch{}},{once:true});}
+   }),{headers:{'Content-Type':'text/event-stream'}}));
+  }
   const enc=new TextEncoder();
   let timer;
   const stream=new ReadableStream({
@@ -290,6 +296,44 @@ def main():
             assert first['room'] == second['room'] and first['task'] != second['task']
             assert not any(prompt in m['content'] for m in second['history'])
             print('Mobile Chromium: quota warning, retained history, fresh task and successful resend')
+            # A rejected request or an explicit stop before the first text
+            # delta has no assistant row. Its activity belongs to its user
+            # prompt, not the transcript tail. Exercise repeated stops, then
+            # the next completed answer and an actual IndexedDB reload.
+            def assert_run_order(root):
+                return root.evaluate("""w=>{
+                  const rows=[...w.children],find=text=>rows.find(e=>e.classList.contains('self')&&e.querySelector('.markdown')?.textContent===text);
+                  const stops=['Task stopped by quota','Early stop 1','Early stop 2'];
+                  for(const text of stops){const user=find(text),run=user?.nextElementSibling;
+                    if(!run?.classList.contains('runlog')||!run.querySelector('.runhead').textContent.includes('已停止'))return false;
+                    if(!run.nextElementSibling?.classList.contains('self'))return false;
+                  }
+                  const last=find('After interrupted tasks'),run=last?.nextElementSibling;
+                  return !!run?.classList.contains('runlog')&&run.querySelector('.runhead').textContent.includes('已完成')&&
+                    run.nextElementSibling===w.lastElementChild&&w.lastElementChild.classList.contains('msgrow')&&
+                    w.lastElementChild.querySelector('.markdown')?.textContent==='Retry succeeded';
+                }""")
+            page.evaluate("Object.assign(streamFixture,{quotaMode:'',noDeltaHold:true,started:0})")
+            for n in (1,2):
+                f.locator('#msg').fill('Early stop '+str(n))
+                f.locator('#send').tap()
+                page.wait_for_function('n=>streamFixture.started===n',arg=n)
+                expect(f.locator('#send')).to_have_attribute('aria-label','停止')
+                f.locator('#send').tap()
+                expect(f.locator('#notice')).to_contain_text('生成已停止')
+                expect(f.locator('#send')).to_have_attribute('aria-label','送出')
+            page.evaluate("Object.assign(streamFixture,{noDeltaHold:false,quotaMode:'retry'})")
+            f.locator('#msg').fill('After interrupted tasks')
+            f.locator('#send').tap()
+            expect(f.locator('.msgrow:not(.self) .markdown').last).to_have_text('Retry succeeded')
+            expect(f.locator('#send')).to_have_attribute('aria-label','送出')
+            expect(f.locator('.runlog').last.locator('.runhead')).to_contain_text('已完成')
+            assert assert_run_order(workspace),workspace.evaluate("w=>[...w.children].map(e=>[e.className,e.textContent.slice(0,80)])")
+            page.reload()
+            expect(f.locator('body')).to_have_attribute('data-ready','true')
+            assert assert_run_order(workspace),workspace.evaluate("w=>[...w.children].map(e=>[e.className,e.textContent.slice(0,80)])")
+            print('Early interruptions: three stopped activities anchored in sequence, including reload')
+
             # Real virtual transcript: unmount the active assistant row while
             # the controlled provider continues; return after completion.
             page.evaluate(r"""async()=>{
@@ -300,19 +344,37 @@ def main():
               try{
                 await s.claim(id,{create:true});
                 await s.save({id,time,customName:'Virtual stream fixture',bound:{model:'web'},
-                 messages:Array.from({length:65},(_,i)=>({role:'user',text:'History '+i+(i%7===0?'\n'+('Long variable row. '.repeat(40)):''),time,files:[],favorite:false})),
+                 messages:Array.from({length:65},(_,i)=>({role:'user',text:'History '+i+(i%7===0?'\n'+('Long variable row. '.repeat(40)):''),time,files:[],favorite:false,...([1,45,64].includes(i)?{modelTaskId:'interrupted-'+i}:{})})),
+                 archivedRuns:[1,45,64,999].map(i=>({id:'interrupted-'+i,chat:id,state:2,tokens:null,rows:[]})),
                  pending:[],favoriteFiles:[],draft:''},{keepActive:true});
               }finally{s.close();}
             }""")
             page.locator('#workspaceHistory').click()
             f.locator('.history-row[data-room="virtual-stream-fixture"]').click()
             expect(f.locator('.msgrow')).to_have_count(20)
+            expect(f.locator('.runlog[data-run-id="interrupted-45"]')).to_have_count(1)
+            expect(f.locator('.runlog[data-run-id="interrupted-64"]')).to_have_count(1)
+            expect(f.locator('.runlog[data-run-id="interrupted-1"]')).to_have_count(0)
+            expect(f.locator('.runlog[data-run-id="interrupted-999"]')).to_have_count(0)
             workspace.evaluate('w=>w.scrollTop=0')
             expect(f.locator('.msgrow')).to_have_count(40)
             workspace.evaluate('w=>w.scrollTop=0')
             expect(workspace).to_have_attribute('data-virtual','')
+            # The third batch has 60 of 65 messages. Load the final five
+            # before asserting the first prompt's activity is mounted.
+            older=f.locator('.older-messages:not(.newer-messages)')
+            workspace.evaluate("w=>{const b=w.querySelector('.older-messages:not(.newer-messages)');if(b&&!b.disabled)b.click()}")
+            expect(older).to_have_count(0)
+            workspace.evaluate('w=>w.scrollTop=0')
+            expect(f.locator('.msgrow').first).to_contain_text('History 0')
+            expect(f.locator('.runlog[data-run-id="interrupted-1"]')).to_have_count(1)
+            expect(f.locator('.runlog[data-run-id="interrupted-64"]')).to_have_count(0)
+            assert workspace.evaluate('''w=>[...w.querySelectorAll('.runlog')].every(r=>r.dataset.anchorSide==='after'&&r.previousElementSibling?.classList.contains('self')&&r.previousElementSibling.textContent.includes('History '+r.dataset.runId.split('-').at(-1)))''')
             workspace.evaluate('w=>w.scrollTop=w.scrollHeight')
             expect(f.locator('.msgrow').last).to_contain_text('History 64')
+            expect(f.locator('.runlog[data-run-id="interrupted-64"]')).to_have_count(1)
+            expect(f.locator('.runlog[data-run-id="interrupted-1"]')).to_have_count(0)
+            expect(f.locator('.runlog[data-run-id="interrupted-999"]')).to_have_count(0)
             page.evaluate(r"Object.assign(streamFixture,{quotaMode:'',header:'# Virtual continuation\n\n',deltas:0,release:false})")
             f.locator('#msg').fill('Continue while offscreen')
             f.locator('#send').tap()
