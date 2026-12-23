@@ -1,3 +1,9 @@
+// S6 (PRD-26..PRD-30): Unified Tool Activity Descriptor, 6-locale phase labels,
+// per-task progress throttling, and accessible UI painting (shared across
+// Imagine, Web, WPS, and Artifact without breaking existing PDF/Stream behavior).
+import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
+
+const LOCALES=['zh','en','fr','ja','es','hi'];
 const phases={
  PDF_REVIEW_RENDERING:['準備頁面影像','Preparing a page image','Préparation de l’image de la page','ページ画像を準備中','Preparando la imagen de la página','पृष्ठ की छवि तैयार हो रही है'],
  PDF_REVIEW_PAGE_READY:['頁面影像已備妥','Page image ready','Image de la page prête','ページ画像の準備完了','Imagen de la página lista','पृष्ठ की छवि तैयार है'],
@@ -21,20 +27,166 @@ const phases={
  WAIT_CHUNK:['等待切片','Waiting for chunks','En attente de blocs','待機中','Esperando bloques','खंड की प्रतीक्षा'],
  PAUSED:['已暫停','Paused','En pause','一時停止','Pausado','रुका'],
  COMMITTING:['提交中','Committing','Validation en cours','確定中','Confirmando','प्रतिबद्ध किया जा रहा है'],
- COMMITTED:['已提交','Committed','Validé','確定','Confirmado','प्रतिबद्ध']
+ COMMITTED:['已提交','Committed','Validé','確定','Confirmado','प्रतिबद्ध'],
+ // Imagine phases (PRD-27)
+ VALIDATING_INPUT:['驗證輸入','Validating input','Validation de l’entrée','入力を検証中','Validando entrada','इनपुट जाँच रहा है'],
+ PREPARING_PROVIDER:['準備模型供應商','Preparing provider','Préparation du fournisseur','プロバイダ準備中','Preparando proveedor','प्रदाता तैयार हो रहा है'],
+ GENERATING:['生成圖片中','Generating image','Génération d’image','画像を生成中','Generando imagen','चित्र बन रहा है'],
+ ANALYZING:['分析圖片中','Analyzing image','Analyse de l’image','画像を分析中','Analizando imagen','चित्र विश्लेषण'],
+ EDITING:['編輯圖片中','Editing image','Édition de l’image','画像を編集中','Editando imagen','चित्र संपादन'],
+ PROCESSING_IMAGE:['處理圖片中','Processing image','Traitement de l’image','画像を処理中','Procesando imagen','चित्र प्रसंस्करण'],
+ SAVING_REFERENCE:['儲存圖片引用','Saving image reference','Enregistrement de la référence','参照を保存中','Guardando referencia','संदर्भ सहेजा जा रहा है'],
+ PUBLISHING_TO_CHAT:['發布至聊天室','Publishing to chat','Publication dans le chat','チャットへ公開中','Publicando al chat','चैट में प्रकाशित'],
+ // Web phases (PRD-28)
+ RESOLVING_PROVIDER:['解析搜尋供應商','Resolving provider','Résolution du fournisseur','プロバイダ解決中','Resolviendo proveedor','प्रदाता खोज रहा है'],
+ SEARCHING:['搜尋網路中','Searching web','Recherche Web','Web を検索中','Buscando en la web','वेब खोज रहा है'],
+ CONNECTING:['建立安全連線','Connecting safely','Connexion sécurisée','安全に接続中','Conectando de forma segura','सुरक्षित कनेक्शन'],
+ FETCHING:['擷取網頁中','Fetching page','Récupération de la page','ページを取得中','Obteniendo página','पृष्ठ ला रहा है'],
+ EXTRACTING:['提取純文字與連結','Extracting content','Extraction du contenu','本文を抽出中','Extrayendo contenido','सामग्री निकाल रहा है'],
+ NORMALIZING_RESULTS:['整理搜尋結果','Normalizing results','Normalisation des résultats','結果を整理中','Normalizando resultados','परिणाम व्यवस्थित'],
+ PUBLISHING_SOURCES:['整理來源引用','Publishing sources','Publication des sources','ソースを公開中','Publicando fuentes','स्रोत प्रकाशित'],
+ // Web calibration phases
+ LOADING_DEFAULT:['載入預設設定','Loading default config','Chargement par défaut','既定設定を読込中','Cargando configuración','डिफ़ॉल्ट लोड हो रहा है'],
+ VALIDATING_SCHEMA:['驗證設定結構','Validating schema','Validation du schéma','スキーマ検証中','Validando esquema','स्कीमा जाँच'],
+ PROBING_PROVIDER:['探測供應商能力','Probing provider','Test du fournisseur','プロバイダを探索中','Sondeando proveedor','प्रदाता जांच रहा है'],
+ ANALYZING_RESPONSE:['分析回應特徵','Analyzing response','Analyse de la réponse','応答を解析中','Analizando respuesta','प्रतिक्रिया विश्लेषण'],
+ PROPOSING_MAPPING:['產生校準建議','Proposing mapping','Proposition de mappage','マッピングを提案中','Proponiendo mapeo','मैपिंग प्रस्तावित'],
+ APPLYING_ON_CONFIRMATION:['套用校準設定','Applying config','Application de la config','設定を適用中','Aplicando configuración','विन्यास लागू'],
+ DONE:['完成','Done','Terminé','完了','Listo','पूर्ण'],
 };
+
+const TOOL_ICONS=Object.freeze({
+ 'imagine.generate':'sparkles',
+ 'imagine.analyze':'eye',
+ 'imagine.edit':'sliders',
+ 'imagine.inspect':'image',
+ 'imagine.convert':'image',
+ 'imagine.resize':'image',
+ 'imagine.crop':'image',
+ 'web.search':'search',
+ 'web.fetch':'globe',
+ 'web.extract':'file-text',
+ 'web.http.get':'globe',
+ 'web.http.post':'globe',
+ 'web.model_server.calibrate':'wrench',
+ 'web.model_server.test':'wrench',
+ 'default':'tool',
+});
+
+const STATE_VALUES=new Set(['queued','running','processing','done','stopped','error']);
+
+export function phaseLabel(phase,lang='en'){
+ const row=phases[phase];
+ if(!row)return '';
+ const idx=LOCALES.indexOf(lang);
+ return row[idx>=0?idx:1]||row[1];
+}
+
+export function formatActivitySummary(summary){
+ if(summary===null||summary===undefined)return null;
+ if(typeof summary==='string'){
+  const sanitized=summary.replace(/(https?:\/\/[^\s?#]+)\?[^\s#]*/gi,'$1').trim();
+  return sanitized?sanitized.slice(0,240):null;
+ }
+ if(typeof summary!=='object')return null;
+ if(summary.kind==='image_result'&&Number.isSafeInteger(summary.count)){
+  return `${summary.count} image(s)`;
+ }
+ if(summary.kind==='vision_analysis'&&typeof summary.text==='string'){
+  return formatActivitySummary(summary.text);
+ }
+ if(Array.isArray(summary.results)){
+  return `${summary.results.length} result(s)`;
+ }
+ if(typeof summary.title==='string'&&summary.title.trim()){
+  return formatActivitySummary(summary.title);
+ }
+ if(typeof summary.url==='string'){
+  try{
+   const parsed=new URL(summary.url);
+   return `${parsed.origin}${parsed.pathname}`.slice(0,240);
+  }catch{
+   return null;
+  }
+ }
+ return null;
+}
+
+/**
+ * PRD-26: Normalize any tool event (Imagine, Web, WPS, Artifact) into the
+ * pure data-driven Unified Tool Activity Descriptor.
+ */
+export function normalizeToolActivity(event={},lang='en'){
+ const tool=String(event.tool||event.plugin||'tool');
+ const action=String(event.action||'run');
+ const rawState=String(event.state||'running').toLowerCase();
+ const state=STATE_VALUES.has(rawState)?rawState:'running';
+ const phase=typeof event.phase==='string'&&event.phase?event.phase:(state==='done'?'DONE':'');
+ const label=phaseLabel(phase,lang)||String(event.label||phase||action);
+ const key=`${tool}.${action}`;
+ const icon=event.icon||TOOL_ICONS[key]||TOOL_ICONS[tool]||'tool';
+ const done=Number.isSafeInteger(event.done)&&event.done>=0?event.done:null;
+ const total=Number.isSafeInteger(event.total)&&event.total>0?event.total:null;
+ const unit=typeof event.unit==='string'?event.unit:null;
+ const summary=formatActivitySummary(event.summary);
+ const error=event.error!=null?String(event.error).slice(0,240):null;
+ return Object.freeze({tool,action,phase,state,label,icon,done,total,unit,summary,error});
+}
+
+/**
+ * PRD-30 / Activity Motion Spec: Throttle high-frequency progress updates per task_id,
+ * while guaranteeing terminal states (done, stopped, error) are never dropped.
+ */
+export function createActivityThrottle({intervalMs=IMAGINE_WEB_POLICY.activityThrottleMs,now=Date.now}={}){
+ const lastEmit=new Map();
+ return Object.freeze({
+  shouldEmit(taskId,state){
+   if(['done','stopped','error'].includes(String(state||'').toLowerCase())){
+    lastEmit.delete(taskId);
+    return true;
+   }
+   const t=now();
+   const prev=lastEmit.get(taskId)??-Infinity;
+   if(t-prev>=intervalMs){
+    lastEmit.set(taskId,t);
+    return true;
+   }
+   return false;
+  },
+ });
+}
+
 export function paintActivity(node,row,lang){
  if(!node||!row.phase||!Object.hasOwn(phases,row.phase))return;
- const label=phases[row.phase][['zh','en','fr','ja','es','hi'].indexOf(lang)]||phases[row.phase][1];
+ const label=phaseLabel(row.phase,lang);
  let detail=node.querySelector('.phase');
  if(!detail){detail=document.createElement('small');detail.className='phase';node.querySelector('div').append(detail)}
  const pdf=(row.phase.startsWith('PDF_')||row.phase.startsWith('TYPST_'))||['INSPECTING','VISUAL_CHECK'].includes(row.phase);
- detail.textContent=(pdf?'PDF · ':'STREAM · ')+label;
+ const isImagine=row.tool==='imagine'||['VALIDATING_INPUT','PREPARING_PROVIDER','GENERATING','ANALYZING','EDITING','PROCESSING_IMAGE','SAVING_REFERENCE','PUBLISHING_TO_CHAT'].includes(row.phase);
+ const isWeb=row.tool==='web'||['RESOLVING_PROVIDER','SEARCHING','CONNECTING','FETCHING','EXTRACTING','NORMALIZING_RESULTS','PUBLISHING_SOURCES','LOADING_DEFAULT','VALIDATING_SCHEMA','PROBING_PROVIDER','ANALYZING_RESPONSE','PROPOSING_MAPPING','APPLYING_ON_CONFIRMATION'].includes(row.phase);
+ const prefix=pdf?'PDF · ':isImagine?'IMAGINE · ':isWeb?'WEB · ':'STREAM · ';
+ detail.textContent=prefix+label;
+ detail.setAttribute('aria-live','polite');
  if(row.phase==='PDF_REPAIR'&&row.total>0){detail.append(' · '+row.done+' / '+row.total);return}
  if(row.total>0&&Number.isSafeInteger(row.done)&&row.done>=0&&row.done<=row.total){
   const bar=document.createElement('progress');bar.max=row.total;bar.value=row.done;bar.setAttribute('aria-label',label);
-  detail.append(' · '+Math.floor(100*row.done/row.total)+'% · '+row.done.toLocaleString()+' / '+row.total.toLocaleString()+(pdf?'':' B'),bar);
- }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING','PDF_REVIEW_RENDERING'].includes(row.phase)){
+  const unitSuffix=row.unit?` ${row.unit}`:(pdf?'':' B');
+  detail.append(' · '+Math.floor(100*row.done/row.total)+'% · '+row.done.toLocaleString()+' / '+row.total.toLocaleString()+unitSuffix,bar);
+ }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING','PDF_REVIEW_RENDERING','GENERATING','SEARCHING','FETCHING','PROBING_PROVIDER'].includes(row.phase)){
   const bar=document.createElement('progress');bar.setAttribute('aria-label',label);detail.append(bar);
+ }
+ if((isImagine||isWeb)&&(row.summary||row.error)&&['done','error','stopped'].includes(row.state)){
+  const text=row.error?String(row.error):(formatActivitySummary(row.summary)||'');
+  if(text){
+   let extra=node.querySelector('details.activity-details');
+   if(!extra){
+    extra=document.createElement('details');
+    extra.className='activity-details';
+    const sum=document.createElement('summary');
+    extra.append(sum);
+    node.querySelector('div').append(extra);
+   }
+   extra.querySelector('summary').textContent=text;
+  }
  }
 }

@@ -4,6 +4,8 @@ import {digest,sessionToken} from './google-oauth.mjs';
 import {APP_VERSION} from './core/main-core.mjs';
 import {TEXT_PLUGIN_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
+import {defaultPluginRegistry} from '../../modules/plugin-core/registry.mjs';
+import {parsePluginCommand} from '../../modules/plugin-core/gateway.mjs';
 const MAX=8*1024*1024, encoder=new TextEncoder(), decoder=new TextDecoder();
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 const response=(value,status=200,headers={})=>Response.json(value,{status,headers:{'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -88,7 +90,7 @@ export async function agentRoute(request,env,db){
    if(msg.jsonrpc!=='2.0'||typeof msg.method!=='string')return rpcError(-32600,'Invalid Request');
    if(msg.method==='notifications/initialized'&&msg.id===undefined)return new Response(null,{status:202});
    if(msg.id===undefined)return new Response(null,{status:202});
-   if(msg.method==='initialize')return rpc({protocolVersion:protocols.has(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{}},serverInfo:{name:'Cluster-New-o2',version:APP_VERSION}});
+   if(msg.method==='initialize')return rpc({protocolVersion:protocols.has(msg.params?.protocolVersion)?msg.params.protocolVersion:'2025-11-25',capabilities:{tools:{},plugins:defaultPluginRegistry.toMcpMetadata()},serverInfo:{name:'Cluster-New-o2',version:APP_VERSION}});
    if(msg.method==='ping')return rpc({});
    if(msg.method==='tools/list')return rpc({tools:[tool]});
    if(msg.method!=='tools/call')return rpcError(-32601,'Method not found');
@@ -116,7 +118,10 @@ export async function agentRoute(request,env,db){
     return result({status:phase,task_id:args.task_id,...t,wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:adaptivePollIntervalMs({status:phase,ageMs:t.age_ms??0,online:row.state==='CLAIMED'||session.online})});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
-   try{parse(args.command,64,{internal:true})}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
+   try{
+    if(/^(?:imagine|web)\s/.test(args.command))parsePluginCommand(args.command);
+    else parse(args.command,64,{internal:true});
+   }catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
    if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:adaptivePollIntervalMs({status:'QUEUED',ageMs:0,online:session.online})});}
    const busy=await a.busy(session.id);

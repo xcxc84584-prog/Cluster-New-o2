@@ -196,6 +196,7 @@ import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
 import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,isTextFile,markdownText} from "./artifact-host.mjs";
+import {createChatPlugins} from "./plugin-host.mjs";
 import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,virtualRange} from './loading.mjs';
 import {isMindMapRoom,openChatStore} from "./storage.mjs";
 'use strict';
@@ -1907,10 +1908,14 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   execution.signal.throwIfAborted();
   if(disposed||!ready||store!==originStore||!execution.current()||!canContinue())throw Object.assign(Error('CHAT_FOREGROUND_REQUIRED'),{code:'CHAT_FOREGROUND_REQUIRED'});
  };
- let runArtifacts;
+ let runArtifacts,runPlugins;
  const roomArtifacts=()=>{
   needsRoom();
   return runArtifacts??=createRoomArtifacts(id,originStore,needsRoom,persist,flush);
+ };
+ const roomPlugins=()=>{
+  needsRoom();
+  return runPlugins??=createRoomPlugins(id,needsRoom,persist,flush);
  };
  const linker=createChatLinker({
   request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;return host.request(...args);},
@@ -1922,7 +1927,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  const artifactTarget={id:runId,choose:()=>answer,attach:addAnswer};
  let paused=false;
  try{
- const outcome=await linker.run({beforeToolRound:canContinue,messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>roomArtifacts().run(options,artifactTarget),emit:event=>{
+ const outcome=await linker.run({beforeToolRound:canContinue,messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),emit:event=>{
   if(disposed||!execution.current())return;
   if(event.type==='snapshot'){run.snapshot=event.snapshot;persist();}
   if(event.type==='tool'){
@@ -2054,6 +2059,22 @@ function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush){
    }
    if(at>=0)msg.files.splice(at,1,next);else msg.files.push(next);
    target.updated=next;target.attach();await persist(target.original?{libraryEdits:[msg]}:undefined);await flush();
+   if(room===chatId&&view!=='chat'&&!fileIO&&!selectionMode){resetLibrary();void loadLibrary();}
+  },
+ });
+}
+function createRoomPlugins(room,verifyRoom,persist,flush){
+ verifyRoom();
+ const providers=window.clusterPluginProviders||{};
+ return createChatPlugins({actorId:host.actor,roomId:room,providers,
+  authorize:async ctx=>{verifyRoom();if(typeof providers.authorize==='function')return providers.authorize(ctx);return !ctx.requiresConsent;},
+  audit:event=>host.audit(event),
+  publish:async(target,next,guard)=>{
+   guard();verifyRoom();
+   const msg=target.choose(next);
+   const at=msg.files.findIndex(f=>f._file===next._file);
+   if(at>=0)msg.files.splice(at,1,next);else msg.files.push(next);
+   target.updated=next;target.attach();await persist();await flush();
    if(room===chatId&&view!=='chat'&&!fileIO&&!selectionMode){resetLibrary();void loadLibrary();}
   },
  });

@@ -49,6 +49,14 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/mind-map-note/index.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/mind-map-note/loading.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/mind-map-note").exists())
+        self.assertTrue((root/"backend/dist/assets/plugin-core/gateway.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/plugin-core/task-ledger.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/imagine/adapter.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/web/engine.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/chat/plugin-host.mjs").is_file())
+        self.assertFalse((root/"pages-dist/assets/plugin-core").exists())
+        self.assertFalse((root/"pages-dist/assets/imagine").exists())
+        self.assertFalse((root/"pages-dist/assets/web").exists())
 
     def test_pdfjs_and_fonts_are_required_worker_assets(self):
         builder.build(worker_only=True)
