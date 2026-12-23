@@ -253,3 +253,20 @@ export function recoverOriginalNote(db,account,id,name){
   };
  });
 }
+
+// Backup import is owner-only and never replaces a live project or tombstone.
+// Publish the complete graph, encrypted attachment chunks and search index in
+// a single transaction after the portable input has been validated.
+export function hasProjectKey(db,account,id){return transaction(db,[PROJECTS],'readonly',(tx,set)=>{
+ const req=tx.objectStore(PROJECTS).getKey(projectKey(account,id));req.onsuccess=()=>set(req.result!==undefined);
+})}
+export function importBackupProject(db,row,nodes,edges,chunks){
+ return transaction(db,[...STORES,...GRAPH_STORES],'readwrite',(tx,set)=>{
+  tx.objectStore(PROJECTS).add(row);addPostings(tx.objectStore(POSTINGS),row);
+  for(const node of nodes)tx.objectStore('map-nodes').add(node);
+  for(const edge of edges)tx.objectStore('map-edges').add(edge);
+  for(const [key,record] of chunks)tx.objectStore('map-file-data').add(record,key);
+  tx.objectStore('map-revisions').add({actor:row.accountId,note:row.id,revision:0,count:nodes.length});
+  advanceRevision(tx,row.accountId,set);
+ });
+}

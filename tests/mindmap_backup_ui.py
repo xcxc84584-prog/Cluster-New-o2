@@ -1,0 +1,125 @@
+"""Portable note backup with real Chromium IndexedDB/OPFS and mounted-file registry.
+The native picker is a controlled OPFS handle, not a physical-device picker."""
+import os, subprocess, json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from playwright.sync_api import sync_playwright, expect
+
+ROOT=Path(__file__).resolve().parents[1]
+ACTOR="""async()=>{const a=(await(await fetch('/api/v1/auth/session',{method:'POST'})).json()).output;return JSON.stringify([a.kind||'google',a.id])}"""
+PICKER="""async raw=>{const root=await navigator.storage.getDirectory(),h=await root.getFileHandle('backup.cluster-notes',{create:true});const w=await h.createWritable();await w.write(raw);await w.close();window.showOpenFilePicker=async()=>[h];window.showSaveFilePicker=async()=>h;}"""
+PERMIT="""async actor=>{const {openMountStorage}=await import('/assets/permission-registry/mount-storage.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs');const m=await openMountStorage(),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{const rows=await m.list(actor),id=localStorage.getItem('cluster-o2:note-backup-mount:'+actor);if(!rows.some(x=>x.id===id&&x.name==='backup.cluster-notes'))throw Error('not in shared mount registry');await r.set(id,{R:'A',W:'A',X:'-',D:'-'});return id}finally{r.dispose();m.close();p.close()}}"""
+READ="""async()=>await (await (await navigator.storage.getDirectory()).getFileHandle('backup.cluster-notes')).getFile().then(f=>f.text())"""
+
+def main():
+    with TemporaryDirectory() as temp, sync_playwright() as p:
+        key,cert=(str(Path(temp)/n) for n in ('key.pem','cert.pem'))
+        subprocess.run(['openssl','req','-newkey','rsa:2048','-nodes','-x509','-days','1','-subj','/CN=127.0.0.1','-keyout',key,'-out',cert],check=True,capture_output=True)
+        server=subprocess.Popen(['node',str(ROOT/'tests/fixtures/oauth-ui.mjs'),key,cert,'notes'],stdout=subprocess.PIPE,text=True)
+        try:
+            origin=server.stdout.readline().strip()
+            browser=p.chromium.launch(executable_path=os.environ.get('CHROMIUM_EXECUTABLE'))
+            errors=[]
+            def device(raw):
+                ctx=browser.new_context(ignore_https_errors=True,viewport={'width':390,'height':800},has_touch=True)
+                page=ctx.new_page();page.on('pageerror',lambda e:errors.append(str(e)))
+                page.goto(origin+'/signin');page.get_by_role('link',name='Google 登入').click();page.wait_for_url(origin+'/cloud/workspace')
+                actor=page.evaluate(ACTOR);page.evaluate(PICKER,raw)
+                page.locator('#notesNav').evaluate('e=>e.click()')
+                note=page.locator('#notesWorkspace');expect(note.locator('.note-head')).to_be_visible()
+                expect(note.locator('.note-local-storage')).to_contain_text('未啟用')
+                return ctx,page,actor,note
+            ctx,page,actor,note=device('')
+            # Real note, graph, independent encrypted upload and chat in the first device.
+            note.locator('[data-action=create-note]').click();note.locator('.note-dialog input').fill('Portable note');note.locator('.note-dialog button[type=submit]').click()
+            canvas=note.locator('.mm-root');expect(canvas).to_be_visible()
+            ids=page.evaluate("""async actor=>{
+             const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs');
+             const note=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId,db=await L.openDb(),s=await openChatStore(actor),g=G.createGraphStore(db,actor,note);
+             try{
+              const upload=await G.prepareOwnedAttachment(new File(['# Portable attachment'],'portable.md',{type:'text/markdown'}),s.mindMapFileCodec(note,'file'));
+              const large=await G.prepareOwnedAttachment(new File([new Uint8Array(400000).fill(42)],'large.bin',{type:'application/octet-stream'}),s.mindMapFileCodec(note,'group',1,'large'));
+              const short=await G.prepareOwnedAttachment(new File(['group member'],'small.txt',{type:'text/plain'}),s.mindMapFileCodec(note,'group',1,'small'));
+              await g.mutate(0,[{op:'create',id:'chat',type:'chat',name:'Portable chat',x:40,y:40},{op:'create',id:'file',type:'attachment',name:'portable.md',x:40,y:150},{op:'create',id:'group',type:'attachment',name:'Portable group',x:260,y:150},{op:'connect',id:'chat',to:'file'},{op:'connect',id:'chat',to:'group'}],()=>{},new Map([['file',upload],['group',[{id:'large',...large},{id:'small',...short}]]]));
+              const node=(await g.read('chat')).node;await s.ensureMapRoom(node);
+              await s.claim(node.chatId,{waitMs:1500});
+              await s.save({id:node.chatId,_mindMap:{note,node:'chat'},customName:'Portable chat',time:'2026-12-23T00:00:00.000Z',draft:'Draft across devices',bound:{model:'none'},usage:[],run:{id:'run-1',chat:node.chatId,state:2,tokens:12,checkpoint:{status:'ROUND_READY',history:'fixture-checkpoint-never-exported'},rows:[{id:'tool-1',op:'READ',target:'hello.txt',state:'stopped',durationMs:8,resultSummary:{bytes:5}}]},archivedRuns:[],pending:[],favoriteFiles:[],messages:[{role:'user',format:'md',modelTaskId:'run-1',text:'Portable conversation',time:'2026-12-23T00:00:00.000Z',files:[{name:'hello.txt',type:'text/plain',size:5,data:'data:text/plain;base64,aGVsbG8='}],favorite:true}]},{credential:'fixture-secret-never-exported',keepActive:true});
+              s.release(node.chatId);return {note,chat:node.chatId};
+             }finally{s.close();db.close()}
+            }""",actor)
+            page.locator('#workspaceNoteBack').click()
+            def mount_and_grant(page,note,actor,create=False):
+                note.locator('.note-local-storage').click()
+                dialog=note.locator('.note-backup-dialog')
+                dialog.get_by_role('button',name='建立備份檔案' if create else '掛載備份檔案').click()
+                expect(dialog.locator('.note-backup-status')).to_contain_text('BACKUP_RWXD_DENIED')
+                expect(note.locator('.note-local-storage')).to_contain_text('已啟用')
+                page.evaluate(PERMIT,actor)
+                dialog.get_by_role('button',name='重新讀取並導入').click()
+                expect(dialog.locator('.note-backup-status')).to_contain_text('已導入')
+                expect(dialog.locator('.note-backup-status')).not_to_contain_text('失敗')
+                dialog.get_by_role('button',name='關閉').click()
+            mount_and_grant(page,note,actor,True)
+            # Same mount is in the existing management store. Header stays aligned.
+            for width in (320,390,1024):
+                page.set_viewport_size({'width':width,'height':800})
+                assert note.locator('.note-title-row').evaluate("""e=>{const h=e.querySelector('h2').getBoundingClientRect(),b=e.querySelector('button').getBoundingClientRect(),r=e.getBoundingClientRect();return h.right<=b.left&&Math.abs(b.right-r.right)<1&&Math.abs((h.top+h.bottom-b.top-b.bottom)/2)<2}""")
+            note.locator('.note-card').filter(has_text='Portable note').click()
+            expect(canvas).to_be_visible()
+            toggle=page.locator('#workspaceMapToggle')
+            def open_menu():
+                if toggle.get_attribute('aria-expanded')!='true':toggle.click()
+                expect(canvas.locator('[data-action=submit]')).to_be_visible()
+            def commit(mode,expected='已提交並驗證備份'):
+                open_menu()
+                canvas.locator('[data-action=submit]').click()
+                expect(canvas.locator('.mm-side button')).to_have_count(4)
+                canvas.get_by_role('button',name=mode,exact=True).click()
+                d=note.locator('.note-backup-dialog');d.get_by_role('button',name='確認提交').click()
+                expect(d.locator('.note-backup-status')).to_contain_text(expected)
+                d.get_by_role('button',name='關閉' if expected=='已提交並驗證備份' else '取消').click()
+                # Toggling resets second-level menu to the original initial menu.
+                if toggle.get_attribute('aria-expanded')=='true':toggle.click()
+                return page.evaluate(READ)
+            open_menu();expect(canvas.locator('[data-action=submit]')).to_contain_text('未同步')
+            full=commit('完整備份')
+            assert 'fixture-secret-never-exported' not in full and 'fixture-checkpoint-never-exported' not in full
+            repo=json.loads(full);assert len(repo['notes'])==1 and repo['notes'][0]['deltas']==[]
+            open_menu();expect(canvas.locator('[data-action=submit] .mm-sync-status')).to_have_count(0)
+            def rename_node(name):
+                page.evaluate("""async ([actor,note,name])=>{const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs'),db=await L.openDb();try{const g=G.createGraphStore(db,actor,note);await g.mutate((await g.info()).revision,[{op:'rename',id:'file',name}]);const c=new BroadcastChannel('cluster-o2:mindmap:'+JSON.stringify([actor,note]));c.postMessage({});c.close()}finally{db.close()}}""",[actor,ids['note'],name])
+            page.evaluate("""async actor=>{const {openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{await r.set(localStorage.getItem('cluster-o2:note-backup-mount:'+actor),{R:'A',W:'-',X:'-',D:'-'})}finally{r.dispose();p.close()}}""",actor)
+            assert commit('完整備份','BACKUP_RWXD_DENIED')==full
+            page.evaluate(PERMIT,actor)
+            rename_node('updated.md');open_menu();expect(canvas.locator('[data-action=submit]')).to_contain_text('未同步')
+            diff=commit('差異備份')
+            delta=json.loads(diff)['notes'][0]['deltas'];assert len(delta)==1 and delta[0]['kind']=='differential' and 'node:file' in delta[0]['put']
+            rename_node('latest.md');inc=commit('增量備份')
+            delta=json.loads(inc)['notes'][0]['deltas'];assert len(delta)==2 and delta[1]['kind']=='incremental' and delta[1]['parent']==delta[0]['hash']
+            # Simulate another device committing a different valid version into
+            # the same repository. A differential/incremental commit must stop.
+            remote=page.evaluate("""async id=>{const F=await import('/assets/mind-map-note/backup-format.mjs');const h=await(await navigator.storage.getDirectory()).getFileHandle('backup.cluster-notes'),{repo,heads}=await F.decodeRepository(await (await h.getFile()).text()),records=heads.get(id).records;records.meta={...records.meta,name:'Remote edit'};const next=await F.commitEntry(repo,id,records,'full',null);const raw=F.encodeRepository(next.repo),w=await h.createWritable();await w.write(raw);await w.close();return raw}""",ids['note'])
+            rename_node('local-wins.md')
+            assert commit('增量備份','備份版本衝突')==remote
+            assert commit('差異備份','備份版本衝突')==remote
+            final=commit('完整備份')
+            assert json.loads(final)['notes'][0]['full']['records']['meta']['name']=='Portable note'
+            # Independent browser profile/device imports the portable file.
+            ctx2,page2,actor2,note2=device(final);assert actor2==actor
+            mount_and_grant(page2,note2,actor2)
+            expect(note2.locator('.note-card').filter(has_text='Portable note')).to_be_visible()
+            verification=page2.evaluate("""async ([actor,ids])=>{const B=await import('/assets/mind-map-note/backup-data.mjs'),F=await import('/assets/mind-map-note/backup-format.mjs'),L=await import('/assets/mind-map-note/loading.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs'),db=await L.openDb(),s=await openChatStore(actor);
+              try{const snapshot=await B.collectNote(db,actor,ids.note,s),h=await(await navigator.storage.getDirectory()).getFileHandle('backup.cluster-notes'),{heads}=await F.decodeRepository(await(await h.getFile()).text());return {same:snapshot.hash===heads.get(ids.note).hash,chat:snapshot.records['chat:chat'].messages[0].text,attachment:atob(snapshot.records['file:file:single']),edge:snapshot.records['edge:chat:file'],draft:snapshot.records['chat:chat'].draft,large:atob(snapshot.records['file:group:large']).length,small:atob(snapshot.records['file:group:small'])}}finally{db.close();s.close()}}""",[actor2,ids])
+            assert verification=={'same':True,'chat':'Portable conversation','attachment':'# Portable attachment','edge':{'from':'chat','to':'file'},'draft':'Draft across devices','large':400000,'small':'group member'},verification
+            # Same key never overwrites a local rename on re-import.
+            page2.evaluate("""async ([actor,note])=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{await L.manageProject(db,actor,await L.readProject(db,actor,note),'Keep local edit')}finally{db.close()}}""",[actor2,ids['note']])
+            note2.locator('.note-local-storage').click();d2=note2.locator('.note-backup-dialog');d2.get_by_role('button',name='重新讀取並導入').click()
+            expect(d2.locator('.note-backup-status')).to_contain_text('保留本機 1');d2.get_by_role('button',name='前往掛載管理').click()
+            expect(page2.locator('#permissionHost').get_by_text('backup.cluster-notes',exact=True)).to_be_visible()
+            expect(page2.locator('#permissionHost').get_by_role('button',name='0C',exact=True)).to_be_visible()
+            assert page2.evaluate("""async ([actor,note])=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{return(await L.readProject(db,actor,note)).name}finally{db.close()}}""",[actor2,ids['note']])=='Keep local edit'
+            assert not errors,errors
+            print('Real mounted OPFS file: full/differential/incremental, conflicts, cross-device re-encryption, local-key preservation')
+            ctx2.close();ctx.close();browser.close()
+        finally:server.terminate();server.wait(timeout=10)
+if __name__=='__main__':main()

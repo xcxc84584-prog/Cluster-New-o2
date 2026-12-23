@@ -11,6 +11,7 @@ export const RENDER_POLICY=Object.freeze({markdownRenderBytes:2*MiB,markdownSour
  pdfIndex:Object.freeze({schema:1,pageBytes:128*KiB,memoryBytes:2*MiB,diskBytes:16*MiB,maxEntries:4096,maxIdentifiers:8})
 });
 export const CHAT_LOADING_POLICY=Object.freeze({pageMessages:20,chatRowsLow:80,chatRowsHigh:120,virtualRowsMin:20,virtualRowsMax:40,virtualOverscan:8,virtualEstimatePx:84,virtualHeightEntries:1024,libraryRowsLow:30,libraryRowsHigh:60,thumbnailSide:256,inlineSide:512,previewSide:1280,thumbnailMemoryBytes:32*MiB,thumbnailMemoryEntries:256,thumbnailDiskBytes:128*MiB,thumbnailDiskEntries:1024,thumbnailMaxBytes:2*MiB,thumbnailWorkersLow:1,thumbnailWorkersHigh:2,thumbnailTimeoutMs:15000,markdownCacheBytes:8*MiB,markdownCacheEntries:128,markdownCacheSourceChars:65536,markdownCacheNodes:1000});
+export const NOTE_BACKUP_POLICY=Object.freeze({fileBytes:64*MiB,notes:2000,records:40000,nodes:10000,chain:64,messages:10000});
 export const MINDMAP_POLICY=Object.freeze({tile:256,width:184,height:72,limit:240,page:50,batch:100,degree:64,maxCoordinate:1048576,minZoom:.35,maxZoom:3,overscan:160,maxTiles:512,cache:480});
 export const NOTE_LOADING_POLICY=Object.freeze({page:20,cache:100,overscan:6,rowHeight:76,scan:128,migration:64,debounce:160});
 export const RECYCLE_LOADING_POLICY=Object.freeze({page:6,debounce:160,prefetchPx:72,yieldMs:24});

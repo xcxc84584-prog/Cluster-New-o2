@@ -1,0 +1,34 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {emptyRepository,encodeRepository,decodeRepository,commitEntry,materialize} from '../../modules/mind-map-note/backup-format.mjs';
+const id='note1';
+const snapshot=(name,nodes={})=>({meta:{id,name,createdAt:0},...nodes});
+test('full, differential and incremental reconstruct exact snapshots and enforce conflict baseline',async()=>{
+ const full=await commitEntry(emptyRepository(),id,snapshot('A',{'node:n1':{name:'One'}}),'full',null);
+ const diff=await commitEntry(full.repo,id,snapshot('B',{'node:n1':{name:'One'},'node:n2':{name:'Two'}}),'differential',full.hash);
+ assert.equal(diff.repo.notes[0].deltas.length,1);assert.deepEqual(Object.keys(diff.repo.notes[0].deltas[0].put),['meta','node:n2']);
+ const inc=await commitEntry(diff.repo,id,snapshot('C',{'node:n2':{name:'Two'}}),'incremental',diff.hash);
+ assert.deepEqual(inc.repo.notes[0].deltas[1].remove,['node:n1']);
+ const materialized=(await decodeRepository(encodeRepository(inc.repo))).heads.get(id);
+ assert.equal(materialized.hash,inc.hash);assert.deepEqual({...materialized.records},snapshot('C',{'node:n2':{name:'Two'}}));
+ await assert.rejects(commitEntry(inc.repo,id,snapshot('D'),'incremental',full.hash),{code:'BACKUP_CONFLICT'});
+ await assert.rejects(commitEntry(emptyRepository(),id,snapshot('A'),'differential',null),{code:'BACKUP_FULL_REQUIRED'});
+ const other=await commitEntry(inc.repo,'other',{meta:{id:'other',name:'Other'}},'full',null);
+ const replace=await commitEntry(other.repo,id,snapshot('D'),'full',null);
+ assert.equal(replace.repo.notes.length,2);
+ assert.equal(replace.repo.notes.find(e=>e.id===id).deltas.length,0);
+ assert.equal((await materialize(replace.repo.notes.find(e=>e.id==='other'))).records.meta.name,'Other');
+ const changed=await commitEntry(inc.repo,id,snapshot('E'),'differential',inc.hash);
+ assert.equal(changed.repo.notes[0].deltas.length,1);
+ assert.equal(changed.repo.notes[0].deltas[0].parent,full.hash);
+});
+test('tamper, malformed repository, duplicate notes and forged keys fail closed',async()=>{
+ const full=await commitEntry(emptyRepository(),id,snapshot('A'),'full',null);
+ const delta=await commitEntry(full.repo,id,snapshot('B'),'incremental',full.hash);
+ const bad=structuredClone(delta.repo);bad.notes[0].deltas[0].put.meta.name='tampered';
+ await assert.rejects(decodeRepository(JSON.stringify(bad)),{code:'BACKUP_INTEGRITY'});
+ await assert.rejects(decodeRepository(JSON.stringify({...full.repo,notes:[full.repo.notes[0],full.repo.notes[0]]})),{code:'BACKUP_INVALID'});
+ await assert.rejects(decodeRepository('not JSON'),{code:'BACKUP_INVALID'});
+ await assert.rejects(commitEntry(emptyRepository(),id,{...snapshot('A'),['__proto__']:{polluted:true}},'full',null),{code:'BACKUP_INVALID'});
+ assert.equal({}.polluted,undefined);
+});

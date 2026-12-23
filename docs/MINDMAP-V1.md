@@ -95,3 +95,40 @@ Measured in one local headless Chromium run (the viewport and UI dimensions diff
 ### Node management and child creation
 
 The right drawer uses Explorer-style 20px currentColor SVGs with translated text, including distinct rename, connect and disconnect icons. Single selection exposes Create child node first, then Chat node or Attachment node. The existing creation form and encrypted local upload flow are reused. Child placement queries only a bounded spatial neighborhood. GraphStore atomically writes the node, any encrypted chunks and the directed parent-to-child edge in the same revision-checked transaction; stale revisions, missing parents or degree limits cannot leave an unlinked child. The root creation flow and multi-selection remain unchanged. No SQL or IndexedDB schema migration is needed.
+
+### Portable local repository (backup V1)
+
+My Notes → Local storage mounts an existing `.cluster-notes`/JSON file or
+creates a new file through the browser's native picker. The file uses the
+same actor-scoped Mount Registry and RWXD settings as other mounted files.
+No permissions are granted implicitly; set R for import, W for commit in
+Mount management. AUTO R can import upon opening the note list, QUERY R
+requires the explicit read button. Explicit commits require R/W and the
+native write capability, including checks before publication. Disconnecting
+the repository does not delete or unmount the file.
+
+Node management → Commit & backup has three choices: Full replaces only the
+current note's backup key and resets its full baseline; Differential stores
+changed/deleted records relative to that baseline; Incremental appends a
+delta relative to the latest verified commit. SHA-256 verifies replay and
+integrity; both delta modes reject a changed/missing synchronization base.
+All writes verify the repository has not changed before publishing through
+a native writable stream. Same-browser operations are serialized with Web
+Locks; a shared file copied between devices provides portability, not
+real-time distributed lock or cloud sync. Concurrent changes arriving
+through a separate OS/cloud synchronization client cannot be made fully
+atomic by the browser. Reopen/read the repository before committing.
+
+Existing local note IDs (including recycle tombstones) always win on import;
+only missing notes are inserted. The note, graph, edges, independent uploaded
+files, chat transcripts/drafts/attachments/favorites are portable. Active
+content is backed up; recycle bin, account-wide billing, API keys, permissions,
+device/session state and runnable AI checkpoints are not. Imported binary
+content is re-encrypted using the destination browser's existing key; chat
+rooms are created with independent local model configuration disabled until
+selected by the owner. The backup file itself is readable to anyone who has
+it, and the UI warns accordingly. The logical note ID is the backup key;
+the UI's unsynchronized indicator is conservative and revision-based.
+The current bounded JSON repository is limited to 64 MiB, 2,000 notes, 10,000
+nodes per note and a 64-entry incremental chain; a full backup resets the
+chain. Larger repositories must be split or use a future streamed format.

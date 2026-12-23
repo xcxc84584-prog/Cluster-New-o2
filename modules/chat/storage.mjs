@@ -5,7 +5,7 @@ import {isMarkdownFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 import {scan,digest} from '../stream/core.mjs';
 import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
-import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from '../core/ai-main-core.mjs';
+import {STORAGE_POLICY,RENDER_POLICY,TRANSFER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY,NOTE_BACKUP_POLICY} from '../core/ai-main-core.mjs';
 // Actor-scoped encrypted IndexedDB. Only opaque room IDs and sort timestamps
 // are outside encryption; transcripts, attachment names, and search text are not.
 const request = r => new Promise((resolve, reject) => {
@@ -754,6 +754,27 @@ export async function openChatStore(actor) {
     const h=await readHeader(id);if(!isMindMapRoom(h))return null;
     const protectedTask=[h.run,...(h.archivedRuns||[])].some(r=>r&&(r.state===0||r.state!==1&&r.checkpoint&&r.checkpoint.status!=='CANCELLED'));
     return {id,scope:{...h._mindMap},title:summarize(h).title||id,revision:revision(h),hasDraft:!!h.draft,hasPending:!!h.pending?.length,protectedTask};
+   },
+   // Owner-initiated note backup: scope-check and bound metadata/binary
+   // before hydrating, never return credential storage or resumable payloads.
+   async mapRoomBackup(id,scope,maxBytes){
+    if(closed||!validMapScope(scope)||!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>NOTE_BACKUP_POLICY.fileBytes)throw fault('BACKUP_LIMIT');
+    const header=await readHeader(id);
+    if(!header?._paged||!isMindMapRoom(header)||header._mindMap.note!==scope.note||header._mindMap.node!==scope.node)throw fault('CHAT_SCOPE_MISMATCH');
+    let bytes=enc.encode(header.draft||'').length,count=0;const batches=[];
+    const charge=files=>{for(const f of files||[]){if(!Number.isSafeInteger(f.size)||f.size<0)throw fault('CHAT_ATTACHMENT_MISSING');bytes+=4*Math.ceil(f.size/3)+512;if(bytes>maxBytes)throw fault('BACKUP_LIMIT')}};
+    charge(header.pending);charge(header.favoriteFiles);
+    if(bytes>maxBytes)throw fault('BACKUP_LIMIT');
+    for await(const batch of iterate(id)){
+     for(const m of batch){count++;bytes+=enc.encode(m.text||'').length+512;charge(m.files);if(count>NOTE_BACKUP_POLICY.messages||bytes>maxBytes)throw fault('BACKUP_LIMIT')}
+     batches.push(batch);
+    }
+    const full=async files=>{const result=[];for(const f of files||[])result.push(await file(id,f));return result};
+    const messages=[];for(const batch of batches.reverse())for(const m of batch)messages.push({...m,files:await full(m.files)});
+    const pending=await full(header.pending),favoriteFiles=await full(header.favoriteFiles);
+    if(closed||revision(await readHeader(id))!==revision(header))throw fault('VERSION_CONFLICT');
+    const display=r=>r?{id:r.id,state:r.state,tokens:r.tokens,rows:(r.rows||[]).map(({id,op,target,state,durationMs,error,resultSummary})=>({id,op,target,state,durationMs,error,resultSummary:resultSummary?{bytes:resultSummary.bytes,entries:resultSummary.entries}:null}))}:null;
+    return {customName:header.customName,time:header.time,draft:header.draft,messages,pending,favoriteFiles,run:display(header.run),archivedRuns:(header.archivedRuns||[]).map(display)};
    },
    async mapRoomPage(after=null,limit=20){
     if(closed||after!==null&&(typeof after!=='string'||!after))throw fault('INVALID_CURSOR');
