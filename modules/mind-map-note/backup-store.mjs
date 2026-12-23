@@ -8,7 +8,7 @@ import {childId} from '../permission-registry/resource-id.mjs';
 import {NOTE_BACKUP_POLICY as P} from '../core/ai-main-core.mjs';
 import {fault,validId,decodeRepository,encodeRepository,commitEntry} from './backup-format.mjs';
 import {collectNote,importNote,noteStamp} from './backup-data.mjs';
-import {hasProjectKey} from './loading.mjs';
+import {hasProjectKey,listSlice,readProject,readIndexState} from './loading.mjs';
 
 const filename=id=>{if(!validId(id))throw fault('BACKUP_INVALID');return 'cluster-note-'+id+'.cluster-notes'};
 const fileId=name=>/^cluster-note-([A-Za-z0-9_-]{1,128})\.cluster-notes$/.exec(name)?.[1]||null;
@@ -29,7 +29,12 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
  async function bind(handle){
   guard();if(!handle||handle.kind!=='directory')throw fault('BACKUP_FOLDER_REQUIRED');
   if(busy)throw fault('BACKUP_BUSY');
-  const row=await mounts.mount(handle);guard();localStorage.setItem(settingsKey,row.id);reset();emit('MINDMAP_BACKUP_MOUNT','SUCCESS');onChange();return row;
+  // Selection is an explicit read/write grant for this repository root only.
+  // Preserve existing X/D and child overrides; native permission remains mandatory.
+  if(await handle.queryPermission({mode:'readwrite'})!=='granted')throw fault('BACKUP_NATIVE_DENIED');
+  const row=await mounts.mount(handle);guard();
+  const previous=await permissions.get(row.id);guard();
+  await permissions.set(row.id,{...previous,R:'A',W:'A'});guard();localStorage.setItem(settingsKey,row.id);reset();emit('MINDMAP_BACKUP_MOUNT','SUCCESS');onChange();return row;
  }
  async function access(id,op,interactive,prior=null,name=null){
   guard();if(association()!==id)throw fault('MOUNT_CHANGED');
@@ -97,13 +102,25 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
    const stamp=await noteStamp(db,actor,note,await getChats());return {enabled:true,dirty:stamp!==base.stamp};
   }catch{return {enabled:false,dirty:true}}
  }
- async function submit(note,mode){
-  try{return await serial(async()=>{
-   const mount=await info();if(!mount.enabled)throw fault('BACKUP_NOT_MOUNTED');
-   const name=filename(note),cap=await access(mount.id,'W',true,null,name);await access(mount.id,'R',true,cap,name);
+ async function submitOne(mount,note,mode,{bulk=false,prior=null}={}){
+   if(!mount.enabled)throw fault('BACKUP_NOT_MOUNTED');
+   const name=filename(note),cap=await access(mount.id,'W',true,prior,name);await access(mount.id,'R',true,cap,name);
    let handle=await findFile(cap,note);const original=handle?await readFile(handle,note):{raw:'',...await decodeRepository('')};
    const base=baseline(mount.id,note),chats=await getChats(),snapshot=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>collectNote(db,actor,note,chats));
-   const result=await commitEntry(original.repo,note,snapshot.records,mode,base?.hash),output=encodeRepository(result.repo);
+   const existing=original.heads.get(note);
+   // A new local note needs a full baseline even in a whole-repository delta.
+   // Missing or externally changed previously synchronized files are conflicts.
+   if(bulk&&mode!=='full'&&!existing&&base)throw fault('BACKUP_CONFLICT');
+   // Full backup also skips a verified identical materialized snapshot.
+   if((bulk||mode==='full')&&existing?.hash===snapshot.hash){
+    await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
+    const latest=await findFile(cap,note);if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).raw!==original.raw||snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('BACKUP_CONFLICT');
+    mark(mount.id,note,{hash:snapshot.hash,stamp:snapshot.stamp});remember(mount.id,note,original,snapshot.hash);
+    if(!bulk)onChange();
+    return {hash:snapshot.hash,unchanged:true};
+   }
+   const effective=bulk&&!existing?'full':mode;
+   const result=await commitEntry(original.repo,note,snapshot.records,effective,base?.hash),output=encodeRepository(result.repo);
    await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
    const current=await findFile(cap,note);
    if(handle?(!current||!await handle.isSameEntry(current)||(await readRaw(current)).raw!==original.raw):current)throw fault('BACKUP_CONFLICT');
@@ -114,13 +131,53 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
     const latest=await findFile(cap,note);
     if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).raw!==original.raw)throw fault('BACKUP_CONFLICT');
     if(snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('VERSION_CONFLICT');
-    await writer.write(output);await access(mount.id,'W',true,cap,name);guard();await writer.close();
+    await writer.write(output);await access(mount.id,'W',true,cap,name);if(snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('VERSION_CONFLICT');guard();await writer.close();
    }catch(e){try{await writer.abort()}catch{}throw e}
    await access(mount.id,'R',true,cap,name);const confirmed=await readFile(await findFile(cap,note),note);
    if(confirmed.heads.get(note)?.hash!==result.hash)throw fault('BACKUP_INTEGRITY');
    mark(mount.id,note,{hash:result.hash,stamp:snapshot.stamp});remember(mount.id,note,confirmed,result.hash);
-   emit('MINDMAP_BACKUP_'+mode.toUpperCase(),'SUCCESS');onChange();return {hash:result.hash};
-  })}catch(e){emit('MINDMAP_BACKUP_COMMIT','ERROR',e.code||'BACKUP_ERROR');throw e}
+   emit('MINDMAP_BACKUP_'+mode.toUpperCase(),'SUCCESS');if(!bulk)onChange();return {hash:result.hash};
+ }
+ async function submit(note,mode){
+  try{return await serial(async()=>submitOne(await info(),note,mode))}
+  catch(e){emit('MINDMAP_BACKUP_COMMIT','ERROR',e.code||'BACKUP_ERROR');throw e}
+ }
+ // Explicit repository backup visits live local notes in bounded metadata pages;
+ // only one note's full payload is held at a time. Folder-only files are never
+ // deleted: some may not yet have been imported by the on-demand scanner.
+ async function submitAll(mode,onProgress=()=>{}){
+  if(!['full','differential','incremental'].includes(mode))throw fault('BACKUP_INVALID');
+  return serial(async()=>{
+   const mount=await info();if(!mount.enabled)throw fault('BACKUP_NOT_MOUNTED');
+   const cap=await access(mount.id,'W',true);await access(mount.id,'R',true,cap);
+   const initial=(await readIndexState(db,actor)).revision;
+   const result={written:0,unchanged:0,conflicts:0,failed:0,folderOnly:0,details:[],interrupted:false};
+   const issue=(row,e)=>{const code=e.code||'BACKUP_ERROR';if(['BACKUP_CONFLICT','VERSION_CONFLICT'].includes(code))result.conflicts++;else result.failed++;
+    if(result.details.length<P.syncScan)result.details.push({name:row.name,code});
+    emit('MINDMAP_BACKUP_COMMIT','ERROR',code);
+   };
+   let anchor=null,more=true;
+   try{
+    while(more){
+     guard();await access(mount.id,'W',true,cap);
+     const page=await listSlice(db,actor,{anchor});more=page.more;anchor=page.anchor;
+     for(const row of page.rows){
+      guard();if((await readIndexState(db,actor)).revision!==initial)throw fault('VERSION_CONFLICT');
+      try{const item=await submitOne(mount,row.id,mode,{bulk:true,prior:cap});if(item.unchanged)result.unchanged++;else result.written++}
+      catch(e){if(['SESSION_CLOSED','MOUNT_CHANGED'].includes(e.code))throw e;issue(row,e)}
+      onProgress({...result});
+     }
+    }
+    // Inspect only names, not binary contents, to report remote-only backups.
+    for await(const [name,handle] of cap.handle.entries()){
+     guard();await access(mount.id,'R',true,cap);
+     const id=fileId(name);if(id&&handle.kind==='file'&&!await readProject(db,actor,id))result.folderOnly++;
+    }
+    if((await readIndexState(db,actor)).revision!==initial)throw fault('VERSION_CONFLICT');
+   }catch(e){result.interrupted=true;issue({name:mount.name},e)}
+   emit('MINDMAP_BACKUP_ALL_'+mode.toUpperCase(),result.failed||result.conflicts?'ERROR':'SUCCESS');
+   onChange();return result;
+  });
  }
  async function check(note){
   try{const mount=await info();if(mount.enabled&&(await permissions.get(childId(mount.id,filename(note)))).R==='A'&&!busy){
@@ -130,5 +187,5 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
   }catch{heads.delete(note)}
   return status(note);
  }
- return Object.freeze({info,bind,sync,status,submit,check,dispose(){closed=true;reset();mounts.dispose();permissions.dispose();memory.close();policyStore.close()}});
+ return Object.freeze({info,bind,sync,status,submit,submitAll,check,dispose(){closed=true;reset();mounts.dispose();permissions.dispose();memory.close();policyStore.close()}});
 }

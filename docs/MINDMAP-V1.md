@@ -100,8 +100,10 @@ The right drawer uses Explorer-style 20px currentColor SVGs with translated text
 
 My Notes → Import repository opens the native directory picker directly, mounts
 the chosen directory using the existing account-scoped Mount Registry, and
-displays the directory name. R/W are still managed in Mount management; no
-permissions are granted implicitly. AUTO R allows bounded automatic discovery,
+displays the directory name. Explicit directory selection with native read/write
+permission sets the selected mount root to AUTO R/W (0C for new mounts),
+without changing X/D or child overrides. Subsequent permissions remain
+managed in Mount management. AUTO R allows bounded automatic discovery,
 QUERY requires an explicit import/load-more click, and denied root or child
 permissions cannot be bypassed. Re-select the folder to restart discovery.
 The previous single-file repository remains untouched; it is not automatically
@@ -117,13 +119,26 @@ selection or entry; additional pages are requested on browsing near the bottom
 or by Load more notes. Search is explicitly marked partial until all available
 pages have been processed. No background loop loads the entire folder.
 
-Node management → Commit & backup retains Full (replace this note's baseline),
+Node management → Commit & backup retains Full (replace this note's baseline if changed),
 Differential (relative to full baseline), Incremental (relative to last commit).
 Both delta modes reject conflicting or absent synchronization baselines.
 Every read/write checks existing root and derived child RWXD permissions.
 Per-file SHA-256 validates integrity, and writes recheck the same native file,
 content and local note revision before publication through a writable stream.
-Other notes' files are not read or rewritten. Same-browser operations use Web
+Other notes' files are not read or rewritten by a single-note commit.
+
+My Notes → Local backup offers three modes in an equal-sized single-row modal.
+It is strictly browser → selected folder, never an import. An explicit batch
+uses metadata cursor pages and one note snapshot at a time. Full rewrites a matching local note's backup baseline only when its verified
+materialized content differs; identical snapshots skip native writable creation
+(and keep the existing valid delta chain). This applies to single-note full
+backup and whole-repository full backup; folder-only files and unrelated files
+are preserved (some notes may not have been imported yet). Differential and
+incremental use the recorded per-note baseline, create full baselines for new
+local notes, skip identical verified snapshots, and preserve both existing
+versions on conflicts. Other independent notes continue, with counts and
+individual errors shown; an interrupted batch retains confirmed writes. No
+folder-wide transaction or cross-device atomicity is claimed. Same-browser operations use Web
 Locks; OS/cloud synchronization is not a distributed lock or real-time sync.
 The limit is 64 MiB per note backup file, 10,000 nodes and 64 deltas per note.
 
