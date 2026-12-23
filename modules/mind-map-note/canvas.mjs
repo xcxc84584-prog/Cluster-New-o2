@@ -35,6 +35,7 @@ const labels={
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 // Match Explorer's currentColor, rounded 24px outline icon vocabulary.
 const actionGlyph=Object.freeze({
+ create:'M4 5h16v14H4z M12 8v8m-4-4h8',
  chat:'M4 4h16v12H9l-5 4z M8 8h8M8 12h5',
  attachment:'M7 3h8l5 5v13H7z M15 3v5h5M10 13h7m-7 4h5',
  child:'M4 3h7v6H4z M7.5 9v7H13 M13 13h7v6h-7z M16.5 14.5v3m-1.5-1.5h3',
@@ -155,22 +156,22 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   }
  }
  function drawSide(mode,parent=null,parentRevision=rev){
-  side.replaceChildren();const h=make('h3','',t(mode==='child'?'child':'manage')+' · '+selected.size);side.append(h,status);
+  side.replaceChildren();const h=make('h3','',t(mode==='child'?'child':mode==='create'?'add':'manage')+' · '+selected.size);side.append(h,status);
   if(!mode&&!selected.size){
-   action('chat','chat',()=>drawSide('chat'));action('attachment','attachment',()=>drawSide('attachment'));
+   action('create','add',()=>drawSide('create'));
    const m=action('multi','multi',()=>{multi=!multi;drawSide();save()});m.setAttribute('aria-pressed',String(multi));
    action('resetZoom','resetZoom',()=>{const r=rect();zoom(1,r.left+r.width/2,r.top+r.height/2);save()});
    const grid=action('grid','grid',()=>{gridVisible=!gridVisible;view.toggleAttribute('data-no-grid',!gridVisible);grid.setAttribute('aria-pressed',String(gridVisible));save()});grid.setAttribute('aria-pressed',String(gridVisible));
    return;
   }
-  if(mode==='child'){
+  if(mode==='child'||mode==='create'){
    action('back','back',()=>drawSide());
-   action('chat','childChat',()=>drawSide('chat',parent,parentRevision));
-   action('attachment','childAttachment',()=>drawSide('attachment',parent,parentRevision));
+   action('chat',parent?'childChat':'chat',()=>drawSide('chat',parent,parentRevision));
+   action('attachment',parent?'childAttachment':'attachment',()=>drawSide('attachment',parent,parentRevision));
    return;
   }
   if(mode){
-   action('back','back',()=>parent?drawSide('child',parent,parentRevision):drawSide());const name=make('input');name.placeholder=t('name');name.maxLength=120;name.setAttribute('aria-label',t('name'));side.append(name);
+   action('back','back',()=>drawSide(parent?'child':'create',parent,parentRevision));const name=make('input');name.placeholder=t('name');name.maxLength=120;name.setAttribute('aria-label',t('name'));side.append(name);
    const input=mode==='attachment'?make('input'):null;
    if(input){input.type='file';input.multiple=true;input.className='mm-file-input';input.setAttribute('aria-label',t('upload'));side.append(input)}
    const add=action(input?'upload':'add',input?'upload':'add',async()=>{

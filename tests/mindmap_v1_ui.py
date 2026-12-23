@@ -55,7 +55,25 @@ def main():
                 toggle.click();expect(toggle).to_have_attribute('aria-expanded','false')
                 expect(canvas.locator('.mm-side')).to_be_hidden()
             manager()
-            expect(canvas.locator('.mm-side button')).to_have_count(5)
+            expect(canvas.locator('.mm-side button')).to_have_count(4)
+            expect(canvas.locator('.mm-side button').first).to_have_text('建立節點')
+            expect(canvas.get_by_role('button',name='聊天室',exact=True)).to_have_count(0)
+            expect(canvas.get_by_role('button',name='附件',exact=True)).to_have_count(0)
+            def root_creation(label):
+                canvas.get_by_role('button',name='建立節點',exact=True).click()
+                expect(canvas.locator('.mm-side button')).to_have_count(3)
+                canvas.get_by_role('button',name=label,exact=True).click()
+            # Second-level entries and return navigation use the same icon system.
+            canvas.get_by_role('button',name='建立節點',exact=True).click()
+            expect(canvas.locator('.mm-side button').nth(1)).to_have_text('聊天室')
+            expect(canvas.locator('.mm-side button').nth(2)).to_have_text('附件')
+            assert canvas.locator('.mm-side').evaluate("""e=>[...e.querySelectorAll('button')].every(b=>{const i=b.querySelector('svg'),r=i.getBoundingClientRect();return i.getAttribute('aria-hidden')==='true'&&r.width===20&&r.height===20&&getComputedStyle(i).stroke===getComputedStyle(b).color})""")
+            canvas.get_by_role('button',name='聊天室',exact=True).click()
+            expect(canvas.locator('.mm-side input')).to_be_visible()
+            canvas.get_by_role('button',name='返回',exact=True).click()
+            expect(canvas.locator('.mm-side button')).to_have_count(3)
+            canvas.get_by_role('button',name='返回',exact=True).click()
+            expect(canvas.locator('.mm-side button')).to_have_count(4)
             grid=canvas.get_by_role('button',name='背景格點')
             expect(grid).to_have_attribute('aria-pressed','true')
             grid.click();expect(canvas.locator('.mm-view')).to_have_attribute('data-no-grid','')
@@ -69,6 +87,7 @@ def main():
             for lang,label in enumerate(('節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन')):
                 page.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
                 expect(toggle).to_have_accessible_name(label)
+                expect(canvas.locator('.mm-side button').first).to_have_text(('建立節點','Create node','Créer un nœud','ノード作成','Crear nodo','नोड बनाएँ')[lang])
                 expect(page.locator('#workspaceMapName')).to_have_text('Map test')
                 assert canvas.locator('.mm-side').evaluate('e=>e.scrollWidth<=e.clientWidth+1')
             page.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
@@ -77,7 +96,7 @@ def main():
             page.wait_for_function(r'()=>parseFloat(document.querySelector(".mm-layer").style.transform.match(/scale\(([^)]+)/)[1])>1.2')
             canvas.get_by_role('button',name='縮放還原').click()
             page.wait_for_function('()=>document.querySelector(".mm-layer").style.transform.endsWith("scale(1)")')
-            canvas.get_by_role('button',name='聊天室',exact=True).click();canvas.locator('.mm-side input').fill('Node A');canvas.get_by_role('button',name='建立節點',exact=True).click()
+            root_creation('聊天室');canvas.locator('.mm-side input').fill('Node A');canvas.get_by_role('button',name='建立節點',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(1)
             expect(canvas.locator('.mm-node')).to_have_text('Node A')
             # Short press opens on desktop, right click selects, and touch
@@ -131,7 +150,7 @@ def main():
             page.locator('#notesNav').evaluate('e=>e.click()');expect(canvas).to_be_visible()
             # Create a second node and use the shared selection and group-move mechanism.
             manager(clear=True)
-            canvas.get_by_role('button',name='聊天室',exact=True).click();canvas.locator('.mm-side input').fill('Node B');canvas.get_by_role('button',name='建立節點',exact=True).click()
+            root_creation('聊天室');canvas.locator('.mm-side input').fill('Node B');canvas.get_by_role('button',name='建立節點',exact=True).click()
             expect(canvas.locator('.mm-node')).to_have_count(2)
             a=canvas.locator('.mm-node').filter(has_text='Node A updated')
             b=canvas.locator('.mm-node').filter(has_text='Node B')
@@ -197,7 +216,7 @@ def main():
 
             manager(clear=True)
             # The file chooser uploads an independent Note-owned artifact.
-            canvas.get_by_role('button',name='附件',exact=True).click()
+            root_creation('附件')
             with page.expect_file_chooser() as chooser:
                 canvas.get_by_role('button',name='上傳文件',exact=True).click()
             chooser.value.set_files({'name':'owned.md','mimeType':'text/markdown','buffer':b'# Uploaded note'})
@@ -303,7 +322,7 @@ def main():
             expect(canvas).to_have_attribute('data-revision',str(final_revision))
             # Multi-file upload uses the actual shared Chat group presentation and dialog.
             manager(clear=True)
-            canvas.get_by_role('button',name='附件',exact=True).click()
+            root_creation('附件')
             canvas.locator('.mm-side input:not([type=file])').fill('My files')
             with page.expect_file_chooser() as chooser:
                 canvas.get_by_role('button',name='上傳文件',exact=True).click()
@@ -393,7 +412,7 @@ def main():
               ('owned.png','image/png',png,'.civ-image img[data-ready]'),
               ('owned.pdf','application/pdf',fixture_pdf(),'.pdfv-sheet canvas')):
                 manager(clear=True)
-                canvas.get_by_role('button',name='附件',exact=True).click()
+                root_creation('附件')
                 with page.expect_file_chooser() as chooser:
                     canvas.get_by_role('button',name='上傳文件',exact=True).click()
                 chooser.value.set_files({'name':filename,'mimeType':mime,'buffer':content})
@@ -425,7 +444,7 @@ def main():
             # Unicode glyphs in accessible labels. Both child types use the
             # existing creation flow and commit a directed edge atomically.
             manager(clear=True)
-            canvas.get_by_role('button',name='聊天室',exact=True).click()
+            root_creation('聊天室')
             canvas.locator('.mm-side input:not([type=file])').fill('Child parent')
             canvas.get_by_role('button',name='建立節點',exact=True).click()
             parent=canvas.locator('.mm-node').filter(has_text='Child parent')
