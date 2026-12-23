@@ -121,7 +121,7 @@ export async function agentRoute(request,env,db){
    try{
     if(/^\s*(?:imagine|web)(?:\s|$)/.test(args.command)){const {spec}=parsePluginCommand(args.command);if(!spec.sources.mcp)return result({status:'ERROR',error:'PLUGIN_MCP_UNAVAILABLE'});}
     else parse(args.command,64,{internal:true});
-   }catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
+   }catch(e){const code=typeof e.code==='string'?e.code:'INVALID_ARGUMENT',spec=defaultPluginRegistry.resolve(e.command);return result({status:'ERROR',error:code,...(code.startsWith('PLUGIN_')?{diagnostic:{code,retryable:false,...(spec?{command:spec.path,missing:Array.isArray(e.missing)?e.missing.filter(k=>spec.required.includes(k)):undefined}:{})}}:{})});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
    if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:adaptivePollIntervalMs({status:'QUEUED',ageMs:0,online:session.online})});}
    const busy=await a.busy(session.id);

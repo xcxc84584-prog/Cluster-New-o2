@@ -59,25 +59,49 @@ def main():
                         return
                     last_user = max(i for i, x in enumerate(b['messages']) if x['role'] == 'user')
                     tool_vals = [json.loads(x['content']) for x in b['messages'][last_user + 1:] if x['role'] == 'tool']
-                    for tv in tool_vals:
-                        assert tv['status'] == 'SUCCESS', tv
-                        assert 'data:image/' not in json.dumps(tv), 'Base64 must not leak into tool result JSON'
+                    assert b.get('plugins') == {'imagine': True, 'web': True}, b.get('plugins')
                     step = len(tool_vals)
-                    if step == 0:
-                        delta = {'tool_calls': [{'index': 0, 'id': 'iw-img-0', 'function': {
-                            'name': 'imagine_cli',
-                            'arguments': json.dumps({'command': 'imagine generate --prompt "blue sky"', 'payload': None}),
-                        }}]}
-                        finish = 'tool_calls'
-                    elif step == 1:
-                        delta = {'tool_calls': [{'index': 0, 'id': 'iw-web-1', 'function': {
-                            'name': 'web_cli',
-                            'arguments': json.dumps({'command': 'web search --query "cluster"', 'payload': None}),
-                        }}]}
-                        finish = 'tool_calls'
+                    absent = b['messages'][last_user]['content'] == 'Search without provider.'
+                    if absent:
+                        for tv in tool_vals:
+                            assert tv['error']['code'] == 'WEB_SEARCH_PROVIDER_UNAVAILABLE', tv
+                            assert tv['error']['retryable'] is False
+                        if step == 2:
+                            assert tool_vals[-1]['retry_suppressed'] is True
+                            delta = {'content': 'Search provider is not configured.'}
+                            finish = 'stop'
+                        else:
+                            delta = {'tool_calls': [{'index': 0, 'id': 'absent-'+str(step), 'function': {
+                                'name': 'wps' if step == 0 else 'web_cli',
+                                'arguments': json.dumps({'command': 'web search --query "sky"', **({'payload': None} if step else {})}),
+                            }}]}
+                            finish = 'tool_calls'
                     else:
-                        delta = {'content': 'Generated image and searched web.'}
-                        finish = 'stop'
+                        for tv in tool_vals:
+                            assert tv['status'] == 'SUCCESS', tv
+                            assert 'data:image/' not in json.dumps(tv), 'Base64 must not leak into tool result JSON'
+                        if step == 0:
+                            name, command = 'wps', 'wps direct command list'
+                        elif step == 1:
+                            assert any(c['command'] == 'web search' for c in tool_vals[0]['result']['commands'])
+                            name, command = 'imagine_cli', 'imagine generate --prompt "blue sky"'
+                        elif step == 2:
+                            name, command = 'wps', 'web search --query "cluster"'
+                        elif step == 3:
+                            name, command = 'wps', 'imagine inspect --source-ref '+tool_vals[1]['result_ref']
+                        elif step == 4:
+                            name, command = 'web_cli', 'web model_server list'
+                        else:
+                            name = None
+                        if name:
+                            delta = {'tool_calls': [{'index': 0, 'id': 'iw-'+str(step), 'function': {
+                                'name': name,
+                                'arguments': json.dumps({'command': command, **({'payload': None} if name != 'wps' else {})}),
+                            }}]}
+                            finish = 'tool_calls'
+                        else:
+                            delta = {'content': 'Generated image and searched web.'}
+                            finish = 'stop'
                     data = {'choices': [{'delta': delta, 'finish_reason': finish}]}
                     route.fulfill(content_type='text/event-stream', body='data: ' + json.dumps(data) + '\n\ndata: [DONE]\n\n')
                 except Exception as e:
@@ -161,6 +185,14 @@ def main():
             assert 'IMAGINE ·' in run_text, run_text
             assert 'WEB ·' in run_text, run_text
             assert '[object Object]' not in run_text, run_text
+
+            # The same real Chat entry must report absent provider rather than
+            # INVALID_TOOL_ARGUMENT. A repeated alias is suppressed.
+            f.locator('body').evaluate("(el)=>{el.ownerDocument.defaultView.clusterPluginProviders.search=null}")
+            f.locator('#msg').fill('Search without provider.')
+            f.locator('#send').click()
+            expect(f.get_by_text('Search provider is not configured.', exact=True)).to_be_visible(timeout=25000)
+            assert not failures, failures
 
             # Persistence across reload via encrypted IndexedDB
             page.reload()

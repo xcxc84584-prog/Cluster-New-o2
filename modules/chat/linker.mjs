@@ -3,15 +3,19 @@ import {PDF_VISION_POLICY} from '../core/ai-main-core.mjs';
 import {processInput} from './ai-io-processor/input.mjs';
 import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
-import {invokeWPSTool} from './wps-linker.mjs';
+import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailure} from './wps-linker.mjs';
 import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
  return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true}){
-  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),activityThrottle=createActivityThrottle();
+  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),failedTools=new Map(),activityThrottle=createActivityThrottle();
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
   const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
   const signal=AbortSignal.any([userSignal,timer]);
-  const meter={rounds:0,tools:0,artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
+  const meter={rounds:0,tools:0,toolRetries:0,suppressedToolRetries:0,toolErrors:{},artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
+  // Only safe error codes/counters are logged; signatures stay in this run.
+  const describe=c=>{try{return {descriptor:describeCall(c),error:null}}catch(error){return {descriptor:null,error}}};
+  const signatureOf=(c,route)=>toolSignature(c,route.descriptor,route.error);
+  const isRouted=c=>['wps','imagine_cli','web_cli'].includes(c.function?.name);
   let reviewImage=null;
   const pendingToolRound=resume?.status==='TOOL_READY';
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
@@ -25,8 +29,13 @@ export function createChatLinker({request,tool,audit=()=>true}){
    let history;
    if(resume){
     history=structuredClone(resume.history);
-    for(const m of (pendingToolRound?history.slice(0,-1):history))for(const c of m.tool_calls||[]){
-     seen.add(c.id);const signature=c.function?.name+'\u001f'+c.function?.arguments;repeats.set(signature,(repeats.get(signature)||0)+1);
+    const prior=new Map();
+    for(const m of (pendingToolRound?history.slice(0,-1):history)){
+     for(const c of m.tool_calls||[]){
+      seen.add(c.id);const route=isRouted(c)?describe(c):{},signature=signatureOf(c,route);repeats.set(signature,(repeats.get(signature)||0)+1);
+      if(isRouted(c))prior.set(c.id,signature);
+     }
+     if(m.role==='tool'&&prior.has(m.tool_call_id))try{const result=JSON.parse(m.content);if(confirmedToolFailure(result))failedTools.set(prior.get(m.tool_call_id),result);}catch{}
     }
     audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
    }else{
@@ -53,7 +62,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
      const response=await requestModel(async(body,sig)=>{
       const next=transient?{...body,pdfReviewImage:transient}:body;
       meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
-     },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1);
+     },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1,plugin?{imagine:true,web:true}:null);
      let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
      try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit}=response.consume(e);if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(usage){roundUsage=usage;emit({type:'usage',usage,model});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
      }finally{addUsage(roundUsage)}
@@ -76,9 +85,13 @@ export function createChatLinker({request,tool,audit=()=>true}){
     }
     for(const call of calls){
      signal.throwIfAborted();if(!call.id||seen.has(call.id))throw Object.assign(Error('DUPLICATE_TOOL_CALL'),{code:'DUPLICATE_TOOL_CALL'});seen.add(call.id);
-     const signature=call.function?.name+''+call.function?.arguments;
+     const route=isRouted(call)?describe(call):{},signature=signatureOf(call,route);
      const count=(repeats.get(signature)||0)+1;repeats.set(signature,count);
+     if(count>1)meter.toolRetries++;
      if(count>CHAT_POLICY.maxRepeatedTool)throw fault(PROFILE_ERRORS.loop);
+     const failure=isRouted(call)?failedTools.get(signature):null;
+     const cached=failure?{status:failure.status,error:failure.error,...(failure.diagnostic?{diagnostic:failure.diagnostic}:{}),...(failure.error_code?{error_code:failure.error_code}:{}),retry_suppressed:true}:null;
+     if(cached)meter.suppressedToolRetries++;
      meter.tools++;operation={id:call.id,kind:call.function?.name,status:'PENDING'};
      await checkpointState('TOOL_PENDING');
      let result;
@@ -111,26 +124,39 @@ export function createChatLinker({request,tool,audit=()=>true}){
       }
       const cancelled=result.error?.code==='ARTIFACT_CANCELLED'||signal?.aborted;
       emitArtifact({intermediate:false,...(cancelled&&match?.[1]==='pdf'?{phase:'PDF_CANCELLED',done:undefined,total:undefined}:{}),state:cancelled?'stopped':result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
-     }else if(call.function?.name==='imagine_cli'||call.function?.name==='web_cli'){
-      const started=performance.now(),id=call.id,pluginName=call.function.name==='imagine_cli'?'imagine':'web';
-      let args;try{args=JSON.parse(call.function.arguments);}catch{}
-      const op=pluginName==='imagine'?'WRITE':'SEARCH';
+     }else if(route.descriptor?.plugin||route.error?.plugin||call.function?.name==='imagine_cli'||call.function?.name==='web_cli'){
+      const started=performance.now(),id=call.id,d=route.descriptor;
+      const pluginName=d?.plugin||route.error?.plugin||(call.function.name==='imagine_cli'?'imagine':'web'),action=d?.action||'run';
+      const op=d?.op||'USE';
       const emitPlugin=data=>{
-       const desc=normalizeToolActivity({tool:pluginName,action:args?.command?.split?.(' ')?.[1]||'run',...data});
-       if(activityThrottle.shouldEmit(id,desc.state))emit({type:'tool',id,op,target:pluginName.toUpperCase()+' · '+desc.action,data:{...data,...desc}});
+       const desc=normalizeToolActivity({tool:pluginName,action,...data});
+       if(activityThrottle.shouldEmit(id,desc.state))emit({type:'tool',id,op,target:pluginName.toUpperCase()+' · '+action,data:{...data,...desc}});
       };
-      emitPlugin({state:'running',phase:pluginName==='imagine'?'VALIDATING_INPUT':'RESOLVING_PROVIDER'});
-      if(!plugin){
-       result={status:'ERROR',error:{code:'PLUGIN_UNAVAILABLE'}};
-      }else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
-       Object.keys(args).some(k=>k!=='command'&&k!=='payload')||(args.payload!=null&&(typeof args.payload!=='object'||Array.isArray(args.payload)))){
-       result={status:'ERROR',error:{code:'INVALID_ARGUMENT'}};
-      }else{
-       result=await plugin({source:'chat',command:args.command,payload:args.payload??null,taskId:runId,signal,onProgress:evt=>emitPlugin({state:'running',intermediate:true,...evt})});
+      if(route.error)result=toolFailure(route.error,{plugin:pluginName});
+      else if(cached)result=cached;
+      else if(!plugin)result=toolFailure({code:'PLUGIN_UNAVAILABLE'},d);
+      else{
+       emitPlugin({state:'running',phase:pluginName==='imagine'?'VALIDATING_INPUT':'RESOLVING_PROVIDER'});
+       try{
+        if(log('plugin','STARTED')===false)throw Object.assign(Error('AUDIT_UNAVAILABLE'),{code:'AUDIT_UNAVAILABLE'});
+        result=await plugin({source:'chat',command:d.command,payload:d.payload,taskId:runId,callId:id,signal,onProgress:evt=>emitPlugin({state:'running',intermediate:true,...evt})});
+        if(!result||typeof result.status!=='string')result=toolFailure({code:'PLUGIN_UNAVAILABLE'},d);
+        else if(result.status!=='SUCCESS'){
+         const error=toolFailure({code:result.error?.code||result.error_code||(typeof result.error==='string'?result.error:'PLUGIN_EXECUTION_FAILED')},d);
+         result={...result,summary:null,error:error.error,error_code:error.error.code};
+        }
+       }catch(e){result=toolFailure({code:signal.aborted?'PLUGIN_CANCELLED':e?.code||'PLUGIN_UNAVAILABLE'},d);}
       }
       const cancelled=result?.error?.code==='PLUGIN_CANCELLED'||signal?.aborted;
       emitPlugin({intermediate:false,state:cancelled?'stopped':result?.status==='SUCCESS'?'done':'error',phase:result?.phase||'DONE',status:result?.status||'ERROR',summary:result?.summary??null,error:result?.error?.code??result?.error_code??null,durationMs:Math.round(performance.now()-started)});
-     }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
+      log('plugin',result?.status||'ERROR',result?.error?.code??result?.error_code??null);
+     }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal,{...route,cached});
+     if(result?.status==='ERROR'||result?.status==='DENIED'){
+      const code=result?.error?.code||result?.error_code||result?.error;
+      const key=typeof code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(code)?code:'TOOL_ERROR';
+      meter.toolErrors={...meter.toolErrors,[key]:(meter.toolErrors?.[key]||0)+1};
+      if(isRouted(call)&&confirmedToolFailure(result))failedTools.set(signature,result);
+     }
      // A large local Artifact can be valid but its complete text may not fit
      // into the next bounded provider request. Do not claim a truncated read.
      let encoded=JSON.stringify(result);

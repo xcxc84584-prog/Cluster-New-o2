@@ -87,13 +87,17 @@ export function createChatPlugins({
  function run(options,target=null){
   const cmd=String(options?.command||'');
   const schedule=resolveSchedule(cmd);
+  // One receipt per provider call without replacing the actual Chat Task ID.
+  const receiptId=options?.callId&&options?.taskId?makeScopedIdempotencyKey({actorId:actorId||'local',command:JSON.stringify([roomId,options.taskId]),userKey:options.callId}):options?.taskId;
+
   const scopedIdem=options?.idempotencyKey
    ?makeScopedIdempotencyKey({actorId:actorId||'local',command:cmd,inputDigest:options?.inputDigest||'',userKey:options.idempotencyKey})
    :null;
 
   return scheduler.run({key:schedule.key,serialize:schedule.serialize},async()=>{
+   if(options?.callId&&receiptId&&effectiveLedger.get(receiptId))throw createLocatedError('DUPLICATE_TOOL_CALL','modules/chat/plugin-host.mjs:run');
    const tracked=effectiveLedger.begin({
-    taskId:options?.taskId,
+    taskId:receiptId,
     actorId:actorId||'local',
     plugin:schedule.plugin,
     action:schedule.action,
@@ -130,6 +134,7 @@ export function createChatPlugins({
      actorId,
      roomId,
      taskId:activeTaskId,
+     callId:options?.callId??null,
      agentSession:options?.agentSession??null,
      permissionVersion:options?.permissionVersion,
      idempotencyKey:scopedIdem,
