@@ -5,7 +5,7 @@ import {buildChangeRecord,verifyCasGuards} from '../artifact/lifecycle.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
 import {verifyLeaseFence,buildBoundedRuntimeSnapshot} from '../artifact/text-collab.mjs';
 import {route,digest} from '../stream/core.mjs';
-import {validateImageBytes} from './image-validator.mjs';
+import {validateImageBytes,validateImageMetadata} from './image-validator.mjs';
 import {createImageProcessor} from './image-processor.mjs';
 
 function bytesToBase64(bytes){
@@ -313,7 +313,8 @@ export function createImagineHandler({
    if(!provider||typeof provider[action]!=='function'){
     throw createLocatedError('IMAGINE_PROVIDER_UNAVAILABLE','modules/imagine/adapter.mjs:handleImagine',`Imagine provider does not support ${action}`);
    }
-   const count=Math.min(IMAGINE_WEB_POLICY.maxImagesPerTask,Math.max(1,Number(params.count||1)));
+   const count=Number(params.count??1);
+   if(!Number.isSafeInteger(count)||count<1||count>IMAGINE_WEB_POLICY.maxImagesPerTask)throw imagineFailure('IMAGINE_INVALID_ARGUMENTS','PREFLIGHT','handleImagine');
    let sourceBytes=null,sourceMeta=null;
    if(action==='edit'){
     const loaded=await loadSourceBytes(params['source-ref'],context);
@@ -331,28 +332,33 @@ export function createImagineHandler({
     model:params.model,
     size:params.size,
     format:params.format,
+    quality:params.quality,
+    context,
     count,
     seed:params.seed!==undefined?Number(params.seed):undefined,
     signal,
    });
+   if(signal?.aborted)throw imagineFailure('PLUGIN_CANCELLED','PROVIDER_RESPONSE','handleImagine');
    const items=Array.isArray(raw?.images)?raw.images:[];
    if(!items.length){
     throw createLocatedError('IMAGINE_EMPTY_RESULT','modules/imagine/adapter.mjs:handleImagine','Provider returned no images');
    }
    onProgress({phase:'SAVING_REFERENCE',state:'running',done:items.length,total:items.length,unit:'image'});
    const refs=[];
+   try{
    for(const item of items.slice(0,IMAGINE_WEB_POLICY.maxImagesPerTask)){
     const imgBytes=item.bytes instanceof Uint8Array?item.bytes:null;
     if(!imgBytes)throw createLocatedError('IMAGINE_INVALID_PROVIDER_OUTPUT','modules/imagine/adapter.mjs:handleImagine','Provider output must supply binary bytes');
     const saved=refStore.put({bytes:imgBytes,name:item.name||null,sourceRef:action==='edit'?params['source-ref']:null,taskId:context.taskId});
     refs.push(Object.freeze({ref_id:saved.ref_id,name:saved.name,mime:saved.mime,width:saved.width,height:saved.height,size:saved.size,sha256:saved.sha256,source_ref:saved.source_ref}));
    }
+   }catch(error){for(const ref of refs)refStore.delete(ref.ref_id);throw error;}
    return {
     phase:'DONE',
     status:'SUCCESS',
     result_ref:refs[0].ref_id,
     summary:{kind:'image_result',count:refs.length,images:refs},
-    usage:{local_ops:refs.length,provider_calls:1,tokens:raw?.usage?.tokens??null,images:refs.length},
+    usage:{local_ops:refs.length,provider_calls:1,tokens:raw?.usage?.tokens??null,images:refs.length,...(raw?.usage?.provider?{provider:raw.usage.provider,model:raw.usage.model}:{}),...(Number.isFinite(raw?.usage?.preflight_ms)?{preflight_ms:raw.usage.preflight_ms}:{}),...(raw?.timing?{timing:raw.timing}:{})},
    };
   }
 
@@ -434,12 +440,118 @@ function base64ToBytes(b64){
  return out;
 }
 
+// The worker's current ModelServer uses the official OpenAI endpoint only.
+// Chat model IDs are deliberately not accepted as image model IDs. The default
+// is a separate known image model; static support never asserts key validity.
+export const OPENAI_IMAGE_MODELS=IMAGINE_WEB_POLICY.imagineModels;
+const OPENAI_IMAGE_FORMATS=new Set(['png','jpeg','webp']);
+const OPENAI_IMAGE_SIZES=new Set(['auto','1024x1024','1024x1536','1536x1024']);
+const OPENAI_IMAGE_QUALITIES=new Set(['auto','low','medium','high','xhigh','max']);
+const IMAGINE_HINTS=Object.freeze({
+ IMAGINE_PROVIDER_NOT_CONFIGURED:'Configure a personal ModelServer API key for image generation.',
+ IMAGINE_MODEL_UNSUPPORTED:'Choose a supported GPT Image model, not a chat model.',
+ IMAGINE_PROVIDER_UNAVAILABLE:'The configured image provider is unavailable.',
+ IMAGINE_AUTH_FAILED:'Verify your personal API key and access to image generation.',
+ IMAGINE_QUOTA_EXCEEDED:'Check the image provider quota and billing limits.',
+ IMAGINE_RATE_LIMITED:'The provider rate limit was reached. Wait before retrying.',
+ IMAGINE_PROVIDER_TIMEOUT:'The provider outcome may be unknown. Do not retry automatically.',
+ IMAGINE_INVALID_RESPONSE:'The provider did not return a valid bounded image.',
+ IMAGINE_INVALID_ARGUMENTS:'Use supported image model, size, quality, format and count; seed is not supported.',
+ IMAGINE_PERMISSION_DENIED:'Image generation permission was denied.',
+ IMAGINE_BUDGET_EXCEEDED:'The image request exceeds the configured resource or shared-model budget.',
+ IMAGINE_DUPLICATE_REQUEST:'The same image operation was already submitted; avoid re-generating it.',
+ IMAGINE_PROVIDER_REJECTED:'The provider rejected the image generation request.',
+ PLUGIN_CANCELLED:'Image generation was cancelled; a submitted provider request may still be billed.',
+});
+export function imagineFailure(code,stage,location,{model=null,provider='openai',httpStatus=null}={}){
+ const hint=IMAGINE_HINTS[code]||code;
+ return createLocatedError(code,'modules/imagine/adapter.mjs:'+location,code,hint,{
+  diagnostic:{code,error_code:code,stage,module:'modules/imagine/adapter.mjs',location:'modules/imagine/adapter.mjs:'+location,
+   provider,model,retryable:false,repair_hint:hint,...(httpStatus!==null?{http_status:httpStatus}:{})}
+ });
+}
+export function preflightModelServerImage({agentMode,key,provider='openai',model=IMAGINE_WEB_POLICY.imagineModelDefault,prompt,size='1024x1024',format='png',quality='auto',count=1,seed}={}){
+ const fail=code=>{throw imagineFailure(code,'PREFLIGHT','preflightModelServerImage',{model:OPENAI_IMAGE_MODELS.includes(model)?model:null,provider:provider==='openai'?'openai':null});};
+ if(!['luna','sol','custom'].includes(agentMode)){
+  if(agentMode==='web')fail('IMAGINE_BUDGET_EXCEEDED');
+  fail('IMAGINE_PROVIDER_NOT_CONFIGURED');
+ }
+ if(typeof key!=='string'||!key||key.trim()!==key||key.length>1024||/[\r\n]/.test(key))fail('IMAGINE_PROVIDER_NOT_CONFIGURED');
+ if(provider!=='openai')fail('IMAGINE_PROVIDER_UNAVAILABLE');
+ if(!OPENAI_IMAGE_MODELS.includes(model))fail('IMAGINE_MODEL_UNSUPPORTED');
+ if(format==='jpg')format='jpeg';
+ if(typeof prompt!=='string'||!prompt.trim()||prompt.length>IMAGINE_WEB_POLICY.imaginePromptMaxChars||
+  !OPENAI_IMAGE_SIZES.has(size)||!OPENAI_IMAGE_FORMATS.has(format)||!OPENAI_IMAGE_QUALITIES.has(quality)||(model.startsWith('gpt-image-2-')||model==='gpt-image-2')&&['xhigh','max'].includes(quality)||
+  !Number.isSafeInteger(count)||count<1||count>IMAGINE_WEB_POLICY.maxImagesPerTask||seed!==undefined)fail('IMAGINE_INVALID_ARGUMENTS');
+ return Object.freeze({provider:'openai',model,prompt,size,format,quality,count,key_status:'PRESENT_UNVERIFIED',capability:'SUPPORTED_STATIC'});
+}
+// Bounded strict fallback for runtimes without Uint8Array.fromBase64.
+// Direct decoding avoids allocating an intermediate full-size binary string.
+const b64Alphabet='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+const b64Table=(()=>{const t=new Uint8Array(128);t.fill(255);for(let i=0;i<64;i++)t[b64Alphabet.charCodeAt(i)]=i;return t;})();
+function decodeStrictBase64(value){
+ const pad=value.endsWith('==')?2:value.endsWith('=')?1:0,last=value.length-4;
+ const bytes=new Uint8Array(value.length/4*3-pad);
+ let out=0;
+ for(let i=0;i<last;i+=4){
+  const x=value.charCodeAt(i),y=value.charCodeAt(i+1),z=value.charCodeAt(i+2),w=value.charCodeAt(i+3);
+  const a=b64Table[x],b=b64Table[y],c=b64Table[z],d=b64Table[w];
+  if((x|y|z|w)>127||(a|b|c|d)>63)throw Error('invalid Base64');
+  bytes[out++]=a<<2|b>>4;bytes[out++]=b<<4|c>>2;bytes[out++]=c<<6|d;
+ }
+ const x=value.charCodeAt(last),y=value.charCodeAt(last+1),z=value.charCodeAt(last+2),w=value.charCodeAt(last+3);
+ const a=b64Table[x],b=b64Table[y],c=pad===2?0:b64Table[z],d=pad?0:b64Table[w];
+ if((x|y|z|w)>127||(a|b|c|d)>63||(pad===2&&(b&15))||(pad===1&&(c&3)))throw Error('invalid Base64');
+ bytes[out++]=a<<2|b>>4;if(pad<2)bytes[out++]=b<<4|c>>2;if(!pad)bytes[out++]=c<<6|d;
+ return bytes;
+}
+export function decodeModelServerImageBase64(value,{computeDigest=true}={}){
+ if(typeof value!=='string'||!value.length||value.length>IMAGINE_WEB_POLICY.imagineWorkerResponseBytes||value.length%4!==0)
+  throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64');
+ try{
+  const bytes=typeof Uint8Array.fromBase64==='function'
+   ?Uint8Array.fromBase64(value,{lastChunkHandling:'strict'})
+   :decodeStrictBase64(value);
+  // Same header/size/dimension validation. The Worker uses WebCrypto SHA-256
+  // below instead of the synchronous JS hash to reduce paid-path CPU.
+  const meta=computeDigest?validateImageBytes(bytes):validateImageMetadata(bytes);
+  const end=bytes.length;
+  if(meta.format==='png'&&![0,0,0,0,73,69,78,68,174,66,96,130].every((b,i)=>bytes[end-12+i]===b) ||
+   meta.format==='jpeg'&&(bytes[end-2]!==255||bytes[end-1]!==217) ||
+   meta.format==='webp'&&(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(4,true)+8!==end))
+    throw Error('incomplete image framing');
+  return {bytes,meta};
+ }catch{throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64');}
+}
+async function boundedImagineJson(response,signal,maxBytes){
+ const reader=response.body?.getReader();
+ if(!reader)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson');
+ const decoder=new TextDecoder('utf-8',{fatal:true}),parts=[];
+ let size=0;
+ try{
+  if(Number(response.headers.get('content-length'))>maxBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson');
+  while(true){
+   signal.throwIfAborted();
+   const {value,done}=await reader.read();
+   if(done)break;
+   size+=value.byteLength;
+   if(size>maxBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson');
+   parts.push(decoder.decode(value,{stream:true}));
+  }
+  parts.push(decoder.decode());
+  return JSON.parse(parts.join(''));
+ }finally{
+  try{await reader.cancel();}catch{}
+  reader.releaseLock();
+ }
+}
 export function createRemoteImagineProvider({
  endpoint=null,
  apiKey=null,
  model='default',
  fetcher=globalThis.fetch,
- timeoutMs=IMAGINE_WEB_POLICY.providerTimeoutMs??30000,
+ timeoutMs=IMAGINE_WEB_POLICY.imagineTimeoutMs,
+ protocol='legacy',
  now=()=>performance.now(),
 }={}){
  function ensureConfigured(){
@@ -454,32 +566,42 @@ export function createRemoteImagineProvider({
 
  async function callJson(path,body,signal){
   ensureConfigured();
+  const strict=protocol==='openai_images';
   const timeoutCtrl=new AbortController();
   const timerId=setTimeout(()=>timeoutCtrl.abort(),timeoutMs);
   const combined=signal?AbortSignal.any([signal,timeoutCtrl.signal]):timeoutCtrl.signal;
-  const started=now();
-  let res;
+  const started=now(),model=body.model||null;
+  const fail=(code,stage='PROVIDER_REQUEST',httpStatus=null)=>{
+   throw imagineFailure(code,stage,'createRemoteImagineProvider',{model,httpStatus});
+  };
   try{
-   res=await fetcher(`${String(endpoint).replace(/\/+$/,'')}${path}`,{
-    method:'POST',
-    headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},
-    body:JSON.stringify(body),
-    signal:combined,
+   combined.throwIfAborted();
+   const res=await fetcher(`${String(endpoint).replace(/\/+$/,'')}${path}`,{
+    method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},
+    body:JSON.stringify(body),signal:combined,redirect:'manual',
    });
-  }catch(err){
-   if(signal?.aborted)throw createLocatedError('PLUGIN_CANCELLED','modules/imagine/adapter.mjs:createRemoteImagineProvider','Provider call cancelled');
-   if(timeoutCtrl.signal.aborted)throw createLocatedError('IMAGINE_PROVIDER_TIMEOUT','modules/imagine/adapter.mjs:createRemoteImagineProvider',`Provider timed out after ${timeoutMs} ms`);
-   throw createLocatedError('IMAGINE_PROVIDER_ERROR','modules/imagine/adapter.mjs:createRemoteImagineProvider',err?.message||'Provider request failed');
-  }finally{
-   clearTimeout(timerId);
-  }
-  const provider_ms=Math.max(0,Math.round((now()-started)*1000)/1000);
-  if(!res.ok){
-   const errCode=res.status===401||res.status===403?'IMAGINE_AUTH_FAILED':res.status===429?'IMAGINE_RATE_LIMITED':`IMAGINE_HTTP_${res.status}`;
-   throw createLocatedError(errCode,'modules/imagine/adapter.mjs:createRemoteImagineProvider',`Provider returned HTTP ${res.status}`);
-  }
-  const data=await res.json();
-  return {data,provider_ms};
+   if(!res.ok){
+    if(strict){
+     let data=null;
+     try{data=await boundedImagineJson(res,combined,8192);}catch{}
+     const status=res.status,providerCode=data?.error?.code;
+     fail(status===401||status===403?'IMAGINE_AUTH_FAILED':status===404?'IMAGINE_MODEL_UNSUPPORTED':
+      status===429?(providerCode==='insufficient_quota'||providerCode==='billing_hard_limit_reached'?'IMAGINE_QUOTA_EXCEEDED':'IMAGINE_RATE_LIMITED'):
+      status>=500?'IMAGINE_PROVIDER_UNAVAILABLE':'IMAGINE_PROVIDER_REJECTED','PROVIDER_RESPONSE',status);
+    }
+    try{await res.body?.cancel();}catch{}
+    fail(res.status===401||res.status===403?'IMAGINE_AUTH_FAILED':res.status===429?'IMAGINE_RATE_LIMITED':`IMAGINE_HTTP_${res.status}`,'PROVIDER_RESPONSE',res.status);
+   }
+   let data;
+   try{data=await boundedImagineJson(res,combined,IMAGINE_WEB_POLICY.imagineWorkerResponseBytes);}
+   catch(e){if(combined.aborted)throw e;fail('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE');}
+   return {data,provider_ms:Math.max(0,Math.round((now()-started)*1000)/1000)};
+  }catch(e){
+   if(signal?.aborted)fail('PLUGIN_CANCELLED');
+   if(timeoutCtrl.signal.aborted)fail('IMAGINE_PROVIDER_TIMEOUT');
+   if(e?.diagnostic)throw e;
+   fail('IMAGINE_PROVIDER_UNAVAILABLE');
+  }finally{clearTimeout(timerId);}
  }
 
  async function decodeAndValidateImages(rawItems,provider_ms){
@@ -506,18 +628,32 @@ export function createRemoteImagineProvider({
 
  return Object.freeze({
   configured:Boolean(endpoint&&apiKey),
-  async generate({prompt,model:reqModel,size,format,count=1,seed,signal}={}){
+  async generate({prompt,model:reqModel,size,format,quality,count=1,seed,signal}={}){
+   if(protocol==='openai_images'&&endpoint!=='https://api.openai.com/v1')throw imagineFailure('IMAGINE_PROVIDER_UNAVAILABLE','PREFLIGHT','generate');
    const {data,provider_ms}=await callJson('/images/generations',{
-    model:reqModel||model,
-    prompt,
-    size,
-    output_format:format,
-    n:count,
-    ...(seed!==undefined?{seed}:{}),
+    model:reqModel||model,prompt,size,output_format:format,n:count,
+    ...(quality!==undefined?{quality}:{}),...(seed!==undefined?{seed}:{}),
    },signal);
+   if(protocol==='openai_images'){
+    const started=now();
+    if(!Array.isArray(data?.data)||data.data.length!==count)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model});
+    const images=[];
+    for(const item of data.data){
+     const {bytes,meta}=decodeModelServerImageBase64(item?.b64_json,{computeDigest:false});
+     if(format&&meta.format!==format)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model});
+     const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+     const sha256=Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
+     signal?.throwIfAborted();
+     images.push({bytes,meta:Object.freeze({...meta,sha256}),base64:item.b64_json});
+    }
+    const safeUsage={};
+    for(const k of ['input_tokens','output_tokens','total_tokens'])if(Number.isSafeInteger(data.usage?.[k])&&data.usage[k]>=0)safeUsage[k]=data.usage[k];
+    return {images,usage:safeUsage,timing:{provider_ms,validate_ms:Math.max(0,now()-started),storage_ms:0}};
+   }
    const decoded=await decodeAndValidateImages(data?.data||data?.images,provider_ms);
    return {images:decoded.images,usage:data?.usage??null,timing:decoded.timing};
   },
+
   async edit({prompt,sourceBytes,sourceMeta,mask=null,model:reqModel,size,format,count=1,signal}={}){
    const {data,provider_ms}=await callJson('/images/edits',{
     model:reqModel||model,

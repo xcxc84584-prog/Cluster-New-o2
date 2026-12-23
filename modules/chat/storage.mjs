@@ -974,7 +974,7 @@ export async function openChatStore(actor) {
     const value=await get('history',roomKey(id));
     return value?unseal(context('history',id),value):null;
    }, page, libraryPage, async libraryRevision(id){const h=await readHeader(id);return h?(h._libraryRevision??0):null;}, thumbnailRead, thumbnailWrite, file, fileChunks, fileRange, markdownPreview, markdownBlob, allMessages, recentMessages, hydrate, artifactStore, templateStore, documentIndexStore,
-   usage: ledger.all,
+   usage: ledger.all, searchUsage:ledger.allSearch, recordSearchUsage:ledger.recordSearch,
    release(id) { initialCredentials.delete(id); cache.delete(id); persistedFiles.delete(id); releaseRoom(id); },
    async matchesTerms(id,query,alive=()=>true) {
     const wanted=new Set(query.map(q=>text(q).toLowerCase()).filter(Boolean));

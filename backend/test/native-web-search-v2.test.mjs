@@ -575,3 +575,40 @@ test('Standards 05, 08, 12: 32 RWXDA combinations, 4th pluggable protocol adapte
  assert.equal(serialized.includes('sensitive user query text'),false);
  assert.ok(NATIVE_PROTOCOLS.includes('openai_responses'));
 });
+
+test('search receipts count actual submissions, terminal hosted calls and no preflight submissions',async()=>{
+ const actor={id:crypto.randomUUID(),kind:'visitor'},env={O2_CHAT_WEB_MODEL:'gpt-4.1',O2_CHAT_WEB_KEY:'server-secret',O2_NATIVE_WEB_SEARCH:'1'};
+ const counts={};
+ const db=Object.fromEntries(Object.entries(makeDb(actor)).map(([k,fn])=>[k,async(...args)=>{counts[k]=(counts[k]||0)+1;return fn(...args)}]));
+ let fetches=0;
+ const r=await rawChatRoute(makeChatReq(actor,{op:'web_search',query:'private test query',taskId:crypto.randomUUID()}),env,db,{
+  fetcher:async()=>{fetches++;if(fetches===1)return Response.json({error:{code:'rate_limit'}},{status:429,headers:{'retry-after':'0'}});
+   return Response.json({output:[{type:'web_search_call',id:'call-a',status:'completed'},{type:'web_search_call',id:'call-b',status:'completed'}],usage:{input_tokens:4,output_tokens:6,total_tokens:10}})}
+ });
+ const out=(await r.json()).output,receipt=out.network_search_usage;
+ assert.equal(r.status,200);assert.equal(fetches,2);
+ assert.equal(receipt.search_count,2);assert.equal(receipt.provider_requests,2);
+ assert.equal(receipt.retry_count,1);assert.equal(receipt.logical_count,1);
+ assert.equal(receipt.provider_search_count,2);assert.equal(receipt.input_tokens,4);
+ assert.equal(receipt.actor_id,actor.id);
+ assert.ok(!JSON.stringify(receipt).includes('private test query'));assert.ok(!JSON.stringify(receipt).includes('server-secret'));
+ assert.equal(counts.chatUsage,1);assert.equal(counts.beginChatRound,undefined);
+ console.log('search retry fixture HTTP submissions / DB method counts',fetches,counts);
+
+ const preflight=await rawChatRoute(makeChatReq(actor,{op:'web_search',query:''}),env,makeDb(actor),{fetcher:()=>assert.fail('no provider request on preflight')});
+ const no=(await preflight.json()).error.diagnostic.network_search_usage;
+ assert.equal(no.search_count,0);assert.equal(no.status,'ERROR');
+
+ const s=await rawChatRoute(makeChatReq(actor,{
+  op:'stream',model:'web',requestId:crypto.randomUUID(),taskId:crypto.randomUUID(),roomId:crypto.randomUUID(),profileLevel:'L3',profileVersion:PROFILE_VERSION,round:1,messages:[{role:'user',content:'sky'}],tools:true,
+ }),env,makeDb(actor),{fetcher:async(url)=>url.endsWith('/input_tokens')?Response.json({input_tokens:10}):sse([
+  {type:'response.output_item.added',item:{type:'web_search_call',id:'same-id'}},
+  {type:'response.output_item.done',item:{type:'web_search_call',id:'same-id'}},
+  {type:'response.failed',response:{status:'failed',output:[{type:'web_search_call',id:'same-id'},{type:'web_search_call',id:'same-id'}]}},
+ ])});
+ const stream=(await s.text()).split('\n').filter(x=>x.startsWith('data: {')).map(x=>JSON.parse(x.slice(6)));
+ const failed=stream.find(x=>x.networkSearchUsage).networkSearchUsage;
+ assert.equal(failed.search_count,1);assert.equal(failed.status,'ERROR');
+ assert.equal(failed.provider_requests,null);assert.equal(failed.input_tokens,null);
+ assert.equal(stream.filter(x=>x.networkSearchUsage).length,1);
+});

@@ -1,6 +1,7 @@
 // S1 (PRD-01): Declarative Plugin Capability Registry for `imagine` and `web`.
 // Generates CLI command specs, Chat tool schemas, and MCP metadata from one
 // shared source without altering existing WPS or Artifact command semantics.
+import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
 const LOCALES=Object.freeze(['zh','en','fr','ja','es','hi']);
 const i18n=(...words)=>Object.freeze(Object.fromEntries(LOCALES.map((k,i)=>[k,words[i]??words[1]])));
 
@@ -33,7 +34,7 @@ function cmd(parts,description,{required=[],optional=[],rwxd='R',requiresConsent
 }
 
 export const IMAGINE_COMMANDS=Object.freeze([
- cmd(['imagine','generate'],i18n('生成圖片','Generate an image','Générer une image','画像を生成','Generar imagen','चित्र बनाएँ'),{required:['prompt'],optional:['provider','model','size','format','count','seed'],rwxd:'W',capability:'imagine.generate',asyncPhase:'GENERATING'}),
+ cmd(['imagine','generate'],i18n('生成圖片','Generate an image','Générer une image','画像を生成','Generar imagen','चित्र बनाएँ'),{required:['prompt'],optional:['provider','model','size','format','quality','count','seed'],rwxd:'W',capability:'imagine.generate',asyncPhase:'GENERATING'}),
  cmd(['imagine','analyze'],i18n('分析圖片內容','Analyze an image','Analyser une image','画像を分析','Analizar imagen','चित्र का विश्लेषण करें'),{required:['source-ref'],optional:['prompt','provider','model'],rwxd:'R',capability:'imagine.vision',asyncPhase:'ANALYZING'}),
  cmd(['imagine','edit'],i18n('編輯或重繪圖片','Edit an existing image','Modifier une image','画像を編集','Editar imagen','चित्र संपादित करें'),{required:['source-ref','prompt'],optional:['mask-ref','provider','model','format'],rwxd:'W',capability:'imagine.edit',asyncPhase:'EDITING'}),
  cmd(['imagine','inspect'],i18n('檢視圖片中繼資料與雜湊','Inspect image metadata and SHA-256','Inspecter les métadonnées image','画像メタデータを確認','Inspeccionar metadatos de imagen','चित्र मेटाडेटा जाँचें'),{required:['source-ref'],optional:[],rwxd:'R',capability:'imagine.local',asyncPhase:'PROCESSING_IMAGE'}),
@@ -101,7 +102,7 @@ export function createPluginCapabilityRegistry(commandGroups=[IMAGINE_COMMANDS,W
     return Object.freeze({
      type:'function',
      name:'imagine_cli',
-     description:`Execute registered Imagine image commands (${names}). Never embed large Base64 payloads in command strings; pass source references via --source-ref and inspect results via returned image references.`,
+     description:`Execute registered Imagine image commands (${names}). Never embed large Base64 payloads in command strings; pass source references via --source-ref and inspect results via returned image references. For generate, omit --model to use the provider image model default; never pass the chat model ID. Supported image model IDs: ${IMAGINE_WEB_POLICY.imagineModels.join(', ')}. Do not repeat an unavailable, denied or ambiguously timed-out generation and never attempt to bypass BYOK or budget limits.`,
      parameters:{
       type:'object',
       properties:{

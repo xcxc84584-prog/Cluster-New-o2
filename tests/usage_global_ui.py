@@ -107,7 +107,7 @@ def main():
                 expect(f.locator('#rangeStatus')).to_contain_text('Matching records: 3')
                 expect(f.locator('#stats strong').nth(0)).to_have_text('65')
                 expect(f.locator('#stats strong').nth(1)).to_have_text('25')
-                rows = bill()
+                rows = [r for r in bill() if r['Data Type']=='API']
                 assert {row['Model']: (row['Input Token'],row['Output Token'],row['Cached Token'])
                         for row in rows} == {'model-a': ('11','5','2'), 'model-b': ('23','7',''), 'model-c': ('31','13','0')}, rows
                 assert next(row for row in rows if row['Model']=='model-b')['Cache Hit Rate']=='—'
@@ -138,11 +138,41 @@ def main():
             expect(f.locator('#msg')).to_have_value('')
             usage()
             all_usage()
+            expect(f.locator('#searchUsageCount')).to_have_text('—')
+            assert f.locator('#stats > div').count() == 4
+            # A second Chromium tab writes an authenticated actor-local receipt.
+            # Two stores attempt the same event ID: mutation locking + insert-only
+            # encrypted shards must persist it once, without modifying token rows.
+            peer = context.new_page()
+            peer.goto(origin+'/cloud/workspace')
+            peer.evaluate('''async ()=>{
+              const a=(await fetch('/api/v1/auth/session',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.json())).output;
+              const actor=JSON.stringify([a.kind||'google',a.id]);
+              const {openChatStore}=await import('/assets/chat/storage.mjs');
+              const s=await openChatStore(actor),other=await openChatStore(JSON.stringify(['google','other-test-account']));
+              const row={event_id:'network-e2e',operation_id:'operation-1',task_id:'task-1',actor_id:actor,
+                timestamp_utc:'2026-12-18T16:00:00.000Z',provider:'openai',model:'gpt-4.1',logical_count:1,
+                search_count:2,provider_requests:2,provider_search_count:3,count_source:'OBSERVED_HTTP_SUBMISSIONS',
+                provider_count_source:'PROVIDER_REPORTED',status:'SUCCESS',retry_count:1,duration_ms:10,
+                input_tokens:5,output_tokens:8,query:'never persisted'};
+              const duplicate=await Promise.all([s.recordSearchUsage(row),s.recordSearchUsage(row)]);
+              if(duplicate.filter(Boolean).length!==1)throw Error('duplicate search receipt');
+              await other.recordSearchUsage({...row,event_id:'foreign-event',actor_id:null,search_count:999});
+              s.close();other.close();
+              const c=new BroadcastChannel('cluster-o2:search-usage:'+actor);c.postMessage({changed:true});c.close();
+            }''')
+            expect(f.locator('#searchUsageCount')).to_have_text('2',timeout=10000)
+            expect(f.locator('#stats strong').nth(0)).to_have_text('65')
+            searches = [r for r in bill() if r['Data Type']=='NETWORK_SEARCH']
+            assert len(searches)==1 and searches[0]['Provider Search Count']=='3' and searches[0]['Retry Count']=='1', searches
+            assert searches[0]['Search Input Token']=='5' and searches[0]['Input Token']==''
+            peer.close()
             # 16:00 UTC is the next day in UTC+08; the other room is just one minute older.
             f.locator('#rangeStart').fill('2026-12-19')
             f.locator('#rangeEnd').fill('2026-12-19')
             expect(f.locator('#rangeStatus')).to_contain_text('Matching records: 1')
-            assert [row['Model'] for row in bill()] == ['model-b']
+            assert [row['Model'] for row in bill() if row['Data Type']=='API'] == ['model-b']
+            expect(f.locator('#searchUsageCount')).to_have_text('2')
             f.locator('#rangeStart').fill('2026-12-20')
             expect(f.locator('#billDownload')).to_be_disabled()
             f.locator('#rangeReset').click()
@@ -155,6 +185,7 @@ def main():
             expect(f.locator('body')).to_have_attribute('data-ready','true',timeout=10000)
             usage()
             all_usage()
+            expect(f.locator('#searchUsageCount')).to_have_text('2')
             assert not errors, errors
             browser.close()
         finally:

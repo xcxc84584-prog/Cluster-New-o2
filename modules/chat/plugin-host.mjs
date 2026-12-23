@@ -5,10 +5,11 @@
 import {createPluginGateway,parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {createKeyedScheduler} from '../plugin-core/concurrency.mjs';
 import {createPluginTaskLedger,makeScopedIdempotencyKey} from '../plugin-core/task-ledger.mjs';
-import {createImageRefStore,createImagineHandler,toChatImageAttachment} from '../imagine/adapter.mjs';
+import {createImageRefStore,createImagineHandler,toChatImageAttachment,decodeModelServerImageBase64,preflightModelServerImage,imagineFailure} from '../imagine/adapter.mjs';
 import {createModelServerStore} from '../web/providers.mjs';
 import {createWebHandler} from '../web/engine.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
+import {IMAGINE_WEB_POLICY,PROFILE_VERSION,DEFAULT_PROFILE} from '../core/ai-main-core.mjs';
 
 const IMAGE_OUTPUT_ACTIONS=new Set(['generate','edit','convert','resize','crop']);
 const SERIALIZED_WEB_ACTIONS=new Set(['http.post','model_server.set','model_server.reset','model_server.import','model_server.calibrate']);
@@ -29,6 +30,7 @@ export function createChatPlugins({
  refStore=createImageRefStore(),
  modelServerStore=null,
  taskLedger=null,
+ onSearchUsage=async()=>{},
  now=Date.now,
 }={}){
  const effectiveModelStore=modelServerStore||createModelServerStore({
@@ -60,6 +62,7 @@ export function createChatPlugins({
   modelServerStore:effectiveModelStore,
   probeProvider:providers.probe??null,
   testRunner:providers.testRunner??null,
+  onSearchUsage,
   now,
  });
  const gateway=createPluginGateway({
@@ -154,7 +157,7 @@ export function createChatPlugins({
      for(const img of imgs){
       const id=img?.ref_id||result.result_ref;
       const bytes=id?refStore.getBytes(id):null;
-      if(!bytes)continue;
+      if(!bytes)throw createLocatedError('IMAGINE_BLOB_MISSING','modules/chat/plugin-host.mjs:publish');
       const attachment=toChatImageAttachment({id,name:img?.name||null,bytes,sourceRef:img?.source_ref??null,taskId:result.task_id});
       staged.push({id,attachment});
      }
@@ -178,7 +181,7 @@ export function createChatPlugins({
        }
       }catch(pubErr){
        // Roll back unreferenced generated blobs for this failed publish (PRD-07).
-       refStore.clearTask(result.task_id);
+       for(const s of staged)if(!publishedRefs.includes(s.id))refStore.delete(s.id);
        const errCode=pubErr?.code||'IMAGINE_PUBLISH_FAILED';
        effectiveLedger.update(tracked.task_id,{state:'FAILED',stage:'PUBLISHING_FAILED',published_refs:publishedRefs,error_code:errCode});
        throw createLocatedError(errCode,'modules/chat/plugin-host.mjs:publish',pubErr?.message||'Atomic image publish failed');
@@ -222,11 +225,57 @@ export function createChatPlugins({
 }
 
 /**
+ * Same authenticated Worker request as the Chat model call. The only key source
+ * is the originating room's existing bound ModelServer config; never read keys
+ * from the model's command/payload. No key is persisted by the image adapter.
+ */
+export function createWorkerImagineProvider({request,getModelConfig=()=>({model:'none'})}={}){
+ return Object.freeze({
+  async generate({prompt,provider,model,size,format,quality,count,seed,signal,context}={}){
+   signal?.throwIfAborted();
+   const mc=getModelConfig()||{};
+   const config=preflightModelServerImage({agentMode:mc.model,key:mc.key,provider,model,prompt,size,format,quality,count,seed});
+   if(typeof request!=='function'||context?.source!=='chat'||!context.taskId||!context.operationId)
+    throw imagineFailure('IMAGINE_PROVIDER_NOT_CONFIGURED','PROVIDER_RESOLUTION','createWorkerImagineProvider');
+   let res,data;
+   try{
+    res=await request({op:'image_generate',model:mc.model,...(mc.modelId?{modelId:mc.modelId}:{}),key:mc.key,
+     provider:config.provider,imageModel:config.model,prompt:config.prompt,size:config.size,format:config.format,quality:config.quality,count:config.count,
+     taskId:context.taskId,roomId:context.roomId,callId:context.callId||context.operationId,requestId:context.operationId,profileLevel:mc.profileLevel||DEFAULT_PROFILE,profileVersion:PROFILE_VERSION},signal);
+    data=await res.json();
+   }catch(e){
+    if(signal?.aborted)throw imagineFailure('PLUGIN_CANCELLED','PROVIDER_RESPONSE','createWorkerImagineProvider');
+    throw imagineFailure('IMAGINE_PROVIDER_UNAVAILABLE','PROVIDER_RESPONSE','createWorkerImagineProvider');
+   }
+   if(!res.ok){
+    const code=data?.error?.code==='PLUGIN_CANCELLED'?'PLUGIN_CANCELLED':/^IMAGINE_[A-Z_]+$/.test(data?.error?.code||'')?data.error.code:'IMAGINE_PROVIDER_UNAVAILABLE';
+    const err=imagineFailure(code,data?.error?.diagnostic?.stage||'PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model});
+    throw err;
+   }
+   signal?.throwIfAborted();
+   if(!Array.isArray(data?.output?.images)||data.output.images.length!==config.count)
+    throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model});
+   let total=0;
+   const images=data.output.images.map(i=>{
+    total+=typeof i?.base64==='string'?i.base64.length:0;
+    if(total>IMAGINE_WEB_POLICY.imagineWorkerResponseBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createWorkerImagineProvider');
+    const item=decodeModelServerImageBase64(i?.base64);
+    if(item.meta.mime!==i.mime||item.meta.format!==config.format||item.meta.sha256!==i.sha256)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createWorkerImagineProvider');
+    return item;
+   });
+   const u=data.output.usage,t=data.output.timing;
+   return {images,usage:{tokens:Number.isSafeInteger(u?.tokens)&&u.tokens>=0?u.tokens:null,provider:'openai',model:config.model,...(Number.isFinite(u?.preflight_ms)?{preflight_ms:u.preflight_ms}:{})},
+    timing:Object.fromEntries(['provider_ms','validate_ms','storage_ms'].filter(k=>Number.isFinite(t?.[k])&&t[k]>=0).map(k=>[k,t[k]]))};
+  },
+ });
+}
+
+/**
  * Trusted Worker native web search bridge delegating to authenticated `/api/v1/chat`.
  * Server API keys never leave the Worker; `shareable = false` prevents cross-request coalescing.
  */
-export function createWorkerNativeWebProviders({request,getModelConfig=()=>({model:'web'})}={}){
- const callOp=async(body,signal)=>{
+export function createWorkerNativeWebProviders({request,getModelConfig=()=>({model:'web'}),onSearchUsage=async()=>{}}={}){
+ const callOp=async(body,signal,track=false)=>{
   if(typeof request!=='function'){
    throw createLocatedError('WEB_SEARCH_PROVIDER_UNAVAILABLE','modules/chat/plugin-host.mjs:createWorkerNativeWebProviders','Worker chat request hook is unavailable');
   }
@@ -236,8 +285,16 @@ export function createWorkerNativeWebProviders({request,getModelConfig=()=>({mod
   if(!res.ok){
    const code=data?.error?.code||'WEB_SEARCH_PROVIDER_UNAVAILABLE';
    const err=createLocatedError(code,'modules/chat/plugin-host.mjs:createWorkerNativeWebProviders',data?.error?.diagnostic?.repair_hint||code);
-   if(data?.error?.diagnostic)err.diagnostic=data.error.diagnostic;
+   if(data?.error?.diagnostic){
+    const {network_search_usage,...diagnostic}=data.error.diagnostic;
+    if(network_search_usage){err.networkSearchUsage=network_search_usage;if(track)await onSearchUsage(network_search_usage);}
+    err.diagnostic=diagnostic;
+   }
    throw err;
+  }
+  if(track&&data?.output?.network_search_usage){
+   const {network_search_usage,...output}=data.output;
+   await onSearchUsage(network_search_usage);return output;
   }
   return data?.output;
  };
@@ -273,7 +330,7 @@ export function createWorkerNativeWebProviders({request,getModelConfig=()=>({mod
     ...(mc.key?{key:mc.key}:{}),
     customConfig:config,
     confirmLiveProbe:true,
-   },signal);
+   },signal,true);
    return {ok:Boolean(out?.ok),evidence:out};
   }catch(e){
    return {ok:false,error_code:e?.code||'WEB_CALIBRATION_FAILED',retryable:Boolean(e?.diagnostic?.retryable),repair_hint:e?.diagnostic?.repair_hint};
@@ -290,7 +347,7 @@ export function createWorkerNativeWebProviders({request,getModelConfig=()=>({mod
     ...(mc.modelId?{modelId:mc.modelId}:{}),
     ...(mc.key?{key:mc.key}:{}),
     customConfig:config,
-   },signal);
+   },signal,true);
    return {ok:true,results:out?.results,citations:out?.citations,result_kind:out?.result_kind,usage:out?.usage};
   }catch(e){
    return {ok:false,error_code:e?.code||'WEB_TEST_FAILED',retryable:Boolean(e?.diagnostic?.retryable),repair_hint:e?.diagnostic?.repair_hint};

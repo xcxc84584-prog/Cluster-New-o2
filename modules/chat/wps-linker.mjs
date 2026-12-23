@@ -3,13 +3,14 @@ import {CHAT_POLICY,byteSize} from '../core/ai-profile.mjs';
 import {parse} from '../command-core/registry.mjs';
 import {parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {defaultPluginRegistry} from '../plugin-core/registry.mjs';
+import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
 import {DETERMINISTIC_NATIVE_WEB_ERRORS} from '../web/native-search.mjs';
 const classification={'document.index':'SEARCH','document.search':'SEARCH','document.patch':'UPDATE','file.inspect':'READ','file.append':'UPDATE','file.read':'READ','file.create':'WRITE','file.write':'UPDATE','file.delete':'DELETE','fold.create':'WRITE','fold.list':'SEARCH','mount.list':'SEARCH'};
 const pluginRoots=new Set(defaultPluginRegistry.commands.map(c=>c.plugin));
 const dedicated={imagine_cli:'imagine',web_cli:'web'};
 const errorCode=(e,fallback)=>typeof e?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(e.code)?e.code:fallback;
 const fail=code=>Object.assign(Error(code),{code});
-const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN','WEB_INVALID_CONFIG','WEB_PROVIDER_NOT_FOUND','WEB_UNSUPPORTED_METHOD','IMAGINE_INVALID_HEADER','IMAGINE_MIME_MISMATCH','IMAGINE_DIMENSIONS_EXCEEDED','IMAGINE_UNSUPPORTED_FORMAT',...DETERMINISTIC_NATIVE_WEB_ERRORS]);
+const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_NOT_CONFIGURED','IMAGINE_MODEL_UNSUPPORTED','IMAGINE_AUTH_FAILED','IMAGINE_QUOTA_EXCEEDED','IMAGINE_PROVIDER_TIMEOUT','IMAGINE_INVALID_RESPONSE','IMAGINE_PERMISSION_DENIED','IMAGINE_BUDGET_EXCEEDED','IMAGINE_INVALID_ARGUMENTS','IMAGINE_DUPLICATE_REQUEST','IMAGINE_PROVIDER_REJECTED','IMAGINE_RATE_LIMITED','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN','WEB_INVALID_CONFIG','WEB_PROVIDER_NOT_FOUND','WEB_UNSUPPORTED_METHOD','IMAGINE_INVALID_HEADER','IMAGINE_MIME_MISMATCH','IMAGINE_DIMENSIONS_EXCEEDED','IMAGINE_UNSUPPORTED_FORMAT',...DETERMINISTIC_NATIVE_WEB_ERRORS]);
 
 export const confirmedToolFailure=result=>{
  const code=typeof result?.error==='string'?result.error:result?.error?.code||result?.error_code;
@@ -21,7 +22,13 @@ export function toolFailure(error,descriptor=null){
  const spec=descriptor?.spec||defaultPluginRegistry.resolve(error?.command);
  const retryable=!deterministic.has(code);
  const retryAfterMs=retryable?(/RATE_LIMITED/.test(code)?1000:/TIMEOUT|NETWORK_ERROR/.test(code)?500:null):null;
- const diagnostic={code,retryable,...(retryAfterMs!==null?{retry_after_ms:retryAfterMs}:{}),...(spec?{command:spec.path}:{}),
+ const stage=/^(PREFLIGHT|PROVIDER_RESOLUTION|PROVIDER_REQUEST|PROVIDER_RESPONSE|PUBLISH)$/.test(error?.stage||'')?error.stage:null;
+ const imageDiagnostic=code.startsWith('IMAGINE_')&&stage?{
+  error_code:code,stage,provider:error.provider==='openai'?'openai':null,
+  model:IMAGINE_WEB_POLICY.imagineModels.includes(error.model)?error.model:null,
+  ...(typeof error.location==='string'&&/^modules\/[a-z0-9/_-]+\.mjs(?::[A-Za-z0-9_.-]+)?$/.test(error.location)?{location:error.location,module:error.location.split(':')[0]}:{}),
+ }:{};
+ const diagnostic={code,retryable,...imageDiagnostic,...(retryAfterMs!==null?{retry_after_ms:retryAfterMs}:{}),...(spec?{command:spec.path}:{}),
   ...(Array.isArray(error?.missing)&&spec?{missing:error.missing.filter(k=>spec.required.includes(k))}:{}),
   ...(code==='PLUGIN_PAYLOAD_REQUIRED'?{hint:'Use the dedicated plugin tool with its structured payload.'}:{}),
   ...(/PROVIDER_UNAVAILABLE$|PROBE_UNAVAILABLE$/.test(code)?{hint:'Configure the required provider before retrying.'}:{}),

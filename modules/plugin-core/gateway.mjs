@@ -96,9 +96,30 @@ function safePluginError(error){
  const location=typeof error.location==='string'&&/^modules\/[a-z0-9/_-]+\.(mjs|js)(?::[A-Za-z0-9_.-]+)?$/.test(error.location)?error.location:null;
  // Provider exceptions and invalid arguments can contain credentials or full
  // URLs. Never copy raw exception text into model/RPC outputs or audit logs.
+ const raw=error.diagnostic||error;
+ // Only typed, bounded Imagine diagnostic fields survive the gateway. Never
+ // copy arbitrary upstream reason text, URLs, or unrecognized model IDs.
+ const stage=/^(PREFLIGHT|PROVIDER_RESOLUTION|PROVIDER_REQUEST|PROVIDER_RESPONSE|PUBLISH)$/.test(raw.stage||'')?raw.stage:null;
+ const imageCode=code.startsWith('IMAGINE_');
+ const imageDiag=imageCode&&stage?{
+  error_code:code,stage,module:location?.split(':')[0]??null,
+  provider:raw.provider==='openai'?'openai':null,
+  model:IMAGINE_WEB_POLICY.imagineModels.includes(raw.model)?raw.model:null,
+  retryable:false,
+  ...(Number.isInteger(raw.http_status)&&raw.http_status>=100&&raw.http_status<=599?{http_status:raw.http_status}:{}),
+ }:{};
+ const imageHints={
+  IMAGINE_PROVIDER_NOT_CONFIGURED:'Bind a personal ModelServer API key.',
+  IMAGINE_MODEL_UNSUPPORTED:'Select a supported image model, not a Chat model.',
+  IMAGINE_AUTH_FAILED:'Verify API key access to the image model.',
+  IMAGINE_BUDGET_EXCEEDED:'Shared-model allowance cannot pay for image generation; check BYOK and resource limits.',
+  IMAGINE_PROVIDER_TIMEOUT:'Provider outcome may be unknown; do not retry automatically.',
+  IMAGINE_QUOTA_EXCEEDED:'Check image provider quota and billing.',
+  IMAGINE_INVALID_ARGUMENTS:'Verify size, quality, format, count and model.',
+ };
  const reason=missing?.length?'Missing required flags: '+missing.map(k=>'--'+k).join(', '):
   /PROVIDER_UNAVAILABLE$|PROBE_UNAVAILABLE$/.test(code)?'Configure the required provider before retrying.':code;
- return {code,location,reason,...(spec?{command:spec.path}:{}),...(missing?.length?{missing}:{} )};
+ return {code,location,reason,...imageDiag,...(imageCode?{repair_hint:imageHints[code]||reason}:{}),...(spec?{command:spec.path}:{}),...(missing?.length?{missing}:{} )};
 }
 
 /**
@@ -353,7 +374,7 @@ export function createPluginGateway({
     const location=err?.location||'modules/plugin-core/gateway.mjs:dispatch';
     const cancelled=code==='PLUGIN_CANCELLED'||input?.signal?.aborted;
     const finalCode=cancelled?'PLUGIN_CANCELLED':code;
-    const diagnostic=safePluginError({code:finalCode,location,command:spec?.path||err?.command,missing:err?.missing});
+    const diagnostic=safePluginError({code:finalCode,location,command:spec?.path||err?.command,missing:err?.missing,diagnostic:err?.diagnostic});
     transmitter.error(finalCode,diagnostic.location||'modules/plugin-core/gateway.mjs:dispatch',diagnostic.reason,{
      category:'EC',
      event_type:'TASK_END',

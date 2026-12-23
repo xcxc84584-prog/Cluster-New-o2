@@ -1,10 +1,11 @@
-import {PDF_VISION_POLICY} from '../../../modules/core/ai-main-core.mjs';
+import {IMAGINE_WEB_POLICY,PDF_VISION_POLICY} from '../../../modules/core/ai-main-core.mjs';
 import {parseArtifactCommand} from '../../../modules/artifact/cli.mjs';
 import {defaultPluginRegistry} from '../../../modules/plugin-core/registry.mjs';
 import {sessionToken,digest} from '../google-oauth.mjs';
 import {systemEvent} from '../log-contract.mjs';
 import {CHAT_POLICY,PROFILE_VERSION,DEFAULT_PROFILE,PROFILE_ERRORS,MODEL_MODES,isByok,validModelId,resolveProfile,profileSnapshot,byteSize} from '../../../modules/core/ai-profile.mjs';
 import {NATIVE_PROTOCOLS,DEFAULT_NATIVE_ENDPOINTS,resolveNativeCapability,executeNativeWebSearch,probeNativeWebSearch,normalizeOpenAiNativeOutput,sanitizeCitationUrl} from '../../../modules/web/native-search.mjs';
+import {createRemoteImagineProvider,preflightModelServerImage,imagineFailure} from '../../../modules/imagine/adapter.mjs';
 const {maxBodyBytes,guestLimit,memberLimit,defaultWebModel}=CHAT_POLICY;
 // New canonical bindings, with backward-compatible aliases for existing deployments.
 const webModel=env=>env.OPENAI_MODEL?.trim()||env.O2_CHAT_WEB_MODEL?.trim()||defaultWebModel;
@@ -287,6 +288,66 @@ export async function chatRoute(request,env,db,options={}){
   return new Response(body,{status:response.status,headers:response.headers});
  }catch(error){lease.release();throw error;}
 }
+// Paid image requests use the current user's BYOK key only. Shared Web
+// allowance is a text-token reservation contract and cannot safely authorize
+// image billing; never fall back to a Worker/OpenAI server key.
+const imageReceipts=new Map();
+let activeImageRequests=0;
+const imageHttpStatus=code=>{
+ if(code==='IMAGINE_BUDGET_EXCEEDED'||code==='IMAGINE_QUOTA_EXCEEDED'||code==='IMAGINE_RATE_LIMITED')return 429;
+ if(code==='PLUGIN_CANCELLED')return 499;
+ if(code==='IMAGINE_PROVIDER_TIMEOUT')return 504;
+ if(code==='IMAGINE_PROVIDER_UNAVAILABLE')return 503;
+ if(code==='IMAGINE_DUPLICATE_REQUEST')return 409;
+ if(code==='IMAGINE_INVALID_ARGUMENTS')return 400;
+ if(code==='IMAGINE_INVALID_RESPONSE')return 502;
+ return 422;
+};
+async function runModelServerImage({request,body,actor,sessionHash,db,env,fetcher,collabBudget}){
+ const started=performance.now();
+ const audit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_IMAGE_GENERATE',status,{
+  task:uuid.test(body.taskId||'')?body.taskId:null,trace:uuid.test(body.taskId||'')?body.taskId:null,plugin:'chat-api',chainId:CHAT_POLICY.chainId,category:'HTTP',
+  error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
+ let admitted=false;
+ const fail=(code,stage='PREFLIGHT')=>{throw imagineFailure(code,stage,'runModelServerImage');};
+ try{
+  const allowed=new Set(['op','actorId','model','modelId','key','provider','imageModel','prompt','size','format','quality','count','seed','taskId','roomId','callId','requestId','profileLevel','profileVersion']);
+  if(Object.keys(body).some(k=>!allowed.has(k))||!uuid.test(body.taskId||'')||!uuid.test(body.roomId||'')||
+   !/^[A-Za-z0-9_.:@-]{1,180}$/.test(body.callId||'')||!/^op_[a-f0-9]{32}$/.test(body.requestId||'')||
+   body.profileVersion!==PROFILE_VERSION)fail('IMAGINE_INVALID_ARGUMENTS');
+  if(collabBudget!==null||env.O2_IMAGINE_WEB==='0')fail('IMAGINE_BUDGET_EXCEEDED');
+  const model=body.model==='custom'?body.modelId:CHAT_POLICY.models[body.model];
+  if(isByok(body.model)&&(!validModelId(model)||(body.modelId&&body.modelId!==model)))fail('IMAGINE_INVALID_ARGUMENTS');
+  // Validate the negotiated profile, but do not consume the text-token quota.
+  resolveProfile(body.profileLevel??DEFAULT_PROFILE);
+  const config=preflightModelServerImage({agentMode:body.model,key:body.key,provider:body.provider,model:body.imageModel,
+   prompt:body.prompt,size:body.size,format:body.format,quality:body.quality,count:body.count,seed:body.seed});
+  request.signal.throwIfAborted();
+  // Bounded per-isolate receipts complement the browser's persisted call ledger.
+  // They are deliberately not a durable distributed exactly-once guarantee.
+  const now=Date.now();
+  for(const [id,record] of imageReceipts)if(record.expires<=now)imageReceipts.delete(id);
+  const scope=JSON.stringify([actor.id,sessionHash,body.taskId,body.roomId]);
+  const receipt=JSON.stringify([scope,body.callId]);
+  if(imageReceipts.has(receipt))fail('IMAGINE_DUPLICATE_REQUEST');
+  if(activeImageRequests>=IMAGINE_WEB_POLICY.imagineWorkerConcurrent||imageReceipts.size>=IMAGINE_WEB_POLICY.imagineReceiptLimit)fail('IMAGINE_BUDGET_EXCEEDED');
+  let attempted=0;
+  for(const v of imageReceipts.values())if(v.scope===scope)attempted+=v.count;
+  if(attempted+config.count>IMAGINE_WEB_POLICY.maxImagesPerTask)fail('IMAGINE_BUDGET_EXCEEDED');
+  imageReceipts.set(receipt,{scope,count:config.count,expires:now+IMAGINE_WEB_POLICY.imagineReceiptTtlMs});activeImageRequests++;admitted=true;
+  const preflight_ms=Math.max(0,performance.now()-started);
+  const provider=createRemoteImagineProvider({endpoint:upstream,apiKey:body.key,model:config.model,protocol:'openai_images',fetcher});
+  const out=await provider.generate({...config,signal:request.signal});
+  request.signal.throwIfAborted();
+  await audit('SUCCESS',null,200);
+  return json({images:out.images.map(i=>({base64:i.base64,mime:i.meta.mime,sha256:i.meta.sha256})),usage:{tokens:out.usage?.total_tokens??null,provider:'openai',model:config.model,preflight_ms},timing:out.timing});
+ }catch(e){
+  const code=request.signal.aborted?'PLUGIN_CANCELLED':/^IMAGINE_[A-Z_]+$/.test(e?.code||'')?e.code:'IMAGINE_PROVIDER_UNAVAILABLE';
+  const status=imageHttpStatus(code);
+  await audit(code==='PLUGIN_CANCELLED'?'CANCELLED':'ERROR',code,e?.diagnostic?.http_status??status);
+  return err(code,status,e?.diagnostic??imagineFailure(code,'PROVIDER_REQUEST','runModelServerImage').diagnostic);
+ }finally{if(admitted)activeImageRequests--;}
+}
 async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},lease){
  if(request.method!=='POST')return err('METHOD_NOT_ALLOWED',405);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return err('ACCESS_DENIED',403);
@@ -303,29 +364,53 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST');
   try{return json({cancelled:await db.cancelChatTask(actor.id,body.taskId,body.roomId)})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  }
+ if(body.op==='image_generate')return runModelServerImage({request,body,actor,sessionHash,db,env,fetcher,collabBudget});
  if(body.op==='web_search'||body.op==='web_probe'){
-  if(collabBudget!==null)return err('COLLAB_BUDGET_EXCEEDED',429);
+  const traceId=uuid.test(body.taskId||'')?body.taskId:crypto.randomUUID();
+  const operationId=uuid.test(body.requestId||'')?body.requestId:crypto.randomUUID();
+  let agentConfig=null;
+  // Meter only actual upstream submissions, not the browser/Worker hop,
+  // preflight or internal router calls. An ambiguous POST still counts as
+  // an observed submission, not as a confirmed provider-internal search.
+  const webStarted=performance.now(),eventId=crypto.randomUUID();
+  let submissions=0;
+  const searchFetcher=(...args)=>{submissions++;return fetcher(...args)};
+  const searchReceipt=(status,out=null,errorCode=null)=>({
+   event_id:eventId,operation_id:operationId,task_id:traceId,actor_id:actor.id,
+   session_id:null,timestamp_utc:new Date().toISOString(),
+   provider:out?.provider||safeToken(body.customConfig?.provider||body.provider||agentConfig?.provider)||null,
+   model:out?.model||safeToken(body.customConfig?.model||agentConfig?.model||body.modelId)||null,
+   logical_count:1,search_count:submissions,provider_requests:submissions,
+   count_source:'OBSERVED_HTTP_SUBMISSIONS',
+   provider_search_count:out?.usage?.web_search_calls??null,
+   provider_count_source:out?.usage?.web_search_calls==null?'UNRECORDED':out.protocol==='anthropic_messages'&&out.usage.billable_search_units!=null?'PROVIDER_REPORTED':'PROVIDER_OUTPUT_OBSERVED',
+   status,retry_count:Math.max(0,submissions-1),duration_ms:Math.round(performance.now()-webStarted),
+   error_code:errorCode,input_tokens:out?.usage?.input_tokens??null,output_tokens:out?.usage?.output_tokens??null,
+  });
+  const rejected=(code,status=400,diagnostic=null)=>err(code,status,{
+   ...(diagnostic??{}),
+   ...(body.op==='web_search'||body.op==='web_probe'&&body.dryRun!==true?{network_search_usage:searchReceipt('ERROR',null,code)}:{}),
+  });
+  if(collabBudget!==null)return rejected('COLLAB_BUDGET_EXCEEDED',429);
   if(env.O2_NATIVE_WEB_SEARCH==='0'){
-   return err('WEB_SEARCH_PROVIDER_UNAVAILABLE',503,{stage:'FEATURE_FLAG',retryable:false,hint:'Native web search is disabled by O2_NATIVE_WEB_SEARCH=0.'});
+   return rejected('WEB_SEARCH_PROVIDER_UNAVAILABLE',503,{stage:'FEATURE_FLAG',retryable:false,hint:'Native web search is disabled by O2_NATIVE_WEB_SEARCH=0.'});
   }
   const allowedWebFields=body.op==='web_search'
    ?new Set(['op','actorId','mode','query','provider','protocol','model','modelId','key','customConfig','taskId','requestId'])
    :new Set(['op','actorId','mode','provider','protocol','model','modelId','key','customConfig','dryRun','confirmLiveProbe','taskId','requestId']);
-  if(Object.keys(body).some(k=>!allowedWebFields.has(k)))return err('INVALID_REQUEST',400);
+  if(Object.keys(body).some(k=>!allowedWebFields.has(k)))return rejected('INVALID_REQUEST',400);
   const mode=body.mode??'system';
-  if(mode!=='system'&&mode!=='custom')return err('WEB_INVALID_CONFIG',400,{stage:'MODE_RESOLVE',retryable:false});
-  if(body.key!==undefined&&body.key!==null&&!validKey(body.key))return err('INVALID_MODEL_OR_KEY',400);
-  const traceId=uuid.test(body.taskId||'')?body.taskId:crypto.randomUUID();
-  const operationId=uuid.test(body.requestId||'')?body.requestId:crypto.randomUUID();
+  if(mode!=='system'&&mode!=='custom')return rejected('WEB_INVALID_CONFIG',400,{stage:'MODE_RESOLVE',retryable:false});
+  if(body.key!==undefined&&body.key!==null&&!validKey(body.key))return rejected('INVALID_MODEL_OR_KEY',400);
   const usingServerKey=!body.key;
   if(usingServerKey&&!(body.op==='web_probe'&&body.dryRun===true)){
    const webQuota=actor.kind==='visitor'?guestLimit:memberLimit;
    let usedNow;
-   try{usedNow=Number(await db.chatUsage(actor.id));}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
-   if(!Number.isSafeInteger(usedNow)||usedNow<0)return err('CHAT_STORAGE_UNAVAILABLE',503);
+   try{usedNow=Number(await db.chatUsage(actor.id));}catch{return rejected('CHAT_STORAGE_UNAVAILABLE',503);}
+   if(!Number.isSafeInteger(usedNow)||usedNow<0)return rejected('CHAT_STORAGE_UNAVAILABLE',503);
    if(webQuota-usedNow<CHAT_POLICY.minOutputTokens){
     await systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),'ERROR',{task:traceId,trace:traceId,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:'DAILY_QUOTA_EXCEEDED',route:'/api/v1/chat',method:'POST',httpStatus:429,source:'backend/src/plugins/chat-api.mjs'});
-    return err('DAILY_QUOTA_EXCEEDED',429,{stage:'QUOTA',retryable:false,hint:'Daily token quota exhausted.'});
+    return rejected('DAILY_QUOTA_EXCEEDED',429,{stage:'QUOTA',retryable:false,hint:'Daily token quota exhausted.'});
    }
   }
   const reqProtocol=body.protocol||body.customConfig?.protocol||(
@@ -334,7 +419,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
    'openai_responses'
   );
   if(!NATIVE_PROTOCOLS.includes(reqProtocol)){
-   return err('WEB_NATIVE_UNSUPPORTED_PROTOCOL',422,{stage:'MODE_RESOLVE',protocol:safeToken(reqProtocol),retryable:false});
+   return rejected('WEB_NATIVE_UNSUPPORTED_PROTOCOL',422,{stage:'MODE_RESOLVE',protocol:safeToken(reqProtocol),retryable:false});
   }
   // Never transmit Worker server API keys to a non-default custom endpoint origin.
   const customEndpoint=body.customConfig?.endpoint;
@@ -344,7 +429,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
     sameOrigin=new URL(customEndpoint).origin===new URL(DEFAULT_NATIVE_ENDPOINTS[reqProtocol]).origin;
    }catch{sameOrigin=false;}
    if(!sameOrigin){
-    return err('WEB_INVALID_CONFIG',400,{stage:'CREDENTIALS',retryable:false,repair_hint:'Server API keys cannot be transmitted to custom endpoints; supply a BYOK key or use the official default endpoint.'});
+    return rejected('WEB_INVALID_CONFIG',400,{stage:'CREDENTIALS',retryable:false,repair_hint:'Server API keys cannot be transmitted to custom endpoints; supply a BYOK key or use the official default endpoint.'});
    }
   }
   const resolvedApiKey=body.key||(
@@ -352,7 +437,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
    reqProtocol==='gemini_generate_content'?env.GEMINI_API_KEY:
    webKey(env)
   )||null;
-  const agentConfig=mode==='system'?{
+  agentConfig=mode==='system'?{
    protocol:reqProtocol,
    provider:body.provider||(reqProtocol==='anthropic_messages'?'anthropic':reqProtocol==='gemini_generate_content'?'google':'openai'),
    model:body.model==='web'||!body.model?(reqProtocol==='openai_responses'?webModel(env):body.modelId||''):(body.modelId||CHAT_POLICY.models[body.model]||body.model),
@@ -364,22 +449,25 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
     const out=await probeNativeWebSearch({
      mode,agentConfig,customConfig:body.customConfig??null,apiKey:resolvedApiKey,
      dryRun:body.dryRun===true,confirmLiveProbe:body.confirmLiveProbe===true,
-     fetcher,signal:request.signal,traceId,
+     fetcher:searchFetcher,signal:request.signal,traceId,
     });
     await webAudit('SUCCESS',null,200);
-    return json(out);
+    return json(body.dryRun===true?out:{...out,network_search_usage:searchReceipt('SUCCESS',out)});
    }
    const out=await executeNativeWebSearch({
     query:body.query,mode,agentConfig,customConfig:body.customConfig??null,
-    apiKey:resolvedApiKey,fetcher,signal:request.signal,traceId,operationId,
+    apiKey:resolvedApiKey,fetcher:searchFetcher,signal:request.signal,traceId,operationId,
    });
    await webAudit('SUCCESS',null,200);
-   return json(out);
+   return json({...out,network_search_usage:searchReceipt('SUCCESS',out)});
   }catch(e){
    const code=typeof e?.code==='string'?e.code:'WEB_SEARCH_PROVIDER_UNAVAILABLE';
    const status=nativeWebHttpStatus(code);
    await webAudit('ERROR',code,e?.diagnostic?.http_status??status);
-   return err(code,status,e?.diagnostic??{stage:'NATIVE_WEB',retryable:false});
+   return err(code,status,{
+    ...(e?.diagnostic??{stage:'NATIVE_WEB',retryable:false}),
+    ...(body.op==='web_search'||body.op==='web_probe'&&body.dryRun!==true?{network_search_usage:searchReceipt(code==='PLUGIN_CANCELLED'?'CANCELLED':'ERROR',null,code)}:{}),
+   });
   }
  }
  const web=body.model==='web';if(!web&&!isByok(body.model))return err('INVALID_MODEL');
@@ -422,6 +510,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
    reasoningEncryptedContent:'UNVERIFIED',
    usageReporting:'UNVERIFIED',
    nativeWebSearch:resolveNativeCapability({protocol:'openai_responses',model}).status,
+   imagineGeneration:web?'BYOK_REQUIRED':env.O2_IMAGINE_WEB==='0'?'DISABLED':'UNVERIFIED',
   };
   if(body.probeTokenCount===true||body.probeCapabilities===true){
    const probeSig=AbortSignal.timeout(CHAT_POLICY.verifyMs);
@@ -627,7 +716,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   }
  }catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  const authoritative=admission.snapshot;
- let roundSettled=false;
+ let roundSettled=false,modelSubmitted=false;const modelRequestStarted=performance.now();
  const finish=async(outcome,options={})=>{
   if(roundSettled)return true;
   roundSettled=true;
@@ -635,12 +724,20 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  };
  const failRound=async(code,status,httpStatus=null,actual=null,diagnostic=null)=>{
   try{await finish(actual===null?'UNKNOWN_OUTCOME':'FAILED',{actual})}catch{}
-  await audit('ERROR',code,httpStatus);return err(code,status,diagnostic);
+  await audit('ERROR',code,httpStatus);
+  const receipt=useInlineNativeWeb&&modelSubmitted?{
+   event_id:body.requestId,operation_id:body.requestId,task_id:body.taskId,actor_id:actor.id,session_id:null,
+   timestamp_utc:new Date().toISOString(),provider:'openai',model,logical_count:null,search_count:null,
+   provider_requests:null,count_source:'UNRECORDED',provider_search_count:null,provider_count_source:'UNRECORDED',
+   status:request.signal.aborted?'CANCELLED':'ERROR',retry_count:0,duration_ms:Math.round(performance.now()-modelRequestStarted),error_code:code,
+   input_tokens:null,output_tokens:null
+  }:null;
+  return err(code,status,receipt?{...(diagnostic??{}),network_search_usage:receipt}:diagnostic);
  };
  if(!Number.isFinite(admission.remainingMs)||admission.remainingMs<=0)return failRound(PROFILE_ERRORS.deadline,408,null,0);
  const modelSignal=AbortSignal.any([request.signal,AbortSignal.timeout(Math.min(limits.modelMs,Math.max(1,admission.remainingMs)))]);
  let response;
- try{response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
+ try{modelSubmitted=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
  catch{return failRound(modelSignal.aborted?'MODEL_CONNECTION_TIMEOUT':'PROVIDER_UNAVAILABLE',502,null,null,{stage:'MODEL_REQUEST',retryable:true,hint:modelSignal.aborted?'Model request timed out.':'Could not reach model provider.'})}
  if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status,0,{stage:'MODEL_REQUEST',http_status:response.status,retryable:false,hint:'Upstream redirected /responses; redirect blocked.'});
  if(!response.ok){
@@ -653,6 +750,26 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   return failRound('MODEL_RESPONSE_INVALID',502,response.status,null,{stage:'MODEL_STREAM',http_status:response.status,retryable:false,hint:'Provider did not return text/event-stream.'});
  }
  const decoder=new TextDecoder(),encoder=new TextEncoder();let buf='',terminal=null,received=0,parseError=null;
+ const observedSearchIds=new Set(),searchStarted=performance.now();
+ const recordSearchItem=item=>{if(item?.type==='web_search_call'&&typeof item.id==='string'&&item.id)observedSearchIds.add(item.id)};
+ const inlineSearchReceipt=(status,errorCode=null)=>{
+  if(!useInlineNativeWeb)return null;
+  const items=terminal?.response?.output;
+  let unidentified=0;
+  if(Array.isArray(items))for(const item of items){
+   if(item?.type==='web_search_call'&&!item.id)unidentified++;
+   recordSearchItem(item);
+  }
+  const terminalCount=Array.isArray(items)?observedSearchIds.size+unidentified:null;
+  const count=terminalCount===null?(observedSearchIds.size||null):Math.max(observedSearchIds.size,terminalCount);
+  return {event_id:body.requestId,operation_id:body.requestId,task_id:body.taskId,actor_id:actor.id,session_id:null,
+   timestamp_utc:new Date().toISOString(),provider:'openai',model,logical_count:null,
+   search_count:count,provider_requests:null,count_source:terminalCount===null?'PARTIAL_PROVIDER_OUTPUT':'PROVIDER_OUTPUT_OBSERVED',
+   provider_search_count:count,provider_count_source:terminalCount===null?'PARTIAL_PROVIDER_OUTPUT':'PROVIDER_OUTPUT_OBSERVED',
+   status,retry_count:0,duration_ms:Math.round(performance.now()-searchStarted),error_code:errorCode,
+   // The round's tokens already belong to the existing token ledger; cannot isolate search tokens.
+   input_tokens:null,output_tokens:null};
+ };
  const emit=(c,data)=>c.enqueue(encoder.encode('data: '+JSON.stringify(data)+'\n\n'));
  const processLine=(line,controller)=>{
   const trimmed=line.trim();
@@ -663,6 +780,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   try{event=JSON.parse(data)}catch{parseError='MODEL_STREAM_INVALID_JSON';return;}
   if(['response.output_text.delta','response.refusal.delta'].includes(event.type)&&typeof event.delta==='string')emit(controller,{choices:[{delta:{content:event.delta}}]});
   else if(event.type==='response.completed'||event.type==='response.incomplete'||event.type==='response.failed')terminal=event;
+  else if(event.type==='response.output_item.added'||event.type==='response.output_item.done')recordSearchItem(event.item);
   else if(event.type==='error')terminal={type:'response.failed',error:{code:safeToken(event.error?.code||event.code||event.error?.type||event.type)}};
  };
  if(image)await systemEvent(db,actor.id,'PDF_REVIEW_PROVIDER_INPUT','SUCCESS',{task:body.taskId,trace:admittedTrace,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',route:'/api/v1/chat',method:'POST',httpStatus:response.status,source:'backend/src/plugins/chat-api.mjs'});
@@ -678,7 +796,10 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  },async flush(controller){
   const sendError=async(code,outcome='FAILED',usage=null,actual=null,diagnostic=null)=>{
    try{await finish(outcome,{usage,actual})}catch{}
-   await audit('ERROR',code,response.status);emit(controller,{error:{code,...(diagnostic?{diagnostic}:{})}});
+   await audit('ERROR',code,response.status);
+   const receipt=inlineSearchReceipt(modelSignal.aborted?'CANCELLED':'ERROR',code);
+   if(receipt)emit(controller,{networkSearchUsage:receipt});
+   emit(controller,{error:{code,...(diagnostic?{diagnostic}:{})}});
   };
   if(!parseError){
    buf+=decoder.decode();
@@ -730,6 +851,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
    if(!await finish(calls.length?'READY':'COMPLETE',{calls:calls.length,next,usage,actual})){await sendError('UNKNOWN_OUTCOME','UNKNOWN_OUTCOME',usage,actual);return}
   }catch{await sendError('CHAT_STORAGE_UNAVAILABLE','UNKNOWN_OUTCOME',usage,actual);return}
   const tool_calls=calls.map((i,index)=>({index,id:i.call_id,type:'function',function:{name:i.name,arguments:i.arguments}}));
+  const receipt=inlineSearchReceipt('SUCCESS');if(receipt)emit(controller,{networkSearchUsage:receipt});
   const nativeWeb=normalizeOpenAiNativeOutput(r.output||[],{provider:'openai'});
   const hasNativeWeb=nativeWeb.web_search_calls>0||nativeWeb.citations.length>0||nativeWeb.sources.length>0;
   emit(controller,{model:r.model||model,choices:[{delta:tool_calls.length?{tool_calls}:{},finish_reason:tool_calls.length?'tool_calls':'stop'}],...(tool_calls.length?{providerItems:items}:{}),...(hasNativeWeb?{nativeWebSearch:{...nativeWeb,cost_estimate:null,billing_unit:'search_call'}}:{})});

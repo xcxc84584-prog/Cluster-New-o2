@@ -125,6 +125,7 @@ export function createWebHandler({
  singleflight=createSingleflight(),
  refCache=null,
  cacheOptions={},
+ onSearchUsage=async()=>{},
  now=Date.now,
 }={}){
  const boundedCache=refCache||createBoundedRefCache({...cacheOptions,now});
@@ -139,7 +140,27 @@ export function createWebHandler({
    onProgress({phase:'RESOLVING_PROVIDER',state:'running'});
 
    if(action==='search'){
+    const started=performance.now(),eventId=crypto.randomUUID();
+    let invoked=false;
+    const saveUsage=async (raw,status,error_code=null,source=null)=>{
+     const receipt=raw?.network_search_usage;
+     const fallback={
+      event_id:eventId,operation_id:context.callId||eventId,task_id:context.taskId??null,
+      actor_id:context.actorId,session_id:context.agentSession??null,timestamp_utc:new Date(now()).toISOString(),
+      provider:raw?.provider||params.provider||null,model:raw?.model??null,
+      logical_count:1,search_count:source==='SINGLEFLIGHT'||source==='PREFLIGHT'?0:null,
+      count_source:source==='SINGLEFLIGHT'?'SINGLEFLIGHT':source==='PREFLIGHT'?'OBSERVED_HTTP_SUBMISSIONS':'UNRECORDED',
+      provider_requests:source==='SINGLEFLIGHT'||source==='PREFLIGHT'?0:null,
+      provider_search_count:null,provider_count_source:'UNRECORDED',status,error_code,
+      retry_count:source==='SINGLEFLIGHT'||source==='PREFLIGHT'?0:null,duration_ms:Math.round(performance.now()-started),
+      input_tokens:null,output_tokens:null,
+     };
+     // Only the leader's receipt can account an upstream call; followers are
+     // separate logical operations with zero new physical search submissions.
+     await onSearchUsage(source?fallback:receipt||fallback);
+    };
     if(typeof searchProvider!=='function'){
+     await saveUsage(null,'ERROR','WEB_SEARCH_PROVIDER_UNAVAILABLE','PREFLIGHT');
      throw createLocatedError('WEB_SEARCH_PROVIDER_UNAVAILABLE','modules/web/engine.mjs:handle','No search provider configured');
     }
     const limit=Math.min(IMAGINE_WEB_POLICY.maxWebSearchResults,Math.max(1,Number(params.limit||10)));
@@ -151,7 +172,7 @@ export function createWebHandler({
      try{configVersion=`custom:${modelServerStore.inspect(context.actorId,providerKey).version}`;}catch{configVersion='custom:none';}
     }
     onProgress({phase:'SEARCHING',state:'running'});
-    const callSearch=()=>searchProvider({
+    const callSearch=()=>{invoked=true;return searchProvider({
      query:params.query,
      provider:params.provider,
      limit,
@@ -163,10 +184,16 @@ export function createWebHandler({
      traceId:context.taskId??null,
      operationId:context.callId??null,
      signal,
-    });
+    });};
     const shareable=searchProvider.shareable!==false&&!(mode==='system'&&searchProvider.isNativeModelTool===true);
     const flightKey=makeReadFlightKey(context,providerKey,{action:'search',query:params.query,limit,offset,locale:params.locale??null,mode,configVersion});
-    const raw=shareable?await singleflight.run(flightKey,callSearch):await callSearch();
+    let raw;
+    try{raw=shareable?await singleflight.run(flightKey,callSearch):await callSearch();}
+    catch(e){
+     await saveUsage({network_search_usage:e?.networkSearchUsage},signal?.aborted?'CANCELLED':'ERROR',e?.code||'WEB_SEARCH_PROVIDER_UNAVAILABLE',invoked?null:'SINGLEFLIGHT');
+     throw e;
+    }
+    await saveUsage(raw,'SUCCESS',null,invoked?null:'SINGLEFLIGHT');
     onProgress({phase:'NORMALIZING_RESULTS',state:'running'});
     const resultKind=raw?.result_kind||'search_results';
     const normalized=normalizeSearchResults(raw?.results,{provider:raw?.provider||providerKey,limit,offset,resultKind,now});
@@ -184,8 +211,8 @@ export function createWebHandler({
     });
     boundedCache.set(ref,summary);
     const usage=raw?.usage&&typeof raw.usage==='object'
-     ?{web_requests:1,provider:normalized.provider,...raw.usage}
-     :{web_requests:1,provider:normalized.provider,cost_estimate:null,usage_source:'unknown'};
+     ?{provider:normalized.provider,...raw.usage,web_requests:invoked?(raw.network_search_usage?.provider_requests??null):0}
+     :{web_requests:invoked?(raw?.network_search_usage?.provider_requests??null):0,provider:normalized.provider,cost_estimate:null,usage_source:'unknown'};
     return {phase:'DONE',status:'SUCCESS',result_ref:ref,summary,usage};
    }
 
