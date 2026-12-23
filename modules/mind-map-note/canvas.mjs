@@ -1,6 +1,6 @@
 import {prepareOwnedAttachment,createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
 import {attachmentBadge,attachmentMetadata,attachmentGroupContent} from '../chat/attachment-cards.mjs';
-import {STORAGE_POLICY} from '../core/ai-main-core.mjs';
+import {STORAGE_POLICY,INTERACTION_POLICY} from '../core/ai-main-core.mjs';
 const labels={
  grid:['背景格點','Background grid','Grille de fond','背景グリッド','Cuadrícula de fondo','पृष्ठभूमि ग्रिड'],
  chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],
@@ -31,7 +31,7 @@ const labels={
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,onGraphChange,onPanelChange,interaction,startLoading,audit,onError}){
- let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
+ let opening=false,holdTimer=0;let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
  let gridVisible=saved.gridVisible!==false;const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
@@ -87,7 +87,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  }
  function setPanel(open){side.inert=!open;side.hidden=!open;onPanelChange?.(open);save()}
  function select(n,append,open=true){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;setPanel(open);for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
- function clearSelection(){selected.clear();confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
+ function clearSelection(){selected.clear();multi=false;confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
  // Use the shared modal guard rather than an inline rename field.
  const renameDialog=make('dialog','mm-rename-dialog'),renameForm=make('form'),renameHeading=make('h3'),renameInput=make('input'),renameError=make('p','mm-rename-error'),renameActions=make('div','mm-rename-actions');
  renameHeading.id='map-rename-heading';renameDialog.setAttribute('aria-labelledby',renameHeading.id);renameInput.type='text';renameInput.maxLength=120;renameInput.required=true;renameError.setAttribute('role','alert');renameError.hidden=true;
@@ -143,7 +143,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   const rows=[...selected.values()],one=rows.length===1?rows[0]:null;
   if(one){
    if(one.type==='attachment'&&downloadAttachment)button(side,'↓ '+t('download'),()=>void downloadAttachment(one).catch(()=>report()));
-   button(side,'↗ '+t('open'),async()=>{try{const n=(await graph.read(one.id)).node;if(n.type==='chat')await openChat?.(n);else await openAttachment?.(n)}catch{report()}});
+   button(side,'↗ '+t('open'),()=>void openNode(one));
    button(side,'✎ '+t('rename'),()=>showRename(one));
    button(side,'↔ '+t('connect'),()=>{linkStart=one.id;multi=true;status.textContent=t('connect');save()});
   }
@@ -153,38 +153,50 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    button(side,'× '+t('clear'),clearSelection)
   }
  }
+ const cancelHold=()=>{clearTimeout(holdTimer);holdTimer=0};
+ async function openNode(n){if(!active||pending||opening||renameDialog.open)return;opening=true;try{const current=(await graph.read(n.id)).node;if(!active)return;if(current.type==='chat')await openChat?.(current);else await openAttachment?.(current)}catch{if(active)report()}finally{opening=false}}
  view.addEventListener('pointerdown',e=>{
-  if(e.pointerType==='mouse'&&(e.button!==0||pending))return;view.setPointerCapture(e.pointerId);points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(opening||e.button!==0||(pending&&e.pointerType==='mouse'))return;view.setPointerCapture(e.pointerId);points.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  cancelHold();
   if(points.size===2){if(drag?.kind==='nodes')paint([...loaded.values()],lastEdges);drag=null;const [a,b]=[...points.values()];pinch={distance:Math.hypot(a.x-b.x,a.y-b.y),k:v.k,anchor:world((a.x+b.x)/2,(a.y+b.y)/2)};return}
-  if(points.size>2)return;
+  if(points.size>2||pinch)return;
   const n=pending?null:loaded.get(e.target.closest('[data-node]')?.dataset.node);
-  drag={kind:n?'nodes':'pan',node:n,groupArrow:!!n?.files&&!!e.target.closest('.attachment-arrow'),panelWasOpen:!side.hidden,x:e.clientX,y:e.clientY,vx:v.x,vy:v.y,moved:false,rev,append:multi||e.ctrlKey||e.shiftKey,rows:n?(selected.has(n.id)?[...selected.values()]:[n]):[]};
+  const d=drag={kind:n?'nodes':'pan',node:n,x:e.clientX,y:e.clientY,vx:v.x,vy:v.y,moved:false,held:false,rev,append:multi||e.ctrlKey||e.shiftKey,rows:n?(selected.has(n.id)?[...selected.values()]:[n]):[]};
+  if(n)holdTimer=setTimeout(()=>{
+   if(!active||pending||opening||drag!==d||d.moved||points.size!==1)return;
+   d.held=true;select(n,d.append,true);d.rows=selected.has(n.id)?[...selected.values()]:[n];
+  },INTERACTION_POLICY.holdMs)
  });
  view.addEventListener('pointermove',e=>{
   if(!points.has(e.pointerId))return;points.set(e.pointerId,{x:e.clientX,y:e.clientY});
   if(pinch&&points.size>=2){const [a,b]=[...points.values()];zoom(pinch.k*Math.hypot(a.x-b.x,a.y-b.y)/Math.max(1,pinch.distance),(a.x+b.x)/2,(a.y+b.y)/2,pinch.anchor);return}
-  if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<7)return;drag.moved=true;
+  if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;if(!drag.moved&&Math.hypot(dx,dy)<INTERACTION_POLICY.movePx)return;cancelHold();drag.moved=true;
   if(drag.kind==='pan'){v.x=drag.vx+dx;v.y=drag.vy+dy;transform();schedule()}
   else paintDrag(drag.rows,dx/v.k,dy/v.k)
  });
  async function end(e,cancel=false){
-  if(!points.has(e.pointerId))return;points.delete(e.pointerId);
+  if(!points.has(e.pointerId))return;points.delete(e.pointerId);cancelHold();
   if(pinch){if(!points.size){pinch=null;save();schedule()}return}
   const d=drag;drag=null;if(!d)return;
   if(cancel){transform();paint([...loaded.values()],lastEdges);schedule();return}
   if(d.kind==='nodes'){
    if(d.moved){const dx=(e.clientX-d.x)/v.k,dy=(e.clientY-d.y)/v.k;paintDrag(d.rows,dx,dy);await execute(d.rows.map(n=>({op:'move',id:n.id,x:n.x+dx,y:n.y+dy})),d.rev)}
-   else if(d.groupArrow){if(d.panelWasOpen)setPanel(false);void openAttachment?.(d.node).catch(()=>report())}
-   else select(d.node,d.append,!d.panelWasOpen);
-  }else if(!d.moved){clearSelection();if(d.panelWasOpen)setPanel(false)}save();schedule()
+   else if(!d.held){if(d.append)select(d.node,true,true);else void openNode(d.node)}
+  }else if(!d.moved&&!multi){clearSelection();setPanel(false)}save();schedule()
  }
  view.addEventListener('pointerup',e=>void end(e));view.addEventListener('pointercancel',e=>void end(e,true));view.addEventListener('lostpointercapture',e=>void end(e,true));
- view.addEventListener('dblclick',e=>{const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);if(n)void Promise.resolve(n.type==='chat'?openChat?.(n):openAttachment?.(n)).catch(()=>report())});
+ // Pointer capture handles both touch and mouse releases. Suppress native
+ // context menus on cards; mouse right-click selects without opening.
+ view.addEventListener('contextmenu',e=>{const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);if(!n)return;e.preventDefault();if(pending||opening||points.size||e.button!==2)return;if(multi&&selected.has(n.id)){setPanel(true);drawSide()}else select(n,multi,true)});
+ // Keyboard activation has no pointer sequence; keep Enter/Space accessible.
+ view.addEventListener('click',e=>{if(e.detail!==0)return;const n=loaded.get(e.target.closest('[data-node]')?.dataset.node);if(n){if(multi)select(n,true,true);else void openNode(n)}});
+ const cancelGesture=()=>{cancelHold();if(drag?.kind==='nodes')paint([...loaded.values()],lastEdges);drag=null;points.clear();pinch=null;save();schedule()};
+ window.addEventListener('blur',cancelGesture);const onVisibility=()=>{if(document.hidden)cancelGesture()};document.addEventListener('visibilitychange',onVisibility);
  view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
- const outside=e=>{if(e.isTrusted&&!side.hidden&&!root.contains(e.target)&&!e.target.closest('#workspaceMapToggle')&&!renameDialog.open)setPanel(false)};document.addEventListener('click',outside,true);
+ const outside=e=>{if(e.isTrusted&&!multi&&!side.hidden&&!root.contains(e.target)&&!e.target.closest('#workspaceMapToggle')&&!renameDialog.open)setPanel(false)};document.addEventListener('click',outside,true);
  const resize=new ResizeObserver(schedule);resize.observe(view);
  const invalidateTitles=()=>{titleCache.clear();onGraphChange?.();if(!drag&&!pending)schedule()};if(channel)channel.onmessage=invalidateTitles;window.addEventListener('focus',invalidateTitles);
  drawSide();localizeRename();onPanelChange?.(!side.hidden);transform();void stylesReady.then(async()=>{if(!active)return;styleReady=true;loading?.step();await refresh();loading?.step();finishLoading()}).catch(()=>finishLoading());
  for(const id of (Array.isArray(saved.selected)?saved.selected:[]).slice(0,P.batch))void graph.read(id).then(r=>{if(active){selected.set(id,r.node);drawSide();schedule()}}).catch(()=>{});
- return {root,togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;finishLoading();document.removeEventListener('click',outside,true);if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
+ return {root,togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;cancelHold();window.removeEventListener('blur',cancelGesture);document.removeEventListener('visibilitychange',onVisibility);finishLoading();document.removeEventListener('click',outside,true);if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
 }

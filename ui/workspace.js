@@ -199,7 +199,7 @@ async function waitMapFrame(){
 function syncMapAttachmentLayer(){
  const overlay=noteAttachmentVisible(),frame=$('chatFrame');
  document.body.toggleAttribute('data-map-attachment',overlay);
- frame.contentWindow?.clusterMindMapOverlay?.(overlay);
+ frame.contentWindow?.clusterMindMapOverlay?.(overlay,getComputedStyle(document.documentElement).colorScheme);
  $('notesWorkspace').inert=overlay;
 }
 function mapSurface(){
@@ -312,6 +312,7 @@ function syncChatTheme(){
  if(stamp!==chatThemeStamp&&frame.contentDocument?.body?.dataset.ready==='true'){
   chatThemeStamp=stamp;
   frame.contentWindow?.clusterChatTheme?.(language,ClusterPalette.derive(bg).vars);
+  if(noteAttachmentVisible())syncMapAttachmentLayer();
  }
 }
 // A native modal inside an iframe cannot cover or block the parent workspace chrome.
