@@ -145,6 +145,14 @@ function collectActiveManifests(doc){
  return list;
 }
 
+// Keep draft persistence, budget enforcement and chunk GC identical across edits.
+function finishDraftMutation(state,index,next,roomLimit){
+ if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
+ checkRoomBudget(state,next,roomLimit);
+ state.docs[index]=next;
+ return {doc:next,dirty:true};
+}
+
 async function execute({action},params,{state,content,request,exportAttachment,guard,now,binaryTextChunks=false}){
  const fileLimit=Math.min(request.profileLimits?.artifactFileBytes??TEXT_PLUGIN_POLICY.maxFileBytes,TEXT_PLUGIN_POLICY.maxFileBytes);
  const roomLimit=request.profileLimits?.artifactRoomBytes??MAX_TOTAL_BYTES;
@@ -247,10 +255,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    security:securityFor(doc.name,mode==='DIRECT_BLOB'?draft:content,draftSha),
    updated:now(),
   };
-  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
-  checkRoomBudget(state,next,roomLimit);
-  state.docs[i]=next;
-  return {doc:next,dirty:true};
+  return finishDraftMutation(state,i,next,roomLimit);
  }
 
  if(action==='append'){
@@ -296,10 +301,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    security:securityFor(doc.name,nextMode==='DIRECT_BLOB'?draft:null,draftSha),
    updated:now(),
   };
-  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
-  checkRoomBudget(state,next,roomLimit);
-  state.docs[i]=next;
-  return {doc:next,dirty:true};
+  return finishDraftMutation(state,i,next,roomLimit);
  }
 
  if(action==='patch'){
@@ -366,10 +368,7 @@ async function execute({action},params,{state,content,request,exportAttachment,g
    security,
    updated:now(),
   };
-  if(next.textChunks)collectUnreferencedChunks(createDocChunkMap(next.textChunks),collectActiveManifests(next));
-  checkRoomBudget(state,next,roomLimit);
-  state.docs[i]=next;
-  return {doc:next,dirty:true};
+  return finishDraftMutation(state,i,next,roomLimit);
  }
 
  if(action==='validate'){
