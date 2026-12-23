@@ -2081,7 +2081,15 @@ function createRoomPlugins(room,verifyRoom,persist,flush){
  }catch{}
  const plugins=createChatPlugins({actorId:host.actor,roomId:room,providers,storage:safeStorage,
   onInvalidate:sig=>{try{channel?.postMessage({kind:sig.kind,id:sig.id,version:sig.version});}catch{}},
-  authorize:async ctx=>{verifyRoom();if(typeof providers.authorize==='function')return providers.authorize(ctx);return !ctx.requiresConsent;},
+  authorize:async ctx=>{
+   verifyRoom();
+   if(typeof host.authorizePlugin!=='function')return 'PLUGIN_AUTH_NOT_CONFIGURED';
+   const guard=await host.authorizePlugin(ctx);
+   verifyRoom();
+   if(typeof guard!=='function')return 'PLUGIN_PERMISSION_DENIED';
+   if(typeof providers.authorize==='function'&&await providers.authorize(ctx)!==true)return 'PLUGIN_PERMISSION_DENIED';
+   return ()=>{verifyRoom();return guard();};
+  },
   audit:event=>host.audit(event),
   publishBatch:async(target,items,guard)=>{
    guard();verifyRoom();

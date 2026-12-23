@@ -1,17 +1,34 @@
 import {NATIVE_MERGE_ENABLED} from '../collab/native-merge.mjs';
 import {createFactorService} from '../collab/factor.mjs';
-import {parse,fail,UI_COMMANDS,commandFor} from './registry.mjs';
+import {parse,fail,UI_COMMANDS,commandFor,registeredCommandFor} from './registry.mjs';
 import {createPolicy} from './policy.mjs';
 import {parseArtifactCommand,mcpArtifactCatalog} from '../artifact/cli.mjs';
+import {parsePluginCommand} from '../plugin-core/gateway.mjs';
+import {createChatPlugins} from '../chat/plugin-host.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
-export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,mindMapApi,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
+export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,mindMapApi,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
  const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
- let active=true;const activeTasks=new Map();
+ let active=true;const activeTasks=new Map(),pluginScopes=new Map();
+ let cliPlugins;
+ // CLI/MCP share the existing Plugin host, not the mounted filesystem engine.
+ // A CLI scope has no implicit Chat room, attachment resolver or mount capability.
+ async function runPlugin(command,{taskId,source,agentSession,verify,signal,payload,onProgress,onPhase}){
+  if(!cliPlugins)cliPlugins=createChatPlugins({actorId,storage,providers:pluginProviders,audit,getPermissionVersion:()=>policy.read().revision,
+   authorize:ctx=>{
+    const scope=pluginScopes.get(ctx.taskId);
+    if(!scope||ctx.source!==scope.source||ctx.agentSession!==scope.agentSession||ctx.roomId!==null)return 'PLUGIN_PERMISSION_DENIED';
+    return authorizePlugin(ctx,{verify:scope.verify,mcpVerified:scope.source==='mcp',signal:scope.signal,onPhase:scope.onPhase});
+   }});
+  // No implicit room references are accepted from MCP; only supported registry entries reach here.
+  pluginScopes.set(taskId,{source,agentSession,verify,signal,onPhase});
+  try{cliPlugins.modelServerStore.reload();return await cliPlugins.run({command,source,taskId,agentSession,signal,payload,onProgress});}
+  finally{pluginScopes.delete(taskId);}
+ }
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
  function safeAudit(fields){if(audit(fields)===false)throw fail('AUDIT_UNAVAILABLE');}
- async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null,owner=false}={}){
+ async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null,owner=false,payload=null}={}){
   const id=crypto.randomUUID(),started=clock(),taskKey=agentSession||(!remoteTask&&owner&&/^wps\s+(?:collab|c)\s+runtime\s+(?:status|inspect|stop)(?:\s|$)/.test(text)?'local-collab-control':'local');let request,deadline=Infinity,mutating=false,permissionMs=0;
   const remoteDeadline=remoteBudgetMs==null?Infinity:started+Math.max(0,remoteBudgetMs);
   const wallDeadline=remoteBudgetMs==null?Infinity:Date.now()+Math.max(0,remoteBudgetMs);
@@ -22,7 +39,22 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   try{
-   const settings=policy.read().settings;const claimed=!!agentSession&&!!remoteTask&&typeof verifyRemote==='function'&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask||claimed});if(agentSession)request=Object.freeze({...request,agentSession});
+   const settings=policy.read().settings;const claimed=!!agentSession&&!!remoteTask&&typeof verifyRemote==='function'&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;
+   if(/^\s*(?:imagine|web)(?:\s|$)/.test(text)){
+    const {spec,params}=parsePluginCommand(text);
+    request={command:spec.path,action:spec.id,engine:'Plugin',mode:'PLUGIN',args:params};
+    safeAudit(event('STARTED'));
+    const remote=Boolean(agentSession||remoteTask);
+    if(remote&&(!claimed||owner||![agentSession,remoteTask].every(v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v||''))))throw fail('SESSION_CLOSED');
+    if(remote&&!spec.sources.mcp)throw fail('PLUGIN_MCP_UNAVAILABLE');
+    if(!remote&&(!owner||typeof verifyPluginSession!=='function'))throw fail('SESSION_CLOSED');
+    const budget=Math.max(1,Math.ceil(Math.min(settings.timeoutSec*1000,remoteDeadline-clock())));
+    const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+    const verify=async()=>{if(!active)throw fail('SESSION_CLOSED');signal.throwIfAborted();const checked=await (remote?verifyRemote():verifyPluginSession());if(checked===false)throw fail('SESSION_CLOSED');signal.throwIfAborted();return true;};
+    const result=await runPlugin(text,{taskId:remoteTask||id,source:remote?'mcp':'web',agentSession,verify,signal,payload,onProgress,onPhase});
+    safeAudit(event(result.status,result.error_code));return {...result,id,timing:timing()};
+   }
+   request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask||claimed});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
    const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),merge=request.action.startsWith('merge.');
    const claimedRemote=!owner&&typeof verifyRemote==='function'&&
@@ -221,8 +253,33 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   }
   guard();return guard;
  }
+ // Plugin commands use the existing account policy and approval UI. Unlike
+ // mount operations, image references are confined to the injected room/store.
+ // A successful authorization yields a live guard; it is never cached as true.
+ async function authorizePlugin(context,{verify,mcpVerified=false,signal=context.signal,onPhase}={}){
+  const spec=registeredCommandFor(context.commandId?.replaceAll('.',' '));
+  const {source,actorId:actor,roomId,agentSession,taskId,operationId}=context;
+  if(!spec||spec.engine!=='Plugin'||actor!==actorId||typeof verify!=='function'||!['chat','web','mcp'].includes(source)||!spec.sources[source]||
+    (source==='chat'?!roomId||agentSession!=null:roomId!=null)||
+    (source==='mcp'?(!mcpVerified||!agentSession):agentSession!=null))throw fail('PLUGIN_PERMISSION_DENIED');
+  const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(signal?.aborted)throw fail('PLUGIN_CANCELLED');};
+  const request={command:spec.id,action:spec.action,mode:'PLUGIN',source,args:{room:roomId,resource:context.resourceKey},agentSession};
+  check();if(await verify()===false)throw fail('SESSION_CLOSED');check();
+  const snapshot=policy.read(),mode=policy.effective(spec.id,snapshot);
+  if(mode==='DENY')throw fail('COMMAND_DENIED');
+  if(mode==='QUERY'||spec.requiresConsent){
+   await onPhase?.('WAITING_FOR_PERMISSION');
+   const choice=await approve({kind:'plugin-command',onceOnly:true,request,id:operationId||taskId,actorId,agentSession,operation:spec.rwxd,deadlineMs:snapshot.settings.timeoutSec*1000});
+   check();if(choice!=='once')throw fail('COMMAND_DENIED');
+   if(await verify()===false)throw fail('SESSION_CLOSED');check();
+   await onPhase?.('RUNNING');
+   safeAudit({plugin_id:'command-core',operation_id:operationId,chain_run_id:taskId,event_type:'COMMAND_APPROVED',category:'SECURITY',status:'SUCCESS',message:'Plugin command approval accepted.',attributes:{source:'modules/command-core/index.mjs',command:spec.id,source_channel:source,decision:'once'}});
+  }else await onPhase?.('RUNNING');
+  const guard=()=>{check();const current=policy.read();if(current.revision!==snapshot.revision||policy.effective(spec.id,current)==='DENY')throw fail('POLICY_CHANGED');return true;};
+  guard();return guard;
+ }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
  async function setSettings(settings){return policyLock(()=>{const s=policy.settings(settings);safeAudit({plugin_id:'command-core',task_id:'settings.update',category:'SECURITY',event_type:'SETTINGS_UPDATED',status:'SUCCESS',message:'Command settings updated.',attributes:{source:'modules/command-core/policy.mjs',revision:s.revision}});return s;});}
- return Object.freeze({execute,authorizeArtifact,cancel(agentSession=null){const task=activeTasks.get(agentSession||'local');if(!task||task.mutation)return false;task.cancelled=true;task.controller.abort();return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;for(const task of activeTasks.values())task.controller.abort();}});
+ return Object.freeze({execute,authorizeArtifact,authorizePlugin,cancel(agentSession=null){const task=activeTasks.get(agentSession||'local');if(!task||task.mutation)return false;task.cancelled=true;task.controller.abort();return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;for(const task of activeTasks.values())task.controller.abort();}});
 }
 

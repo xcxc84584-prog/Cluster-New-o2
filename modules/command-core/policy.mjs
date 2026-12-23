@@ -33,6 +33,7 @@ export function createPolicy({storage,actorId}){
   id=canonical(id);if(!nodes.includes(id))throw fail('UNKNOWN_COMMAND');
   const a=lineage(id).map(k=>s.rules[k]).filter(Boolean);
   if(a.includes('DENY'))return 'DENY';
+  if(registeredCommandFor(id)?.engine==='Plugin'&&registeredCommandFor(id).requiresConsent)return 'QUERY';
   if(registeredCommandFor(id)?.requiresConsent)return explicitConsentAuto(id)&&s.rules[id]==='AUTO'&&s.consentAuto?.includes(id)?'AUTO':'QUERY';
   return a.at(-1)||'AUTO';
  }

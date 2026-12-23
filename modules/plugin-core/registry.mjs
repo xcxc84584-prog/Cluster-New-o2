@@ -19,7 +19,11 @@ function cmd(parts,description,{required=[],optional=[],rwxd='R',requiresConsent
   rwxd,
   defaultPermission:requiresConsent?'QUERY':'AUTO',
   requiresConsent,
+  // MCP has no room-bound image reference or structured payload channel.
+  // Advertise every command, but do not accept an unscoped invocation.
+  sources:Object.freeze({chat:true,web:true,mcp:plugin==='web'&&!required.some(x=>x==='body-ref'||x==='config-ref')}),
   capability,
+  requiresProvider:['imagine.generate','imagine.edit','imagine.vision','web.search','web.calibrate'].includes(capability),
   asyncPhase,
   description,
   required:Object.freeze(required),
@@ -133,8 +137,8 @@ export function createPluginCapabilityRegistry(commandGroups=[IMAGINE_COMMANDS,W
    return Object.freeze({
     version:'1.2',
     plugins:Object.freeze({
-     imagine:Object.freeze(commands.filter(c=>c.plugin==='imagine').map(c=>Object.freeze({id:c.id,path:c.path,rwxd:c.rwxd,requiresConsent:c.requiresConsent,capability:c.capability}))),
-     web:Object.freeze(commands.filter(c=>c.plugin==='web').map(c=>Object.freeze({id:c.id,path:c.path,rwxd:c.rwxd,requiresConsent:c.requiresConsent,capability:c.capability}))),
+     imagine:Object.freeze(commands.filter(c=>c.plugin==='imagine').map(c=>Object.freeze({id:c.id,path:c.path,rwxd:c.rwxd,requiresConsent:c.requiresConsent,capability:c.capability,sources:c.sources,mcpSupported:c.sources.mcp}))),
+     web:Object.freeze(commands.filter(c=>c.plugin==='web').map(c=>Object.freeze({id:c.id,path:c.path,rwxd:c.rwxd,requiresConsent:c.requiresConsent,capability:c.capability,sources:c.sources,mcpSupported:c.sources.mcp}))),
     }),
    });
   },

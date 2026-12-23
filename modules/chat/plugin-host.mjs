@@ -124,6 +124,7 @@ export function createChatPlugins({
 
    const activeTaskId=options?.taskId??tracked.task_id;
    try{
+    let permissionGuard=()=>true;
     const result=await gateway.dispatch({
      source:options?.source||'chat',
      actorId,
@@ -136,6 +137,7 @@ export function createChatPlugins({
      payload:options?.payload??null,
      signal:options?.signal??null,
      onProgress:options?.onProgress,
+     onAuthorized:guard=>{permissionGuard=guard;},
     });
 
     if(result.status==='SUCCESS'&&result.plugin==='imagine'&&IMAGE_OUTPUT_ACTIONS.has(result.action)&&target&&(typeof publishBatch==='function'||typeof publish==='function')){
@@ -143,7 +145,7 @@ export function createChatPlugins({
       ?result.summary.images
       :(result.result_ref?[result.summary]:[]);
      const staged=[];
-     const guard=()=>{if(options?.signal?.aborted)throw createLocatedError('PLUGIN_CANCELLED','modules/chat/plugin-host.mjs:publish','Publish cancelled');};
+     const guard=()=>{permissionGuard();if(options?.signal?.aborted)throw createLocatedError('PLUGIN_CANCELLED','modules/chat/plugin-host.mjs:publish','Publish cancelled');};
      for(const img of imgs){
       const id=img?.ref_id||result.result_ref;
       const bytes=id?refStore.getBytes(id):null;

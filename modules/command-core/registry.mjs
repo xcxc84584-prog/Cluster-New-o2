@@ -1,3 +1,4 @@
+import {defaultPluginRegistry} from '../plugin-core/registry.mjs';
 import {factorKeys} from '../collab/factor.mjs';
 import {artifactCliRegistry} from '../artifact/cli.mjs';
 // Main definitions: one registry drives parsing, UI and export. No shell expansion.
@@ -136,7 +137,8 @@ export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).jo
 export const ARTIFACT_ROOTS=Object.freeze(artifactCliRegistry.nodes.map(spec=>Object.freeze({...spec,id:spec.path})));
 const MD_ACTIONS=Object.freeze(['document.index','document.search','document.patch','file.read','file.inspect','file.append','file.create','file.write','file.delete','fold.list','fold.create','fold.delete']);
 const MD_VERSION_REQUIRED=Object.freeze(['file.write','file.delete','file.append']);
-const policyCommands=Object.freeze([...COMMANDS,...MINDMAP_COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path}))]);
+export const PLUGIN_COMMANDS=Object.freeze(defaultPluginRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path,operation:spec.rwxd,engine:'Plugin',mode:'PLUGIN'})));
+const policyCommands=Object.freeze([...COMMANDS,...MINDMAP_COMMANDS,...artifactCliRegistry.commands.map(spec=>Object.freeze({...spec,commandId:spec.id,id:spec.path})),...PLUGIN_COMMANDS]);
 // Aliases are for discovery and execution through the internal parser only.
 // They share their backing WPS policy and never create separate permission keys.
 export const MOUNTED_MD_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIRECT'&&MD_ACTIONS.includes(c.action)).map(c=>{
@@ -160,7 +162,13 @@ export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+(
 const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factors and authenticated owner/claimed-MCP read-only runtime). Owner-local merge and separately authorized MCP remote-merge use the verified Stream writer; staging is isolated by OAuth session. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Mounted md/pdf aliases are also accepted by authenticated claimed MCP tasks and share their WPS policy. Artifact room commands are not mounted aliases. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
 export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
 export const chatOnlyLabel=(locale='en')=>['Chat only · explicit permission policy','僅限 Chat · 依明確權限設定','Chat uniquement · politique explicite','チャット専用・明示的な権限設定','Solo Chat · política explícita','केवल चैट · स्पष्ट अनुमति नीति'][LOCALES.indexOf(locale)]||'Chat only · explicit permission policy';
-const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),'','`'+usage(c)+'`','']);
+export const pluginScopeLabel=(c,locale='en')=>{
+ const labels={en:['Chat','Web CLI','MCP','not available','explicit consent'],zh:['Chat','網頁 CLI','MCP','不支援','須明確同意'],fr:['Chat','CLI Web','MCP','indisponible','consentement explicite'],ja:['Chat','Web CLI','MCP','利用不可','明示的な同意'],es:['Chat','CLI Web','MCP','no disponible','consentimiento explícito'],hi:['Chat','वेब CLI','MCP','उपलब्ध नहीं','स्पष्ट सहमति']};
+ const [chat,web,mcp,no,consent]=labels[locale]||labels.en;
+ const provider=['Provider required','需設定供應商','Fournisseur requis','プロバイダ設定が必要','Proveedor requerido','प्रदाता आवश्यक'][LOCALES.indexOf(locale)]||'Provider required';
+ return [chat,web,c.sources.mcp?mcp:mcp+': '+no,'RWXD: '+c.rwxd,...(c.requiresConsent?[consent]:[]),...(c.requiresProvider?[provider]:[])].join(' · ');
+};
+const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
