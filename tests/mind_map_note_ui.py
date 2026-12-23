@@ -188,7 +188,8 @@ def main():
                     expect(storage.locator('.note-storage-copy>span')).to_have_text(('導入存儲庫','Import repository','Importer le dépôt','保存先を取り込む','Importar repositorio','भंडार आयात करें')[lang])
                     assert note.locator('.note-title-row').evaluate('''e=>{const h=e.querySelector('h2').getBoundingClientRect(),b=e.querySelector('button').getBoundingClientRect(),r=e.getBoundingClientRect();return h.right<=b.left&&Math.abs(b.right-r.right)<1&&b.width>0&&e.scrollWidth<=e.clientWidth+1}'''),(width,lang)
                     actions=note.locator('.note-head-actions')
-                    expect(actions.locator('button')).to_have_count(3)
+                    expect(actions.locator('button')).to_have_count(4)
+                    expect(actions.locator('button').nth(2)).to_have_text(('本地備份','Local backup','Sauvegarde locale','ローカル保存','Copia local','स्थानीय बैकअप')[lang])
                     assert actions.evaluate('''e=>{
                       const r=e.getBoundingClientRect(),bs=[...e.children],a=bs.map(b=>b.getBoundingClientRect());
                       return a.every((x,i)=>Math.abs(x.top-a[0].top)<1&&Math.abs(x.width-a[0].width)<1&&

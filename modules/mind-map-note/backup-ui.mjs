@@ -1,5 +1,14 @@
 import {openBackupStore} from './backup-store.mjs';
 const words={
+ bulk:['本地備份','Local backup','Sauvegarde locale','ローカル保存','Copia local','स्थानीय बैकअप'],
+ bulkFull:['完整備份以網頁內所有筆記覆寫對應本地備份，無對應筆記的檔案不刪除。','Replace matching folder backups with all browser notes; keep unmatched files.','Remplacer les sauvegardes correspondantes par les notes du navigateur, sans supprimer les autres fichiers.','ブラウザー内の全ノートで対応する保存ファイルを上書きします。他のファイルは残します。','Reemplazar las copias correspondientes con todas las notas del navegador; conservar otros archivos.','ब्राउज़र के सभी नोट से संबंधित बैकअप बदलें; अन्य फ़ाइलें रखें।'],
+ bulkDelta:['將網頁筆記的變更寫入資料夾；新筆記建立完整基線。衝突時保留兩端原有版本，其他筆記繼續備份。','Write browser changes to the folder; create a baseline for new notes. Preserve both versions on conflicts and continue other notes.','Enregistrer les changements du navigateur ; créer une base pour les nouvelles notes. Conserver les deux versions en cas de conflit.','ブラウザーの変更を保存し、新規ノートの基準を作成します。競合時は双方を保持し、他のノートを続行します。','Guardar cambios del navegador y crear una base para notas nuevas. Conservar ambas versiones si hay conflicto y continuar.','ब्राउज़र के बदलाव सहेजें; नए नोट की बेसलाइन बनाएं। टकराव पर दोनों संस्करण रखें और बाकी जारी रखें।'],
+ bulkChoose:['選擇備份方式（網頁 → 本地存儲庫）','Choose backup mode (browser → folder)','Mode de sauvegarde (navigateur → dossier)','保存方式を選択（ブラウザー → フォルダー）','Modo de copia (navegador → carpeta)','बैकअप मोड (ब्राउज़र → फ़ोल्डर)'],
+ written:['已寫入','Written','Écrits','書き込み済み','Guardadas','लिखे गए'],
+ unchanged:['無變更','Unchanged','Inchangés','変更なし','Sin cambios','अपरिवर्तित'],
+ conflicts:['衝突（雙方保留）','Conflicts (both kept)','Conflits (deux versions gardées)','競合（双方保持）','Conflictos (ambas versiones)','टकराव (दोनों सुरक्षित)'],
+ folderOnly:['僅資料夾（保留）','Folder-only (kept)','Dossier seul (conservés)','保存先のみ（保持）','Solo carpeta (conservadas)','केवल फ़ोल्डर (सुरक्षित)'],
+ interrupted:['備份中斷；已確認寫入的項目保留。','Backup interrupted; verified writes retained.','Sauvegarde interrompue ; écritures vérifiées conservées.','中断しました。確認済みの書き込みは保持しました。','Copia interrumpida; se conservaron las escrituras verificadas.','बैकअप रुका; सत्यापित लेखन सुरक्षित हैं।'],
  local:['導入存儲庫','Import repository','Importer le dépôt','保存先を取り込む','Importar repositorio','भंडार आयात करें'],
  enabled:['已啟用','Enabled','Activé','有効','Activado','सक्षम'],
  disabled:['未啟用','Not enabled','Désactivé','無効','Desactivado','अक्षम'],
@@ -32,11 +41,13 @@ const words={
 export const backupText=(key,lang=0)=>words[key]?.[Number(lang)||0]||words[key]?.[0]||key;
 const icon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1"/></svg>';
 export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction,onImport,onChange,audit}){
- let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null;
+ let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null;
+ const storageBusy=()=>storageControl?.setAttribute('aria-busy',String(picking||syncing));
  const t=k=>backupText(k,lang),make=(tag,cl,text)=>{const e=document.createElement(tag);if(cl)e.className=cl;if(text!==undefined)e.textContent=text;return e};
  const dialog=make('dialog','note-backup-dialog'),heading=make('h2'),body=make('div','note-backup-body'),status=make('p','note-backup-status');status.setAttribute('role','status');
  heading.id='note-backup-title';dialog.setAttribute('aria-labelledby',heading.id);dialog.append(heading,body,status);host.append(dialog);
  const button=(k,fn)=>{const b=make('button','note-btn',t(k));b.type='button';b.onclick=fn;return b};
+ const actions=(...buttons)=>{const row=make('div','note-backup-actions');row.append(...buttons);return row};
  const get=async()=>{if(closed||!getDb())throw Error('SESSION_CLOSED');if(service)return service;if(!pending)pending=openBackupStore({actor,db:getDb(),getChats,alive:()=>!closed&&!!getDb(),onImport,onChange,audit}).then(s=>{if(closed){s.dispose();throw Error('SESSION_CLOSED')}return service=s}).catch(e=>{pending=null;throw e});return pending};
  const show=()=>{if(!dialog.open){if(interaction)interaction.open(dialog);else dialog.showModal()}};
  const err=e=>t(({BACKUP_CONFLICT:'conflict',BACKUP_FULL_REQUIRED:'fullRequired',BACKUP_RWXD_DENIED:'permissionHint',BACKUP_NATIVE_DENIED:'permissionHint',BACKUP_QUERY_REQUIRED:'permissionHint',BACKUP_NOT_MOUNTED:'missing',BACKUP_LIMIT:'limit',BACKUP_ATTACHMENT_LIMIT:'limit',VERSION_CONFLICT:'conflict'})[e?.code]||'error')+(e?.code?' ('+e.code+')':'');
@@ -51,27 +62,42 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  function drawFooter(){footer.hidden=!repository?.enabled&&!notice;const label=notice?.result?result(notice.result):notice?.error?err(notice.error):notice?.key?t(notice.key):'';hint.textContent=[label,repository?.enabled&&(repository.more||repository.blocked)?t('partial'):'',repository?.blocked?t('failed')+' '+repository.blocked:''].filter(Boolean).join(' · ');hint.hidden=!hint.textContent;more.hidden=!repository?.enabled||!repository.more;more.disabled=syncing;more.textContent=t(syncing?'working':'more')}
  async function update(){if(closed)return;repository=await(await get()).info();drawFooter();onChange()}
  async function sync(explicit=false,next=false){
-  if(syncing||closed)return;syncing=true;drawFooter();
+  if(syncing||closed)return;syncing=true;storageBusy();drawFooter();
   try{const r=await(await get()).sync(explicit,{next});if(explicit||r.imported||r.failed)notice={result:r};if(!r.failed&&!explicit&&!r.imported&&notice?.error)notice=null}
   catch(e){if(e.code!=='BACKUP_BUSY')notice={error:e}}
-  finally{syncing=false;try{await update()}catch{}drawFooter()}
+  finally{syncing=false;storageBusy();try{await update()}catch{}drawFooter()}
  }
  async function openStorage(){
   if(syncing||picking||closed)return;
   if(typeof window.showDirectoryPicker!=='function'){notice={key:'unsupported'};drawFooter();return}
   // Native picker must be called directly in the click activation.
-  picking=true;try{const handle=await window.showDirectoryPicker({mode:'readwrite'});if(!handle||closed)return;
+  picking=true;storageBusy();try{const handle=await window.showDirectoryPicker({mode:'readwrite'});if(!handle||closed)return;
    notice=null;await(await get()).bind(handle);await update();await sync(true,true)
-  }catch(e){if(e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false}
+  }catch(e){if(e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false;storageBusy()}
  }
  function submitDialog(note,kind){if(working)return;heading.textContent=t(kind);status.textContent='';body.replaceChildren(make('p','',t(kind==='full'?'fullWarning':'diffWarning')),make('p','',t('warning')));
-  body.append(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))})),button('cancel',()=>{if(!working)dialog.close()}));show()
+  body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))})),button('cancel',()=>{if(!working)dialog.close()})));show()
+ }
+ function bulkSummary(r){return [t('written')+' '+r.written,t('unchanged')+' '+r.unchanged,t('conflicts')+' '+r.conflicts,t('failed')+' '+r.failed,t('folderOnly')+' '+r.folderOnly,r.interrupted?t('interrupted'):''].filter(Boolean).join(' · ')}
+ function bulkDialog(){
+  if(working||closed)return;
+  heading.textContent=t('bulk');status.textContent='';
+  body.replaceChildren(make('p','',t('bulkChoose')),actions(...['incremental','differential','full'].map(kind=>button(kind,()=>bulkConfirm(kind)))),button('cancel',()=>dialog.close()));show()
+ }
+ function bulkConfirm(kind){
+  if(working)return;heading.textContent=t(kind);status.textContent='';
+  body.replaceChildren(make('p','',t(kind==='full'?'bulkFull':'bulkDelta')),make('p','',t('warning')),
+   actions(button('confirm',()=>void work(async()=>{
+    const r=await (await get()).submitAll(kind,p=>{status.textContent=t('working')+' '+bulkSummary(p)});
+    status.textContent=bulkSummary(r);
+    body.replaceChildren(...r.details.map(d=>make('p','',d.name+' · '+err({code:d.code}))),button('close',()=>dialog.close()));
+   })),button('cancel',()=>dialog.close())));
  }
  function decorate(b){
-  b.replaceChildren();b.classList.add('note-local-storage');b.type='button';b.innerHTML=icon;
+  storageControl=b;storageBusy();b.replaceChildren();b.classList.add('note-local-storage');b.type='button';b.innerHTML=icon;
   const group=make('span','note-storage-copy'),name=make('span','',t('local')),flag=make('small','',t('disabled'));group.append(name,flag);b.append(group);
   b.onclick=()=>void openStorage();const apply=info=>{if(b.isConnected){flag.textContent=t(info.enabled?'enabled':'disabled')+(info.name?' · '+info.name:'');b.dataset.enabled=String(info.enabled);b.title=info.name||t('local')}};
   if(repository)apply(repository);void (async()=>{try{const info=await(await get()).info();repository=info;apply(info);drawFooter()}catch{}})();
  }
- return Object.freeze({decorate,footer,submitDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;service?.dispose();dialog.remove();footer.remove()}});
+ return Object.freeze({decorate,footer,submitDialog,bulkDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;service?.dispose();dialog.remove();footer.remove()}});
 }

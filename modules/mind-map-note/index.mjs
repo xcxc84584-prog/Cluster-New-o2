@@ -5,7 +5,7 @@ import {openPermissionStorage} from '../permission-registry/storage.mjs';
 import {listNoteIds,noteResource} from './cli.mjs';
 import {openRecycleManager} from './recycle-ui.mjs';
 import {attachMapCanvas} from './canvas.mjs';
-import {createBackupUI} from './backup-ui.mjs';
+import {createBackupUI,backupText} from './backup-ui.mjs';
 import {observeActionGrid} from '../chat/modal-interaction.mjs';
 import {NOTE_LOADING as policy,openDb,readIndexState,readProject,createProject,manageProject,migrateLegacy,migrateIndexBatch,makeSearchPlan,normalizeNoteQuery,loadPage,orderKey,waitTurn} from './loading.mjs';
 const instances=new WeakMap();
@@ -65,11 +65,13 @@ function installStyle(host){
  #notesWorkspace .note-backup-dialog::backdrop{background:transparent;backdrop-filter:blur(4px)}
  #notesWorkspace .note-backup-body{display:grid;gap:8px}
  #notesWorkspace .note-backup-body p,#notesWorkspace .note-backup-status{font-size:13px;line-height:1.45;overflow-wrap:anywhere;margin:8px 0}
- #notesWorkspace .note-backup-body .note-btn{width:100%;font:inherit;min-height:42px}
+ #notesWorkspace .note-backup-body .note-btn{width:100%;font:inherit;min-height:42px;min-width:0;padding:8px 4px;overflow-wrap:anywhere}
+ #notesWorkspace .note-backup-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);align-items:stretch;gap:6px}
  #notesWorkspace .note-backup-status{color:var(--muted)}
 
  #notesWorkspace .note-intro{margin:8px 0 0;font-size:clamp(12px,2.7vw,14px);color:var(--muted);line-height:1.5}
  #notesWorkspace .note-head .note-btn{min-width:0;width:100%;padding:7px 5px;gap:5px;white-space:normal;line-height:1.25;font-size:clamp(11px,3.2vw,14px)}
+ @media(max-width:480px){#notesWorkspace .note-head-actions .note-btn{flex-direction:column;gap:3px;padding:6px 3px;font-size:clamp(10px,2.9vw,13px)}}
  #notesWorkspace .note-head .note-btn span{min-width:0;overflow-wrap:anywhere;text-align:center}
  #notesWorkspace .note-head .note-btn svg{width:18px;height:18px;flex:none}
  #notesWorkspace .note-head h2{margin:0;font-size:clamp(19px,2.4vw,25px);font-weight:650}
@@ -127,7 +129,7 @@ function installStyle(host){
  #notesWorkspace :is(.note-recycle,.note-recycle-popup) button:disabled{opacity:.5}
  #notesWorkspace .note-recycle-status{flex:0 0 32px;height:32px;min-height:32px;margin:8px 0 0;color:var(--muted);font-size:12px;line-height:16px;overflow-wrap:anywhere;overflow:auto;scrollbar-gutter:stable}
  @media(max-height:465px){#notesWorkspace .note-recycle{--recycle-pad:12px;padding:9px var(--recycle-pad)}#notesWorkspace .note-recycle>header{margin-bottom:6px!important;padding-bottom:3px}#notesWorkspace .note-recycle-search{margin-bottom:4px}}
- #notesWorkspace .note-head-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;width:min(100%,520px);justify-self:end;align-items:stretch}
+ #notesWorkspace .note-head-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;width:min(100%,620px);justify-self:end;align-items:stretch}
  @media(min-width:950px){#notesWorkspace .note-head{align-items:start}}
  #notesWorkspace .note-card{border-bottom:1px solid var(--border)}
  #notesWorkspace .note-spacer{flex:none;pointer-events:none;border:0}
@@ -472,7 +474,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   const head=make('div','note-head'),copy=make('div');
   const titleRow=make('div','note-title-row');localStorageButton=make('button','note-btn');localStorageButton.disabled=!ready;backupUI.decorate(localStorageButton);
   titleRow.append(make('h2','',tr('title',lang)),localStorageButton);copy.append(titleRow,make('p','note-intro',tr('intro',lang)));
-  const create=btn(tr('create',lang),plus,()=>openEditorDialog());create.dataset.action='create-note';create.disabled=!ready;const tools=make('div','note-head-actions');tools.append(create);const unify=btn(tr('unify',lang),'',()=>void editNotePermissions());unify.disabled=!ready;unify.prepend(permissionSlidersIcon());tools.append(unify);const recycle=btn(tr('recycle',lang),trash,()=>openRecycle());recycle.dataset.action='recycle';recycle.disabled=!ready;tools.append(recycle);head.append(copy,tools);
+  const create=btn(tr('create',lang),plus,()=>openEditorDialog());create.dataset.action='create-note';create.disabled=!ready;const tools=make('div','note-head-actions');tools.append(create);const unify=btn(tr('unify',lang),'',()=>void editNotePermissions());unify.disabled=!ready;unify.prepend(permissionSlidersIcon());tools.append(unify);const backup=btn(backupText('bulk',lang),icon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1M12 6v6m-3-3 3 3 3-3"/>'),()=>backupUI.bulkDialog());backup.dataset.action='local-backup';backup.disabled=!ready;tools.append(backup);const recycle=btn(tr('recycle',lang),trash,()=>openRecycle());recycle.dataset.action='recycle';recycle.disabled=!ready;tools.append(recycle);head.append(copy,tools);
   search.value=query;search.disabled=!ready;shell.append(head,search,grid,empty,status,backupUI.footer);paintKey='';renderRows(true);
   if(searchFocused){search.focus({preventScroll:true});try{search.setSelectionRange(start,end)}catch{}}
  }

@@ -50,11 +50,10 @@ def main():
             page.locator('#workspaceNoteBack').click()
             def mount_and_grant(page,note,actor):
                 note.locator('.note-local-storage').click()
+                expect(note.locator('.note-local-storage')).to_have_attribute('aria-busy','false')
                 expect(note.locator('.note-backup-dialog')).not_to_be_visible()
-                expect(note.locator('.note-repository-hint')).to_contain_text('BACKUP_RWXD_DENIED')
                 expect(note.locator('.note-local-storage')).to_contain_text('已啟用 · notes-repository')
-                page.evaluate(PERMIT,actor)
-                note.locator('.note-repository-footer button').click()
+                assert page.evaluate("""async actor=>{const {openMountStorage}=await import('/assets/permission-registry/mount-storage.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs');const m=await openMountStorage(),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{const id=localStorage.getItem('cluster-o2:note-backup-mount:'+actor);if(!(await m.list(actor)).some(x=>x.id===id&&x.kind==='directory'))throw Error('not mounted');return await r.get(id)}finally{r.dispose();p.close();m.close()}}""",actor)=={'R':'A','W':'A','X':'-','D':'-'}
                 expect(note.locator('.note-repository-hint')).to_contain_text('已導入')
                 expect(note.locator('.note-repository-hint')).not_to_contain_text('失敗')
             mount_and_grant(page,note,actor)
@@ -100,7 +99,35 @@ def main():
             rename_node('local-wins.md')
             assert commit('增量備份','備份版本衝突')==remote
             assert commit('差異備份','備份版本衝突')==remote
-            final=commit('完整備份')
+            # Entire-repository backup: one conflict does not prevent independent
+            # notes from being backed up, including a new baseline. It never imports.
+            page.locator('#workspaceNoteBack').click()
+            page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{await L.createProject(db,{id:'second',key:actor+'|second',accountId:actor,name:'Second local',createdAt:Date.now(),revision:0});const F=await import('/assets/mind-map-note/backup-format.mjs'),dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),h=await dir.getFileHandle('cluster-note-folder-only.cluster-notes',{create:true}),w=await h.createWritable();await w.write(F.encodeRepository((await F.commitEntry(F.emptyRepository(),'folder-only',{meta:{id:'folder-only',name:'Remote only',createdAt:1}},'full',null)).repo));await w.close()}finally{db.close()}}''',actor)
+            def bulk(mode,expected):
+                note.locator('[data-action=local-backup]').click()
+                d=note.locator('.note-backup-dialog')
+                assert d.locator('.note-backup-actions').evaluate('''e=>{const a=[...e.children].map(x=>x.getBoundingClientRect());return a.length===3&&a.every(x=>Math.abs(x.top-a[0].top)<1&&Math.abs(x.width-a[0].width)<1&&Math.abs(x.height-a[0].height)<1)}''')
+                d.get_by_role('button',name=mode,exact=True).click()
+                d.get_by_role('button',name='確認提交').click()
+                expect(d.locator('.note-backup-status')).to_contain_text(expected)
+                d.get_by_role('button',name='關閉',exact=True).click()
+            folder_only=page.evaluate(READ,'folder-only')
+            bulk('增量備份','衝突（雙方保留） 1')
+            assert page.evaluate(READ,ids['note'])==remote
+            second=page.evaluate(READ,'second')
+            assert json.loads(second)['notes'][0]['full']['records']['meta']['name']=='Second local'
+            assert page.evaluate(READ,'folder-only')==folder_only
+            assert page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{return await L.readProject(db,actor,'folder-only')}finally{db.close()}}''',actor) is None
+            bulk('完整備份','已寫入 2')
+            final=page.evaluate(READ,ids['note'])
+            assert page.evaluate(READ,'folder-only')==folder_only
+            bulk('差異備份','無變更 2')
+            page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{await L.manageProject(db,actor,await L.readProject(db,actor,'second'),'Second changed')}finally{db.close()}}''',actor)
+            bulk('差異備份','已寫入 1')
+            assert json.loads(page.evaluate(READ,'second'))['notes'][0]['deltas'][0]['kind']=='differential'
+            assert page.evaluate(READ,ids['note'])==final
+
+
             assert json.loads(final)['notes'][0]['full']['records']['meta']['name']=='Portable note'
             # Independent browser profile/device imports the portable file.
             # Populate thirteen other independent notes and a non-repository file.
@@ -124,6 +151,7 @@ def main():
             page2.evaluate("""async ([actor,note])=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{await L.manageProject(db,actor,await L.readProject(db,actor,note),'Keep local edit')}finally{db.close()}}""",[actor2,ids['note']])
             page2.evaluate("window.backupReads=[]")
             note2.locator('.note-local-storage').click()
+            expect(note2.locator('.note-local-storage')).to_have_attribute('aria-busy','false')
             expect(note2.locator('.note-repository-hint')).to_contain_text('保留本機')
             expect(note2.locator('.note-backup-dialog')).not_to_be_visible()
             assert page2.evaluate("window.backupReads")==[]
@@ -132,6 +160,7 @@ def main():
             page2.evaluate("""async actor=>{const F=await import('/assets/mind-map-note/backup-format.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),{childId}=await import('/assets/permission-registry/resource-id.mjs'),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor}),name='cluster-note-denied.cluster-notes';try{await r.set(childId(localStorage.getItem('cluster-o2:note-backup-mount:'+actor),name),{R:'-',W:'-',X:'-',D:'-'});const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),h=await dir.getFileHandle(name,{create:true}),w=await h.createWritable();await w.write(F.encodeRepository((await F.commitEntry(F.emptyRepository(),'denied',{meta:{id:'denied',name:'Denied note',createdAt:20}},'full',null)).repo));await w.close()}finally{r.dispose();p.close()}}""",actor2)
             page2.evaluate("window.backupReads=[]")
             note2.locator('.note-local-storage').click()
+            expect(note2.locator('.note-local-storage')).to_have_attribute('aria-busy','false')
             expect(note2.locator('.note-repository-footer button')).to_be_visible()
             for _ in range(5):
                 more=note2.locator('.note-repository-footer button')
@@ -145,9 +174,14 @@ def main():
             # Cancelling the native directory chooser preserves the existing mount.
             page2.evaluate("()=>{window.showDirectoryPicker=async()=>{throw new DOMException('cancel','AbortError')}}")
             note2.locator('.note-local-storage').click()
+            expect(note2.locator('.note-local-storage')).to_have_attribute('aria-busy','false')
             expect(note2.locator('.note-local-storage')).to_contain_text('已啟用 · notes-repository')
             page2.locator('#permissionNav').evaluate('e=>e.click()')
             expect(page2.locator('#permissionHost').get_by_text('notes-repository',exact=True)).to_be_visible()
+            # More than one metadata page: back up notes outside the rendered list.
+            page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{for(let i=0;i<22;i++)await L.createProject(db,{id:'page-'+i,key:actor+'|page-'+i,accountId:actor,name:'Page '+i,createdAt:i+1,revision:0})}finally{db.close()}}''',actor)
+            bulk('增量備份','已寫入 22')
+            assert json.loads(page.evaluate(READ,'page-0'))['notes'][0]['full']['records']['meta']['name']=='Page 0'
             assert not errors,errors
             print('Real mounted OPFS directory: full/differential/incremental, conflicts, cross-device re-encryption, local-key preservation')
             ctx2.close();ctx.close();browser.close()
