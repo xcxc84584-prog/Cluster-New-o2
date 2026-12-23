@@ -169,9 +169,11 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     if(!error&&route.command.parts[2]==='template'&&route.command.action==='use')progress('PDF_TEMPLATE_LOADED');
     answer={...result(ctx.command,ctx.artifactId,null,error),...data,operation_id:operationId};return answer;
    }
-   const saved=await store.load(guard);
+   const scoped=typeof store.openScoped==='function'?await store.openScoped(route.params.id??null,guard):null;
+   const saved=scoped?scoped.state:await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
-   const state=saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
+   const state=scoped?saved:saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
+   const persist=(changedId=null)=>scoped?scoped.save(state,guard,changedId):store.save(state,guard);
    const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]);
    const key=ctx.callId&&writes.has(route.command.action)?JSON.stringify([ctx.source,ctx.taskId,ctx.callId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]):null;
    const fingerprint=key?(await artifactDigest(JSON.stringify([ctx.commandId,ctx.messageId,Object.entries(route.params).sort(([a],[b])=>a.localeCompare(b)),content??null]))).sha256:null;
@@ -213,7 +215,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     else state.repairAttempts.push({task,count:1,updated:now()});
     state.receipts.push({key,fingerprint,answer:result(ctx.command,ctx.artifactId,null,'PDF_REPAIR_RESULT_UNKNOWN')});
     if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.shift();
-    guard();await store.save(state,guard);guard();
+    guard();await persist();guard();
     progress('PDF_REPAIR',count+1,PDF_QUALITY_POLICY.repairAttempts);
    }
    const pdfAction=route.command.parts[1]==='pdf'?route.command.action:null;
@@ -238,7 +240,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    if(guardedRepair){const reserved=state.receipts.find(x=>x.key===key);reserved.answer=answer;}
    else if(key&&!out.error){state.receipts.push({key,fingerprint,answer});if(state.receipts.length>CHAT_POLICY.artifactReceipts)state.receipts.splice(0,state.receipts.length-CHAT_POLICY.artifactReceipts);}
    guard();
-   if(out.dirty||guardedRepair||key&&!out.error)await store.save(state,guard);
+   if(out.dirty||guardedRepair||key&&!out.error)await persist(out.dirty?out.doc?.id??null:null);
    if(!out.error){
     if(['write','append','compose'].includes(pdfAction))progress('PDF_SOURCE_SAVED');
     if(pdfAction==='commit'&&out.dirty)progress('PDF_COMMITTED');
@@ -256,7 +258,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
  return Object.freeze({run(input){
   if(queued>=CHAT_POLICY.artifactQueue)return Promise.resolve(result(null,null,null,'ARTIFACT_BUSY'));
   queued++;
-  const pending=tail.then(()=>runOne(input)).finally(()=>{queued--;});
+  const pending=tail.then(()=>typeof store.runExclusive==='function'?store.runExclusive(()=>runOne(input)):runOne(input)).finally(()=>{queued--;});
   tail=pending.catch(()=>{});
   return pending;
  }});
