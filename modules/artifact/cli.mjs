@@ -5,13 +5,14 @@ import {artifactError,artifactDigest,artifactMetadata,markdownArtifactPlugin,MAX
 import {pdfArtifactPlugin,pdfUsage} from './pdf.mjs';
 import {templateArtifactPlugin} from './templates.mjs';
 import {referenceArtifactPlugin} from './references.mjs';
-export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin]);
+import {textArtifactPlugin,textMetadata} from './text.mjs';
+export const artifactCliRegistry=createCliRegistry([markdownArtifactPlugin,pdfArtifactPlugin,templateArtifactPlugin,referenceArtifactPlugin,textArtifactPlugin]);
 export const MAX_ARTIFACT_COMMAND_CHARS=1024;
 // MCP calls are accepted only through the trusted browser host authorization.
 const sources=new Set(['chat','web','mcp']);
 const ident=/^[A-Za-z0-9_:.@-]{1,180}$/;
 const policies=new Set(['ARTIFACT_DENIED','COMMAND_DENIED','COMMAND_REVOKED','COMMAND_DISABLED','SESSION_CLOSED','UNAUTHENTICATED','APPROVAL_DENIED','APPROVAL_CANCELLED','POLICY_CHANGED','AUDIT_UNAVAILABLE','CANCELLED','TIMEOUT','TASK_EXPIRED']);
-const writes=new Set(['create','write','append','validate','commit','export','delete','compose','render','repair']);
+const writes=new Set(['create','write','append','patch','validate','commit','export','delete','compose','render','repair']);
 function tokens(input){
  if(typeof input!=='string'||!input.trim()||input.length>MAX_ARTIFACT_COMMAND_CHARS||/[\u0000-\u0008\u000a-\u001f\u007f]/u.test(input))throw artifactError('ARTIFACT_INVALID_COMMAND');
  const out=[];let i=0;
@@ -190,7 +191,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    // Legacy or manually created drafts have no AI owner. Published content stays
    // readable/exportable, but another task may not mutate its working copy.
    const owned=state.docs.find(d=>d.id===route.params.id);
-   const edits= !['create','read','inspect','check','stream-read','export','review-page'].includes(route.command.action);
+   const edits= !['create','read','read-range','inspect','check','stream-read','export','review-page'].includes(route.command.action);
    if(ctx.source==='mcp'&&edits&&owned&&(owned.ownerMcpSession!==ctx.agentSession||owned.published))throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
    if(ctx.source==='chat'&&edits&&owned&&(!ctx.taskId||owned.ownerTask!==ctx.taskId||owned.published))
     throw artifactError('ARTIFACT_TASK_OWNERSHIP_DENIED');
@@ -224,8 +225,10 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     else if(edits&&ctx.source==='web'){out.doc.ownerTask=null;delete out.doc.ownerMcpSession;}
     if(route.command.action==='export'&&!out.error)out.doc.published=true;
    }
-   const artifact=artifactMetadata(out.doc);
+   const baseArtifact=artifactMetadata(out.doc);
+   const artifact=out.doc?.kind==='text'?{...baseArtifact,...textMetadata(out.doc)}:baseArtifact;
    answer=result(ctx.command,artifact.id,artifact,out.error);
+   if(out.doc?.kind==='text')answer.revision=out.doc.revision;
    if(out.content!==undefined)answer.content=out.content;
    if(out.quality){answer.quality={...out.quality};delete answer.quality.textFingerprint;measureQuality(out.quality);}
    if(out.range)answer.range=out.range;
@@ -243,7 +246,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    }
    return answer;
   }catch(error){
-   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);return answer;
+   answer=result(ctx.command,ctx.artifactId,null,error?.artifactCode||(String(error?.code).startsWith('ARTIFACT_')?error.code:'ARTIFACT_STORAGE_FAILED'));if(error?.artifactCode==='PDF_TYPST_COMPILE_FAILED'&&typeof error.diagnostic==='string')answer.error.diagnostic=error.diagnostic.slice(0,512);if(typeof error?.location==='string')answer.error.location=error.location;if(typeof error?.repair_hint==='string')answer.error.repair_hint=error.repair_hint;return answer;
   }finally{
    if(repairStarted)observePdf('PDF_REPAIR_END');
    if(!began)await log('START',null,ctx.artifactId);

@@ -40,5 +40,32 @@ export function createCollabOutbox({query,verifiedActorId}){
   }
   return Object.freeze(result);
  }
- return Object.freeze({claim,deliver:event=>finish(event,true),retry:event=>finish(event,false),drain});
+ async function drainBatched({limit=32,claimBatch,finishBatch}={}){
+  if(!Number.isInteger(limit)||limit<1||limit>128)throw fail('COLLAB_INVALID_OUTBOX_REQUEST');
+  if(typeof claimBatch!=='function'||typeof finishBatch!=='function'){
+   const fallback=await drain({limit});
+   return Object.freeze({...fallback,round_trips:null,mode:'SINGLE_EVENT_FALLBACK'});
+  }
+  const result={delivered:0,retried:0,stale:0,round_trips:0,mode:'BATCHED'};
+  const claimed=await claimBatch(actor,limit);
+  result.round_trips++;
+  if(!Array.isArray(claimed)||claimed.length===0)return Object.freeze(result);
+  const batch=claimed.slice(0,limit).map(event=>({event,delivered:true}));
+  let receipts;
+  try{
+   receipts=await finishBatch(actor,batch);
+   result.round_trips++;
+  }catch{
+   // Retry marking failed outcomes if batch delivery result was lost.
+   receipts=await finishBatch(actor,batch.map(item=>({event:item.event,delivered:false})));
+   result.round_trips++;
+  }
+  for(const receipt of receipts||[]){
+   if(receipt?.status==='DELIVERED')result.delivered++;
+   else if(receipt?.status==='RETRY_SCHEDULED')result.retried++;
+   else result.stale++;
+  }
+  return Object.freeze(result);
+ }
+ return Object.freeze({claim,deliver:event=>finish(event,true),retry:event=>finish(event,false),drain,drainBatched});
 }

@@ -1,7 +1,7 @@
 import {normalizeConfig} from "../core/ai-profile.mjs";
 import { createUsageLedger } from './usage-ledger.mjs';
 import { isViewableImage } from './image-viewer.mjs';
-import {isMarkdownFile} from './artifact-host.mjs';
+import {isMarkdownFile,isTextFile,textMimeFor} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 import {scan,digest} from '../stream/core.mjs';
 import {sha256 as streamHasher} from '../stream/vendor/sha256.mjs';
@@ -367,7 +367,7 @@ export async function openChatStore(actor) {
   async function *fileChunks(id,descriptor,limit=descriptor.size){
    const ref=descriptor._file;
    const meta=ref?await readFileBody(id,ref):null;
-   if(meta?.format!==format||!(isMarkdownFile(descriptor)||isPdfFile(descriptor))||meta.size!==descriptor.size||
+   if(meta?.format!==format||!(isMarkdownFile(descriptor)||isPdfFile(descriptor)||isTextFile(descriptor))||meta.size!==descriptor.size||
       meta.count!==Math.ceil(meta.size/chunkBytes)||meta.chunkBytes!==chunkBytes)throw fault('CHAT_ATTACHMENT_MISSING');
    const end=Math.min(limit,meta.size);
    for(let i=0,offset=0;offset<end;i++,offset+=chunkBytes){
@@ -380,7 +380,7 @@ export async function openChatStore(actor) {
    if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||end<=begin||end>descriptor.size)throw fault('CHAT_ATTACHMENT_RANGE');
    if(descriptor._blob instanceof Blob)return new Uint8Array(await descriptor._blob.slice(begin,end).arrayBuffer());
    const ref=descriptor._file,meta=ref?await readFileBody(id,ref):null;
-   if(meta?.format!==format||!(isPdfFile(descriptor)||isMarkdownFile(descriptor))||meta.size!==descriptor.size||
+   if(meta?.format!==format||!(isPdfFile(descriptor)||isMarkdownFile(descriptor)||isTextFile(descriptor))||meta.size!==descriptor.size||
       meta.count!==Math.ceil(meta.size/chunkBytes)||meta.chunkBytes!==chunkBytes)throw fault('CHAT_ATTACHMENT_MISSING');
    const output=new Uint8Array(end-begin);
    for(let i=Math.floor(begin/chunkBytes);i<=Math.floor((end-1)/chunkBytes);i++){
@@ -403,7 +403,8 @@ export async function openChatStore(actor) {
       parts.push(encodePart(new Uint8Array(await descriptor._blob.slice(offset,offset+chunkBytes).arrayBuffer())));
     }else for await(const part of fileChunks(id,descriptor))parts.push(encodePart(part));
     const {_blob,_chunked,...clean}=descriptor;
-    return {...clean,data:'data:'+(isPdfFile(descriptor)?'application/pdf':'text/markdown')+';base64,'+parts.join('')};
+    const mime=isPdfFile(descriptor)?'application/pdf':isTextFile(descriptor)?(descriptor.type||textMimeFor(descriptor.name)):'text/markdown';
+    return {...clean,data:'data:'+mime+';base64,'+parts.join('')};
    }
    const ref=descriptor?._file;
    if(!ref)throw fault('CHAT_ATTACHMENT_MISSING');
@@ -546,7 +547,7 @@ export async function openChatStore(actor) {
      const known=persistedFiles.get(id)?.get(ref);
      descriptor._viewable=known??isViewableImage(f);
      delete descriptor._chunked;
-     if(isPdfFile(descriptor)||isMarkdownFile(descriptor)&&descriptor.size>RENDER_POLICY.markdownRenderBytes)descriptor._chunked=true;
+     if(isPdfFile(descriptor)||(isMarkdownFile(descriptor)||isTextFile(descriptor))&&descriptor.size>RENDER_POLICY.markdownRenderBytes)descriptor._chunked=true;
      if(_blob instanceof Blob&&!descriptor._chunked)throw fault('CHAT_ATTACHMENT_MISSING');
      if(known===undefined&&!items.has(ref))
       items.set(ref,{...await sealFile(id,ref,descriptor,data,_blob),viewable:descriptor._viewable});

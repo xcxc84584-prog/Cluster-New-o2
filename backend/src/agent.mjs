@@ -2,6 +2,7 @@ import {systemEvent} from './log-contract.mjs';
 import {oauthChallenge} from './mcp-oauth.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 import {APP_VERSION} from './core/main-core.mjs';
+import {TEXT_PLUGIN_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
 const MAX=8*1024*1024, encoder=new TextEncoder(), decoder=new TextDecoder();
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
@@ -42,10 +43,18 @@ export async function verifyClaimedCollab(env,db,actorId,input,ownerHash){
 const timing=row=>({created_at:row.created_at??null,expires_at:row.expires_at??null,age_ms:row.created_at?Math.max(0,new Date(row.server_now??Date.now()).getTime()-new Date(row.created_at).getTime()):null});
 // Deliberately omit commands, file paths, credentials and payloads from server logs.
 export const taskLog=(event,id,detail={})=>console.info(JSON.stringify({event,task_id:id,at:new Date().toISOString(),...detail}));
+export function adaptivePollIntervalMs({status='QUEUED',ageMs=0,online=true}={}){
+ const p=TEXT_PLUGIN_POLICY.pollIntervalsMs;
+ if(status==='WAITING_FOR_PERMISSION')return p.waitingPermission;
+ if(!online)return p.offlineMs;
+ if(!Number.isFinite(ageMs)||ageMs<p.agedMs)return p.active;
+ const steps=Math.floor(ageMs/p.agedMs);
+ return Math.min(p.backoffMax,Math.round(p.active*Math.pow(p.backoffFactor,Math.min(steps,6))));
+}
 const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
 const protocols=new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const trustedOrigins=new Set(['https://claude.ai','https://claude.com','https://chatgpt.com']);
-const tool={name:'wps',description:'Execute registered MindMap local note commands (subject to note and resource RWXD), WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime and explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
+const tool={name:'wps',description:'Execute registered MindMap local note commands (subject to note and resource RWXD), WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime and explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF/TEXT commands in the authenticated browser. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
 function terminal(row,id){
  const marker=row.result_cipher;
  const base={task_id:id,...timing(row)};
@@ -103,14 +112,15 @@ export async function agentRoute(request,env,db){
     if(row.state==='DONE'&&row.result_cipher&&!row.result_cipher.startsWith('phase:'))return result({...await crypt(env,session.id,args.task_id,'result',row.result_cipher,true),task_id:args.task_id});
     if(row.state==='DONE')return result({status:'UNKNOWN_OUTCOME',task_id:args.task_id,error:'TASK_RESULT_UNAVAILABLE',...timing(row)});
     const phase=row.state==='CLAIMED'&&row.result_cipher==='phase:WAITING_FOR_PERMISSION'?'WAITING_FOR_PERMISSION':row.state==='CLAIMED'&&row.result_cipher==='phase:RUNNING'?'RUNNING':row.state;
-    return result({status:phase,task_id:args.task_id,...timing(row),wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:phase==='WAITING_FOR_PERMISSION'?5000:3000});
+    const t=timing(row);
+    return result({status:phase,task_id:args.task_id,...t,wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:adaptivePollIntervalMs({status:phase,ageMs:t.age_ms??0,online:row.state==='CLAIMED'||session.online})});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{parse(args.command,64,{internal:true})}catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));
-   if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:3000});}
+   if(row){taskLog('WPS_TASK_QUEUED',id);await systemEvent(db,session.actor_id,'WPS_TASK_QUEUED','SUCCESS',{task:id,category:'HTTP',route:'/mcp',method:'POST',httpStatus:200});return result({status:'QUEUED',task_id:id,...timing(row),wait_reason:'WAITING_FOR_BROWSER_CLAIM',browser_connection:session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:adaptivePollIntervalMs({status:'QUEUED',ageMs:0,online:session.online})});}
    const busy=await a.busy(session.id);
-   return result({status:'ERROR',error:busy?'COMMAND_BUSY':'SESSION_CHANGED',...(busy?{task_id:busy.id,active_state:busy.state,...timing(busy),poll_after_ms:3000}:{})});
+   return result({status:'ERROR',error:busy?'COMMAND_BUSY':'SESSION_CHANGED',...(busy?{task_id:busy.id,active_state:busy.state,...timing(busy),poll_after_ms:adaptivePollIntervalMs({status:busy.state,ageMs:timing(busy).age_ms??0,online:session.online})}:{})});
   }
   const token=sessionToken(request);if(!token)return err('AUTH_REQUIRED',401);
   const owner=await digest(token),account=await db.session(owner);if(!account)return err('AUTH_REQUIRED',401);

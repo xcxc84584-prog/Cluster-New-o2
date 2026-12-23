@@ -56,6 +56,21 @@ export const REFERENCE_COMMANDS=Object.freeze([
  ref('list',['列出參考模板','List reference templates','Lister les modèles de référence','参照テンプレート一覧','Listar plantillas de referencia','संदर्भ टेम्पलेट सूची']),
  ref('use',['讀取參考模板','Read reference template','Lire le modèle de référence','参照テンプレートを読む','Leer plantilla de referencia','संदर्भ टेम्पलेट पढ़ें'],['reference-id'])
 ]);
+const txt=(a,words,required,optional)=>spec(['artifact','text',a],i18n(...words),required,optional);
+export const TEXT_NODES=Object.freeze([spec(['artifact','text'],i18n('純文字與程式碼文件命令','Plain text and source code document commands','Commandes des documents texte brut et code','プレーンテキスト・コード文書コマンド','Comandos de documentos de texto y código','सादा पाठ और कोड दस्तावेज़ कमांड'))]);
+export const TEXT_COMMANDS=Object.freeze([
+ txt('create',['建立純文字或程式碼草稿','Create a plain text or source code draft','Créer un brouillon texte ou code','テキストまたはコードの下書きを作成','Crear un borrador de texto o código','पाठ या कोड ड्राफ़्ट बनाएँ'],['name']),
+ txt('write',['取代文字草稿內容','Replace text draft content','Remplacer le contenu texte du brouillon','テキスト下書きの内容を置き換える','Reemplazar el contenido de texto','पाठ ड्राफ़्ट की सामग्री बदलें'],['id','content-ref'],['if-version','if-revision']),
+ txt('append',['增量追加文字內容','Incrementally append text content','Ajouter du contenu texte','テキスト内容を追記','Añadir contenido de texto','पाठ सामग्री जोड़ें'],['id','content-ref'],['if-version','if-revision']),
+ txt('read',['讀取完整文字內容','Read full text content','Lire le contenu texte complet','テキスト全体を読む','Leer contenido de texto completo','पूरा पाठ पढ़ें'],['id']),
+ txt('read-range',['讀取 UTF-8 安全位元組區段','Read a UTF-8 safe byte range','Lire une plage d’octets UTF-8 sûre','UTF-8 安全なバイト範囲を読む','Leer un rango seguro de bytes UTF-8','UTF-8 सुरक्षित बाइट खंड पढ़ें'],['id','offset','length']),
+ txt('inspect',['查看大小、版本、區塊與安全狀態','Inspect size, version, chunks, and security state','Consulter la taille, version, blocs et sécurité','サイズ、バージョン、チャンク、安全性を確認','Consultar tamaño, versión, bloques y seguridad','आकार, संस्करण, खंड और सुरक्षा स्थिति देखें'],['id']),
+ txt('patch',['以位元組區段寫時複製修補','Apply a copy-on-write byte-range patch','Appliquer un correctif par plage d’octets','バイト範囲にコピーオンライト修正を適用','Aplicar parche por rango de bytes','बाइट खंड पर कॉपी-ऑन-राइट पैच लागू करें'],['id','offset','delete-length','content-ref'],['if-version','if-revision']),
+ txt('validate',['驗證文字完整性、格式與安全性','Validate text integrity, syntax, and safety','Valider intégrité, syntaxe et sécurité du texte','テキストの整合性・構文・安全性を検証','Validar integridad, sintaxis y seguridad','पाठ अखंडता, वाक्य-विन्यास और सुरक्षा जाँचें'],['id'],['if-revision']),
+ txt('commit',['原子提交文字文件版本','Atomically commit a text document version','Enregistrer atomiquement une version texte','テキスト文書バージョンを確定','Confirmar atómicamente la versión de texto','पाठ दस्तावेज़ संस्करण जमा करें'],['id'],['if-revision']),
+ txt('export',['匯出原生文字附件至聊天室','Export committed native text attachment to Chat','Exporter la pièce jointe texte vers le chat','確定テキスト添付をチャットへ出力','Exportar adjunto de texto nativo al chat','पाठ अटैचमेंट चैट में निर्यात करें'],['id','target']),
+ txt('delete',['刪除純文字 Artifact 文件','Delete a text artifact document','Supprimer un document texte généré','テキスト成果物文書を削除','Eliminar documento de texto generado','पाठ आर्टिफ़ैक्ट दस्तावेज़ हटाएँ'],['id'],['if-version','if-revision']),
+]);
 export function createCliRegistry(plugins){
  const entries=new Map(),nodes=new Map();
  for(const plugin of plugins){
