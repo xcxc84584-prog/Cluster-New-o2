@@ -1,6 +1,7 @@
 import {prepareOwnedAttachment,createGraphStore,GRAPH_POLICY as P} from './graph.mjs';
 import {attachmentBadge,attachmentMetadata,attachmentGroupContent} from '../chat/attachment-cards.mjs';
 import {STORAGE_POLICY,INTERACTION_POLICY} from '../core/ai-main-core.mjs';
+import {backupText} from './backup-ui.mjs';
 const labels={
  child:['建立子節點','Create child node','Créer un nœud enfant','子ノード作成','Crear nodo hijo','चाइल्ड नोड बनाएँ'],
  childChat:['聊天節點','Chat node','Nœud de discussion','チャットノード','Nodo de chat','चैट नोड'],
@@ -35,6 +36,11 @@ const labels={
 const glyph={chat:'M4 4h16v12H9l-5 4z',attachment:'M7 3h8l5 5v13H7z M15 3v5h5'};
 // Match Explorer's currentColor, rounded 24px outline icon vocabulary.
 const actionGlyph=Object.freeze({
+ submit:'M4 4h16v16H4z M12 7v9m-4-5 4 5 4-5',
+ full:'M4 4h16v16H4z M8 8h8M8 12h8M8 16h8',
+ differential:'M4 4h16v16H4z M8 8h8M8 12h5m-5 4h8m2-6 2 2-2 2',
+ incremental:'M4 4h16v16H4z M8 8h8M8 12h5M12 14v4m-2-2h4',
+
  create:'M4 5h16v14H4z M12 8v8m-4-4h8',
  chat:'M4 4h16v12H9l-5 4z M8 8h8M8 12h5',
  attachment:'M7 3h8l5 5v13H7z M15 3v5h5M10 13h7m-7 4h5',
@@ -55,7 +61,7 @@ const actionGlyph=Object.freeze({
  clear:'M4 4h16v16H4z M8 8l8 8m0-8-8 8',
 });
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,onGraphChange,onPanelChange,interaction,startLoading,audit,onError}){
+export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,onGraphChange,onPanelChange,interaction,startLoading,audit,onError,backupUI}){
  let opening=false,creationBusy=false,holdTimer=0;let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
@@ -67,7 +73,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  let finishedLoading=false,styleReady=false;function finishLoading(){if(finishedLoading)return;finishedLoading=true;root.style.visibility='';loading?.finish()}
  const channelName='cluster-o2:mindmap:'+JSON.stringify([actor,note]);let channel;try{channel=new BroadcastChannel(channelName)}catch{}
  const graph=createGraphStore(db,actor,note,{onCommit:r=>{try{channel?.postMessage({revision:r});audit?.(r)}catch{}}});
- const t=k=>labels[k]?.[lang]||labels[k]?.[1]||k;
+ const t=k=>labels[k]?.[lang]||labels[k]?.[1]||backupText(k,lang);
 
  function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
  function action(icon,label,fn){const b=button(side,'',fn);b.dataset.action=icon;const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',actionGlyph[icon]);svg.append(path);b.append(svg,make('span','mm-action-label',t(label)));return b}
@@ -109,9 +115,19 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
   let failure;try{await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));return true}
   catch(e){failure=e;return false}
-  finally{pending=false;if(active){await refresh();drawSide();if(failure)report(failure.code);root.setAttribute('aria-busy','false')}}
+  finally{pending=false;if(active){backupState={...backupState,dirty:true};await refresh();drawSide();void refreshBackup(false);if(failure)report(failure.code);root.setAttribute('aria-busy','false')}}
  }
- function setPanel(open){side.inert=!open;side.hidden=!open;onPanelChange?.(open);save()}
+ let backupState={enabled:false,dirty:true},backupSerial=0;
+ function paintBackup(){
+  const b=side.querySelector('[data-action="submit"]');if(!b)return;
+  const label=b.querySelector('.mm-action-label');label.querySelector('.mm-sync-status')?.remove();
+  if(backupState.enabled&&backupState.dirty){const badge=make('small','mm-sync-status'),circle=make('span','mm-sync-circle','!');circle.setAttribute('aria-hidden','true');badge.append(circle,document.createTextNode(t('unsynced')));label.append(badge)}
+ }
+ async function refreshBackup(probe=true){if(!backupUI||!active||side.hidden)return;const serial=++backupSerial;
+  const next=await (probe?backupUI.check(note):backupUI.status(note));if(active&&serial===backupSerial){backupState=next;paintBackup()}
+ }
+ function setPanel(open){side.inert=!open;side.hidden=!open;onPanelChange?.(open);save();if(open)void refreshBackup()}
+
  function select(n,append,open=true){if(!append)selected.clear();if(append&&selected.has(n.id))selected.delete(n.id);else if(selected.size<P.batch)selected.set(n.id,n);confirm=false;setPanel(open);for(const [id,b] of cards)b.setAttribute('aria-pressed',String(selected.has(id)));drawSide();save()}
  function clearSelection(){selected.clear();multi=false;confirm=false;linkStart=null;for(const b of cards.values())b.setAttribute('aria-pressed','false');drawSide();save()}
  // Use the shared modal guard rather than an inline rename field.
@@ -156,12 +172,18 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   }
  }
  function drawSide(mode,parent=null,parentRevision=rev){
-  side.replaceChildren();const h=make('h3','',t(mode==='child'?'child':mode==='create'?'add':'manage')+' · '+selected.size);side.append(h,status);
+  side.replaceChildren();const h=make('h3','',t(mode==='child'?'child':mode==='create'?'add':mode==='backup'?'submit':'manage')+' · '+selected.size);side.append(h,status);
   if(!mode&&!selected.size){
    action('create','add',()=>drawSide('create'));
    const m=action('multi','multi',()=>{multi=!multi;drawSide();save()});m.setAttribute('aria-pressed',String(multi));
    action('resetZoom','resetZoom',()=>{const r=rect();zoom(1,r.left+r.width/2,r.top+r.height/2);save()});
+   if(backupUI){action('submit','submit',()=>drawSide('backup'));paintBackup();}
    const grid=action('grid','grid',()=>{gridVisible=!gridVisible;view.toggleAttribute('data-no-grid',!gridVisible);grid.setAttribute('aria-pressed',String(gridVisible));save()});grid.setAttribute('aria-pressed',String(gridVisible));
+   return;
+  }
+  if(mode==='backup'){
+   action('back','back',()=>drawSide());
+   for(const kind of ['full','differential','incremental'])action(kind,kind,()=>backupUI?.submitDialog(note,kind));
    return;
   }
   if(mode==='child'||mode==='create'){
@@ -253,8 +275,8 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
  const outside=e=>{if(e.isTrusted&&!multi&&!side.hidden&&!root.contains(e.target)&&!e.target.closest('#workspaceMapToggle')&&!renameDialog.open)setPanel(false)};document.addEventListener('click',outside,true);
  const resize=new ResizeObserver(schedule);resize.observe(view);
- const invalidateTitles=()=>{titleCache.clear();onGraphChange?.();if(!drag&&!pending)schedule()};if(channel)channel.onmessage=invalidateTitles;window.addEventListener('focus',invalidateTitles);
- drawSide();localizeRename();onPanelChange?.(!side.hidden);transform();void stylesReady.then(async()=>{if(!active)return;styleReady=true;loading?.step();await refresh();loading?.step();finishLoading()}).catch(()=>finishLoading());
+ const invalidateTitles=()=>{titleCache.clear();onGraphChange?.();if(!drag&&!pending)schedule();void refreshBackup(false)};if(channel)channel.onmessage=invalidateTitles;const onFocus=()=>{invalidateTitles();void refreshBackup(true)};window.addEventListener('focus',onFocus);
+ drawSide();localizeRename();void refreshBackup();onPanelChange?.(!side.hidden);transform();void stylesReady.then(async()=>{if(!active)return;styleReady=true;loading?.step();await refresh();loading?.step();finishLoading()}).catch(()=>finishLoading());
  for(const id of (Array.isArray(saved.selected)?saved.selected:[]).slice(0,P.batch))void graph.read(id).then(r=>{if(active){selected.set(id,r.node);drawSide();schedule()}}).catch(()=>{});
- return {root,togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;cancelHold();window.removeEventListener('blur',cancelGesture);document.removeEventListener('visibilitychange',onVisibility);finishLoading();document.removeEventListener('click',outside,true);if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',invalidateTitles);root.remove()}};
+ return {root,refreshBackup:()=>refreshBackup(false),togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide();localizeRename()},dispose(){if(!active)return;save();active=false;cancelHold();window.removeEventListener('blur',cancelGesture);document.removeEventListener('visibilitychange',onVisibility);finishLoading();document.removeEventListener('click',outside,true);if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',onFocus);root.remove()}};
 }
