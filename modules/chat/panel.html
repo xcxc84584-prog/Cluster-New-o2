@@ -82,7 +82,10 @@ body[data-room-observer] #send svg{stroke:var(--ink)}
 .markdown .md-svg{display:block;height:auto;max-inline-size:100%;max-block-size:none;margin:.35em 0}
 /* One scrim below the native top layer; nested dialogs do not darken it twice.
    Match the parent workspace scrim, which covers only outside the chat frame. */
-html[data-map-attachment],html[data-map-attachment] body{background:transparent}
+/* Match the embedding workspace's used color scheme. Chromium may paint an
+   opaque canvas behind transparent iframes when the schemes differ. */
+html[data-map-attachment]{color-scheme:var(--map-embedding-scheme,light)}
+html[data-map-attachment],html[data-map-attachment] body{background:transparent!important}
 html[data-map-attachment] :is(#chatLocalBar,#workspace,.footer){visibility:hidden!important}
 html[data-map-attachment] body::before{display:none!important}
 body:has(dialog:modal)::before{content:"";position:fixed;inset:0;z-index:100;background:transparent;-webkit-backdrop-filter:blur(6px);backdrop-filter:blur(6px);pointer-events:none}
@@ -2145,7 +2148,7 @@ async function previewMapFile(file,files=[file],generation=mapPreviewGeneration)
  }
  return false;
 }
-window.clusterMindMapOverlay=active=>{if(!active&&document.documentElement.hasAttribute('data-map-attachment'))mapPreviewGeneration++;document.documentElement.toggleAttribute('data-map-attachment',Boolean(active))};
+window.clusterMindMapOverlay=(active,scheme)=>{if(active)document.documentElement.style.setProperty('--map-embedding-scheme',scheme==='dark'?'dark':'light');if(!active&&document.documentElement.hasAttribute('data-map-attachment'))mapPreviewGeneration++;document.documentElement.toggleAttribute('data-map-attachment',Boolean(active))};
 window.clusterMindMapClosePreview=()=>{mapPreviewGeneration++;if(mapFileActions?.open)mapFileActions.close();imageViewer.close();pdfViewer.close();markdownViewer.close();attachmentCards.close()};
 window.clusterMindMapPreview=async function(node){
  if(!ready||disposed||!node||document.querySelector('dialog:modal'))return false;

@@ -80,7 +80,29 @@ def main():
             canvas.get_by_role('button',name='＋ 聊天室').click();canvas.locator('.mm-side input').fill('Node A');canvas.get_by_role('button',name='＋ 建立節點').click()
             expect(canvas.locator('.mm-node')).to_have_count(1)
             expect(canvas.locator('.mm-node')).to_have_text('Node A')
-            canvas.get_by_role('button',name='↗ 開啟').click()
+            # Short press opens on desktop, right click selects, and touch
+            # long press selects without opening on release.
+            first_node=canvas.locator('.mm-node')
+            toggle.click();expect(toggle).to_have_attribute('aria-expanded','false')
+            first_node.click(button='right')
+            expect(first_node).to_have_attribute('aria-pressed','true')
+            expect(toggle).to_have_attribute('aria-expanded','true')
+            canvas.get_by_role('button',name='× 取消選取').click()
+            toggle.click()
+            box=first_node.bounding_box();x=box['x']+20;y=box['y']+25
+            page.mouse.move(x,y);page.mouse.down()
+            expect(toggle).to_have_attribute('aria-expanded','true')
+            page.mouse.up()
+            expect(page.locator('#chatWorkspace')).to_be_hidden()
+            expect(first_node).to_have_attribute('aria-pressed','true')
+            canvas.get_by_role('button',name='× 取消選取').click();toggle.click()
+            cdp=context.new_cdp_session(page)
+            cdp.send('Input.dispatchTouchEvent',{'type':'touchStart','touchPoints':[{'x':x,'y':y,'id':1}]})
+            expect(toggle).to_have_attribute('aria-expanded','true')
+            cdp.send('Input.dispatchTouchEvent',{'type':'touchEnd','touchPoints':[]})
+            expect(page.locator('#chatWorkspace')).to_be_hidden()
+            expect(first_node).to_have_attribute('aria-pressed','true')
+            first_node.tap()
             chat=page.frame_locator('#chatFrame')
             expect(page.locator('#chatWorkspace')).to_be_visible(timeout=15000)
             expect(chat.locator('body')).to_have_attribute('data-ready','true')
@@ -138,6 +160,13 @@ def main():
             canvas.get_by_role('button',name='多選').click()
             a.click(position={'x':5,'y':30});b.click(position={'x':10,'y':30})
             expect(canvas.locator('.mm-side h3')).to_have_text('節點管理 · 2')
+            vr=canvas.locator('.mm-view').bounding_box()
+            page.mouse.click(vr['x']+12,vr['y']+20)
+            expect(toggle).to_have_attribute('aria-expanded','true')
+            expect(canvas.locator('.mm-side h3')).to_have_text('節點管理 · 2')
+            page.locator('#workspaceMapName').click()
+            expect(toggle).to_have_attribute('aria-expanded','true')
+            expect(canvas.locator('.mm-side h3')).to_have_text('節點管理 · 2')
             before=[a.evaluate('e=>parseFloat(e.style.left)'),b.evaluate('e=>parseFloat(e.style.left)')]
             drag_node(a,30)
             page.wait_for_function('(before)=>Array.from(document.querySelectorAll(".mm-node")).map(e=>parseFloat(e.style.left)).sort((a,b)=>a-b).every((v,i)=>v===before.slice().sort((a,b)=>a-b)[i]+30)',arg=before)
@@ -166,7 +195,6 @@ def main():
             peer.close()
 
             manager(clear=True)
-            canvas.get_by_role('button',name='多選').click()
             # The file chooser uploads an independent Note-owned artifact.
             canvas.get_by_role('button',name='＋ 附件').click()
             with page.expect_file_chooser() as chooser:
@@ -179,6 +207,10 @@ def main():
             expect(selected).to_have_count(1)
             expect(selected).to_have_css('border-top-width','3px')
             page.wait_for_function('()=>{const e=document.querySelector(".mm-node[aria-pressed=true]"),u=document.querySelector(".mm-node[aria-pressed=false]");return e&&u&&getComputedStyle(e).backgroundColor!==getComputedStyle(u).backgroundColor}')
+            # Selection fill is subtle across standard and custom palettes,
+            # not a dark/inverted card. The foreground remains legible.
+            palettes=page.evaluate(r'''()=>['#f7f4e6','#ffffff','#20232b','#000000','#7856b0','#ffff00','#808080'].map(c=>{const v=ClusterPalette.derive(c).vars,r=x=>x.match(/\d+/g).map(Number),a=r(v.panel),b=r(v['map-selected']),f=r(v['map-selected-fg']),l=x=>x.map(y=>y/255).map(y=>y<=.04045?y/12.92:((y+.055)/1.055)**2.4).reduce((s,y,i)=>s+y*[.2126,.7152,.0722][i],0);return {delta:Math.max(...a.map((x,i)=>Math.abs(x-b[i]))),contrast:(Math.max(l(b),l(f))+.05)/(Math.min(l(b),l(f))+.05)}})''')
+            assert all(0<r['delta']<=35 and r['contrast']>=4.5 for r in palettes),palettes
             canvas.get_by_role('button',name='↗ 開啟').click()
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_be_visible(timeout=10000)
             expect(chat.locator('dialog.mdv:not(.pdfv)')).to_contain_text('Uploaded note')
@@ -317,6 +349,30 @@ def main():
             chat.locator('#mdv-close').click();expect(collection).to_be_visible()
             collection.get_by_role('button',name='關閉').click()
             expect(page.locator('#chatWorkspace')).to_be_hidden()
+            # Verify compositor output, not merely computed transparent CSS.
+            # A known non-white palette must be visible through the desktop frame.
+            import base64
+            original_palette=page.locator('#bg').input_value()
+            for width,color in ((1440,'#f7f4e6'),(1280,'#26252e')):
+                page.set_viewport_size({'width':width,'height':900})
+                page.locator('#bg').evaluate("(e,c)=>{e.value=c;e.dispatchEvent(new Event('input',{bubbles:true}))}",color)
+                expect(canvas).to_be_visible()
+                page.wait_for_function("c=>getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()===c",arg=page.evaluate("c=>ClusterPalette.derive(c).vars.bg",color))
+                group.click()
+                expect(collection).to_be_visible()
+                expect(chat.locator('html')).to_have_css('color-scheme','dark' if color=='#26252e' else 'light')
+                page.wait_for_timeout(250)
+                screenshot=base64.b64encode(page.screenshot()).decode('ascii')
+                # Far outside the centered collection, the actual canvas
+                # remains visible (the existing scrim may blur its grid).
+                pixel=page.evaluate('''async data=>{const image=await createImageBitmap(new Blob([Uint8Array.from(atob(data),c=>c.charCodeAt(0))],{type:'image/png'})),canvas=document.createElement('canvas');canvas.width=image.width;canvas.height=image.height;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);image.close();return [...ctx.getImageData(20,850,1,1).data].slice(0,3)}''',screenshot)
+                expected=tuple(int(color[i:i+2],16) for i in (1,3,5))
+                assert max(abs(a-b) for a,b in zip(pixel,expected))<30,(width,color,pixel)
+                collection.get_by_role('button',name='關閉').click()
+                expect(page.locator('#chatWorkspace')).to_be_hidden()
+            page.locator('#bg').evaluate("(e,c)=>{e.value=c;e.dispatchEvent(new Event('input',{bubbles:true}))}",original_palette)
+            page.set_viewport_size({'width':1024,'height':800})
+
             expect(canvas).to_be_visible()
             manager()
             with page.expect_download() as dl:
