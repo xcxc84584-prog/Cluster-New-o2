@@ -15,21 +15,21 @@ export function createRecycleService({db,actor,getChats,alive=()=>true,onNoteCha
   const current=await store.mapRoomStatus(row.id);check();if(!same(current,row)||await roomReferences(db,actor,row.id)!==0)throw fault('ROOM_REFERENCED_OR_CHANGED');return current;
  }
  return Object.freeze({
-  async list(kind,cursor=null){
+  async list(kind,cursor=null,{limit,cancelled=()=>false}={}){
    check();
-   if(kind==='notes')return recycleNotesPage(db,actor,cursor);
-   if(kind==='nodes')return recycleNodesPage(db,actor,cursor);
-   if(kind==='edges')return danglingEdgesPage(db,actor,cursor);
-   if(kind==='orphans')return orphanGraphPage(db,actor,cursor);
+   if(kind==='notes')return recycleNotesPage(db,actor,cursor,limit);
+   if(kind==='nodes')return recycleNodesPage(db,actor,cursor,limit);
+   if(kind==='edges')return danglingEdgesPage(db,actor,cursor,limit);
+   if(kind==='orphans')return orphanGraphPage(db,actor,cursor,limit);
    const s=await chatStore();
    if(kind==='rooms'){
-    const page=await s.mapRoomPage(cursor),rows=[];
-    for(const room of page.rooms){check();if(await roomReferences(db,actor,room.id)===0)rows.push(room)}
+    const page=await s.mapRoomPage(cursor,limit),rows=[];
+    for(const room of page.rooms){if(cancelled())break;check();if(await roomReferences(db,actor,room.id)===0)rows.push(room)}
     return {...page,rows};
    }
    if(kind==='broken'){
-    const page=await activeNodesPage(db,actor,cursor),rows=[];
-    for(const n of page.rows){check();
+    const page=await activeNodesPage(db,actor,cursor,limit),rows=[];
+    for(const n of page.rows){if(cancelled())break;check();
      try{
       if(n.type==='chat'){if(await s.mapTitle(n.chatId,{note:n.note,node:n.id})===null)rows.push({...n,issue:'CHAT_NOT_FOUND'})}
       else if(n.ownedFile)await graph(n.note).ownedDescriptor(n.id);else await s.attachmentDescriptor(n.ref.roomId,n.ref.seq,n.ref.fileId);
