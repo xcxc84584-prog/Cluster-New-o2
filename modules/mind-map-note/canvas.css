@@ -37,3 +37,6 @@
 .mm-rename-dialog input{min-width:0;width:100%;box-sizing:border-box;background:var(--bg);color:var(--fg);border:1px solid var(--border);border-radius:8px;min-height:44px;padding:8px;font:inherit}
 .mm-rename-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .mm-rename-actions button{min-width:0;min-height:44px;overflow-wrap:anywhere}
+
+.mm-side button>svg{width:20px;height:20px;flex:0 0 20px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.mm-side .mm-action-label{min-width:0;overflow-wrap:anywhere}
