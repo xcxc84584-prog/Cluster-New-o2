@@ -61,32 +61,44 @@ export function parsePluginCommand(input,registry=defaultPluginRegistry){
   spec=registry.resolve(tokens.slice(0,2).map(t=>t.value).join(' '));
  }
  if(!spec){
-  throw createLocatedError('PLUGIN_UNKNOWN_COMMAND','modules/plugin-core/gateway.mjs:parsePluginCommand',`Unknown plugin command: ${tokens.slice(0,2).map(t=>t.value).join(' ')}`);
+  throw createLocatedError('PLUGIN_UNKNOWN_COMMAND','modules/plugin-core/gateway.mjs:parsePluginCommand','Unknown plugin command');
  }
  const params=Object.create(null);
  const allowed=new Set([...spec.required,...spec.optional]);
  for(let i=depth;i<tokens.length;i+=2){
   const flag=tokens[i],val=tokens[i+1];
   if(!flag||flag.quoted||!flag.value.startsWith('--')){
-   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand',`Invalid flag token: ${flag?.value}`);
+   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Invalid flag token',null,{command:spec.path});
   }
   const key=flag.value.slice(2);
   if(!allowed.has(key)||!val||(!val.quoted&&val.value.startsWith('--'))||Object.hasOwn(params,key)){
-   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand',`Invalid or duplicate flag --${key}`);
+   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Invalid or duplicate flag',null,{command:spec.path,...(!val&&spec.required.includes(key)?{missing:[key]}:{})});
   }
   params[key]=val.value;
  }
- for(const req of spec.required){
-  if(!Object.hasOwn(params,req)||params[req]===''){
-   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand',`Missing required flag --${req}`);
-  }
- }
+ const missing=spec.required.filter(req=>!Object.hasOwn(params,req)||params[req]==='');
+ if(missing.length)throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Missing required flags',null,{command:spec.path,missing});
+
  for(const [k,v] of Object.entries(params)){
   if(v.length>1024&&/^(?:data:image\/|[A-Za-z0-9+/]{1024,})/.test(v)){
    throw createLocatedError('PLUGIN_INLINE_BINARY_REJECTED','modules/plugin-core/gateway.mjs:parsePluginCommand',`Large Base64 payload not allowed in --${k}; pass a reference instead`);
   }
  }
  return Object.freeze({spec,params:Object.freeze(params)});
+}
+
+const safeErrorCode=value=>typeof value==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(value)?value:'PLUGIN_EXECUTION_FAILED';
+function safePluginError(error){
+ if(!error)return null;
+ const code=safeErrorCode(error.code);
+ const spec=defaultPluginRegistry.resolve(error.command);
+ const missing=spec&&Array.isArray(error.missing)?error.missing.filter(k=>spec.required.includes(k)):null;
+ const location=typeof error.location==='string'&&/^modules\/[a-z0-9/_-]+\.(mjs|js)(?::[A-Za-z0-9_.-]+)?$/.test(error.location)?error.location:null;
+ // Provider exceptions and invalid arguments can contain credentials or full
+ // URLs. Never copy raw exception text into model/RPC outputs or audit logs.
+ const reason=missing?.length?'Missing required flags: '+missing.map(k=>'--'+k).join(', '):
+  /PROVIDER_UNAVAILABLE$|PROBE_UNAVAILABLE$/.test(code)?'Configure the required provider before retrying.':code;
+ return {code,location,reason,...(spec?{command:spec.path}:{}),...(missing?.length?{missing}:{} )};
 }
 
 /**
@@ -106,6 +118,7 @@ export function normalizePluginResult({
  trace=null,
  error=null,
 }){
+ const diagnostic=safePluginError(error);
  const normalized={
   task_id:taskId,
   operation_id:operationId,
@@ -118,8 +131,8 @@ export function normalizePluginResult({
   summary:summary??null,
   usage:usage??null,
   ...(trace?{trace:Object.freeze(trace.slice(0,16))}:{}),
-  error_code:error?.code??null,
-  error:error?{code:error.code,location:error.location??null,reason:error.reason??error.code}:null,
+  error_code:diagnostic?.code??null,
+  error:diagnostic,
  };
  const encoded=JSON.stringify(normalized);
  if(encoded.length>512*1024&&/data:image\/[^;]+;base64,/.test(encoded)){
@@ -207,6 +220,7 @@ export function createPluginGateway({
      roomId:input.roomId??null,
      taskId,
      operationId,
+     callId:input.callId??null,
      agentSession:input.agentSession??null,
      commandId:spec.id,
      plugin:spec.plugin,
@@ -335,11 +349,12 @@ export function createPluginGateway({
     if(quotaReservedKey&&quota&&typeof quota.release==='function'){
      try{await quota.release({actorId:input?.actorId,commandId:spec?.id,operationId},quotaReservation,err?.code||'ERROR');}catch{}
     }
-    const code=err?.code||err?.artifactCode||'PLUGIN_EXECUTION_FAILED';
+    const code=safeErrorCode(err?.code||err?.artifactCode);
     const location=err?.location||'modules/plugin-core/gateway.mjs:dispatch';
     const cancelled=code==='PLUGIN_CANCELLED'||input?.signal?.aborted;
     const finalCode=cancelled?'PLUGIN_CANCELLED':code;
-    transmitter.error(finalCode,location,err?.message||finalCode,{
+    const diagnostic=safePluginError({code:finalCode,location,command:spec?.path||err?.command,missing:err?.missing});
+    transmitter.error(finalCode,diagnostic.location||'modules/plugin-core/gateway.mjs:dispatch',diagnostic.reason,{
      category:'EC',
      event_type:'TASK_END',
      plugin_id:spec?.plugin||'plugin-gateway',
@@ -357,7 +372,7 @@ export function createPluginGateway({
      phase:cancelled?'CANCELLED':'FAILED',
      status:cancelled?'CANCELLED':'ERROR',
      trace,
-     error:{code:finalCode,location,reason:err?.message||finalCode},
+     error:diagnostic,
     });
    }
   },

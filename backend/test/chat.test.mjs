@@ -100,7 +100,7 @@ test('WPS authorization failure and malformed tool calls return error event, no 
  const result=await invokeWPSTool(call,async()=>({status:'DENIED',error:'RWXD_DENIED'}),e=>events.push(e),signal);
  assert.equal(result.status,'DENIED');assert.deepEqual(events.map(e=>e.data.state),['running','error']);assert.equal(events.at(-1).data.error,'RWXD_DENIED');
  const invalid=await invokeWPSTool({...call,id:'invalid',function:{name:'wps',arguments:'{"command":"shell anything"}'}},()=>assert.fail('must not execute'),e=>events.push(e),signal);
- assert.equal(invalid.error,'INVALID_TOOL_ARGUMENT');assert.equal(events.at(-1).data.state,'error');
+ assert.equal(invalid.error,'UNKNOWN_COMMAND');assert.equal(invalid.diagnostic.retryable,false);assert.equal(events.at(-1).data.state,'error');
 });
 
 test('Worker-compatible manual redirects and explicit verification diagnostics',async()=>{

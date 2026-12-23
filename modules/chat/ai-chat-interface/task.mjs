@@ -16,8 +16,8 @@ export async function* streamResponse(response,signal){
  }finally{signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 export const usageOf=u=>({input:u.prompt_tokens,output:u.completion_tokens,cached:u.prompt_tokens_details?.cached_tokens??null,reasoning:u.completion_tokens_details?.reasoning_tokens??null,total:u.total_tokens??null});
-export async function requestModel(request,config,messages,tools,signal,contexts=[],snapshot=null,round=1){
- const body={op:'stream',requestId:crypto.randomUUID(),model:config.model,modelId:config.modelId,key:config.key,messages,contexts,tools:!!tools,...(snapshot?{taskId:snapshot.taskId,roomId:snapshot.roomId,profileLevel:snapshot.profileLevel,profileVersion:snapshot.profileVersion,round}:{})};
+export async function requestModel(request,config,messages,tools,signal,contexts=[],snapshot=null,round=1,plugins=null){
+ const body={op:'stream',requestId:crypto.randomUUID(),model:config.model,modelId:config.modelId,key:config.key,messages,contexts,tools:!!tools,...(tools&&plugins?{plugins}:{}),...(snapshot?{taskId:snapshot.taskId,roomId:snapshot.roomId,profileLevel:snapshot.profileLevel,profileVersion:snapshot.profileVersion,round}:{})};
  if(snapshot)assertRequestSize(body,snapshot.effectiveLimits.requestBytes);
  const response=await request(body,signal);
  let text='',calls=new Map(),finish=null,model=config.modelId,providerItems=null;

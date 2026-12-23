@@ -1,25 +1,71 @@
 import {CHAT_POLICY,byteSize} from '../core/ai-profile.mjs';
-// Uses the public registered command parser, never shell execution.
+// Both parsers remain authoritative. Root recognition selects a parser only.
 import {parse} from '../command-core/registry.mjs';
+import {parsePluginCommand} from '../plugin-core/gateway.mjs';
+import {defaultPluginRegistry} from '../plugin-core/registry.mjs';
 const classification={'document.index':'SEARCH','document.search':'SEARCH','document.patch':'UPDATE','file.inspect':'READ','file.append':'UPDATE','file.read':'READ','file.create':'WRITE','file.write':'UPDATE','file.delete':'DELETE','fold.create':'WRITE','fold.list':'SEARCH','mount.list':'SEARCH'};
+const pluginRoots=new Set(defaultPluginRegistry.commands.map(c=>c.plugin));
+const dedicated={imagine_cli:'imagine',web_cli:'web'};
+const errorCode=(e,fallback)=>typeof e?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(e.code)?e.code:fallback;
+const fail=code=>Object.assign(Error(code),{code});
+const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN']);
+
+export const confirmedToolFailure=result=>{
+ const code=typeof result?.error==='string'?result.error:result?.error?.code||result?.error_code;
+ return ['ERROR','DENIED'].includes(result?.status)&&deterministic.has(code)&&
+  (Boolean(result.diagnostic)||typeof result.error==='object'||['COMMAND_DENIED','RWXD_DENIED'].includes(code));
+};
+export function toolFailure(error,descriptor=null){
+ const code=errorCode(error,'INVALID_TOOL_ARGUMENT');
+ const spec=descriptor?.spec||defaultPluginRegistry.resolve(error?.command);
+ const diagnostic={code,retryable:!deterministic.has(code),...(spec?{command:spec.path}:{}),
+  ...(Array.isArray(error?.missing)&&spec?{missing:error.missing.filter(k=>spec.required.includes(k))}:{}),
+  ...(code==='PLUGIN_PAYLOAD_REQUIRED'?{hint:'Use the dedicated plugin tool with its structured payload.'}:{}),
+  ...(/PROVIDER_UNAVAILABLE$|PROBE_UNAVAILABLE$/.test(code)?{hint:'Configure the required provider before retrying.'}:{}),
+ };
+ return descriptor?.plugin||error?.plugin||code.startsWith('PLUGIN_')?{status:'ERROR',error:diagnostic}:{status:'ERROR',error:code,diagnostic};
+}
 export function describeCall(call){
- if(call.function?.name!=='wps')throw Object.assign(Error('UNKNOWN_TOOL'),{code:'UNKNOWN_TOOL'});
- const args=JSON.parse(call.function.arguments);if(typeof args.command!=='string'||Object.keys(args).length!==1)throw Error('INVALID_TOOL_ARGUMENT');
+ const name=call?.function?.name,expected=Object.hasOwn(dedicated,name)?dedicated[name]:null;
+ if(name!=='wps'&&!expected)throw fail('UNKNOWN_TOOL');
+ let args;try{args=JSON.parse(call.function.arguments)}catch{throw fail('INVALID_TOOL_ARGUMENT')}
+ if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
+  (expected?Object.keys(args).some(k=>k!=='command'&&k!=='payload')||args.payload!=null&&(typeof args.payload!=='object'||Array.isArray(args.payload)):Object.keys(args).length!==1))throw fail('INVALID_TOOL_ARGUMENT');
+ const root=args.command.trim().split(/\s+/,1)[0];
+ if(expected||pluginRoots.has(root)){
+  try{
+   const {spec,params}=parsePluginCommand(args.command);
+   if(expected&&spec.plugin!==expected)throw Object.assign(fail('PLUGIN_INVALID_ARGUMENTS'),{command:spec.path});
+   const op=spec.rwxd==='W'?'WRITE':spec.rwxd==='D'?'DELETE':spec.rwxd==='X'?'USE':spec.plugin==='web'?'SEARCH':'READ';
+   return {command:args.command,plugin:spec.plugin,action:spec.action,op,target:spec.plugin.toUpperCase()+' · '+spec.action,spec,params,payload:args.payload??null};
+  }catch(error){error.plugin=expected||root;throw error;}
+ }
  const parsed=parse(args.command,64,{internal:true});
  return {command:args.command,op:classification[parsed.action]||'USE',target:parsed.md?'MD · '+parsed.action:parsed.pdf?'PDF · '+parsed.action:parsed.command};
 }
-export async function invokeWPSTool(call,invoke,emit,signal){
- const start=performance.now(),id=call.id;let descriptor;
- try{descriptor=describeCall(call)}catch{const error='INVALID_TOOL_ARGUMENT';emit({type:'tool',id,op:'USE',target:'wps',data:{state:'error',status:'ERROR',error,durationMs:Math.round(performance.now()-start)}});return {status:'ERROR',error}}
+
+// Same registered plugin call regardless of wrapper, flag order or JSON spacing.
+// The signature is only held in the existing per-run repetition map, never logged.
+export function toolSignature(call,descriptor=null,error=null){
+ const fallback=call.function?.name+'\u001f'+call.function?.arguments;
+ const canonical=value=>JSON.stringify(value,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+ try{
+  if(descriptor?.plugin)return canonical([descriptor.spec.id,descriptor.params,descriptor.payload]);
+  if(error?.plugin){const args=JSON.parse(call.function.arguments);return canonical(['plugin-invalid',args.command.trim(),args.payload??null]);}
+ }catch{}
+ return fallback;
+}
+export async function invokeWPSTool(call,invoke,emit,signal,{descriptor=null,error=null,cached=null}={}){
+ const start=performance.now(),id=call.id;
+ try{if(error)throw error;descriptor??=describeCall(call);if(descriptor.plugin)throw Object.assign(fail('PLUGIN_UNAVAILABLE'),{plugin:descriptor.plugin})}catch(e){const result=toolFailure(e,descriptor);emit({type:'tool',id,op:descriptor?.op||'USE',target:descriptor?.target||'wps',data:{state:'error',status:'ERROR',error:result.diagnostic?.code||result.error?.code,durationMs:Math.round(performance.now()-start)}});return result}
  emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{state:'running'}});
  let result;
- try{signal.throwIfAborted();result=await invoke(descriptor.command,signal,progress=>{
+ try{signal.throwIfAborted();result=cached||await invoke(descriptor.command,signal,progress=>{
    emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{...progress,state:'running',intermediate:true}});
   })}catch(e){result={status:'ERROR',error:signal.aborted?'CANCELLED':/^[A-Z_]{1,64}$/.test(e?.code||'')?e.code:'WPS_UNAVAILABLE'}}
- const status=result?.status||'ERROR',error=result?.error||null;
- emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{state:status==='SUCCESS'?'done':status==='CANCELLED'?'stopped':'error',status,error,durationMs:Math.round(performance.now()-start),operationId:result?.id||null,intermediate:false,
+ const status=result?.status||'ERROR',errorCodeValue=result?.error||null;
+ emit({type:'tool',id,op:descriptor.op,target:descriptor.target,data:{state:status==='SUCCESS'?'done':status==='CANCELLED'?'stopped':'error',status,error:errorCodeValue,durationMs:Math.round(performance.now()-start),operationId:result?.id||null,intermediate:false,
  ...(result?.result?.state?{phase:result.result.state==='TRANSFERRING'&&result.result.missing?.length?'WAIT_CHUNK':result.result.state,done:result.result.bytes,total:result.result.size}:{}),resultSummary:result?.result?{bytes:typeof result.result.bytes==='number'?result.result.bytes:null,entries:Array.isArray(result.result.entries)?result.result.entries.length:null}:null}});
- // No accidental unbounded data transfer, and no claim of a successful read if omitted.
  const encoded=JSON.stringify(result);
  if(byteSize(encoded)>CHAT_POLICY.maxToolResultBytes)return {status:'ERROR',error:'MODEL_RESULT_LIMIT',execution_status:status};
  return result;
