@@ -1,0 +1,214 @@
+// Chat host integration for Imagine x Web Plugin V1.2 R2 (PRD-03, PRD-04, PRD-05, PRD-07, PRD-17).
+// Binds plugin execution to actor, room, and live message targets; uses a bounded
+// keyed concurrency scheduler (parallel reads, serialized same-resource writes),
+// fail-closed authorization, actor-scoped persistence, and atomic batch image publishing.
+import {createPluginGateway,parsePluginCommand} from '../plugin-core/gateway.mjs';
+import {createKeyedScheduler} from '../plugin-core/concurrency.mjs';
+import {createPluginTaskLedger,makeScopedIdempotencyKey} from '../plugin-core/task-ledger.mjs';
+import {createImageRefStore,createImagineHandler,toChatImageAttachment} from '../imagine/adapter.mjs';
+import {createModelServerStore} from '../web/providers.mjs';
+import {createWebHandler} from '../web/engine.mjs';
+import {createLocatedError} from '../artifact/text-security.mjs';
+
+const IMAGE_OUTPUT_ACTIONS=new Set(['generate','edit','convert','resize','crop']);
+const SERIALIZED_WEB_ACTIONS=new Set(['http.post','model_server.set','model_server.reset','model_server.import','model_server.calibrate']);
+
+export function createChatPlugins({
+ actorId,
+ roomId,
+ authorize=null,
+ getPermissionVersion=()=>1,
+ audit=()=>true,
+ publish=null,
+ publishBatch=null,
+ storage=null,
+ onInvalidate=null,
+ providers={},
+ maxConcurrent=4,
+ maxQueue=32,
+ refStore=createImageRefStore(),
+ modelServerStore=null,
+ taskLedger=null,
+ now=Date.now,
+}={}){
+ const effectiveModelStore=modelServerStore||createModelServerStore({
+  storage,
+  namespace:`cluster:model-servers:v1:${actorId||'local'}`,
+  onInvalidate,
+  now,
+ });
+ const effectiveLedger=taskLedger||createPluginTaskLedger({
+  storage,
+  namespace:`cluster:plugin-tasks:v2:${actorId||'local'}`,
+  now,
+ });
+ const scheduler=createKeyedScheduler({maxConcurrent,maxQueue});
+ const imagineHandler=createImagineHandler({
+  provider:providers.imagine??null,
+  processor:providers.processor,
+  refStore,
+  resolveSource:providers.resolveSource??null,
+ });
+ const webHandler=createWebHandler({
+  searchProvider:providers.search??null,
+  fetcher:providers.fetcher,
+  resolveHost:providers.resolveHost??null,
+  egressPolicy:providers.egressPolicy??'STRICT_FAIL_CLOSED',
+  trustedProxyOrigin:providers.trustedProxyOrigin??null,
+  allowUnpinnedFetch:providers.allowUnpinnedFetch??false,
+  pinnedTransport:providers.pinnedTransport??false,
+  modelServerStore:effectiveModelStore,
+  probeProvider:providers.probe??null,
+  testRunner:providers.testRunner??null,
+  now,
+ });
+ const gateway=createPluginGateway({
+  handlers:{imagine:imagineHandler,web:webHandler.handle},
+  authorize:typeof authorize==='function'?authorize:null,
+  getPermissionVersion,
+  audit,
+  quota:providers.quota??null,
+  now,
+ });
+
+ function resolveSchedule(command){
+  try{
+   const {spec,params}=parsePluginCommand(command,gateway.registry);
+   const isImagineMutation=spec.plugin==='imagine'&&IMAGE_OUTPUT_ACTIONS.has(spec.action);
+   const isWebMutation=spec.plugin==='web'&&SERIALIZED_WEB_ACTIONS.has(spec.action);
+   const serialize=isImagineMutation||isWebMutation;
+   const targetId=params?.['source-ref']||params?.id||params?.url||'room';
+   return {key:`${roomId||'room'}:${spec.plugin}:${targetId}`,serialize,plugin:spec.plugin,action:spec.action};
+  }catch{
+   return {key:`${roomId||'room'}:unknown`,serialize:false,plugin:'unknown',action:'run'};
+  }
+ }
+
+ function run(options,target=null){
+  const cmd=String(options?.command||'');
+  const schedule=resolveSchedule(cmd);
+  const scopedIdem=options?.idempotencyKey
+   ?makeScopedIdempotencyKey({actorId:actorId||'local',command:cmd,inputDigest:options?.inputDigest||'',userKey:options.idempotencyKey})
+   :null;
+
+  return scheduler.run({key:schedule.key,serialize:schedule.serialize},async()=>{
+   const tracked=effectiveLedger.begin({
+    taskId:options?.taskId,
+    actorId:actorId||'local',
+    plugin:schedule.plugin,
+    action:schedule.action,
+    executionScope:options?.executionScope||'SAME_DOCUMENT',
+    hasDurableWorker:Boolean(options?.hasDurableWorker),
+    idempotencyKey:scopedIdem,
+    initialState:'RUNNING',
+   });
+
+   // Deduplicated retry of an already-completed task returns without re-publishing.
+   if(tracked.deduplicated&&tracked.state==='DONE'){
+    return Object.freeze({
+     task_id:tracked.task_id,
+     operation_id:tracked.operation_id,
+     plugin:tracked.plugin,
+     action:tracked.action,
+     phase:'DONE',
+     status:'SUCCESS',
+     progress:null,
+     result_ref:tracked.result_ref,
+     summary:{deduplicated:true,published_refs:tracked.published_refs},
+     usage:null,
+     error_code:null,
+     error:null,
+     deduplicated:true,
+    });
+   }
+
+   const activeTaskId=options?.taskId??tracked.task_id;
+   try{
+    const result=await gateway.dispatch({
+     source:options?.source||'chat',
+     actorId,
+     roomId,
+     taskId:activeTaskId,
+     agentSession:options?.agentSession??null,
+     permissionVersion:options?.permissionVersion,
+     idempotencyKey:scopedIdem,
+     command:options?.command,
+     payload:options?.payload??null,
+     signal:options?.signal??null,
+     onProgress:options?.onProgress,
+    });
+
+    if(result.status==='SUCCESS'&&result.plugin==='imagine'&&IMAGE_OUTPUT_ACTIONS.has(result.action)&&target&&(typeof publishBatch==='function'||typeof publish==='function')){
+     const imgs=Array.isArray(result.summary?.images)
+      ?result.summary.images
+      :(result.result_ref?[result.summary]:[]);
+     const staged=[];
+     const guard=()=>{if(options?.signal?.aborted)throw createLocatedError('PLUGIN_CANCELLED','modules/chat/plugin-host.mjs:publish','Publish cancelled');};
+     for(const img of imgs){
+      const id=img?.ref_id||result.result_ref;
+      const bytes=id?refStore.getBytes(id):null;
+      if(!bytes)continue;
+      const attachment=toChatImageAttachment({id,name:img?.name||null,bytes,sourceRef:img?.source_ref??null,taskId:result.task_id});
+      staged.push({id,attachment});
+     }
+     if(staged.length){
+      effectiveLedger.update(tracked.task_id,{state:'PUBLISHING',stage:'PUBLISHING_TO_CHAT',result_ref:result.result_ref??null});
+      if(typeof options?.onProgress==='function'){
+       try{options.onProgress({task_id:activeTaskId,plugin:'imagine',action:result.action,phase:'PUBLISHING_TO_CHAT',state:'running',done:0,total:staged.length,unit:'image'});}catch{}
+      }
+      const publishedRefs=[];
+      try{
+       guard();
+       if(typeof publishBatch==='function'){
+        await publishBatch(target,staged.map(s=>s.attachment),guard);
+        for(const s of staged)publishedRefs.push(s.id);
+       }else{
+        for(const s of staged){
+         guard();
+         await publish(target,s.attachment,guard);
+         publishedRefs.push(s.id);
+        }
+       }
+      }catch(pubErr){
+       // Roll back unreferenced generated blobs for this failed publish (PRD-07).
+       refStore.clearTask(result.task_id);
+       const errCode=pubErr?.code||'IMAGINE_PUBLISH_FAILED';
+       effectiveLedger.update(tracked.task_id,{state:'FAILED',stage:'PUBLISHING_FAILED',published_refs:publishedRefs,error_code:errCode});
+       throw createLocatedError(errCode,'modules/chat/plugin-host.mjs:publish',pubErr?.message||'Atomic image publish failed');
+      }
+      if(typeof options?.onProgress==='function'){
+       try{options.onProgress({task_id:activeTaskId,plugin:'imagine',action:result.action,phase:'PUBLISHING_TO_CHAT',state:'running',done:publishedRefs.length,total:staged.length,unit:'image'});}catch{}
+      }
+      effectiveLedger.update(tracked.task_id,{state:'DONE',stage:'DONE',result_ref:result.result_ref??null,published_refs:publishedRefs,error_code:null});
+      return result;
+     }
+    }
+
+    effectiveLedger.update(tracked.task_id,{
+     state:result.status==='SUCCESS'?'DONE':result.status==='CANCELLED'?'CANCELLED':'FAILED',
+     result_ref:result.result_ref??null,
+     error_code:result.error_code??null,
+    });
+    return result;
+   }catch(err){
+    try{
+     const cur=effectiveLedger.get(tracked.task_id);
+     if(cur&&cur.state!=='FAILED'&&cur.state!=='CANCELLED'&&cur.state!=='DONE'){
+      effectiveLedger.update(tracked.task_id,{state:err?.code==='PLUGIN_CANCELLED'?'CANCELLED':'FAILED',error_code:err?.code||'PLUGIN_EXECUTION_FAILED'});
+     }
+    }catch{}
+    throw err;
+   }
+  });
+ }
+
+ return Object.freeze({
+  run,
+  refStore,
+  modelServerStore:effectiveModelStore,
+  taskLedger:effectiveLedger,
+  getSchedulerStats:()=>scheduler.getStats(),
+  getAuthStats:()=>gateway.getAuthStats(),
+  getSingleflightStats:()=>webHandler.getSingleflightStats(),
+ });
+}

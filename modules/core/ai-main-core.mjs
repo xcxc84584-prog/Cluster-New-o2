@@ -150,3 +150,23 @@ export const PLUGIN_LOGGING_POLICY=Object.freeze({
  redactedKeys:Object.freeze(['authorization','cookie','set-cookie','api_key','apikey','token','secret','password','private_key','o2_flow_key','o2_database_url','content','text','payload']),
 });
 
+// Imagine x Web Plugin V1.2 authority policy (PRD-05, PRD-07, PRD-18, PRD-26).
+// Never exceeds existing STORAGE_POLICY / CHAT_POLICY ceilings.
+export const IMAGINE_WEB_POLICY=Object.freeze({
+ schemaVersion:1,
+ maxImageBytes:STORAGE_POLICY.attachmentUploadBytes,
+ maxImageSide:16384,
+ maxImagePixels:24000000,
+ maxImagesPerTask:8,
+ maxLocalResizePixels:16000000,
+ maxWebSearchResults:20,
+ maxWebFetchBytes:4*MiB,
+ maxWebExtractChars:128*KiB,
+ maxWebRedirects:5,
+ webFetchTimeoutMs:15*second,
+ imagineTimeoutMs:60*second,
+ activityThrottleMs:120,
+ maxToolRefSummaryChars:2048,
+});
+
+

@@ -4,9 +4,10 @@ import {processInput} from './ai-io-processor/input.mjs';
 import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool} from './wps-linker.mjs';
+import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
- return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true}){
-  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map();
+ return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true}){
+  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),activityThrottle=createActivityThrottle();
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
   const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
   const signal=AbortSignal.any([userSignal,timer]);
@@ -110,6 +111,25 @@ export function createChatLinker({request,tool,audit=()=>true}){
       }
       const cancelled=result.error?.code==='ARTIFACT_CANCELLED'||signal?.aborted;
       emitArtifact({intermediate:false,...(cancelled&&match?.[1]==='pdf'?{phase:'PDF_CANCELLED',done:undefined,total:undefined}:{}),state:cancelled?'stopped':result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
+     }else if(call.function?.name==='imagine_cli'||call.function?.name==='web_cli'){
+      const started=performance.now(),id=call.id,pluginName=call.function.name==='imagine_cli'?'imagine':'web';
+      let args;try{args=JSON.parse(call.function.arguments);}catch{}
+      const op=pluginName==='imagine'?'WRITE':'SEARCH';
+      const emitPlugin=data=>{
+       const desc=normalizeToolActivity({tool:pluginName,action:args?.command?.split?.(' ')?.[1]||'run',...data});
+       if(activityThrottle.shouldEmit(id,desc.state))emit({type:'tool',id,op,target:pluginName.toUpperCase()+' · '+desc.action,data:{...data,...desc}});
+      };
+      emitPlugin({state:'running',phase:pluginName==='imagine'?'VALIDATING_INPUT':'RESOLVING_PROVIDER'});
+      if(!plugin){
+       result={status:'ERROR',error:{code:'PLUGIN_UNAVAILABLE'}};
+      }else if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
+       Object.keys(args).some(k=>k!=='command'&&k!=='payload')||(args.payload!=null&&(typeof args.payload!=='object'||Array.isArray(args.payload)))){
+       result={status:'ERROR',error:{code:'INVALID_ARGUMENT'}};
+      }else{
+       result=await plugin({source:'chat',command:args.command,payload:args.payload??null,taskId:runId,signal,onProgress:evt=>emitPlugin({state:'running',intermediate:true,...evt})});
+      }
+      const cancelled=result?.error?.code==='PLUGIN_CANCELLED'||signal?.aborted;
+      emitPlugin({intermediate:false,state:cancelled?'stopped':result?.status==='SUCCESS'?'done':'error',phase:result?.phase||'DONE',status:result?.status||'ERROR',summary:result?.summary??null,error:result?.error?.code??result?.error_code??null,durationMs:Math.round(performance.now()-started)});
      }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal);
      // A large local Artifact can be valid but its complete text may not fit
      // into the next bounded provider request. Do not claim a truncated read.

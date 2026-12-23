@@ -1,0 +1,186 @@
+"""Real Chromium E2E test for Imagine x Web Plugin V1.2 (PRD-09, 13, 26-30, 37, 38).
+
+Exercises Worker static asset delivery, direct single-image publication into Chat,
+existing Image Viewer reuse, unified IMAGINE/WEB activity rows without [object Object],
+and encrypted IndexedDB persistence across reload.
+"""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    with TemporaryDirectory() as tmp, sync_playwright() as p:
+        paths = [str(Path(tmp) / name) for name in ('key.pem', 'cert.pem')]
+        subprocess.run(
+            ['openssl', 'req', '-newkey', 'rsa:2048', '-nodes', '-x509', '-days', '1',
+             '-subj', '/CN=127.0.0.1', '-keyout', paths[0], '-out', paths[1]],
+            check=True, capture_output=True,
+        )
+        server = subprocess.Popen(
+            ['node', str(ROOT / 'tests/fixtures/oauth-ui.mjs'), *paths],
+            stdout=subprocess.PIPE, text=True,
+        )
+        try:
+            origin = server.stdout.readline().strip()
+            assert origin
+            pub = subprocess.check_output(['openssl', 'x509', '-in', paths[1], '-pubkey', '-noout'])
+            der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-outform', 'DER'], input=pub)
+            spki = base64.b64encode(hashlib.sha256(der).digest()).decode()
+            browser = p.chromium.launch(
+                executable_path=os.environ.get('CHROMIUM_EXECUTABLE'),
+                args=['--ignore-certificate-errors-spki-list=' + spki],
+            )
+            context = browser.new_context(
+                ignore_https_errors=True, accept_downloads=True,
+                viewport={'width': 375, 'height': 790},
+            )
+            page = context.new_page()
+            errors = []
+            failures = []
+            diagnostics = []
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.on('requestfailed', lambda r: diagnostics.append(f'{r.failure} {r.url}') if r.failure != 'net::ERR_ABORTED' else None)
+            page.on('response', lambda r: diagnostics.append(f'{r.status} {r.url}') if r.status >= 400 and not (r.status == 401 and r.url.endswith('/api/v1/auth/session')) else None)
+
+            def model(route):
+                try:
+                    b = route.request.post_data_json
+                    if b['op'] != 'stream':
+                        route.fulfill(json={'output': {'used': 0, 'limit': 100000}})
+                        return
+                    last_user = max(i for i, x in enumerate(b['messages']) if x['role'] == 'user')
+                    tool_vals = [json.loads(x['content']) for x in b['messages'][last_user + 1:] if x['role'] == 'tool']
+                    for tv in tool_vals:
+                        assert tv['status'] == 'SUCCESS', tv
+                        assert 'data:image/' not in json.dumps(tv), 'Base64 must not leak into tool result JSON'
+                    step = len(tool_vals)
+                    if step == 0:
+                        delta = {'tool_calls': [{'index': 0, 'id': 'iw-img-0', 'function': {
+                            'name': 'imagine_cli',
+                            'arguments': json.dumps({'command': 'imagine generate --prompt "blue sky"', 'payload': None}),
+                        }}]}
+                        finish = 'tool_calls'
+                    elif step == 1:
+                        delta = {'tool_calls': [{'index': 0, 'id': 'iw-web-1', 'function': {
+                            'name': 'web_cli',
+                            'arguments': json.dumps({'command': 'web search --query "cluster"', 'payload': None}),
+                        }}]}
+                        finish = 'tool_calls'
+                    else:
+                        delta = {'content': 'Generated image and searched web.'}
+                        finish = 'stop'
+                    data = {'choices': [{'delta': delta, 'finish_reason': finish}]}
+                    route.fulfill(content_type='text/event-stream', body='data: ' + json.dumps(data) + '\n\ndata: [DONE]\n\n')
+                except Exception as e:
+                    failures.append(repr(e))
+                    route.fulfill(status=500, json={'error': {'code': 'FIXTURE_FAILED'}})
+
+            page.route('**/api/v1/chat', model)
+            page.goto(origin + '/signin')
+            page.get_by_role('link', name='Google 登入').click()
+            page.wait_for_url(origin + '/cloud/workspace')
+            page.locator('#explorerToggle').click()
+            page.locator('#chatNav').click()
+            page.locator('#explorerToggle').click()
+            page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
+            f = page.frame_locator('#chatFrame')
+            expect(f.locator('body')).to_have_attribute('data-ready', 'true')
+
+            # PRD-37: Verify all plugin modules load with HTTP 200 inside #chatFrame
+            statuses = f.locator('body').evaluate("""async () => {
+              const paths = [
+                '/assets/plugin-core/registry.mjs',
+                '/assets/imagine/adapter.mjs',
+                '/assets/web/engine.mjs',
+                '/assets/chat/plugin-host.mjs',
+              ];
+              const out = {};
+              for (const p of paths) {
+                const res = await fetch(p);
+                out[p] = res.status;
+              }
+              return out;
+            }""")
+            assert all(v == 200 for v in statuses.values()), statuses
+
+            # Inject deterministic mock providers in #chatFrame's realm
+            f.locator('body').evaluate("""el => {
+              const win = el.ownerDocument.defaultView;
+              win.clusterPluginProviders = {
+                imagine: {
+                  generate: async ({count = 1}) => {
+                    const c = win.document.createElement('canvas');
+                    c.width = 64; c.height = 48;
+                    const ctx = c.getContext('2d');
+                    ctx.fillStyle = '#38bdf8';
+                    ctx.fillRect(0, 0, 64, 48);
+                    const blob = await new Promise(resolve => c.toBlob(resolve, 'image/png'));
+                    const bytes = new win.Uint8Array(await blob.arrayBuffer());
+                    return {images: Array.from({length: count}, (_, i) => ({bytes, name: `sky-${i}.png`})), usage: {tokens: 12}};
+                  },
+                },
+                search: async () => ({
+                  provider: 'mock-search',
+                  results: [
+                    {title: 'Cluster Docs', url: 'https://example.com/docs', snippet: 'Cluster guide'},
+                    {title: 'Cluster API', url: 'https://example.com/api', snippet: 'API overview'},
+                  ],
+                }),
+              };
+            }""")
+
+            f.locator('#msg').fill('Generate sky image and search cluster.')
+            f.locator('#send').click()
+            expect(f.get_by_text('Generated image and searched web.', exact=True)).to_be_visible(timeout=25000)
+            assert not failures, failures
+
+            # PRD-13: Single generated PNG renders directly in assistant message
+            img_tile = f.locator('.msgrow:not(.self) .attachment-image')
+            expect(img_tile).to_have_count(1, timeout=10000)
+            img_tile.click()
+
+            # PRD-09: Reuses existing Image Viewer dialog
+            viewer = f.locator('dialog.civ[open]')
+            expect(viewer).to_be_visible()
+            expect(viewer.locator('.civ-image img[data-ready]')).to_be_visible(timeout=10000)
+            viewer.locator('[data-civ="close"]').click()
+            expect(viewer).to_be_hidden()
+
+            # PRD-26..30: Unified activity rows show IMAGINE and WEB cleanly without [object Object]
+            f.locator('.runhead').click()
+            run_text = f.locator('.runrows').inner_text()
+            assert 'IMAGINE ·' in run_text, run_text
+            assert 'WEB ·' in run_text, run_text
+            assert '[object Object]' not in run_text, run_text
+
+            # Persistence across reload via encrypted IndexedDB
+            page.reload()
+            f = page.frame_locator('#chatFrame')
+            expect(f.locator('body')).to_have_attribute('data-ready', 'true')
+            img_tile = f.locator('.msgrow:not(.self) .attachment-image')
+            expect(img_tile).to_have_count(1, timeout=10000)
+            img_tile.click()
+            viewer = f.locator('dialog.civ[open]')
+            expect(viewer.locator('.civ-image img[data-ready]')).to_be_visible(timeout=10000)
+            viewer.locator('[data-civ="close"]').click()
+
+            assert not errors, errors
+            assert not diagnostics, diagnostics
+            browser.close()
+            print('Imagine x Web Chromium E2E: asset loading, direct single image, Image Viewer, activity UI, and reload persistence passed')
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+
+
+if __name__ == '__main__':
+    main()
