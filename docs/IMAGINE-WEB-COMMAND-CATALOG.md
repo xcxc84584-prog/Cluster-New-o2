@@ -1,0 +1,11 @@
+# Imagine × Web command catalog integration
+
+Base: main after PRs #105 and #106 (`1b52ccc`). The previous Plugin Capability Registry contained 22 definitions, but Command Core's catalog, permission tree and browser dispatch excluded them.
+
+- `defaultPluginRegistry` remains the only source of the seven Imagine and fifteen Web specs. Command Core projects the same frozen descriptors into its existing policy catalog, tree, search, Markdown export and `command.list`. WPS Direct's allowlist and parser are unchanged.
+- Plugin CLI submissions are parsed by the existing Plugin Gateway. The browser command core binds the authenticated actor and original task; MCP also requires a verified browser claim and session. No implicit room binding, mounted path, or arbitrary binary source capability is added. CLI image references remain in the owner-local plugin host (not automatically retrieved from an unrelated Chat).
+- Chat plugin authorization goes through the existing account command policy and approval modal instead of the former permissive fallback. Parent DENY wins; QUERY prompts once, and registered consent operations always require explicit approval. The gateway retains a live revision/room guard for execution and image publication. Provider absence is an explicit error, not a mock success.
+- Web CLI accepts structured JSON in its existing payload area for referenced payload commands. The single MCP `wps` tool remains unchanged in shape, and its catalog marks the currently unsupported transport cases (room-bound Imagine and body/config payload operations). MCP does not gain access to Chat or mounts by presenting a Plugin command.
+- No SQL change. Provider configuration, source reference availability and safe network transport remain prerequisites. A green browser fixture is not a production provider test.
+
+Validation: `backend/test/plugin-command-catalog.test.mjs` checks source metadata, parser separation, six locales, actual CLI/Gateway routing, policy and MCP claim boundaries. The existing `tests/artifact_command_ui.py` covers the same tree and export, expansion memory, responsive layout, explicit permission dialogs and browser CLI execution. Existing Imagine/Web and WPS/Artifact/MindMap regression tests remain in CI.

@@ -19,11 +19,12 @@ SETUP = """async()=>{
  const {createCommandCore}=await import('/modules/command-core/index.mjs');
  const {mountWpsPanel}=await import('/modules/wps/panel.mjs');
  const {ARTIFACT_COMMANDS,TEXT_COMMANDS}=await import('/modules/artifact/registry.mjs');
+ const {defaultPluginRegistry}=await import('/modules/plugin-core/registry.mjs');
  let panel, received, seq=0;
  const events=[],collabCalls=[];
  const note=event=>{events.unshift(event);panel?.refreshHistory();return true;};
  const core=createCommandCore({actorId:'fixture',storage:localStorage,engine:{execute:async()=>({ok:true})},
-   approve:detail=>panel.authorization(detail),audit:note,collabApi:async(op,args)=>{collabCalls.push({op,args});return {runtimeEnabled:true,mergeEnabled:false,mode:'READ_ONLY'}}});
+   approve:detail=>panel.authorization(detail),audit:note,verifyPluginSession:()=>true,collabApi:async(op,args)=>{collabCalls.push({op,args});return {runtimeEnabled:true,mergeEnabled:false,mode:'READ_ONLY'}}});
  panel=mountWpsPanel(document.querySelector('#host'),{core,mounts:{list:async()=>[]},readLogs:()=>events,
   executeArtifact:async({command,content,signal})=>{
    const commandPath=command.trim().split(/\\s+/).slice(0,3).join(' '), descriptor=[...ARTIFACT_COMMANDS,...TEXT_COMMANDS].find(c=>c.path===commandPath);
@@ -40,7 +41,7 @@ SETUP = """async()=>{
    note({event_type:'ARTIFACT_END',operation_id,event_id:operation_id,timestamp_utc:new Date().toISOString(),task_id:'fixture-task',actor_id:'fixture',status,error_code:error,attributes:attrs});
    return {status,error};
   }});
- window.fixture={review:()=>{window.reviewResult=null;void core.authorizeArtifact({source:'chat',commandId:'artifact.pdf.review-page',
+ window.fixture={pluginCommands:()=>defaultPluginRegistry.commands,review:()=>{window.reviewResult=null;void core.authorizeArtifact({source:'chat',commandId:'artifact.pdf.review-page',
   roomId:'room-a',artifactId:'art_review',page:2,revision:4},{verify:()=>true}).then(g=>{window.reviewResult=g();});},localize:i=>panel.setLanguage(i),received:()=>received,collabCalls:()=>collabCalls,description:(locale)=>ARTIFACT_COMMANDS.find(x=>x.path==='artifact md commit').description[locale],textDescription:(locale)=>TEXT_COMMANDS.find(x=>x.path==='artifact text read-range').description[locale]};
 }"""
 
@@ -237,6 +238,82 @@ def main():
         control('once').click()
         expect(control('output')).to_contain_text('SUCCESS')
         assert page.evaluate('fixture.received().content')=='native text'
+
+        # Imagine/Web are registry-backed leaves; tests use the real command core
+        # and gateway, without a production model or search-provider credential.
+        control('refresh').click()
+        for root in ('imagine', 'web'):
+            expect(row(root)).to_be_visible()
+            expect(page.locator('[data-command^="'+root+' "]')).to_have_count(0)
+        expand('imagine')
+        expect(page.locator('[data-command^="imagine "]')).to_have_count(7)
+        expand('web')
+        for branch in ('web http','web provider','web model_server'):
+            expand(branch)
+        specs=page.evaluate('fixture.pluginCommands()')
+        assert len(specs)==22
+        for spec in specs:
+            expect(row(spec['path'])).to_have_count(1)
+            assert ('## '+spec['path']+'\n') in exported
+        page.reload()
+        page.evaluate(SETUP)
+        expect(row('imagine inspect')).to_be_visible()
+        expect(row('web model_server test')).to_be_visible()
+        for i,locale in enumerate(('zh','en','fr','ja','es','hi')):
+            page.evaluate('i=>fixture.localize(i)',i)
+            description=next(c for c in specs if c['id']=='web.model_server.list')['description'][locale]
+            control('search').fill(description)
+            expect(row('web model_server list')).to_contain_text(description)
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.set_viewport_size({'width':1280,'height':800})
+        page.evaluate("()=>{document.body.style.setProperty('--bg','#242124');document.body.style.setProperty('--fg','#f8efed')}")
+        page.evaluate('fixture.localize(1)')
+        control('search').fill('web http post')
+        expect(row('web http post').locator('.wps-mode')).to_have_text('QUERY')
+        row('web http post').locator('.wps-mode').click()
+        expect(control('choices').locator('button').filter(has_text='AUTO')).to_be_disabled()
+        control('close').click()
+        if not page.locator('.wps-cli').evaluate('(e)=>e.open'):
+            page.locator('.wps-cli summary').click()
+        control('input').fill('web model_server list')
+        expect(control('mounts')).to_be_hidden()
+        control('run').click()
+        expect(control('output')).to_contain_text('"status": "SUCCESS"')
+        expect(control('output')).to_contain_text('"action": "model_server.list"')
+        control('input').fill('imagine inspect --source-ref unknown')
+        control('run').click()
+        expect(control('output')).to_contain_text('IMAGINE_SOURCE_NOT_FOUND')
+        control('input').fill('web search --query example')
+        control('run').click()
+        expect(control('output')).to_contain_text('WEB_SEARCH_PROVIDER_UNAVAILABLE')
+        control('search').fill('web model_server list')
+        row('web model_server list').locator('.wps-mode').click()
+        control('choices').locator('button').filter(has_text='DENY').click()
+        control('save').first.click()
+        expect(row('web model_server list').locator('.wps-mode')).to_have_text('DENY')
+        expect(control('editor')).to_be_hidden()
+        control('input').fill('web model_server list')
+        expect(control('run')).to_be_enabled()
+        control('run').click()
+        expect(control('output')).to_contain_text('COMMAND_DENIED')
+        row('web model_server list').locator('.wps-mode').click()
+        control('choices').locator('button').filter(has_text='QUERY').click()
+        control('save').first.click()
+        expect(row('web model_server list').locator('.wps-mode')).to_have_text('QUERY')
+        expect(control('editor')).to_be_hidden()
+        control('run').click()
+        expect(control('auth')).to_contain_text('web model_server list')
+        expect(control('always')).to_be_hidden()
+        control('once').click()
+        expect(control('output')).to_contain_text('"status": "SUCCESS"')
+        control('input').fill('web http post --url https://example.com --body-ref body')
+        expect(control('payload')).to_be_visible()
+        control('payload').fill('{"body":{"x":1}}')
+        control('run').click()
+        expect(control('auth')).to_contain_text('https://example.com')
+        expect(control('always')).to_be_hidden()
+        control('rejectX').click()
+        expect(control('output')).to_contain_text('COMMAND_DENIED')
         browser.close()
 
 

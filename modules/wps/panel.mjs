@@ -1,4 +1,4 @@
-import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
+import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,pluginScopeLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
  artifactVisionPage:['頁碼／修訂','Page / revision','Page / révision','ページ／リビジョン','Página / revisión','पृष्ठ / संशोधन'],
@@ -178,6 +178,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    list.append(r);
    if(expanded&&isLeaf){
     list.append(el('code',usage(descriptor),'wps-usage'));
+    if(descriptor.engine==='Plugin')list.append(el('small',pluginScopeLabel(descriptor,locale()),'wps-usage'));
     if(descriptor.chatOnly)list.append(el('small',chatOnlyLabel(locale()),'wps-usage'));
     if(descriptor.internalOnly)list.append(el('small',internalCommandLabel(locale())+' · '+policyId,'wps-usage'));
    }
@@ -194,7 +195,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   const release=target==='artifact pdf review-page'&&draft==='AUTO';
   const warning=$('consentWarning');warning.hidden=!release;
   warning.textContent=['自動允許將符合當前 Chat 任務及版本的 PDF 頁面影像傳給模型，不再逐頁詢問。','Automatically send PDF page images from the current Chat task and revision to the model without asking per page.','Envoi automatique au modèle des images PDF de la tâche et version Chat actuelles, sans confirmation par page.','現在のチャットタスクと版の PDF ページ画像を、ページごとの確認なしでモデルに送信します。','Envía automáticamente al modelo imágenes PDF de la tarea y revisión actuales, sin preguntar por página.','वर्तमान चैट कार्य और संस्करण की PDF पृष्ठ छवियाँ बिना प्रत्येक पृष्ठ की पुष्टि के मॉडल को भेजें।'][lang]||'';
-  $('choices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));return b;}));
+  $('choices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{const b=btn(mode,()=>{draft=mode;renderChoices();},mode);b.append(el('small',t(mode)));b.setAttribute('aria-pressed',String(draft===mode));if(mode==='AUTO'&&leaf.get(target)?.engine==='Plugin'&&leaf.get(target).requiresConsent)b.disabled=true;return b;}));
  }
  function save(cascade){runSafe(async()=>{await core.setRule(target,draft,cascade);$('editor').close();renderTree();notice('saved');});}
  let deletable=[];
@@ -237,7 +238,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   $('filter').setAttribute('aria-label',t('logStatus'));
   $('deleteHistory').replaceChildren(icon('trash'));$('deleteHistory').title=t('deleteHistory');$('deleteHistory').setAttribute('aria-label',t('deleteHistory'));
   select('filter',[['',t('all')],...Object.keys(logStatuses).map(k=>[k,statusName(k)])]);
-  renderTree();renderTab();reloadMounts();showAgent();showNotice();
+  renderTree();renderTab();reloadMounts();showAgent();showNotice();syncInput();
  }
  function authorization(detail){
   if(disposed||pending.length>=16)return Promise.resolve('reject');
@@ -250,10 +251,10 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  function activateApproval(){
   if(activeApproval||disposed)return;
   activeApproval=pending.shift()||null;if(!activeApproval)return;
-  const detail=activeApproval.detail,args=detail.request.args,artifact=detail.kind==='artifact-command';
+  const detail=activeApproval.detail,args=detail.request.args,artifact=detail.kind==='artifact-command',plugin=detail.kind==='plugin-command';
   $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
   $('authcmd').textContent=detail.request.command;
-  const rows=artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
+  const rows=plugin?[['source',detail.request.source],['scope',args.resource||'—'],['artifactRoom',args.room||'—']]:artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
    [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
   if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
@@ -355,12 +356,16 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  $('saveSettings').disabled=true;
  $('resetSettings').onclick=()=>{for(const [k,v] of Object.entries({session_minutes:60,task_seconds:360,json_mib:8,limit:8,timeout:30}))$(k).value=v;};
  $('settings').onsubmit=e=>{e.preventDefault();if(!remoteReady)return;runSafe(async()=>{await agent.setSettings(Object.fromEntries(remoteKeys.map(k=>[k,+$(k).value])));await core.setSettings({limitMiB:+$('limit').value,timeoutSec:+$('timeout').value});notice('saved');});};
- let artifactRun=null;
+ let artifactRun=null,payloadMode=null;
  const artifactInput=()=>/^\s*artifact(?:\s|$)/.test($('input').value);
+ const pluginInput=()=>/^\s*(?:imagine|web)(?:\s|$)/.test($('input').value);
+ const pluginPayload=()=>{const parts=$('input').value.trim().split(/\s+/);const spec=leaf.get(parts.slice(0,3).join(' '))||leaf.get(parts.slice(0,2).join(' '));return spec?.engine==='Plugin'&&[...spec.required,...spec.optional].some(k=>['body-ref','config-ref','mask-ref'].includes(k));};
  const payloadCommand=()=>{const command=$('input').value.trim();const parts=command.split(/\s+/);const spec=leaf.get(parts.slice(0,['template','reference'].includes(parts[2])?4:3).join(' '));return spec?.required?.includes('content-ref')||spec?.optional?.includes('content-ref')&&/(?:^|\s)--content-ref(?:\s|$)/.test(command);};
  function syncInput(){
-  const artifact=artifactInput();
-  $('payloadRow').hidden=!artifact||!payloadCommand();$('mountControls').hidden=artifact;
+  const artifact=artifactInput(),plugin=pluginInput();
+  const mode=plugin?'plugin':artifact?'artifact':null;if(mode!==payloadMode){$('payload').value='';payloadMode=mode;}
+  $('payloadRow').hidden=!(artifact&&payloadCommand()||plugin&&pluginPayload());$('mountControls').hidden=artifact||plugin;
+  $('payloadRow').querySelector('label').textContent=plugin?['JSON 資料','JSON payload','Données JSON','JSON データ','Datos JSON','JSON डेटा'][lang]:t('artifactContent');
  }
  $('input').oninput=syncInput;
  $('cancel').onclick=()=>{if(artifactRun){artifactRun.abort();$('cancel').disabled=true;}else if(core.cancel()){$('cancel').disabled=true;}else notice('COMMIT_IN_PROGRESS');};
@@ -401,7 +406,14 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
     }
     if(result?.status==='SUCCESS'){$('payload').value='';notice('');}
     else if(result?.error?.code==='ARTIFACT_OPEN_CHAT_FIRST')notice(result.error.code);
-   }else result=await core.execute(command,{owner:true});
+   }else{
+    let payload=null;
+    if(pluginInput()&&!$('payloadRow').hidden&&$('payload').value.trim()){
+     try{payload=JSON.parse($('payload').value);if(!payload||typeof payload!=='object'||Array.isArray(payload))throw Error();}catch{throw Object.assign(Error('PLUGIN_INVALID_ARGUMENTS'),{code:'PLUGIN_INVALID_ARGUMENTS'});}
+    }
+    result=await core.execute(command,{owner:true,payload});
+    if(pluginInput()&&result.status==='SUCCESS')$('payload').value='';
+   }
    $('output').textContent=JSON.stringify(result,null,2);$('output').hidden=false;renderTree();
   }catch(error){notice(error?.code||(artifactRun?.signal.aborted?'CANCELLED':'ERROR'));}
   finally{artifactRun=null;$('run').disabled=false;$('cancel').hidden=true;}

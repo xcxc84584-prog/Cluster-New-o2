@@ -287,7 +287,7 @@ async function openModule(page,e){
   try{
    const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
    if(!live())return null;
-   const attached=await attachPermissionWorkspace($('permissionHost'),{account:owner,language:+$('lang').value,wpsHost:$('wpsHost'),collector:log,executeArtifact:options=>{
+   const attached=await attachPermissionWorkspace($('permissionHost'),{account:owner,language:+$('lang').value,wpsHost:$('wpsHost'),collector:log,verifyPluginSession:async()=>{if(!live())throw Error('SESSION_CLOSED');const session=await api('auth/session');if(!live()||session.id!==owner.id)throw Error('SESSION_CLOSED');return true;},executeArtifact:options=>{
     const execute=$('chatFrame').contentWindow?.clusterArtifactWeb;
     if(!live()||typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
      return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
@@ -457,6 +457,14 @@ function openChat(retry=false){
      const ok=collector?.addEvent(event);
      if(event.plugin_id==='artifact')permissionWorkspace?.refreshArtifactHistory();
      return ok;
+    },
+    authorizePlugin:async detail=>{
+     const actor=account?.id;
+     if(!actor||detail.actorId!==JSON.stringify([account.kind||'google',actor])||detail.source!=='chat')throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
+     const verify=async()=>{detail.signal?.throwIfAborted();const session=await api('auth/session');if(account?.id!==actor||session.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});detail.signal?.throwIfAborted();return true;};
+     if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
+     if(!permissionWorkspace)throw Object.assign(Error('PLUGIN_AUTH_NOT_CONFIGURED'),{code:'PLUGIN_AUTH_NOT_CONFIGURED'});
+     return permissionWorkspace.authorizePlugin(detail,verify);
     },
     authorizeArtifact:async detail=>{
      const actor=account?.id;

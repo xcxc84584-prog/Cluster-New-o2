@@ -11,7 +11,7 @@ import {parseArtifactCommand} from './artifact/cli.mjs';
 import {createMindMapApi} from './mind-map-note/cli.mjs';
 import {createWps} from './wps/index.mjs';
 import {mountWpsPanel} from './wps/panel.mjs';
-export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,executeArtifact,onProgress=()=>{},onEvent=()=>{}}){
+export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,executeArtifact,verifyPluginSession,onProgress=()=>{},onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
  let store,memory,registry,mounts,bridge,panel,wps,core,agent;
@@ -25,7 +25,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
    panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId,audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
-       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),mindMapApi:createMindMapApi({actorId,registry}),
+       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),verifyPluginSession,mindMapApi:createMindMapApi({actorId,registry}),
        artifactApi:async(op,args,{content,signal,verify,guard,sessionId,taskId})=>{
         if(typeof executeArtifact!=='function')throw denied();
         await verify();
@@ -52,7 +52,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
      wps=mountWpsPanel(wpsHost,{core,mounts,agent,readLogs:collector.read,removeLogs:collector.remove,executeArtifact,language});
    }
    onProgress();onEvent('PERMISSION_OPEN','Permission workspace opened.');
-   return Object.freeze({api:bridge.invoke,authorizeArtifact(context,verify){if(!core)throw Error("ARTIFACT_UNAVAILABLE");if(context.source!=='mcp')return core.authorizeArtifact(context,{verify,signal:context.signal});
+   return Object.freeze({api:bridge.invoke,authorizePlugin(context,verify){if(!core||context.source!=='chat')throw denied();return core.authorizePlugin(context,{verify,signal:context.signal});},authorizeArtifact(context,verify){if(!core)throw Error("ARTIFACT_UNAVAILABLE");if(context.source!=='mcp')return core.authorizeArtifact(context,{verify,signal:context.signal});
     const lease=remoteArtifacts.get(context.taskId);
     if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId||lease.catalog!==(context.mcpCatalog??null))throw denied();
     const live=()=>{if(remoteArtifacts.get(context.taskId)!==lease||lease.signal.aborted)throw denied();lease.guard();};

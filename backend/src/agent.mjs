@@ -56,7 +56,7 @@ export function adaptivePollIntervalMs({status='QUEUED',ageMs=0,online=true}={})
 const cancelCommand=/^wps\s+direct\s+task\s+cancel\s+--task-id\s+([0-9a-f-]+)\s+--force\s*$/i;
 const protocols=new Set(['2025-03-26','2025-06-18','2025-11-25']);
 const trustedOrigins=new Set(['https://claude.ai','https://claude.com','https://chatgpt.com']);
-const tool={name:'wps',description:'Execute registered MindMap local note commands (subject to note and resource RWXD), WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime, explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF/TEXT commands, and plugin commands: '+defaultPluginRegistry.exportCompactSummary()+'. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
+const tool={name:'wps',description:'Execute registered MindMap local note commands (subject to note and resource RWXD), WPS Direct, mounted MD/PDF aliases, Stream and scoped Collab runtime, explicitly authorized remote-merge, remote-create, remote-delete and room-scoped remote-artifact MD/PDF/TEXT commands, and supported plugin commands: '+defaultPluginRegistry.exportCompactSummary()+'. See plugin metadata / command.list for source availability; room-bound Imagine and commands requiring structured payload are not available through this MCP transport. Submit command, poll task_id, or force-cancel a QUEUED task via cancel_task_id. Claimed/running tasks cannot be cancelled. Never executes native shell.',inputSchema:{type:'object',properties:{command:{type:'string'},task_id:{type:'string',format:'uuid'},cancel_task_id:{type:'string',format:'uuid'}},additionalProperties:false}};
 function terminal(row,id){
  const marker=row.result_cipher;
  const base={task_id:id,...timing(row)};
@@ -119,7 +119,7 @@ export async function agentRoute(request,env,db){
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
    try{
-    if(/^(?:imagine|web)\s/.test(args.command))parsePluginCommand(args.command);
+    if(/^\s*(?:imagine|web)(?:\s|$)/.test(args.command)){const {spec}=parsePluginCommand(args.command);if(!spec.sources.mcp)return result({status:'ERROR',error:'PLUGIN_MCP_UNAVAILABLE'});}
     else parse(args.command,64,{internal:true});
    }catch(e){return result({status:'ERROR',error:e.code||'INVALID_ARGUMENT'});}
    const id=crypto.randomUUID(),row=await a.enqueue(session.id,id,await crypt(env,session.id,id,'request',args.command));

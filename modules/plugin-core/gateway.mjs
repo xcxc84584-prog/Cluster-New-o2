@@ -177,6 +177,8 @@ export function createPluginGateway({
     const parsed=parsePluginCommand(input.command,registry);
     spec=parsed.spec;
     params=parsed.params;
+    if(input.source==='mcp'&&!input.roomId&&!spec.sources?.mcp)throw createLocatedError('PLUGIN_MCP_UNAVAILABLE','modules/plugin-core/gateway.mjs:dispatch');
+    if(spec.required.includes('body-ref')&&(!input.payload||!Object.hasOwn(input.payload,'body'))||spec.required.includes('config-ref')&&(!input.payload||typeof input.payload!=='object'||Array.isArray(input.payload)))throw createLocatedError('PLUGIN_PAYLOAD_REQUIRED','modules/plugin-core/gateway.mjs:dispatch');
     trace.push('registry');
 
     transmitter.emit({
@@ -214,6 +216,7 @@ export function createPluginGateway({
      permissionVersion:permVersion,
      resourceKey,
      idempotencyKey:input.idempotencyKey??null,
+     signal:input.signal??null,
      params,
     });
 
@@ -233,10 +236,12 @@ export function createPluginGateway({
       if(authCache.size>256)authCache.delete(authCache.keys().next().value);
      }
     }
-    if(permitted!==true){
+    const guard=typeof permitted==='function'?permitted:()=>true;
+    if(permitted!==true&&typeof permitted!=='function'){
      const code=typeof permitted==='string'?permitted:'PLUGIN_PERMISSION_DENIED';
      throw createLocatedError(code,'modules/plugin-core/gateway.mjs:dispatch',`Authorization denied for ${spec.path}`);
     }
+    guard();input.onAuthorized?.(guard);
     trace.push('gateway');
 
     if(input.signal?.aborted){
@@ -261,10 +266,11 @@ export function createPluginGateway({
     }
 
     const progressEmit=evt=>{
+     guard();
      try{input.onProgress?.({task_id:taskId,operation_id:operationId,plugin:spec.plugin,action:spec.action,started_at:started,...evt});}catch{}
     };
 
-    trace.push('provider');
+    guard();trace.push('provider');
     const output=await handler({
      spec,
      params,
@@ -275,6 +281,7 @@ export function createPluginGateway({
      limits:IMAGINE_WEB_POLICY,
     });
 
+    guard();
     if(output?.result_ref)trace.push(`result_ref:${output.result_ref}`);
 
     // Idempotent settlement: never double-bill a retried idempotencyKey.
