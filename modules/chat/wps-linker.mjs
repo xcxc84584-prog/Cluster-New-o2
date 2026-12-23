@@ -8,7 +8,7 @@ const pluginRoots=new Set(defaultPluginRegistry.commands.map(c=>c.plugin));
 const dedicated={imagine_cli:'imagine',web_cli:'web'};
 const errorCode=(e,fallback)=>typeof e?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(e.code)?e.code:fallback;
 const fail=code=>Object.assign(Error(code),{code});
-const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN']);
+const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN','WEB_INVALID_CONFIG','WEB_PROVIDER_NOT_FOUND','WEB_UNSUPPORTED_METHOD','IMAGINE_INVALID_HEADER','IMAGINE_MIME_MISMATCH','IMAGINE_DIMENSIONS_EXCEEDED','IMAGINE_UNSUPPORTED_FORMAT']);
 
 export const confirmedToolFailure=result=>{
  const code=typeof result?.error==='string'?result.error:result?.error?.code||result?.error_code;
@@ -18,26 +18,40 @@ export const confirmedToolFailure=result=>{
 export function toolFailure(error,descriptor=null){
  const code=errorCode(error,'INVALID_TOOL_ARGUMENT');
  const spec=descriptor?.spec||defaultPluginRegistry.resolve(error?.command);
- const diagnostic={code,retryable:!deterministic.has(code),...(spec?{command:spec.path}:{}),
+ const retryable=!deterministic.has(code);
+ const retryAfterMs=retryable?(/RATE_LIMITED/.test(code)?1000:/TIMEOUT|NETWORK_ERROR/.test(code)?500:null):null;
+ const diagnostic={code,retryable,...(retryAfterMs!==null?{retry_after_ms:retryAfterMs}:{}),...(spec?{command:spec.path}:{}),
   ...(Array.isArray(error?.missing)&&spec?{missing:error.missing.filter(k=>spec.required.includes(k))}:{}),
   ...(code==='PLUGIN_PAYLOAD_REQUIRED'?{hint:'Use the dedicated plugin tool with its structured payload.'}:{}),
   ...(/PROVIDER_UNAVAILABLE$|PROBE_UNAVAILABLE$/.test(code)?{hint:'Configure the required provider before retrying.'}:{}),
  };
  return descriptor?.plugin||error?.plugin||code.startsWith('PLUGIN_')?{status:'ERROR',error:diagnostic}:{status:'ERROR',error:code,diagnostic};
 }
+function parsePluginPayload(raw,plugin){
+ if(raw==null)return null;
+ if(typeof raw==='object'&&!Array.isArray(raw))return raw;
+ if(typeof raw==='string'){
+  let parsed;
+  try{parsed=JSON.parse(raw)}catch{throw Object.assign(fail('PLUGIN_INVALID_ARGUMENTS'),{plugin});}
+  if(parsed&&typeof parsed==='object'&&!Array.isArray(parsed))return parsed;
+  throw Object.assign(fail('PLUGIN_INVALID_ARGUMENTS'),{plugin});
+ }
+ throw Object.assign(fail('PLUGIN_INVALID_ARGUMENTS'),{plugin});
+}
 export function describeCall(call){
  const name=call?.function?.name,expected=Object.hasOwn(dedicated,name)?dedicated[name]:null;
  if(name!=='wps'&&!expected)throw fail('UNKNOWN_TOOL');
  let args;try{args=JSON.parse(call.function.arguments)}catch{throw fail('INVALID_TOOL_ARGUMENT')}
  if(!args||typeof args!=='object'||Array.isArray(args)||typeof args.command!=='string'||
-  (expected?Object.keys(args).some(k=>k!=='command'&&k!=='payload')||args.payload!=null&&(typeof args.payload!=='object'||Array.isArray(args.payload)):Object.keys(args).length!==1))throw fail('INVALID_TOOL_ARGUMENT');
+  (expected?Object.keys(args).some(k=>k!=='command'&&k!=='payload'):Object.keys(args).length!==1))throw fail('INVALID_TOOL_ARGUMENT');
  const root=args.command.trim().split(/\s+/,1)[0];
  if(expected||pluginRoots.has(root)){
   try{
+   const payload=expected?parsePluginPayload(args.payload,expected):null;
    const {spec,params}=parsePluginCommand(args.command);
    if(expected&&spec.plugin!==expected)throw Object.assign(fail('PLUGIN_INVALID_ARGUMENTS'),{command:spec.path});
    const op=spec.rwxd==='W'?'WRITE':spec.rwxd==='D'?'DELETE':spec.rwxd==='X'?'USE':spec.plugin==='web'?'SEARCH':'READ';
-   return {command:args.command,plugin:spec.plugin,action:spec.action,op,target:spec.plugin.toUpperCase()+' · '+spec.action,spec,params,payload:args.payload??null};
+   return {command:args.command,plugin:spec.plugin,action:spec.action,op,target:spec.plugin.toUpperCase()+' · '+spec.action,spec,params,payload};
   }catch(error){error.plugin=expected||root;throw error;}
  }
  const parsed=parse(args.command,64,{internal:true});

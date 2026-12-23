@@ -106,7 +106,7 @@ export function createPluginCapabilityRegistry(commandGroups=[IMAGINE_COMMANDS,W
       type:'object',
       properties:{
        command:{type:'string',description:'A registered imagine command.'},
-       payload:{type:['object','null'],description:'Optional structured payload referenced by --mask-ref or inline parameters; otherwise null.'},
+       payload:{type:['string','null'],description:'Optional JSON-encoded object string referenced by --mask-ref or inline parameters; otherwise null.'},
       },
       required:['command','payload'],
       additionalProperties:false,
@@ -122,7 +122,7 @@ export function createPluginCapabilityRegistry(commandGroups=[IMAGINE_COMMANDS,W
      type:'object',
      properties:{
       command:{type:'string',description:'A registered web command.'},
-      payload:{type:['object','null'],description:'Optional JSON payload for --body-ref or --config-ref; otherwise null.'},
+      payload:{type:['string','null'],description:'Optional JSON-encoded object string for --body-ref or --config-ref; otherwise null.'},
      },
      required:['command','payload'],
      additionalProperties:false,
