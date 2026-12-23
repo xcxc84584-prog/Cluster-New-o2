@@ -98,7 +98,29 @@ def main():
             page.evaluate('()=>{const l=document.querySelector("#lang");l.value="1";l.dispatchEvent(new Event("change"))}')
             f=page.frame_locator('#chatFrame')
             expect(f.locator('body')).to_have_attribute('data-ready','true')
-            registered=f.locator('body').evaluate("""el=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template register-text --name Notes --text "# Study notes"'})""")
+            # Reproduce a real permission initialization race: opening WPS starts
+            # the shared module import; a Chat Artifact call arrives before that
+            # import completes. Hold only the module response, not auth or policy.
+            pending_module=[]
+            page.route('**/assets/permission-host.mjs',lambda route:pending_module.append(route))
+            page.evaluate("()=>{document.querySelector('#wpsNav').click();document.querySelector('#chatNav').click()}")
+            for _ in range(100):
+                if pending_module: break
+                page.wait_for_timeout(20)
+            assert len(pending_module)==1, 'permission import not observed'
+            page.evaluate("""()=>{
+              const w=document.querySelector('#chatFrame').contentWindow;
+              window.artifactInitResult=null;
+              window.artifactInitCall=w.clusterArtifactWeb({command:'artifact pdf template register-text --name Notes --text "# Study notes"'}).then(r=>(window.artifactInitResult=r));
+            }""")
+            page.wait_for_timeout(250)
+            # The call must join the pending authority initializer, not fail
+            # prematurely or bypass authorization.
+            early=page.evaluate('window.artifactInitResult')
+            pending_module[0].continue_()
+            page.unroute('**/assets/permission-host.mjs')
+            assert early is None, ('permission initialization returned prematurely',early)
+            registered=page.evaluate('window.artifactInitCall')
             assert registered['status']=='SUCCESS', registered
             template_id=registered['template']['id']
             prompt=f.locator('body').evaluate("""(el,id)=>el.ownerDocument.defaultView.clusterArtifactWeb({command:'artifact pdf template use --template-id '+id})""",template_id)
