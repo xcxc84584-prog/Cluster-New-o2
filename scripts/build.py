@@ -199,6 +199,8 @@ def build(*, pages_only=False, worker_only=False):
             shutil.copytree(ROOT/"modules"/"plugin-core",out/"assets"/"plugin-core",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"imagine",out/"assets"/"imagine",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"web",out/"assets"/"web",dirs_exist_ok=True)
+            shutil.copytree(ROOT/"modules"/"code-editor",out/"assets"/"code-editor",dirs_exist_ok=True)
+            subprocess.run(["node",str(ROOT/"scripts"/"bundle-codemirror.mjs"),str(out/"assets"/"codemirror")],cwd=ROOT,check=True)
             mermaid = ROOT/"backend"/"node_modules"/"mermaid"
             mermaidout = out/"assets"/"mermaid"
             mermaidout.mkdir(exist_ok=True)
