@@ -3,7 +3,20 @@ import {digest} from '../../modules/stream/core.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const hash=/^[a-f0-9]{64}$/;
-const hex=b=>Array.from(b,x=>x.toString(16).padStart(2,'0')).join('');
+function toBase64(bytes){
+ const chunk=8192;
+ const parts=[];
+ for(let i=0;i<bytes.length;i+=chunk){
+  parts.push(String.fromCharCode(...bytes.subarray(i,i+chunk)));
+ }
+ return btoa(parts.join(''));
+}
+function fromBase64(str){
+ const bin=atob(str.replace(/\s+/g,''));
+ const out=new Uint8Array(bin.length);
+ for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+ return out;
+}
 export function createCollabStorage({query,verifiedActorId}){
  if(typeof query!=='function'||!uuid.test(verifiedActorId||''))throw fail('COLLAB_AUTHORITY_REQUIRED');
  const actor=verifiedActorId.toLowerCase();
@@ -24,12 +37,12 @@ export function createCollabStorage({query,verifiedActorId}){
  const blobs=Object.freeze({
   async putIfAbsent(key,bytes){
    if(!hash.test(key)||!(bytes instanceof Uint8Array)||bytes.length>1048576||digest(bytes)!==key)throw fail('COLLAB_CONTENT_CORRUPT');
-   await query("INSERT INTO cluster_o2_collab_runtime.content_chunk(actor_id,hash,bytes) VALUES($1::uuid,$2,decode($3,'hex')) ON CONFLICT DO NOTHING",[actor,key,hex(bytes)]);
+   await query("INSERT INTO cluster_o2_collab_runtime.content_chunk(actor_id,hash,bytes) VALUES($1::uuid,$2,decode($3,'base64')) ON CONFLICT DO NOTHING",[actor,key,toBase64(bytes)]);
   },
   async get(key){
    if(!hash.test(key))throw fail('COLLAB_CONTENT_CORRUPT');
-   const [row]=await query("SELECT encode(bytes,'hex') AS data FROM cluster_o2_collab_runtime.content_chunk WHERE actor_id=$1::uuid AND hash=$2",[actor,key]);
-   return row?Uint8Array.from(row.data.match(/../g)||[],v=>parseInt(v,16)):null;
+   const [row]=await query("SELECT encode(bytes,'base64') AS data FROM cluster_o2_collab_runtime.content_chunk WHERE actor_id=$1::uuid AND hash=$2",[actor,key]);
+   return row?fromBase64(row.data):null;
   }
  });
  const manifests=Object.freeze({

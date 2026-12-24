@@ -14,6 +14,8 @@ import {lpsRoute} from '../backend/src/lps-api.mjs';
 import {digest,SESSION} from '../backend/src/google-oauth.mjs';
 import {memoryLps} from './fixtures/lps-memory.mjs';
 import {generateLpsSetupCmd,launcherFilename} from '../modules/lps/launcher.mjs';
+import {verifyExecutionSignature} from '../modules/lps/contracts.mjs';
+import {resolveLpsExecutionPlan} from '../modules/lps/registry.mjs';
 
 const __dirname=path.dirname(fileURLToPath(import.meta.url));
 const rootDir=path.resolve(__dirname,'..');
@@ -34,11 +36,16 @@ const cookie=`${SESSION}=${sessionTok}`;
 const sessions=new Map([[await digest(sessionTok),{id:actorId,kind:'google'}]]);
 const mem=memoryLps();
 const db={lps:mem,session:async d=>sessions.get(d)||null,recordSystemEvent:async()=>true};
+let capturedDeviceToken=null;
+let standalonePollCalls=0;
+let heartbeatCalls=0;
 
 const server=http.createServer(async(req,res)=>{
  try{
   const origin=`http://127.0.0.1:${server.address().port}`;
   const fullUrl=origin+req.url;
+  if(req.url==='/api/v1/lps/device/poll')standalonePollCalls++;
+  if(req.url==='/api/v1/lps/device/heartbeat')heartbeatCalls++;
   if(req.method==='GET'&&req.url==='/assets/lps/runtime.ps1'){
    res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});
    res.end(runtimeBytes);
@@ -53,8 +60,12 @@ const server=http.createServer(async(req,res)=>{
   }
   const webReq=new Request(fullUrl,{method:req.method,headers,body:body.length?body:undefined});
   const webRes=await lpsRoute(webReq,env,db);
+  const respBuf=Buffer.from(await webRes.arrayBuffer());
+  if(req.url==='/api/v1/lps/device/register'&&webRes.status===200){
+   try{capturedDeviceToken=JSON.parse(respBuf.toString('utf8'))?.output?.device_token||null;}catch{}
+  }
   res.writeHead(webRes.status,Object.fromEntries(webRes.headers.entries()));
-  res.end(Buffer.from(await webRes.arrayBuffer()));
+  res.end(respBuf);
  }catch(e){
   res.writeHead(500,{'Content-Type':'application/json'});
   res.end(JSON.stringify({status:'ERROR',error:{code:'HARNESS_ERROR',reason:String(e.message||e)}}));
@@ -65,6 +76,15 @@ async function api(origin,body){
  const r=await fetch(origin+'/api/v1/lps',{
   method:'POST',
   headers:{'Content-Type':'application/json',Origin:origin,Cookie:cookie},
+  body:JSON.stringify(body),
+ });
+ return {status:r.status,json:await r.json()};
+}
+
+async function deviceApi(origin,route,body){
+ const r=await fetch(origin+route,{
+  method:'POST',
+  headers:{'Content-Type':'application/json',Authorization:`Bearer ${capturedDeviceToken}`},
   body:JSON.stringify(body),
  });
  return {status:r.status,json:await r.json()};
@@ -127,6 +147,7 @@ try{
  assert.ok(tokenMatch,'CMD must display CSPRNG Pairing Token');
  const shownPort=Number(portMatch[1]);
  const shownToken=tokenMatch[1];
+ assert.ok(capturedDeviceToken,'Daemon register must return device_token');
 
  // Confirm handoff file deleted immediately by CMD.
  const readyFile=path.join(process.env.LOCALAPPDATA||'','ClusterNewO2',`pair-ready-${pairing.pairing_id}.json`);
@@ -149,24 +170,93 @@ try{
  assert.equal(bound.status,200);
  assert.equal(bound.json.output.status,'ONLINE');
 
- // 5. Execute REAL command (success + exact stdout + duration_ms).
+ // 5. Execute REAL command with Collab Subagent trace_id & agent_id correlation + signature verify.
  const marker=`WIN_E2E_OK_${Date.now()}`;
- const okEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'real_echo',executable:process.execPath,argv:['-e',`console.log('${marker}')`],timeout_sec:30});
+ const traceId=`trace-win-${Date.now()}`;
+ const agentId='subagent-win-1';
+ const opId=`op-win-${Date.now()}`;
+ const okEnq=await api(origin,{
+  op:'task.enqueue',device_id:deviceId,operation_id:opId,trace_id:traceId,agent_id:agentId,
+  command_id:'real_echo',executable:process.execPath,argv:['-e',`console.log('${marker}')`],timeout_sec:30,
+ });
  assert.equal(okEnq.status,200);
  const okDone=await waitForTask(origin,okEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(okDone.state,'COMPLETED',JSON.stringify(okDone));
  assert.equal(okDone.exit_code,0);
  assert.ok(okDone.stdout.includes(marker));
  assert.ok(Number.isFinite(okDone.duration_ms));
+ assert.equal(okDone.trace_id,traceId);
+ assert.equal(okDone.agent_id,agentId);
+ assert.equal(okDone.authoritative,true);
+ assert.equal(verifyExecutionSignature(okDone.signature),true);
 
- // 6. Execute failing command (non-zero exit code -> FAILED, never COMPLETED).
+ // Verify task.by_operation returns authoritative correlated receipt.
+ const byOp=await api(origin,{op:'task.by_operation',device_id:deviceId,operation_id:opId});
+ assert.equal(byOp.status,200);
+ assert.equal(byOp.json.output.task_id,okDone.task_id);
+ assert.equal(byOp.json.output.trace_id,traceId);
+ assert.equal(byOp.json.output.agent_id,agentId);
+ assert.equal(verifyExecutionSignature(byOp.json.output.signature),true);
+
+ // Verify terminal dedup (200 deduplicated=true) and conflicting terminal rejection (409 LPS_TERMINAL_CONFLICT).
+ const dupEvent=await deviceApi(origin,'/api/v1/lps/device/event',{
+  task_id:okDone.task_id,session_id:okDone.session_id,status:'COMPLETED',exit_code:0,
+  terminal_event_id:`term_${okDone.task_id}_${okDone.session_id}`,stdout:okDone.stdout,stderr:'',
+ });
+ assert.equal(dupEvent.status,200,JSON.stringify(dupEvent.json));
+ assert.equal(dupEvent.json.output.deduplicated,true);
+ const conflictEvent=await deviceApi(origin,'/api/v1/lps/device/event',{
+  task_id:okDone.task_id,session_id:okDone.session_id,status:'FAILED',exit_code:9,error_code:'FAKE_CONFLICT',
+ });
+ assert.equal(conflictEvent.status,409);
+ assert.equal(conflictEvent.json.error.code,'LPS_TERMINAL_CONFLICT');
+
+ // 6. Execute controlled PowerShell cmdlet via both direct powershell.exe and execution_kind='powershell_cmdlet'.
+ const psDirect=await api(origin,{
+  op:'task.enqueue',device_id:deviceId,command_id:'ps_direct',
+  executable:'powershell.exe',argv:['-NoProfile','-NonInteractive','-Command','Get-Process'],timeout_sec:30,
+ });
+ const psDirectDone=await waitForTask(origin,psDirect.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
+ assert.equal(psDirectDone.state,'COMPLETED',JSON.stringify(psDirectDone));
+ assert.equal(psDirectDone.exit_code,0);
+ assert.ok(psDirectDone.stdout.trim().length>0);
+
+ const psPlan=resolveLpsExecutionPlan({
+  id:'ps_cmdlet_proc',revision:1,executable:'Get-Process',execution_kind:'powershell_cmdlet',fixed_args:[],arg_schema:{},
+ },{});
+ const psKindEnq=await api(origin,{
+  op:'task.enqueue',device_id:deviceId,command_id:psPlan.command_id,command_revision:psPlan.command_revision,
+  execution_kind:psPlan.execution_kind,executable:psPlan.executable,argv:[...psPlan.argv],timeout_sec:30,
+ });
+ const psKindDone=await waitForTask(origin,psKindEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
+ assert.equal(psKindDone.state,'COMPLETED',JSON.stringify(psKindDone));
+ assert.equal(psKindDone.exit_code,0);
+ assert.ok(psKindDone.stdout.trim().length>0);
+
+ // 7. Verify missing executable, unwrapped PowerShell alias, and unwrapped cmdlet error classifications.
+ const missingEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'missing_exe',executable:'definitely_missing_lps_exe_xyz',argv:[],timeout_sec:30});
+ const missingDone=await waitForTask(origin,missingEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
+ assert.equal(missingDone.state,'FAILED');
+ assert.equal(missingDone.error_code,'LPS_EXECUTABLE_NOT_FOUND',JSON.stringify(missingDone));
+
+ const aliasEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_alias',executable:'gps',argv:[],timeout_sec:30});
+ const aliasDone=await waitForTask(origin,aliasEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
+ assert.equal(aliasDone.state,'FAILED');
+ assert.equal(aliasDone.error_code,'LPS_ALIAS_REQUIRES_POWERSHELL',JSON.stringify(aliasDone));
+
+ const cmdletEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_cmdlet',executable:'Get-Process',argv:[],timeout_sec:30});
+ const cmdletDone=await waitForTask(origin,cmdletEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
+ assert.equal(cmdletDone.state,'FAILED');
+ assert.equal(cmdletDone.error_code,'LPS_CMDLET_REQUIRES_POWERSHELL',JSON.stringify(cmdletDone));
+
+ // 8. Execute failing command (non-zero exit code -> FAILED, never COMPLETED).
  const failEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'real_fail',executable:process.execPath,argv:['-e','console.error("BOOM");process.exit(5)'],timeout_sec:30});
  const failDone=await waitForTask(origin,failEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(failDone.state,'FAILED');
  assert.equal(failDone.exit_code,5);
  assert.ok(failDone.stderr.includes('BOOM'));
 
- // 7. Concurrent sessions: cancel slow task A while task B completes cleanly.
+ // 9. Concurrent sessions: cancel slow task A while task B completes cleanly.
  const slowEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'slow_a',executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SLOW"),15000)'],timeout_sec:30});
  const fastEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'fast_b',executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],timeout_sec:30});
  await waitForTask(origin,slowEnq.json.output.task_id,['RUNNING','COMPLETED','FAILED'],15000);
@@ -177,7 +267,11 @@ try{
  const slowAfter=await api(origin,{op:'task.poll',task_id:slowEnq.json.output.task_id});
  assert.equal(slowAfter.json.output.state,'CANCELLED');
 
- // 8. Confirm state file holds NO tokens.
+ // Verify combined heartbeat+claim avoided separate /device/poll calls.
+ assert.ok(heartbeatCalls>0,'Expected heartbeat calls');
+ assert.equal(standalonePollCalls,0,`Expected 0 standalone /device/poll calls when combined heartbeat is active, got ${standalonePollCalls}`);
+
+ // 10. Confirm state file holds NO tokens.
  const statePath=path.join(process.env.LOCALAPPDATA||'','ClusterNewO2','lps-state.json');
  const stateText=fs.readFileSync(statePath,'utf8');
  assert.ok(!stateText.includes(shownToken));

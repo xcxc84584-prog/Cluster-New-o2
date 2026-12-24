@@ -81,6 +81,18 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
  const actorId=verifiedActorId.toLowerCase(),encoder=new TextEncoder(),decoder=new TextDecoder();
  const hex=s=>Uint8Array.from(s.match(/../g)||[],x=>parseInt(x,16));
  const encode=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('');
+ function toBase64(buf){
+  const bytes=buf instanceof Uint8Array?buf:new Uint8Array(buf);
+  const parts=[];
+  for(let i=0;i<bytes.length;i+=8192)parts.push(String.fromCharCode(...bytes.subarray(i,i+8192)));
+  return btoa(parts.join(''));
+ }
+ function fromBase64(str){
+  const bin=atob(str);
+  const out=new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++)out[i]=bin.charCodeAt(i);
+  return out;
+ }
  // Derive a dedicated AES key, distinct from the existing OAuth and MCP uses.
  const key=crypto.subtle.digest('SHA-256',encoder.encode('cluster-o2:collab-state:v1:'+encryptionKey)).then(raw=>crypto.subtle.importKey('raw',raw,'AES-GCM',false,['encrypt','decrypt']));
  const fingerprintKey=crypto.subtle.digest('SHA-256',encoder.encode('cluster-o2:collab-receipt:v1:'+encryptionKey)).then(raw=>crypto.subtle.importKey('raw',raw,{name:'HMAC',hash:'SHA-256'},false,['sign']));
@@ -91,10 +103,18 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
    if(encrypt&&typeof task[field]==='string'){
     const nonce=crypto.getRandomValues(new Uint8Array(12));
     const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:aad(task,field)},await key,encoder.encode(task[field]));
-    task[field+'Cipher']=encode(nonce)+':'+encode(cipher);delete task[field];
+    task[field+'Cipher']='b64:'+toBase64(nonce)+':'+toBase64(cipher);delete task[field];
    }else if(!encrypt&&typeof task[field+'Cipher']==='string'){
-    const [nonce,cipher]=task[field+'Cipher'].split(':');
-    task[field]=decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:hex(nonce),additionalData:aad(task,field)},await key,hex(cipher)));
+    const raw=task[field+'Cipher'];
+    let nonceBytes,cipherBytes;
+    if(raw.startsWith('b64:')){
+     const [,nonce,cipher]=raw.split(':');
+     nonceBytes=fromBase64(nonce);cipherBytes=fromBase64(cipher);
+    }else{
+     const [nonce,cipher]=raw.split(':');
+     nonceBytes=hex(nonce);cipherBytes=hex(cipher);
+    }
+    task[field]=decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:nonceBytes,additionalData:aad(task,field)},await key,cipherBytes));
     delete task[field+'Cipher'];
    }else if(!encrypt&&typeof task[field]==='string')throw fail('COLLAB_UNENCRYPTED_STATE');
   }
@@ -108,9 +128,38 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
    if(remote&&(!row?.claimed||row.state&&row.state.remoteSessionId!==remoteSessionId))throw fail('COLLAB_REMOTE_DENIED');
    return row?.state?transform(row.state,false):null
   },
+  async renew({taskId,agentId,fence,generation},operationId=crypto.randomUUID()){
+   if(remote)throw fail('COLLAB_REMOTE_DENIED');
+   if(!id.test(taskId||'')||!id.test(agentId||'')||!Number.isSafeInteger(fence)||fence<1||
+    !Number.isSafeInteger(generation)||generation<1||!uuid.test(operationId))throw fail('COLLAB_INVALID_RUNTIME');
+   const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(JSON.stringify(['TASK_LEASE_RENEWED',actorId,treeId,taskId,agentId,fence,generation]))));
+   try{
+    const [row]=await query(
+     'SELECT cluster_o2_collab_runtime.renew_session_tree($1,$2,$3,$4,$5::bigint,$6::bigint,$7::uuid,$8) AS status',
+     [sessionHash,treeId,taskId,agentId,String(fence),String(generation),operationId,fp]
+    );
+    if(['COMMITTED','REPLAYED'].includes(row?.status))return row.status;
+    throw fail(row?.status||'COLLAB_COMMIT_UNKNOWN');
+   }catch(err){
+    if(err?.code==='42883'||/renew_session_tree/i.test(String(err?.message||''))){
+     // Pre-020 schema fallback: read + in-memory renew + CAS commit.
+     const state=await this.read();
+     if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
+     const task=state.tasks?.find(t=>t.id===taskId&&t.agentId===agentId&&t.state==='RUNNING'&&t.fence===fence);
+     const agent=state.agents?.find(a=>a.id===agentId&&a.state!=='TERMINATED'&&a.generation===generation);
+     const now=Date.now();
+     if(!task||!agent||task.expiresAt<=now||state.deadline<=now)throw fail('STALE_FENCING_TOKEN');
+     const updated=structuredClone(state);
+     updated.tasks.find(t=>t.id===taskId).expiresAt=Math.min(state.deadline,now+(state.limits?.leaseSeconds??60)*1000);
+     updated.revision=state.revision+1;
+     return this.commit(state.revision,updated,{type:'TASK_LEASE_RENEWED'},operationId);
+    }
+    throw err;
+   }
+  },
   async commit(expected,state,event,operationId=crypto.randomUUID()){
-   if(state.mode!=='READ_ONLY'||state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
-   if(remote&&state.remoteSessionId!==remoteSessionId)throw fail('COLLAB_REMOTE_DENIED');
+   if(!['READ_ONLY','AUTONOMOUS'].includes(state.mode)||state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
+   if(remote&&(state.mode!=='READ_ONLY'||state.remoteSessionId!==remoteSessionId))throw fail('COLLAB_REMOTE_DENIED');
    assertRuntimeReferencePayload(state);
    const payload=JSON.stringify(await transform(state,true));
    if(encoder.encode(payload).length>textPolicy.collabSnapshotMaxBytes)throw fail('COLLAB_SNAPSHOT_LIMIT');

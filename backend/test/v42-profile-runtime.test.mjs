@@ -12,27 +12,39 @@ function fixture(model){
  }};
  return createReadOnlyRuntime({store,model,treeId:'tree',actorId:'actor'});
 }
-test('all nine profile preferences resolve to finite effective ceilings; L0 disables delegation',()=>{
+test('all nine profile preferences resolve to finite effective ceilings; L0 allows 1 subagent with no depth/child caps',()=>{
  for(const level of PROFILE_LEVELS){
   const limits=resolveProfileFactors(level,READ_ONLY_CEILINGS);
   assert.ok(limits.maxAgentsPerTree<=16&&limits.maxConcurrentAgents<=4&&limits.treeTokenBudget<=100000);
-  assert.ok(Object.values(limits).every(Number.isSafeInteger));
+  assert.ok(Object.values(limits).every(v=>v===null||Number.isSafeInteger(v)));
+  assert.equal(limits.maxAgentDepth,null);
+  assert.equal(limits.maxChildAgents,null);
  }
  assert.equal(COLLAB_PROFILE_FACTORS.INF.treeTokenBudget,null);
- assert.equal(resolveProfileFactors('L0').maxAgentDepth,0);
- assert.equal(resolveProfileFactors('L0').maxChildAgents,0);
+ assert.equal(COLLAB_PROFILE_FACTORS.INF.maxSubagents,null);
+ assert.deepEqual(PROFILE_LEVELS.slice(0,8).map(l=>resolveProfileFactors(l).maxSubagents),[1,2,4,8,16,32,64,128]);
+ assert.equal(resolveProfileFactors('L0').maxSubagents,1);
+ assert.equal(resolveProfileFactors('L0').maxAgentsPerTree,2);
+ assert.equal(resolveProfileFactors('L0').maxAgentDepth,null);
+ assert.equal(resolveProfileFactors('L0').maxChildAgents,null);
  assert.equal(resolveProfileFactors('L2').treeTokenBudget,80000);
  assert.throws(()=>resolveProfileFactors('L99'),{code:'COLLAB_FACTOR_INVALID'});
 });
-test('selected profile is captured and sent to model; L0 rejects child work and excessive budget',async()=>{
- const runtime=fixture(async({scope,maxChildren})=>{
-  assert.equal(scope.profileLevel,'L0');assert.equal(maxChildren,0);
-  return {result:'root',usedTokens:20,delegations:[{prompt:'no',budget:256}]};
+test('selected profile is captured and sent to model; L0 allows 1 subagent and enforces L0 token budget',async()=>{
+ const runtime=fixture(async({scope,maxChildren,prompt})=>{
+  assert.equal(scope.profileLevel,'L0');
+  if(prompt==='test'){
+   assert.equal(maxChildren,1);
+   return {result:'root',usedTokens:20,delegations:[{prompt:'child1',budget:256},{prompt:'child2',budget:256}]};
+  }
+  return {result:'child-done',usedTokens:10,delegations:[]};
  });
- await assert.rejects(runtime.create({prompt:'test',budget:513,profileLevel:'L0'}),{code:'COLLAB_INVALID_TASK'});
- const created=await runtime.create({prompt:'test',budget:512,profileLevel:'L0'});
+ await assert.rejects(runtime.create({prompt:'test',budget:4097,profileLevel:'L0'}),{code:'COLLAB_INVALID_TASK'});
+ const created=await runtime.create({prompt:'test',budget:1024,profileLevel:'L0'});
  assert.equal(created.profileLevel,'L0');await runtime.runBatch({drain:true});
- assert.equal((await runtime.read()).agents.length,1);
+ const state=await runtime.read();
+ assert.equal(state.agents.length,2);
+ assert.equal(state.totalSpawnedSubagents,1);
 });
 test('bounded drain runs newly proposed children without extra user input and without tool rights',async()=>{
  const runtime=fixture(async({prompt})=>({result:prompt,usedTokens:10,delegations:prompt==='root'?[{prompt:'child',budget:500}]:[]}));
@@ -47,10 +59,12 @@ test('bounded drain runs newly proposed children without extra user input and wi
 
 test('owner Factor configuration narrows actual runtime limits, never raises profile or server ceiling',async()=>{
  const runtime=fixture(async()=>({result:'unused',usedTokens:1}));
- const requested={...resolveProfileFactors('L7'),maxAgentsPerTree:8,maxChildAgents:2,maxConcurrentAgents:6,treeTokenBudget:30000};
+ const requested={...resolveProfileFactors('L7'),maxSubagents:7,maxAgentsPerTree:8,maxConcurrentAgents:6,treeTokenBudget:30000};
  const state=await runtime.create({prompt:'task',budget:20000,profileLevel:'L7',factorCeilings:requested});
+ assert.equal(state.limits.maxSubagents,7);
  assert.equal(state.limits.maxAgentsPerTree,8);
- assert.equal(state.limits.maxChildAgents,2);
+ assert.equal(state.limits.maxAgentDepth,null);
+ assert.equal(state.limits.maxChildAgents,null);
  assert.equal(state.limits.maxConcurrentAgents,4);
  assert.equal(state.limits.treeTokenBudget,30000);
  const l1=fixture(async()=>({result:'unused',usedTokens:1}));
