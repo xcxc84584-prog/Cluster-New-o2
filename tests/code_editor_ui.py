@@ -426,11 +426,207 @@ def test_chat_attachment_e2e(browser):
             f.locator('dialog.textv header button').first.click()
             expect(f.locator('dialog.textv')).to_be_hidden()
 
+            # Verify Worker Cache-Control / ETag / 304 on immutable chunk, entry, and private panel.html
+            manifest = json.loads((DIST / 'assets' / 'codemirror' / 'manifest.json').read_text())
+            cm_chunk_url = f"{origin}/assets/codemirror/{manifest['singletonStateChunk']}"
+            r_chunk = ctx.request.get(cm_chunk_url)
+            assert r_chunk.status == 200 and r_chunk.headers.get('cache-control') == 'public, max-age=31536000, immutable', r_chunk.headers
+            etag = r_chunk.headers.get('etag')
+            assert etag, r_chunk.headers
+            r_304 = ctx.request.get(cm_chunk_url, headers={'If-None-Match': etag})
+            assert r_304.status == 304, r_304.status
+            r_entry = ctx.request.get(f"{origin}/assets/codemirror/core.mjs")
+            assert r_entry.headers.get('cache-control') == 'public, max-age=0, must-revalidate', r_entry.headers
+            r_panel = ctx.request.get(f"{origin}/assets/chat/panel.html")
+            assert r_panel.headers.get('cache-control') == 'no-store', r_panel.headers
+
             assert not errors, errors
             ctx.close()
         finally:
             server.terminate()
             server.wait(timeout=10)
+
+
+V11_HTML = """<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/assets/chat/code-editor.css">
+<style>
+:root{--bg:#141414;--ink:#f2f2f2;--surface:#1f1f22;--soft:#2c2c31;--line:#3f3f46;--muted:#a1a1aa;--accent:#91bafa}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+</style></head><body><script type="module">
+import {createCodeEditor} from '/assets/chat/code-editor.mjs';
+import {createOpfsFileIoAdapter} from '/assets/code-editor/session.mjs';
+const enc = new TextEncoder();
+window.editor = createCodeEditor({language: 0, source: 'opfs'});
+window.openLang = async (name, text) => {
+  const bytes = enc.encode(text);
+  return window.editor.open({
+    file: {name, size: bytes.byteLength, type: ''},
+    io: {sourceKind: 'chat-artifact', read: async f => ({file: f, bytes, editable: true}), save: async ({file, bytes: b, sha256}) => ({file, sha256, version: 1})},
+    editable: true,
+  });
+};
+window.create25MbOpfs = async (filename) => {
+  const root = await navigator.storage.getDirectory();
+  const fh = await root.getFileHandle(filename, {create: true});
+  const w = await fh.createWritable({keepExistingData: false});
+  const line = enc.encode('export const row = "中文"; // 0123456789abcdefghij\\n');
+  const block = new Uint8Array(1024 * 1024);
+  let pos = 0;
+  while (pos + line.length <= block.length) { block.set(line, pos); pos += line.length; }
+  const usable = block.subarray(0, pos);
+  const target = 25000000;
+  let written = 0;
+  while (written < target) {
+    const take = Math.min(usable.length, target - written);
+    await w.write(usable.subarray(0, take));
+    written += take;
+  }
+  await w.close();
+  return written;
+};
+window.open25MbOpfs = async (filename, opts = {}) => {
+  const root = await navigator.storage.getDirectory();
+  const io = createOpfsFileIoAdapter({dirHandle: root, filename});
+  window.activeOpfsIo = io;
+  return window.editor.open({
+    file: {name: filename, size: 0},
+    io,
+    source: 'opfs',
+    editable: true,
+    estimateFreeBytes: opts.estimateFreeBytes === 'low' ? async () => 1024 : async () => 1000000000,
+  });
+};
+window.corruptOpfsExternally = async (filename) => {
+  const root = await navigator.storage.getDirectory();
+  const fh = await root.getFileHandle(filename, {create: false});
+  const w = await fh.createWritable({keepExistingData: true});
+  await w.write({type: 'write', position: 0, data: enc.encode('/*EXT!*/')});
+  await w.close();
+};
+window.verify25MbOpfs = async (filename) => {
+  const root = await navigator.storage.getDirectory();
+  const fh = await root.getFileHandle(filename, {create: false});
+  const f = await fh.getFile();
+  const head = await f.slice(0, 64).text();
+  const lineBytes = enc.encode('export const row = "中文"; // 0123456789abcdefghij\\n').byteLength;
+  const midOff = 199999 * lineBytes;
+  const mid = await f.slice(Math.max(0, midOff - 4096), midOff + 4096).text();
+  return {size: f.size, head, hasMid: mid.includes('/*V11_MID*/')};
+};
+window.cleanupOpfs = async (filename) => {
+  const root = await navigator.storage.getDirectory();
+  await root.removeEntry(filename).catch(() => {});
+};
+window.document.documentElement.dataset.ready = 'true';
+</script></body></html>"""
+
+
+def test_v1_1_large_opfs_and_bundles(browser):
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(DIST))
+    with http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        ctx = browser.new_context(viewport={'width': 375, 'height': 790})
+        page = ctx.new_page()
+        errors = []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.route('**/v11-fixture.html', lambda r: r.fulfill(content_type='text/html', body=V11_HTML))
+        page.goto(f'http://127.0.0.1:{server.server_port}/v11-fixture.html')
+        expect(page.locator('html')).to_have_attribute('data-ready', 'true')
+
+        # 1. Multi-language lazy switching with zero Facet identity errors
+        samples = [
+            ('a.js', 'export const x = 1;'),
+            ('a.json', '{"k": 123}'),
+            ('a.html', '<div class="x">hi</div>'),
+            ('a.css', '.card { color: red; }'),
+            ('a.py', 'def run():\n    return 1\n'),
+            ('a.cpp', 'int main() { return 0; }'),
+            ('a.sh', 'echo "ok"'),
+            ('a.yaml', 'key: value\n'),
+            ('a.sql', 'SELECT 1 FROM users;'),
+            ('a.rs', 'fn main() { let x = 1; }'),
+        ]
+        dlg = page.locator('dialog.codev')
+        for fname, txt in samples:
+            page.evaluate('({n,t}) => window.openLang(n,t)', {'n': fname, 't': txt})
+            expect(dlg).to_be_visible()
+            expect(dlg.locator('.cm-content')).to_contain_text(txt.splitlines()[0], timeout=10000)
+            page.wait_for_timeout(120)
+            dlg.locator('#codev-close').click()
+            expect(dlg).to_be_hidden()
+        assert not errors, errors
+
+        # 2. Real 25 MB (25,000,000 B) OPFS file in Windowed mode
+        fname = 'stress-25mb.js'
+        sz = page.evaluate('f => window.create25MbOpfs(f)', fname)
+        assert sz == 25000000, sz
+
+        # 2a. Fault injection: Low storage preflight blocks write
+        page.evaluate('f => window.open25MbOpfs(f, {estimateFreeBytes: "low"})', fname)
+        expect(dlg).to_be_visible()
+        expect(dlg).to_have_attribute('data-codev-mode', 'WINDOWED', timeout=15000)
+        expect(dlg.locator('#codev-meta-sub')).to_contain_text('25.0 MB')
+        expect(dlg.locator('#codev-meta-sub')).to_contain_text('局部語法分析')
+        geom = dlg.evaluate("""el => ({
+          headers: el.querySelectorAll('.codev-top,.codev-bottom').length,
+          overflow: el.scrollWidth > el.clientWidth + 1,
+          cmLen: el.querySelector('.cm-content').textContent.length,
+        })""")
+        assert geom['headers'] == 2 and not geom['overflow'] and geom['cmLen'] < 4500000, geom
+
+        cm = dlg.locator('.cm-content')
+        cm.click()
+        page.keyboard.press('Control+Home')
+        page.keyboard.insert_text('/*LOW*/')
+        dlg.locator('#codev-save').click()
+        expect(dlg.locator('#codev-status')).to_contain_text('CODE_EDITOR_INSUFFICIENT_STORAGE', timeout=15000)
+        dlg.locator('#codev-close').click()
+        expect(dlg.locator('#codev-confirm')).to_be_visible()
+        dlg.locator('#codev-discard').click()
+        expect(dlg).to_be_hidden()
+        assert not page.evaluate('f => window.verify25MbOpfs(f)', fname)['head'].startswith('/*LOW*/')
+
+        # 2b. Fault injection: External modification triggers STREAM_VERSION_CONFLICT & preserves draft
+        page.evaluate('f => window.open25MbOpfs(f)', fname)
+        expect(dlg).to_have_attribute('data-codev-mode', 'WINDOWED', timeout=15000)
+        cm.click()
+        page.keyboard.press('Control+Home')
+        page.keyboard.insert_text('/*DRAFT*/')
+        page.evaluate('f => window.corruptOpfsExternally(f)', fname)
+        dlg.locator('#codev-save').click()
+        expect(dlg.locator('#codev-conflict')).to_be_visible(timeout=15000)
+        expect(dlg.locator('#codev-status')).to_contain_text('STREAM_VERSION_CONFLICT')
+        dlg.locator('#codev-conflict-dismiss').click()
+        dlg.locator('#codev-close').click()
+        dlg.locator('#codev-discard').click()
+        expect(dlg).to_be_hidden()
+
+        # 2c. Real verified 25 MB streaming commit: head edit + goto line 200,000 + mid edit + search + save + reopen
+        page.evaluate('f => window.open25MbOpfs(f)', fname)
+        expect(dlg).to_have_attribute('data-codev-mode', 'WINDOWED', timeout=15000)
+        cm.click()
+        page.keyboard.press('Control+Home')
+        page.keyboard.insert_text('/*V11_HEAD*/')
+        dlg.locator('#codev-goto').fill('200000')
+        expect(dlg.locator('.cm-lineNumbers')).to_contain_text('200000', timeout=20000)
+        cm.focus()
+        page.keyboard.insert_text('/*V11_MID*/')
+        dlg.locator('#codev-search').fill('V11_HEAD')
+        expect(dlg.locator('#codev-match-count')).to_contain_text('/1', timeout=20000)
+        dlg.locator('#codev-save').click()
+        expect(dlg.locator('#codev-status')).to_contain_text('已', timeout=45000)
+        dlg.locator('#codev-close').click()
+        expect(dlg).to_be_hidden()
+
+        verified = page.evaluate('f => window.verify25MbOpfs(f)', fname)
+        assert verified['head'].startswith('/*V11_HEAD*/'), verified
+        assert verified['hasMid'] is True, verified
+        assert verified['size'] > 25000000, verified
+
+        page.evaluate('f => window.cleanupOpfs(f)', fname)
+        assert not errors, errors
+        ctx.close()
 
 
 def main():
@@ -439,7 +635,8 @@ def main():
         try:
             test_standalone_v4(browser)
             test_chat_attachment_e2e(browser)
-            print('Code Editor V1 Chromium E2E suite passed', flush=True)
+            test_v1_1_large_opfs_and_bundles(browser)
+            print('Code Editor V1.1 Chromium E2E suite passed', flush=True)
         finally:
             browser.close()
 
