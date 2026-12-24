@@ -20,6 +20,14 @@ export function formatByteSize(bytes,lang='en'){
  return new Intl.NumberFormat(locale,{maximumFractionDigits:2}).format(size/(1024*1024))+' MiB';
 }
 
+export function formatDecimalSize(bytes,lang='en'){
+ const size=Number.isSafeInteger(bytes)&&bytes>=0?bytes:0;
+ const locale=lang==='zh'?'zh-TW':lang;
+ if(size<1000)return size+' B';
+ if(size<1000000)return new Intl.NumberFormat(locale,{maximumFractionDigits:1}).format(size/1000)+' kB';
+ return new Intl.NumberFormat(locale,{minimumFractionDigits:1,maximumFractionDigits:1}).format(size/1000000)+' MB';
+}
+
 export function positionDialogViewport(dialog,viewportHost=window,prefix='mdv'){
  if(!dialog?.open)return;
  const v=viewportHost?.visualViewport;

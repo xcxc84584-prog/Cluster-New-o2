@@ -58,6 +58,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
   await editor.open({
    file:{name:item.name,size:0,type:''},
    io,
+   source:'mount',
    editable:true,
   });
  }

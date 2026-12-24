@@ -187,12 +187,14 @@ export const IMAGINE_WEB_POLICY=Object.freeze({
  nativeWebProbeMaxTokens:64,
 });
 
-// Code Editor Plugin V1 authority policy (Standard 11).
-// Tier 1 (<= directEditableMaxBytes): Direct full load & edit.
-// Tier 2 (<= maxEditableBytes): Controlled edit via CodeMirror 6 + CoW patch.
-// Tier 3 (> maxEditableBytes && <= maxPreviewBytes): Paged read-only via text-viewer.
+// Code Editor Plugin V1.1 authority policy (Standard 11).
+// Small tiers keep existing chat/artifact ceilings untouched:
+//   - DIRECT (<= 64 KiB), CONTROLLED (<= 2 MiB), TEXT_VIEWER_PAGED (<= 20 MiB for chat-artifact).
+// Large tiers use decimal MB = 1,000,000 bytes (1,000 MB = 1,000,000,000 bytes ~= 953.67 MiB)
+// and are enabled ONLY on sources verified for bounded range read + streaming commit.
 export const CODE_EDITOR_POLICY=Object.freeze({
- schemaVersion:1,
+ schemaVersion:2,
+ decimalMB:1000000,
  directEditableMaxBytes:TEXT_PLUGIN_POLICY.directBlobMaxBytes,
  maxEditableBytes:RENDER_POLICY.markdownRenderBytes,
  maxPreviewBytes:STORAGE_POLICY.attachmentUploadBytes,
@@ -204,4 +206,37 @@ export const CODE_EDITOR_POLICY=Object.freeze({
  pagedRangeBytes:TEXT_PLUGIN_POLICY.chunkBytes,
  pagedCachePages:8,
  maxLineLengthWarning:10000,
+ largeFileMaxBytes:1000000000,
+ largeTier20MB:20000000,
+ largeTier100MB:100000000,
+ largeTier500MB:500000000,
+ largeWindowMinBytes:512*KiB,
+ largeWindowDefaultBytes:2*MiB,
+ largeWindowMaxBytes:4*MiB,
+ largeChunkBytes:256*KiB,
+ largeLineAlignMaxBytes:64*KiB,
+ largeIndexStrideBytes:MiB,
+ largeIndexMaxCheckpoints:4096,
+ largeJournalSpillBytes:256*KiB,
+ largeJournalHeapBudgetBytes:4*MiB,
+ largeSearchBatchSize:50,
+ largeSearchMaxMatches:1000,
+ largeSearchYieldChunks:4,
+ largeCommitChunkBytes:MiB,
+ largeReserveRatio:0.1,
+ largeReserveMinBytes:16*MiB,
+ largeSyntaxDegradeBytes:20000000,
+ largeSyntaxMaxLineLen:8192,
+});
+
+// Explicit per-source capability matrix (PR-01, PR-08).
+// Never claim 1,000 MB support for sources capped by Chat, Artifact CLI, Neon, or Worker limits.
+export const CODE_EDITOR_SOURCE_CAPABILITIES=Object.freeze({
+ 'chat-artifact':Object.freeze({maxPreviewBytes:STORAGE_POLICY.attachmentUploadBytes,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:0,supportsInPlaceWrite:true,commitAtomicity:'CAS_VERSIONED',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
+ 'artifact-cli':Object.freeze({maxPreviewBytes:STORAGE_POLICY.artifactFileBytes,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:0,supportsInPlaceWrite:true,commitAtomicity:'CAS_VERSIONED',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
+ 'mindmap':Object.freeze({maxPreviewBytes:STORAGE_POLICY.attachmentUploadBytes,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:0,supportsInPlaceWrite:true,commitAtomicity:'LOCK_REPLACED',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
+ 'mount':Object.freeze({maxPreviewBytes:1000000000,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:1000000000,supportsInPlaceWrite:true,commitAtomicity:'NON_ATOMIC_COMMIT',fallbackAction:null}),
+ 'opfs':Object.freeze({maxPreviewBytes:1000000000,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:1000000000,supportsInPlaceWrite:true,commitAtomicity:'ATOMIC_RENAME_IF_SUPPORTED',fallbackAction:null}),
+ 'local-import':Object.freeze({maxPreviewBytes:1000000000,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:1000000000,supportsInPlaceWrite:false,commitAtomicity:'READ_ONLY',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
+ 'worker-api':Object.freeze({maxPreviewBytes:CHAT_POLICY.maxBodyBytes,maxDirectEditBytes:0,maxWindowedEditBytes:0,supportsInPlaceWrite:false,commitAtomicity:'UNSUPPORTED',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
 });

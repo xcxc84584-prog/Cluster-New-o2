@@ -1,6 +1,6 @@
-// Code Editor V4 UI Adapter (PRD-03, 06, 09, 11–15, 20, 28, 30).
-// Uses lazy-loaded CodeMirror 6 core + per-language chunks (shared @codemirror/state).
-// Zero untrusted innerHTML; all writes, reads, downloads, and auth stay in DocumentSession/IO.
+// Code Editor V4 UI Adapter (V1.1: Small DocumentSession + 20-1,000 MB Windowed Mode).
+// Uses lazy-loaded CodeMirror 6 core + per-language chunks (shared cm-core singleton).
+// Zero untrusted innerHTML; strictly 1 top toolbar + 1 bottom toolbar (V4 layout).
 import {CODE_EDITOR_POLICY} from '../core/ai-main-core.mjs';
 import {
  classifyCodeEditorFile,
@@ -9,73 +9,94 @@ import {
  searchDocumentText,
 } from '../code-editor/core.mjs';
 import {createDocumentSession} from '../code-editor/session.mjs';
+import {createBrowserLargeStore} from '../code-editor/large-range.mjs';
+import {createLargeDocumentController} from '../code-editor/large-controller.mjs';
 import {
  VIEWER_LANGUAGES,
  createSvgIcon,
  detectBgLuminance,
  formatByteSize,
+ formatDecimalSize,
  normalizeViewerLang,
  watchDialogViewport,
 } from './viewer-shell.mjs';
 
-const ALLOWED_BUNDLES=new Set(['javascript','json','html','css','python','cpp','markdown','shell']);
+const ALLOWED_BUNDLES=new Set(['javascript','json','html','css','python','cpp','markdown','shell','config','sql','clike']);
 
 const LABELS=Object.freeze({
  zh:{
-  outline:'大綱',outlineTitle:'檔案大綱 · 符號定位',noSymbols:'尚未找到函數、類別或區塊',
+  outline:'大綱',outlineTitle:'檔案大綱 · 符號定位',outlineWindow:'局部大綱 · 僅限目前視窗',noSymbols:'尚未找到函數、類別或區塊',
   download:'下載',close:'關閉',save:'儲存',wrap:'自動換行',goto:'行數',gotoLabel:'跳至行數',
-  search:'搜尋關鍵字',prev:'上一筆',next:'下一筆',
+  search:'搜尋關鍵字',prev:'上一筆',next:'下一筆',cancel:'取消',
   editable:'可編輯',readonly:'唯讀',unsaved:'尚未儲存',saving:'儲存中…',saved:'已儲存',
+  partialSyntax:'局部語法分析',plainDegraded:'大檔純文字模式',nonAtomicSaved:'已寫入（非原子替換）',
+  lowStorage:'儲存空間不足，已中止寫入',unknownOutcome:'提交結果不確定，已保留修改日誌',
+  importLocal:'匯入本機工作區',searching:'搜尋中…',
   saveFailed:'無法儲存，草稿仍保留。',downloadFailed:'無法下載。',openFailed:'無法開啟檔案，可能包含無效 UTF-8 或二進位資料。',
   conflict:'檔案版本衝突，已保留你的草稿。',reload:'載入最新',copyDraft:'複製草稿',dismiss:'略過',
   discardPrompt:'捨棄尚未儲存的修改？',keep:'繼續編輯',discard:'捨棄',
   noMatch:'0',copied:'已複製草稿',loading:'載入中…',
  },
  en:{
-  outline:'Outline',outlineTitle:'File outline · Symbols',noSymbols:'No functions, classes, or sections found',
+  outline:'Outline',outlineTitle:'File outline · Symbols',outlineWindow:'Local outline · Active window only',noSymbols:'No functions, classes, or sections found',
   download:'Download',close:'Close',save:'Save',wrap:'Word wrap',goto:'Line',gotoLabel:'Go to line',
-  search:'Search keyword',prev:'Previous match',next:'Next match',
+  search:'Search keyword',prev:'Previous match',next:'Next match',cancel:'Cancel',
   editable:'Editable',readonly:'Read only',unsaved:'Unsaved changes',saving:'Saving…',saved:'Saved',
+  partialSyntax:'Partial syntax',plainDegraded:'Large plain text',nonAtomicSaved:'Saved (non-atomic commit)',
+  lowStorage:'Insufficient storage; write aborted',unknownOutcome:'Commit outcome unknown; journal preserved',
+  importLocal:'Import to local workspace',searching:'Searching…',
   saveFailed:'Could not save. Your draft is preserved.',downloadFailed:'Could not download.',openFailed:'Could not open file (invalid UTF-8 or binary content).',
   conflict:'Version conflict detected. Your draft is preserved.',reload:'Reload latest',copyDraft:'Copy draft',dismiss:'Dismiss',
   discardPrompt:'Discard unsaved changes?',keep:'Keep editing',discard:'Discard',
   noMatch:'0',copied:'Draft copied',loading:'Loading…',
  },
  fr:{
-  outline:'Plan',outlineTitle:'Plan du fichier · Symboles',noSymbols:'Aucune fonction, classe ou section',
+  outline:'Plan',outlineTitle:'Plan du fichier · Symboles',outlineWindow:'Plan local · Fenêtre active',noSymbols:'Aucune fonction, classe ou section',
   download:'Télécharger',close:'Fermer',save:'Enregistrer',wrap:'Retour à la ligne',goto:'Ligne',gotoLabel:'Aller à la ligne',
-  search:'Rechercher',prev:'Précédent',next:'Suivant',
+  search:'Rechercher',prev:'Précédent',next:'Suivant',cancel:'Annuler',
   editable:'Modifiable',readonly:'Lecture seule',unsaved:'Non enregistré',saving:'Enregistrement…',saved:'Enregistré',
+  partialSyntax:'Syntaxe partielle',plainDegraded:'Texte brut (gros fichier)',nonAtomicSaved:'Enregistré (non atomique)',
+  lowStorage:'Espace insuffisant ; écriture annulée',unknownOutcome:'Résultat incertain ; journal conservé',
+  importLocal:'Importer en local',searching:'Recherche…',
   saveFailed:'Échec de l’enregistrement. Brouillon conservé.',downloadFailed:'Échec du téléchargement.',openFailed:'Impossible d’ouvrir le fichier (UTF-8 invalide ou binaire).',
   conflict:'Conflit de version. Brouillon conservé.',reload:'Recharger',copyDraft:'Copier brouillon',dismiss:'Ignorer',
   discardPrompt:'Abandonner les modifications ?',keep:'Continuer',discard:'Abandonner',
   noMatch:'0',copied:'Brouillon copié',loading:'Chargement…',
  },
  ja:{
-  outline:'アウトライン',outlineTitle:'ファイル構成 · シンボル',noSymbols:'関数・クラス・セクションが見つかりません',
+  outline:'アウトライン',outlineTitle:'ファイル構成 · シンボル',outlineWindow:'ローカル構成 · 表示範囲のみ',noSymbols:'関数・クラス・セクションが見つかりません',
   download:'ダウンロード',close:'閉じる',save:'保存',wrap:'折り返し',goto:'行',gotoLabel:'行へ移動',
-  search:'キーワード検索',prev:'前の一致',next:'次の一致',
+  search:'キーワード検索',prev:'前の一致',next:'次の一致',cancel:'キャンセル',
   editable:'編集可能',readonly:'読み取り専用',unsaved:'未保存',saving:'保存中…',saved:'保存済み',
+  partialSyntax:'部分構文解析',plainDegraded:'大容量プレーン表示',nonAtomicSaved:'保存済み（非アトミック）',
+  lowStorage:'空き容量不足のため中止しました',unknownOutcome:'コミット結果不明（履歴保持）',
+  importLocal:'ローカルにインポート',searching:'検索中…',
   saveFailed:'保存できませんでした。下書きは保持されています。',downloadFailed:'ダウンロードできませんでした。',openFailed:'ファイルを開けません（無効な UTF-8 またはバイナリ）。',
   conflict:'バージョン競合。下書きは保持されています。',reload:'最新を再読込',copyDraft:'下書きをコピー',dismiss:'閉じる',
   discardPrompt:'未保存の変更を破棄しますか？',keep:'編集を続ける',discard:'破棄',
   noMatch:'0',copied:'下書きをコピーしました',loading:'読み込み中…',
  },
  es:{
-  outline:'Esquema',outlineTitle:'Esquema del archivo · Símbolos',noSymbols:'No se encontraron funciones, clases ni secciones',
+  outline:'Esquema',outlineTitle:'Esquema del archivo · Símbolos',outlineWindow:'Esquema local · Solo ventana activa',noSymbols:'No se encontraron funciones, clases ni secciones',
   download:'Descargar',close:'Cerrar',save:'Guardar',wrap:'Ajuste de línea',goto:'Línea',gotoLabel:'Ir a línea',
-  search:'Buscar palabra clave',prev:'Anterior',next:'Siguiente',
+  search:'Buscar palabra clave',prev:'Anterior',next:'Siguiente',cancel:'Cancelar',
   editable:'Editable',readonly:'Solo lectura',unsaved:'Sin guardar',saving:'Guardando…',saved:'Guardado',
+  partialSyntax:'Sintaxis parcial',plainDegraded:'Texto plano (archivo grande)',nonAtomicSaved:'Guardado (no atómico)',
+  lowStorage:'Almacenamiento insuficiente; escritura cancelada',unknownOutcome:'Resultado incierto; diario conservado',
+  importLocal:'Importar al espacio local',searching:'Buscando…',
   saveFailed:'No se pudo guardar. Tu borrador se conserva.',downloadFailed:'No se pudo descargar.',openFailed:'No se pudo abrir (UTF-8 inválido o binario).',
   conflict:'Conflicto de versión. Tu borrador se conserva.',reload:'Recargar última',copyDraft:'Copiar borrador',dismiss:'Omitir',
   discardPrompt:'¿Descartar los cambios sin guardar?',keep:'Seguir editando',discard:'Descartar',
   noMatch:'0',copied:'Borrador copiado',loading:'Cargando…',
  },
  hi:{
-  outline:'रूपरेखा',outlineTitle:'फ़ाइल रूपरेखा · प्रतीक',noSymbols:'कोई फ़ंक्शन, क्लास या अनुभाग नहीं मिला',
+  outline:'रूपरेखा',outlineTitle:'फ़ाइल रूपरेखा · प्रतीक',outlineWindow:'स्थानीय रूपरेखा · सक्रिय विंडो',noSymbols:'कोई फ़ंक्शन, क्लास या अनुभाग नहीं मिला',
   download:'डाउनलोड',close:'बंद करें',save:'सहेजें',wrap:'लाइन लपेटें',goto:'पंक्ति',gotoLabel:'पंक्ति पर जाएँ',
-  search:'खोजें',prev:'पिछला परिणाम',next:'अगला परिणाम',
+  search:'खोजें',prev:'पिछला परिणाम',next:'अगला परिणाम',cancel:'रद्द करें',
   editable:'संपादन योग्य',readonly:'केवल पढ़ें',unsaved:'असहेजे बदलाव',saving:'सहेजा जा रहा है…',saved:'सहेजा गया',
+  partialSyntax:'आंशिक सिंटैक्स',plainDegraded:'बड़ी फ़ाइल सादा पाठ',nonAtomicSaved:'सहेजा गया (गैर-परमाणु)',
+  lowStorage:'स्थान अपर्याप्त; लेखन रोका गया',unknownOutcome:'परिणाम अनिश्चित; जर्नल सुरक्षित',
+  importLocal:'स्थानीय कार्यक्षेत्र में आयात करें',searching:'खोज रहे हैं…',
   saveFailed:'सहेज नहीं सके। आपका मसौदा सुरक्षित है।',downloadFailed:'डाउनलोड नहीं हो सका।',openFailed:'फ़ाइल नहीं खुल सकी (अमान्य UTF-8 या बाइनरी)।',
   conflict:'संस्करण टकराव। आपका मसौदा सुरक्षित है।',reload:'नवीनतम लोड करें',copyDraft:'मसौदा कॉपी करें',dismiss:'हटाएँ',
   discardPrompt:'बिना सहेजे बदलाव हटाएँ?',keep:'संपादन जारी रखें',discard:'हटाएँ',
@@ -129,6 +150,16 @@ export function createCodeEditor({
  let cm=null;
  let view=null;
  let session=null;
+ let largeCtrl=null;
+ let largeStore=null;
+ let mode='SMALL'; // 'SMALL' | 'WINDOWED'
+ let largeFileMeta=null;
+ let largeWindowStartLine=1;
+ let largeSyntaxMode='FULL';
+ let largeMatches=[];
+ let largeDirty=false;
+ let largeEditChain=Promise.resolve();
+ let suppressLargeChange=false;
  let activeLangInfo=null;
  let wrapped=false;
  let outlineOpen=false;
@@ -147,12 +178,17 @@ export function createCodeEditor({
  let currentStatusKey=null;
  let customStatusText=null;
  let collapsedSymbols=new Set();
+ let activeCancelFn=null;
+ let gotoController=null;
+ let activeIo=null;
+ let pendingImportFn=null;
 
  // Compartments & StateEffects initialized once CodeMirror core loads.
  let editableCompartment=null;
  let readOnlyCompartment=null;
  let wrapCompartment=null;
  let langCompartment=null;
+ let lineNumCompartment=null;
  let setSearchEffect=null;
  let searchField=null;
  let setJumpLineEffect=null;
@@ -164,7 +200,6 @@ export function createCodeEditor({
  dialog.dataset.codeEditorVersion='V4';
  dialog.setAttribute('aria-labelledby','codev-title');
 
- // Build static V4 DOM strictly with safe DOM APIs (zero untrusted HTML).
  const makeEl=(tag,props={},children=[])=>{
   const node=document.createElement(tag);
   for(const [k,v] of Object.entries(props)){
@@ -176,10 +211,7 @@ export function createCodeEditor({
   return node;
  };
 
- const makeIconBtn=(id,iconName)=>{
-  const btn=makeEl('button',{id,type:'button'},[createSvgIcon(ICONS[iconName],{size:20,strokeWidth:1.8,className:'codev-icon'})]);
-  return btn;
- };
+ const makeIconBtn=(id,iconName)=>makeEl('button',{id,type:'button'},[createSvgIcon(ICONS[iconName],{size:20,strokeWidth:1.8,className:'codev-icon'})]);
 
  const outlineToggle=makeIconBtn('codev-outline-toggle','outline');
  outlineToggle.setAttribute('aria-controls','codev-outline');
@@ -199,6 +231,15 @@ export function createCodeEditor({
 
  const statusEl=makeEl('span',{id:'codev-status',role:'status','aria-live':'polite'});
 
+ const progressText=makeEl('span',{id:'codev-progress-text'});
+ const progressCancelBtn=makeEl('button',{id:'codev-progress-cancel',type:'button'});
+ const progressBox=makeEl('div',{id:'codev-progress',className:'codev-overlay',hidden:true},[progressText,progressCancelBtn]);
+
+ const importText=makeEl('span',{id:'codev-import-text'});
+ const importBtn=makeEl('button',{id:'codev-import-btn',type:'button'});
+ const importDismissBtn=makeEl('button',{id:'codev-import-dismiss',type:'button'});
+ const importBox=makeEl('div',{id:'codev-import',className:'codev-overlay',hidden:true},[importText,importBtn,importDismissBtn]);
+
  const conflictText=makeEl('span',{id:'codev-conflict-text'});
  const conflictReloadBtn=makeEl('button',{id:'codev-conflict-reload',type:'button'});
  const conflictCopyBtn=makeEl('button',{id:'codev-conflict-copy',type:'button'});
@@ -210,7 +251,7 @@ export function createCodeEditor({
  const discardBtn=makeEl('button',{id:'codev-discard',type:'button'});
  const confirmBox=makeEl('div',{id:'codev-confirm',className:'codev-overlay',hidden:true},[confirmText,keepBtn,discardBtn]);
 
- const mainArea=makeEl('main',{className:'codev-main'},[outlineAside,outlineShade,editorHost,statusEl,conflictBox,confirmBox]);
+ const mainArea=makeEl('main',{className:'codev-main'},[outlineAside,outlineShade,editorHost,statusEl,progressBox,importBox,conflictBox,confirmBox]);
 
  const saveBtn=makeIconBtn('codev-save','save');
  const wrapBtn=makeIconBtn('codev-wrap','wrap');
@@ -236,6 +277,17 @@ export function createCodeEditor({
  const themeObserver=new MutationObserver(syncTheme);
  for(const el of [document.documentElement,document.body])themeObserver.observe(el,{attributes:true,attributeFilter:['style','class']});
 
+ function showProgress(text,cancelFn=null){
+  activeCancelFn=cancelFn;
+  progressText.textContent=text||'';
+  progressCancelBtn.hidden=!cancelFn;
+  progressBox.hidden=!text;
+ }
+ function hideProgress(){
+  activeCancelFn=null;
+  progressBox.hidden=true;
+ }
+
  function showStatus(key,customText=null,autoClearMs=0){
   clearTimeout(statusTimer);
   currentStatusKey=key;
@@ -250,9 +302,25 @@ export function createCodeEditor({
   }
  }
 
+ function isDirty(){
+  return mode==='WINDOWED'?(largeDirty||Boolean(largeCtrl?.getState().dirty)):Boolean(session?.getState().dirty);
+ }
+ function isReadonly(){
+  return mode==='WINDOWED'?Boolean(largeCtrl?.getState().readonly):Boolean(session?.getState().readonly);
+ }
+
  function renderStatus(){
   if(customStatusText){statusEl.textContent=customStatusText;return;}
   if(currentStatusKey){statusEl.textContent=t(currentStatusKey);return;}
+  if(mode==='WINDOWED'){
+   const st=largeCtrl?.getState();
+   if(!st)return;
+   if(st.saving)statusEl.textContent=t('saving');
+   else if(isDirty()&&!st.readonly)statusEl.textContent=t('unsaved');
+   else if(st.readonly)statusEl.textContent=t('readonly');
+   else statusEl.textContent='';
+   return;
+  }
   const st=session?.getState();
   if(!st)return;
   if(st.pendingSave)statusEl.textContent=t('saving');
@@ -270,11 +338,14 @@ export function createCodeEditor({
   setTip(wrapBtn,'wrap');
   setTip(prevBtn,'prev');
   setTip(nextBtn,'next');
-  outlineTitleEl.textContent=t('outlineTitle');
+  outlineTitleEl.textContent=mode==='WINDOWED'?t('outlineWindow'):t('outlineTitle');
   gotoInput.placeholder=t('goto');
   gotoInput.setAttribute('aria-label',t('gotoLabel'));
   searchInput.placeholder=t('search');
   searchInput.setAttribute('aria-label',t('search'));
+  progressCancelBtn.textContent=t('cancel');
+  importBtn.textContent=t('importLocal');
+  importDismissBtn.textContent=t('dismiss');
   conflictText.textContent=t('conflict');
   conflictReloadBtn.textContent=t('reload');
   conflictCopyBtn.textContent=t('copyDraft');
@@ -287,18 +358,34 @@ export function createCodeEditor({
   outlineShade.classList.toggle('open',outlineOpen);
   wrapBtn.setAttribute('aria-pressed',String(wrapped));
 
-  const st=session?.getState();
-  const title=st?.file?.name||'';
-  titleEl.textContent=title;
-  titleEl.title=title;
-  const parts=[];
-  if(activeLangInfo?.label)parts.push(activeLangInfo.label);
-  if(st?.file)parts.push(formatByteSize(st.file.size,lang));
-  if(st?.state==='READY')parts.push(t(st.readonly?'readonly':'editable'));
-  subEl.textContent=parts.join(' · ');
-
-  saveBtn.disabled=!st||st.readonly||!st.dirty||st.pendingSave||saving||st.state!=='READY'&&st.state!=='CONFLICT';
-  prevBtn.disabled=nextBtn.disabled=searchMatches.length===0;
+  if(mode==='WINDOWED'){
+   const st=largeCtrl?.getState();
+   const title=largeFileMeta?.name||'';
+   titleEl.textContent=title;
+   titleEl.title=title;
+   const parts=[];
+   if(activeLangInfo?.label)parts.push(activeLangInfo.label);
+   if(st)parts.push(formatDecimalSize(st.totalBytes,lang));
+   if(largeSyntaxMode==='PLAIN'&&activeLangInfo?.id!=='plain')parts.push(t('plainDegraded'));
+   else if(largeSyntaxMode==='WINDOW_PARTIAL'||largeSyntaxMode==='LINE_TOKEN')parts.push(t('partialSyntax'));
+   if(st)parts.push(t(st.readonly?'readonly':'editable'));
+   subEl.textContent=parts.join(' · ');
+   saveBtn.disabled=!st||st.readonly||!isDirty()||st.saving||saving;
+   prevBtn.disabled=nextBtn.disabled=largeMatches.length===0;
+  }else{
+   const st=session?.getState();
+   const title=st?.file?.name||'';
+   titleEl.textContent=title;
+   titleEl.title=title;
+   const parts=[];
+   if(activeLangInfo?.label)parts.push(activeLangInfo.label);
+   if(st?.file)parts.push(formatByteSize(st.file.size,lang));
+   if(st?.state==='READY')parts.push(t(st.readonly?'readonly':'editable'));
+   subEl.textContent=parts.join(' · ');
+   saveBtn.disabled=!st||st.readonly||!st.dirty||st.pendingSave||saving||(st.state!=='READY'&&st.state!=='CONFLICT');
+   prevBtn.disabled=nextBtn.disabled=searchMatches.length===0;
+  }
+  dialog.dataset.codevMode=mode;
   renderSearchCount();
   renderStatus();
  }
@@ -306,9 +393,10 @@ export function createCodeEditor({
  function renderSearchCount(){
   const q=searchInput.value;
   if(!q){matchCountEl.textContent='';matchCountEl.title='';return;}
-  if(!searchMatches.length){matchCountEl.textContent=t('noMatch');matchCountEl.title=t('noMatch');return;}
+  const count=mode==='WINDOWED'?largeMatches.length:searchMatches.length;
+  if(!count){matchCountEl.textContent=t('noMatch');matchCountEl.title=t('noMatch');return;}
   const prefix=searchIndex>=0?(searchIndex+1)+'/':'';
-  const text=`${prefix}${searchMatches.length}${searchTruncated?'+':''}`;
+  const text=`${prefix}${count}${searchTruncated?'+':''}`;
   matchCountEl.textContent=text;
   matchCountEl.title=text;
  }
@@ -358,7 +446,7 @@ export function createCodeEditor({
     ]);
     jumpBtn.title=item.name;
     jumpBtn.onclick=()=>{
-     jumpToLine(item.line,{updateInput:true});
+     void jumpToLine(item.line,{updateInput:true});
      if(dialog.clientWidth<=760)setOutlineOpen(false);
     };
     row.append(jumpBtn);
@@ -378,10 +466,14 @@ export function createCodeEditor({
   let items=[];
   try{
    const tree=cm.syntaxTree(view.state);
-   items=extractOutlineFromSyntaxTree(tree,text,langId,{
-    maxItems:CODE_EDITOR_POLICY.maxOutlineItems,
-    maxBytes:CODE_EDITOR_POLICY.maxOutlineBytes,
-   });
+   if(mode==='WINDOWED'&&largeCtrl){
+    items=largeCtrl.extractWindowOutline(tree).items;
+   }else{
+    items=extractOutlineFromSyntaxTree(tree,text,langId,{
+     maxItems:CODE_EDITOR_POLICY.maxOutlineItems,
+     maxBytes:CODE_EDITOR_POLICY.maxOutlineBytes,
+    });
+   }
   }catch{
    items=extractFallbackOutline(text,langId,{
     maxItems:CODE_EDITOR_POLICY.maxOutlineItems,
@@ -399,18 +491,68 @@ export function createCodeEditor({
 
  function dispatchSearchHighlight(){
   if(!view||!setSearchEffect)return;
-  view.dispatch({effects:setSearchEffect.of({matches:searchMatches,active:searchIndex})});
+  view.dispatch({effects:setSearchEffect.of({matches:searchMatches,active:mode==='WINDOWED'?-1:searchIndex})});
  }
 
- function runSearch({reset=true}={}){
+ function replaceWindowText(nextText,startLine){
+  if(!view||!cm)return;
+  largeWindowStartLine=startLine;
+  suppressLargeChange=true;
+  try{
+   view.dispatch({
+    changes:{from:0,to:view.state.doc.length,insert:nextText},
+    effects:lineNumCompartment.reconfigure(cm.lineNumbers({formatNumber:n=>String(largeWindowStartLine+n-1)})),
+   });
+  }finally{
+   suppressLargeChange=false;
+  }
+ }
+
+ async function runSearch({reset=true}={}){
   if(!view)return;
   const query=searchInput.value;
   if(!query){
+   largeCtrl?.cancelSearch();
    searchMatches=[];
+   largeMatches=[];
    searchTruncated=false;
    searchIndex=-1;
+   hideProgress();
    dispatchSearchHighlight();
    renderControls();
+   return;
+  }
+  if(mode==='WINDOWED'&&largeCtrl){
+   largeMatches=[];
+   searchTruncated=false;
+   searchIndex=-1;
+   const runEpoch=openingEpoch;
+   await largeEditChain;
+   if(disposed||runEpoch!==openingEpoch||!largeCtrl)return;
+   showProgress(`${t('searching')} 0%`,()=>largeCtrl?.cancelSearch());
+   try{
+    const res=await largeCtrl.searchStream(query,{
+     onBatch:batch=>{
+      if(disposed||runEpoch!==openingEpoch)return;
+      largeMatches.push(...batch);
+      if(searchIndex<0&&largeMatches.length)searchIndex=0;
+      renderControls();
+     },
+     onProgress:({scannedBytes,totalBytes,matches})=>{
+      if(disposed||runEpoch!==openingEpoch)return;
+      const pct=totalBytes>0?Math.min(100,Math.floor(scannedBytes/totalBytes*100)):100;
+      showProgress(`${t('searching')} ${pct}% (${matches})`,()=>largeCtrl?.cancelSearch());
+     },
+    });
+    if(disposed||runEpoch!==openingEpoch)return;
+    searchTruncated=res.truncated;
+    if(searchIndex<0&&largeMatches.length)searchIndex=0;
+    searchMatches=searchDocumentText(view.state.doc.toString(),query,{maxMatches:CODE_EDITOR_POLICY.maxSearchMatches}).matches;
+    dispatchSearchHighlight();
+    renderControls();
+   }finally{
+    if(runEpoch===openingEpoch)hideProgress();
+   }
    return;
   }
   const result=searchDocumentText(view.state.doc.toString(),query,{
@@ -427,12 +569,29 @@ export function createCodeEditor({
 
  function scheduleSearch(reset=true){
   clearTimeout(searchTimer);
-  searchTimer=setTimeout(()=>runSearch({reset}),CODE_EDITOR_POLICY.searchDebounceMs);
+  searchTimer=setTimeout(()=>void runSearch({reset}),CODE_EDITOR_POLICY.searchDebounceMs);
  }
 
- function stepSearch(delta){
+ async function stepSearch(delta){
   if(!view)return;
-  if(!searchMatches.length&&searchInput.value)runSearch({reset:true});
+  if(mode==='WINDOWED'&&largeCtrl){
+   await largeEditChain;
+   if(!largeMatches.length&&searchInput.value)await runSearch({reset:true});
+   if(!largeMatches.length)return;
+   searchIndex=searchIndex<0?(delta<0?largeMatches.length-1:0):(searchIndex+delta+largeMatches.length)%largeMatches.length;
+   const target=largeMatches[searchIndex];
+   const jumped=await largeCtrl.jumpToByteOffset(target.byteOffset);
+   if(disposed||!view)return;
+   replaceWindowText(jumped.windowText,jumped.windowStartLine);
+   const docPos=Math.min(view.state.doc.length,jumped.localOffset);
+   view.dispatch({
+    selection:{anchor:docPos,head:Math.min(view.state.doc.length,docPos+searchInput.value.length)},
+    effects:cm.EditorView.scrollIntoView(docPos,{y:'center'}),
+   });
+   renderControls();
+   return;
+  }
+  if(!searchMatches.length&&searchInput.value)await runSearch({reset:true});
   if(!searchMatches.length)return;
   searchIndex=searchIndex<0?(delta<0?searchMatches.length-1:0):(searchIndex+delta+searchMatches.length)%searchMatches.length;
   const match=searchMatches[searchIndex];
@@ -444,28 +603,53 @@ export function createCodeEditor({
   renderControls();
  }
 
- function jumpToLine(lineNumber,{updateInput=false}={}){
+ async function jumpToLine(lineNumber,{updateInput=false}={}){
   if(!view||!cm)return;
   const n=Number(lineNumber);
-  if(!Number.isInteger(n)||n<1||n>view.state.doc.lines)return;
+  if(!Number.isInteger(n)||n<1)return;
+  if(mode==='WINDOWED'&&largeCtrl){
+   gotoController?.abort();
+   const ctrl=new AbortController();
+   gotoController=ctrl;
+   try{
+    await largeEditChain;
+    if(disposed||ctrl.signal.aborted||!view)return;
+    const res=await largeCtrl.gotoLine(n,{signal:ctrl.signal});
+    if(disposed||ctrl.signal.aborted||!view)return;
+    if(res.windowChanged){
+     replaceWindowText(res.windowText,res.windowStartLine);
+    }
+    const targetLocal=Math.max(1,Math.min(view.state.doc.lines,res.localLine));
+    const line=view.state.doc.line(targetLocal);
+    if(updateInput)gotoInput.value=String(res.globalLine);
+    clearTimeout(jumpTimer);
+    view.dispatch({
+     selection:{anchor:line.from},
+     effects:[cm.EditorView.scrollIntoView(line.from,{y:'center'}),setJumpLineEffect.of(line.from)],
+    });
+    jumpTimer=setTimeout(()=>{if(view&&setJumpLineEffect)view.dispatch({effects:setJumpLineEffect.of(null)});},850);
+    renderControls();
+   }catch(err){
+    if(err?.name!=='AbortError'&&!ctrl.signal.aborted)throw err;
+   }finally{
+    if(gotoController===ctrl)gotoController=null;
+   }
+   return;
+  }
+  if(n>view.state.doc.lines)return;
   const line=view.state.doc.line(n);
   if(updateInput)gotoInput.value=String(n);
   clearTimeout(jumpTimer);
   view.dispatch({
    selection:{anchor:line.from},
-   effects:[
-    cm.EditorView.scrollIntoView(line.from,{y:'center'}),
-    setJumpLineEffect.of(line.from),
-   ],
+   effects:[cm.EditorView.scrollIntoView(line.from,{y:'center'}),setJumpLineEffect.of(line.from)],
   });
-  jumpTimer=setTimeout(()=>{
-   if(view&&setJumpLineEffect)view.dispatch({effects:setJumpLineEffect.of(null)});
-  },850);
+  jumpTimer=setTimeout(()=>{if(view&&setJumpLineEffect)view.dispatch({effects:setJumpLineEffect.of(null)});},850);
  }
 
  function syncReadonly(){
-  if(!view||!cm||!session)return;
-  const ro=session.getState().readonly;
+  if(!view||!cm)return;
+  const ro=isReadonly();
   view.dispatch({
    effects:[
     readOnlyCompartment.reconfigure(cm.EditorState.readOnly.of(ro)),
@@ -483,6 +667,7 @@ export function createCodeEditor({
     readOnlyCompartment=new cm.Compartment();
     wrapCompartment=new cm.Compartment();
     langCompartment=new cm.Compartment();
+    lineNumCompartment=new cm.Compartment();
     setSearchEffect=cm.StateEffect.define();
     setJumpLineEffect=cm.StateEffect.define();
 
@@ -504,14 +689,11 @@ export function createCodeEditor({
        if(e.is(setSearchEffect)){nextMatches=e.value.matches;nextActive=e.value.active;changed=true;}
       }
       if(changed)return {matches:nextMatches,active:nextActive,decos:buildDecorations(tr.state.doc,{matches:nextMatches,active:nextActive})};
-      if(tr.docChanged&&value.decos!==cm.Decoration.none){
-       return {...value,decos:value.decos.map(tr.changes)};
-      }
+      if(tr.docChanged&&value.decos!==cm.Decoration.none)return {...value,decos:value.decos.map(tr.changes)};
       return value;
      },
      provide:f=>cm.EditorView.decorations.from(f,v=>v.decos),
     });
-
     jumpLineField=cm.StateField.define({
      create:()=>cm.Decoration.none,
      update(decos,tr){
@@ -532,21 +714,20 @@ export function createCodeEditor({
   return cmPromise;
  }
 
- function createEditorView(docText,readonly){
+ function createEditorView(docText,readonly,{startLine=1}={}){
   if(view){view.destroy();view=null;}
   editorHost.replaceChildren();
+  largeWindowStartLine=startLine;
   const hl=makeSyntaxHighlightStyle(cm);
   const state=cm.EditorState.create({
    doc:docText,
    extensions:[
-    cm.lineNumbers(),
+    lineNumCompartment.of(cm.lineNumbers({formatNumber:n=>String(largeWindowStartLine+n-1)})),
     cm.highlightActiveLineGutter(),
     cm.highlightActiveLine(),
     cm.drawSelection(),
-    cm.rectangularSelection(),
     cm.history(),
     cm.syntaxHighlighting(hl),
-    cm.syntaxHighlighting(cm.defaultHighlightStyle,{fallback:true}),
     cm.keymap.of([
      {key:'Mod-s',preventDefault:true,run:()=>{void handleSave();return true;}},
      cm.indentWithTab,
@@ -560,7 +741,25 @@ export function createCodeEditor({
     searchField,
     jumpLineField,
     cm.EditorView.updateListener.of(update=>{
-     if(update.docChanged&&session){
+     if(!update.docChanged)return;
+     if(mode==='WINDOWED'&&largeCtrl){
+      if(suppressLargeChange)return;
+      largeDirty=true;
+      const ops=[];
+      update.changes.iterChanges((fromA,toA,_fromB,_toB,inserted)=>{
+       ops.push({cmFrom:fromA,cmTo:toA,insertText:inserted.toString()});
+      });
+      const ctrlRef=largeCtrl;
+      largeEditChain=largeEditChain.then(async()=>{
+       if(disposed||ctrlRef!==largeCtrl)return;
+       for(let i=ops.length-1;i>=0;i--)await ctrlRef.applyWindowChange(ops[i]);
+       if(!disposed&&ctrlRef===largeCtrl){currentStatusKey=null;customStatusText=null;renderControls();}
+      }).catch(err=>{
+       if(!disposed)showStatus(null,`${t('saveFailed')} (${err?.code||'ERROR'})`);
+      });
+      renderControls();
+      scheduleOutline();
+     }else if(session){
       session.markDirty(true);
       currentStatusKey=null;
       customStatusText=null;
@@ -574,8 +773,8 @@ export function createCodeEditor({
   view=new cm.EditorView({state,parent:editorHost});
  }
 
- async function applyLanguageBundle(langInfo,epoch){
-  if(!langInfo?.bundle||!view||!cm)return;
+ async function applyLanguageBundle(langInfo,epoch,degradeMode='FULL'){
+  if(!langInfo?.bundle||!view||!cm||degradeMode==='PLAIN')return;
   try{
    const mod=await loadLanguage(langInfo.bundle);
    if(disposed||epoch!==languageEpoch||!view||!mod||typeof mod.createLanguage!=='function')return;
@@ -585,7 +784,44 @@ export function createCodeEditor({
  }
 
  async function handleSave(){
-  if(!session||!view||saving)return;
+  if(!view||saving)return;
+  if(mode==='WINDOWED'&&largeCtrl){
+   await largeEditChain;
+   if(isReadonly()||!isDirty())return;
+   saving=true;
+   const abortCtrl=new AbortController();
+   showProgress(t('saving'),()=>abortCtrl.abort());
+   renderControls();
+   try{
+    const res=await largeCtrl.save({
+     signal:abortCtrl.signal,
+     onProgress:({phase,bytesWritten,totalBytes})=>{
+      const pct=totalBytes>0?Math.min(100,Math.floor(bytesWritten/totalBytes*100)):100;
+      showProgress(`${phase} ${pct}%`,()=>abortCtrl.abort());
+     },
+    });
+    if(disposed)return;
+    conflictBox.hidden=true;
+    largeDirty=false;
+    if(res.noop)showStatus('saved',null,1800);
+    else if(res.atomicity==='NON_ATOMIC_COMMIT')showStatus(null,t('nonAtomicSaved'),3200);
+    else showStatus('saved',null,2000);
+   }catch(err){
+    if(disposed)return;
+    if(err?.code==='CODE_EDITOR_INSUFFICIENT_STORAGE')showStatus(null,`${t('lowStorage')} (${err.code})`);
+    else if(err?.code==='UNKNOWN_OUTCOME')showStatus(null,`${t('unknownOutcome')} (${err.code})`);
+    else if(err?.code==='STREAM_VERSION_CONFLICT'||err?.code==='CONFLICT'){
+     conflictBox.hidden=false;
+     showStatus(null,`${t('conflict')} (${err.code})`);
+    }else showStatus(null,`${t('saveFailed')} (${err?.code||'ERROR'})`);
+   }finally{
+    saving=false;
+    hideProgress();
+    renderControls();
+   }
+   return;
+  }
+  if(!session)return;
   const st=session.getState();
   if(st.readonly||!st.dirty)return;
   saving=true;
@@ -612,16 +848,33 @@ export function createCodeEditor({
  }
 
  async function handleReload(){
-  if(!session||!view)return;
+  if(!view)return;
+  if(mode==='WINDOWED'&&largeCtrl){
+   try{
+    const res=await largeCtrl.reload();
+    if(disposed)return;
+    conflictBox.hidden=true;
+    largeDirty=false;
+    largeWindowStartLine=res.windowStartLine;
+    largeSyntaxMode=res.syntaxMode;
+    replaceWindowText(res.windowText,res.windowStartLine);
+    showStatus(null,null);
+    if(outlineOpen)refreshOutline();
+    renderControls();
+   }catch(err){
+    showStatus(null,`${t('openFailed')} (${err?.code||'ERROR'})`);
+   }
+   return;
+  }
+  if(!session)return;
   try{
    const res=await session.reload();
    if(disposed)return;
    conflictBox.hidden=true;
-   const docLen=view.state.doc.length;
-   view.dispatch({changes:{from:0,to:docLen,insert:res.text}});
+   view.dispatch({changes:{from:0,to:view.state.doc.length,insert:res.text}});
    session.markDirty(false);
    showStatus(null,null);
-   if(searchInput.value)runSearch({reset:true});
+   if(searchInput.value)void runSearch({reset:true});
    if(outlineOpen)refreshOutline();
    renderControls();
   }catch(err){
@@ -631,8 +884,7 @@ export function createCodeEditor({
 
  function requestClose(){
   if(saving)return;
-  const st=session?.getState();
-  if(st&&!st.readonly&&st.dirty&&!closingConfirm){
+  if(!isReadonly()&&isDirty()&&!closingConfirm){
    closingConfirm=true;
    confirmBox.hidden=false;
    keepBtn.focus({preventScroll:true});
@@ -643,16 +895,19 @@ export function createCodeEditor({
   if(dialog.open)dialog.close();
  }
 
- // Wire controls.
  outlineToggle.onclick=()=>setOutlineOpen(!outlineOpen);
  outlineShade.onclick=()=>setOutlineOpen(false);
  downloadBtn.onclick=async()=>{
-  if(!session)return;
-  try{await session.download();}
-  catch(err){showStatus(null,`${t('downloadFailed')} (${err.code||'ERROR'})`,2400);}
+  try{
+   if(mode==='WINDOWED'&&activeIo?.download)await activeIo.download(largeFileMeta);
+   else if(session)await session.download();
+  }catch(err){showStatus(null,`${t('downloadFailed')} (${err?.code||'ERROR'})`,2400);}
  };
  closeBtn.onclick=requestClose;
  saveBtn.onclick=()=>void handleSave();
+ progressCancelBtn.onclick=()=>{activeCancelFn?.();};
+ importBtn.onclick=()=>{if(pendingImportFn)void pendingImportFn();};
+ importDismissBtn.onclick=()=>{importBox.hidden=true;};
  wrapBtn.onclick=()=>{
   wrapped=!wrapped;
   if(view&&cm)view.dispatch({effects:wrapCompartment.reconfigure(wrapped?cm.EditorView.lineWrapping:[])});
@@ -661,17 +916,17 @@ export function createCodeEditor({
  gotoInput.addEventListener('input',e=>{
   const raw=String(e.target.value||'').trim();
   if(!raw||!/^\d+$/.test(raw))return;
-  jumpToLine(Number(raw),{updateInput:false});
+  void jumpToLine(Number(raw),{updateInput:false});
  });
  searchInput.addEventListener('input',()=>scheduleSearch(true));
  searchInput.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.isComposing){
    e.preventDefault();
-   stepSearch(e.shiftKey?-1:1);
+   void stepSearch(e.shiftKey?-1:1);
   }
  });
- prevBtn.onclick=()=>stepSearch(-1);
- nextBtn.onclick=()=>stepSearch(1);
+ prevBtn.onclick=()=>void stepSearch(-1);
+ nextBtn.onclick=()=>void stepSearch(1);
  keepBtn.onclick=()=>{confirmBox.hidden=true;closingConfirm=false;closeBtn.focus({preventScroll:true});};
  discardBtn.onclick=()=>{confirmBox.hidden=true;closingConfirm=false;if(dialog.open)dialog.close();};
  conflictReloadBtn.onclick=()=>void handleReload();
@@ -683,10 +938,12 @@ export function createCodeEditor({
  conflictDismissBtn.onclick=()=>{conflictBox.hidden=true;renderControls();};
 
  const onVisibility=()=>{
-  if(document.visibilityState==='visible'&&dialog.open&&session){
-   void session.reverifyAccess().then(st=>{
-    if(st.readonly){syncReadonly();renderControls();}
-   });
+  if(document.visibilityState==='visible'&&dialog.open){
+   if(session){
+    void session.reverifyAccess().then(st=>{if(st.readonly){syncReadonly();renderControls();}});
+   }else if(mode==='WINDOWED'&&activeIo?.checkAccess){
+    void activeIo.checkAccess().then(a=>{if(!a?.canWrite){renderControls();}});
+   }
   }
  };
  document.addEventListener('visibilitychange',onVisibility);
@@ -695,6 +952,7 @@ export function createCodeEditor({
   e.preventDefault();
   if(!confirmBox.hidden){keepBtn.click();return;}
   if(!conflictBox.hidden){conflictBox.hidden=true;renderControls();return;}
+  if(!importBox.hidden){importBox.hidden=true;return;}
   if(outlineOpen){setOutlineOpen(false);outlineToggle.focus({preventScroll:true});return;}
   requestClose();
  });
@@ -707,11 +965,27 @@ export function createCodeEditor({
   clearTimeout(jumpTimer);
   openingEpoch++;
   languageEpoch++;
+  activeCancelFn?.();
+  activeCancelFn=null;
+  gotoController?.abort();
+  gotoController=null;
+  hideProgress();
   if(view){view.destroy();view=null;}
   editorHost.replaceChildren();
   session?.close();
   session=null;
+  largeCtrl?.dispose();
+  largeCtrl=null;
+  mode='SMALL';
+  largeFileMeta=null;
+  largeWindowStartLine=1;
+  largeSyntaxMode='FULL';
+  largeMatches=[];
+  largeDirty=false;
+  suppressLargeChange=false;
   activeLangInfo=null;
+  activeIo=null;
+  pendingImportFn=null;
   searchMatches=[];
   searchTruncated=false;
   searchIndex=-1;
@@ -722,6 +996,7 @@ export function createCodeEditor({
   setOutlineOpen(false);
   conflictBox.hidden=true;
   confirmBox.hidden=true;
+  importBox.hidden=true;
   closingConfirm=false;
   currentStatusKey=null;
   customStatusText=null;
@@ -735,25 +1010,58 @@ export function createCodeEditor({
   returnFocus=null;
  });
 
- async function open({file,io,editable=false,readOnlyReason=null,allowMarkdown=false,onFallbackPaged=null,signal}={}){
+ async function open({file,io,editable=false,readOnlyReason=null,source:openSource=null,allowMarkdown=false,onFallbackPaged=null,onImportLocal=null,estimateFreeBytes=null,signal}={}){
   if(disposed||!file||!io)return false;
-  const cls=classifyCodeEditorFile(file,{allowMarkdown});
-  if(cls.route==='TEXT_VIEWER_PAGED'){
-   if(typeof onFallbackPaged==='function'){onFallbackPaged(file,cls);return true;}
-   return false;
-  }
-  if(cls.route!=='CODE_EDITOR')return false;
-
+  const effSource=openSource||io.sourceKind||source;
   const prevFocus=dialog.open?returnFocus:(document.activeElement instanceof HTMLElement?document.activeElement:null);
   resetViewState();
   const thisOpen=openingEpoch;
   returnFocus=prevFocus;
+  activeIo=io;
+
+  let effectiveFile=file;
+  let statEditable=editable;
+  let statReason=readOnlyReason;
+  if(typeof io.stat==='function'){
+   try{
+    const st=await io.stat({signal});
+    if(disposed||thisOpen!==openingEpoch)return false;
+    effectiveFile={...file,name:st.name||file.name,size:st.size,type:st.type||file.type||''};
+    if(st.editable===false){statEditable=false;statReason=st.readOnlyReason||statReason;}
+   }catch(err){
+    if(disposed||thisOpen!==openingEpoch)return false;
+    titleEl.textContent=file.name||'';
+    showStatus(null,`${t('openFailed')} (${err?.code||'ERROR'})`);
+    if(!dialog.open){if(typeof openModal==='function')openModal(dialog);else dialog.showModal();}
+    viewport.attach();
+    return false;
+   }
+  }
+
+  const cls=classifyCodeEditorFile(effectiveFile,{source:effSource,allowMarkdown});
+  if(cls.route==='TEXT_VIEWER_PAGED'){
+   if(typeof onFallbackPaged==='function'){onFallbackPaged(effectiveFile,cls);return true;}
+   return false;
+  }
+  if(cls.route!=='CODE_EDITOR'){
+   if(cls.canSaveAsLocal&&typeof onImportLocal==='function'){
+    pendingImportFn=()=>onImportLocal(effectiveFile,cls);
+    importText.textContent=cls.reason;
+    importBox.hidden=false;
+    if(!dialog.open){if(typeof openModal==='function')openModal(dialog);else dialog.showModal();}
+    viewport.attach();
+    renderControls();
+   }
+   return false;
+  }
+
   activeLangInfo=cls.language;
   wrapped=false;
   syncTheme();
-  titleEl.textContent=file.name||'';
-  titleEl.title=file.name||'';
-  subEl.textContent=[cls.language.label,formatByteSize(file.size,lang),t('loading')].join(' · ');
+  titleEl.textContent=effectiveFile.name||'';
+  titleEl.title=effectiveFile.name||'';
+  const sizeLabel=cls.mode==='WINDOWED'?formatDecimalSize(effectiveFile.size,lang):formatByteSize(effectiveFile.size,lang);
+  subEl.textContent=[cls.language.label,sizeLabel,t('loading')].join(' · ');
   showStatus('loading');
 
   if(!dialog.open){
@@ -765,12 +1073,46 @@ export function createCodeEditor({
   try{
    await ensureCodeMirror();
    if(disposed||thisOpen!==openingEpoch||!dialog.open)return false;
-   session=createDocumentSession({io,audit,actorId,source,allowMarkdown});
-   const opened=await session.open(file,{editable,readOnlyReason,signal});
+
+   if(cls.mode==='WINDOWED'){
+    mode='WINDOWED';
+    largeFileMeta=effectiveFile;
+    if(!largeStore&&typeof indexedDB!=='undefined'){
+     try{largeStore=createBrowserLargeStore();}catch{largeStore=null;}
+    }
+    largeCtrl=createLargeDocumentController({
+     io,
+     file:effectiveFile,
+     languageId:cls.language.id,
+     source:effSource,
+     actorId,
+     audit,
+     indexStore:cls.persistentIndex?largeStore:null,
+     chunkStore:largeStore,
+     journalStore:cls.persistentIndex?largeStore:null,
+     estimateFreeBytes,
+    });
+    const opened=await largeCtrl.open({editable:statEditable,signal});
+    if(disposed||thisOpen!==openingEpoch||!dialog.open)return false;
+    largeSyntaxMode=opened.syntaxMode;
+    largeDirty=Boolean(opened.recoveredJournal);
+    createEditorView(opened.windowText,opened.readonly,{startLine:opened.windowStartLine});
+    if(opened.conflictInfo)conflictBox.hidden=false;
+    currentStatusKey=null;
+    customStatusText=null;
+    renderControls();
+    const langEpoch=++languageEpoch;
+    void applyLanguageBundle(cls.language,langEpoch,opened.syntaxMode);
+    return true;
+   }
+
+   mode='SMALL';
+   session=createDocumentSession({io,audit,actorId,source:effSource,allowMarkdown});
+   const opened=await session.open(effectiveFile,{editable:statEditable,readOnlyReason:statReason,signal});
    if(disposed||thisOpen!==openingEpoch||!dialog.open)return false;
    if(opened.route==='TEXT_VIEWER_PAGED'){
     dialog.close();
-    if(typeof onFallbackPaged==='function')onFallbackPaged(file,opened.classification);
+    if(typeof onFallbackPaged==='function')onFallbackPaged(effectiveFile,opened.classification);
     return true;
    }
    createEditorView(opened.text,opened.session.readonly);
@@ -778,7 +1120,7 @@ export function createCodeEditor({
    customStatusText=null;
    renderControls();
    const langEpoch=++languageEpoch;
-   void applyLanguageBundle(opened.classification.language,langEpoch);
+   void applyLanguageBundle(opened.classification.language,langEpoch,'FULL');
    return true;
   }catch(err){
    if(disposed||thisOpen!==openingEpoch)return false;
@@ -799,13 +1141,9 @@ export function createCodeEditor({
   viewport.detach();
   themeObserver.disconnect();
   document.removeEventListener('visibilitychange',onVisibility);
-  clearTimeout(searchTimer);
-  clearTimeout(outlineTimer);
-  clearTimeout(statusTimer);
-  clearTimeout(jumpTimer);
-  if(view){view.destroy();view=null;}
-  session?.dispose();
-  session=null;
+  resetViewState();
+  largeStore?.close();
+  largeStore=null;
   if(dialog.open)dialog.close();
   dialog.remove();
  }
@@ -816,7 +1154,8 @@ export function createCodeEditor({
   setLanguage,
   close:requestClose,
   dispose,
-  getSessionState:()=>session?.getState()??null,
+  getSessionState:()=>mode==='WINDOWED'?(largeCtrl?.getState()??null):(session?.getState()??null),
   getDialog:()=>dialog,
+  getMode:()=>mode,
  });
 }

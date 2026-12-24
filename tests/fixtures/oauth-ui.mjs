@@ -3,6 +3,7 @@ import {PLUGIN_ASSET_PATHS} from '../../backend/src/plugin-assets.mjs';
 import {CODE_EDITOR_ASSET_PATHS,isCodeMirrorAssetPath} from '../../backend/src/code-editor-assets.mjs';
 /* HTTPS harness for Chromium: real Worker handlers, a fake Google callback,
    and isolated in-memory persistence; PostgreSQL is covered separately. */
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createServer} from 'node:https';
 import {makeWorker} from '../../backend/src/index.mjs';
@@ -73,7 +74,10 @@ const env={
     const path=new URL(request.url).pathname;
     if(!assets.has(path)&&!isCodeMirrorAssetPath(path)&&!/^\/assets\/chat\/[a-z0-9/.-]+$/.test(path)&&!/^\/assets\/typst\/(?:compiler\.mjs|manifest\.json|wasm-[0-9]+\.bin|NotoSansCJK-(?:Regular|Bold)\.ttc|math\.ttf|FONT-LICENSE|MATH-LICENSE|COMPILER-LICENSE)$/.test(path)&&!/^\/assets\/pdfjs\/(?:pdf(?:\.worker)?\.min\.mjs|LICENSE|(?:cmaps|standard_fonts|wasm|iccs)\/[a-zA-Z0-9_.-]+)$/.test(path))return new Response(null,{status:404});
     const filename=new URL('../../backend/dist'+path,import.meta.url);
-    return new Response(await readFile(filename),{headers:{'Content-Type':/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.woff2')?'font/woff2':path.endsWith('.svg')?'image/svg+xml':path.endsWith('.wasm')?'application/wasm':path.endsWith('.ttc')?'font/collection':path.endsWith('.html')?'text/html':'application/octet-stream'}});
+    const body=await readFile(filename);
+    const contentType=/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.json')?'application/json':path.endsWith('.woff2')?'font/woff2':path.endsWith('.svg')?'image/svg+xml':path.endsWith('.wasm')?'application/wasm':path.endsWith('.ttc')?'font/collection':path.endsWith('.html')?'text/html':'application/octet-stream';
+    const etag='"'+createHash('sha256').update(body).digest('hex').slice(0,32)+'"';
+    return new Response(body,{headers:{'Content-Type':contentType,'ETag':etag}});
   }}
 };
 const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));
