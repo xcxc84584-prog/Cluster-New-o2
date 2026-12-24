@@ -120,6 +120,8 @@ jobs:
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/code_editor_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
+      - run: python tests/lps_ui.py
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/database_admin_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
   large-file-stress:

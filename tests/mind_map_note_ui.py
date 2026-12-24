@@ -36,7 +36,7 @@ def main():
             nav = page.locator('#notesNav')
             expect(nav).to_have_text('筆記')
             assert page.locator('#sidebar nav .navitem').evaluate_all('es=>es.map(e=>e.id)') == [
-                'chatNav', 'notesNav', 'logNav', 'permissionNav', 'wpsNav']
+                'chatNav', 'notesNav', 'logNav', 'permissionNav', 'wpsNav', 'lpsNav']
             assert not any('/assets/mind-map-note/' in url for url in requests)
             page.evaluate(SEED)
             toggle = page.locator('#explorerToggle')
