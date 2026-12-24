@@ -52,11 +52,11 @@ export function createChatArtifacts({actorId,roomId,store,authorize,audit,publis
  const cli=createArtifactCli({actorId,roomId,store,authorize,audit,renderPdf,reviewPdfPage:async options=>(await import('./pdf-review-page.mjs')).reviewPdfPage(options),templateStore,templateMount,analyzeExample,
   exportAttachment:async record=>{
    if(!context?.target)throw fail('ARTIFACT_TARGET_UNAVAILABLE');
-   await publish(context.target,fileFor(record),record.guard);
+   await context.verifyScope?.();await publish(context.target,fileFor(record),record.guard);
   }});
  function run(options,target){
   const job=serial.then(async()=>{
-   context={target};
+   await options?.verifyScope?.();context={target,verifyScope:options?.verifyScope};
    try{
     return await cli.run({...options,messageId:target?.id});
    }finally{context=null;}

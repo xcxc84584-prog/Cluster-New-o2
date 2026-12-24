@@ -117,7 +117,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     chain_run_id:trace,trace_id:trace,span_id:operationId,parent_span_id:ctx.taskId||null,command_id:ctx.commandId,actor_id:actorId,
     task_id:trace,plugin_id:'artifact',category:'EC',event_type:'ARTIFACT_'+stage,status,message:ctx.command||'Artifact dispatch',
     time:new Date(now()).toISOString(),duration_ms:Math.max(0,now()-started),error_code:code||null,
-    attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,
+    attributes:{command:ctx.command,source:ctx.source,source_channel:ctx.source,artifact_id:artifactId,room_id:roomId,code,...(input.collabScope?{tree_id:input.collabScope.treeId,agent_id:input.collabScope.agentId,parent_agent_id:input.collabScope.parentAgentId,collab_task_id:input.collabScope.taskId}:{}),
      ...(stage==='END'&&stages.size?{phases:[...stages].join(',')}:{}),
      ...(stage==='END'&&Object.keys(pdfEvents).length?{pdf_events:Object.entries(pdfEvents).map(([event,count])=>event+':'+count).join(',')}:{}),
      ...(stage==='END'&&qualityAudit?qualityAudit:{}),
@@ -162,7 +162,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
     }
     throw artifactError('ARTIFACT_DENIED');
    };
-   guard();
+   await input.verifyScope?.();guard();
    if(['template','reference'].includes(route.command.parts[2])){
     const out=await route.execute(route.command,route.params,{templateStore,templateMount:ctx.source==='mcp'?undefined:templateMount,uploads:input.source==='web'?input.uploads:undefined,request:ctx,content,guard,now,analyzeExample,progress,observePdf});
     const {error,...data}=out;
@@ -173,7 +173,7 @@ export function createArtifactCli({store,authorize,audit,exportAttachment,actorI
    const saved=scoped?scoped.state:await store.load(guard);
    if(saved&&(saved.schema!==1||!Array.isArray(saved.docs)||!Array.isArray(saved.receipts)))throw artifactError('ARTIFACT_STORAGE_SCHEMA');
    const state=scoped?saved:saved?structuredClone(saved):{schema:1,docs:[],receipts:[]};
-   const persist=(changedId=null)=>scoped?scoped.save(state,guard,changedId):store.save(state,guard);
+   const persist=async(changedId=null)=>{await input.verifyScope?.();guard();return scoped?scoped.save(state,guard,changedId):store.save(state,guard)};
    const task=ctx.taskId&&JSON.stringify([ctx.source,ctx.taskId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]);
    const key=ctx.callId&&writes.has(route.command.action)?JSON.stringify([ctx.source,ctx.taskId,ctx.callId,...(ctx.source==='mcp'?[ctx.agentSession]:[])]):null;
    const fingerprint=key?(await artifactDigest(JSON.stringify([ctx.commandId,ctx.messageId,Object.entries(route.params).sort(([a],[b])=>a.localeCompare(b)),content??null]))).sha256:null;

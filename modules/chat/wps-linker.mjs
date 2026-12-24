@@ -27,6 +27,8 @@ export function toolFailure(error,descriptor=null){
  const imageDiagnostic=code.startsWith('IMAGINE_')&&stage?{
   error_code:code,stage,provider:error.provider==='openai'?'openai':null,
   model:IMAGINE_WEB_POLICY.imagineModels.includes(error.model)?error.model:null,
+  ...(typeof error.reason_code==='string'&&/^[A-Z_]{1,64}$/.test(error.reason_code)?{reason_code:error.reason_code}:{}),
+  ...(typeof error.provider_request_submitted==='boolean'?{provider_request_submitted:error.provider_request_submitted}:{}),
   ...(typeof error.location==='string'&&/^modules\/[a-z0-9/_-]+\.mjs(?::[A-Za-z0-9_.-]+)?$/.test(error.location)?{location:error.location,module:error.location.split(':')[0]}:{}),
  }:{};
  const diagnostic={code,retryable,...imageDiagnostic,...(retryAfterMs!==null?{retry_after_ms:retryAfterMs}:{}),...(spec?{command:spec.path}:{}),

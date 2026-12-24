@@ -2,6 +2,7 @@
 // Worker retains the only authoritative tree, leases and measured token usage.
 // No client-provided state, receipt totals or API keys are persisted here.
 import * as tree from '../../modules/runtime/tree.mjs';
+import {CHAT_POLICY,IMAGINE_WEB_POLICY} from '../../modules/core/ai-main-core.mjs';
 const fail=code=>Object.assign(Error(code),{code});
 const uuid=/^[0-9a-f-]{36}$/i;
 const bytes=v=>new TextEncoder().encode(JSON.stringify(v)).length;
@@ -36,7 +37,7 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    // The previous uncertain provider request or writer is never replayed.
    if(t.pendingModel)throw fail('COLLAB_RECONCILIATION_REQUIRED');
    Object.assign(draft,{tasks:next.state.tasks});
-   t.modelRunId=modelRunId;t.modelRound=0;t.modelOutcome=null;
+   t.modelRunId=modelRunId;t.modelRound=0;t.modelOutcome=null;delete t.lastModelReceipt;
    selected=t.id;return {event:next.event};
   });
   const t=s.tasks.find(x=>x.id===selected),a=s.agents.find(x=>x.id===t.agentId);
@@ -62,24 +63,72 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    const {t,a}=current(s,scope,now);
    if(body.taskId!==t.modelRunId||body.roomId!==treeId||body.profileLevel!==s.profileLevel||body.round!==t.modelRound+1||t.pendingModel||t.modelOutcome&&t.modelOutcome!=='READY')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
    budget=remaining(s,a);
-   if(budget<1)throw fail('COLLAB_BUDGET_EXCEEDED');
-   t.pendingModel={requestId:body.requestId,round:body.round};
+   if(budget<CHAT_POLICY.minOutputTokens)throw fail('COLLAB_BUDGET_EXCEEDED');
+   t.pendingModel={requestId:body.requestId,round:body.round,phase:'PREPARED'};
    return {event:{type:'COLLAB_MODEL_PENDING',taskId:t.id,fence:t.fence}};
   });
   return budget;
+ }
+ // Only Worker-side code can advance the request boundary. A committed
+ // SUBMITTED marker means recovery must never blindly replay provider work.
+ async function markModelSubmitted(scope,body){
+  await change((s,now)=>{
+   const {t}=current(s,scope,now);
+   if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round||t.pendingModel.phase!=='PREPARED')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
+   t.pendingModel.phase='SUBMITTED';
+   return {event:{type:'COLLAB_MODEL_SUBMITTED',taskId:t.id,fence:t.fence}};
+  });
+ }
+ async function rejectPreparedModel(scope,body,errorCode){
+  await change((s,now)=>{
+   const {t}=current(s,scope,now);
+   if(t.lastModelReceipt?.requestId===body.requestId&&t.lastModelReceipt.outcome==='REJECTED_BEFORE_SUBMIT')return {event:null};
+   if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round||t.pendingModel.phase!=='PREPARED')throw fail('COLLAB_RECONCILIATION_REQUIRED');
+   t.modelRound=body.round;t.modelOutcome='FAILED';
+   t.lastModelReceipt={requestId:body.requestId,round:body.round,outcome:'REJECTED_BEFORE_SUBMIT',errorCode};
+   delete t.pendingModel;
+   return {event:{type:'COLLAB_MODEL_REJECTED_BEFORE_SUBMIT',taskId:t.id,fence:t.fence,errorCode}};
+  });
  }
  async function finishModel(scope,body,outcome,usage){
   // The callback is invoked only by the existing server-side Chat API after
   // its own authoritative provider round settlement. Null usage stays unknown.
   const used=usage?.total_tokens;
+  if(!['READY','COMPLETE','FAILED'].includes(outcome))throw fail('COLLAB_USAGE_UNKNOWN');
   if(!Number.isSafeInteger(used)||used<0||!Number.isSafeInteger(usage.input_tokens)||!Number.isSafeInteger(usage.output_tokens)||usage.input_tokens+usage.output_tokens!==used||outcome==='UNKNOWN_OUTCOME')throw fail('COLLAB_USAGE_UNKNOWN');
   await change((s,now)=>{
    const {t,a}=current(s,scope,now);
-   if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round)throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
+   if(t.lastModelReceipt?.requestId===body.requestId&&t.lastModelReceipt.round===body.round&&t.lastModelReceipt.outcome===outcome&&t.lastModelReceipt.usedTokens===used)return {event:null};
+   if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round||t.pendingModel.phase!=='SUBMITTED')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
    if(used>remaining(s,a))throw fail('COLLAB_BUDGET_EXCEEDED');
    a.used+=used;t.usedTokens=(t.usedTokens??0)+used;
-   t.modelRound=body.round;t.modelOutcome=outcome;delete t.pendingModel;
+   t.modelRound=body.round;t.modelOutcome=outcome;t.lastModelReceipt={requestId:body.requestId,round:body.round,outcome,usedTokens:used};delete t.pendingModel;
    return {event:{type:'COLLAB_MODEL_SETTLED',taskId:t.id,fence:t.fence,usedTokens:used}};
+  });
+ }
+ // Image charges are a separate resource domain: reserve observed image
+ // count in the authoritative tree, retain exact reported usage when present,
+ // and never infer text-token usage or price. A submitted unknown receipt stays.
+ async function beginImage(scope,body){
+  if(!/^op_[a-f0-9]{32}$/.test(body?.requestId||'')||typeof body.callId!=='string'||!body.callId||body.callId.length>180||!Number.isSafeInteger(body.count)||body.count<1||body.count>IMAGINE_WEB_POLICY.maxImagesPerTask)throw fail('IMAGINE_INVALID_ARGUMENTS');
+  await change((s,now)=>{
+   const {t,a}=current(s,scope,now);
+   if(!a.capabilities.includes('write')||body.taskId!==t.modelRunId||body.roomId!==s.originRoomId||body.profileLevel!==s.profileLevel||t.modelOutcome!=='READY'||t.pendingModel)throw fail('COLLAB_DELEGATION_DENIED');
+   const entries=t.imageReceipts??[];
+   if(entries.some(r=>r.requestId===body.requestId||r.callId===body.callId&&r.modelRunId===t.modelRunId))throw fail('IMAGINE_DUPLICATE_REQUEST');
+   if(entries.some(r=>r.phase==='SUBMITTED'||r.phase==='PREPARED'))throw fail('COLLAB_RECONCILIATION_REQUIRED');
+   if(entries.length>=IMAGINE_WEB_POLICY.maxImagesPerTask*2||entries.filter(r=>r.phase!=='REJECTED_BEFORE_SUBMIT').reduce((n,r)=>n+r.count,0)+body.count>IMAGINE_WEB_POLICY.maxImagesPerTask)throw fail('IMAGINE_BUDGET_EXCEEDED');
+   t.imageReceipts=[...entries,{requestId:body.requestId,callId:body.callId,modelRunId:t.modelRunId,count:body.count,phase:'PREPARED',reportedTokens:null}];
+   return {event:{type:'COLLAB_IMAGE_PREPARED',taskId:t.id,fence:t.fence}};
+  });
+ }
+ async function advanceImage(scope,body,from,to,reportedTokens=null){
+  await change((s,now)=>{
+   const {t}=current(s,scope,now);
+   const receipt=t.imageReceipts?.find(r=>r.requestId===body.requestId&&r.modelRunId===body.taskId);
+   if(!receipt||receipt.phase!==from)throw fail('COLLAB_RECONCILIATION_REQUIRED');
+   receipt.phase=to;receipt.reportedTokens=Number.isSafeInteger(reportedTokens)&&reportedTokens>=0?reportedTokens:null;
+   return {event:{type:'COLLAB_IMAGE_'+to,taskId:t.id,fence:t.fence,reportedTokens:receipt.reportedTokens}};
   });
  }
  async function complete(scope,{outcome,result='',waitFor=[],errorCode=null,receipts=[]}={}){
@@ -88,6 +137,7 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
   const s=await change((s,now)=>{
    const {t}=current(s,scope,now);
    if(t.pendingModel)throw fail('COLLAB_RECONCILIATION_REQUIRED');
+   if(outcome==='SUCCEEDED'&&t.imageReceipts?.some(r=>r.phase==='PREPARED'||r.phase==='SUBMITTED'))throw fail('COLLAB_RECONCILIATION_REQUIRED');
    if(outcome==='SUCCEEDED'&&t.modelOutcome!=='COMPLETE'||outcome==='WAITING'&&t.modelOutcome!=='READY')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
    const event=tree.releaseAttemptInPlace(s,{taskId:t.id,fence:t.fence,now,outcome,usedTokens:0,waitFor,waitForTerminalChildren:outcome==='WAITING'});
    t.result=result;if(errorCode)t.errorCode=errorCode;
@@ -98,5 +148,5 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
   const t=s.tasks.find(x=>x.id===scope.taskId);
   return {taskId:t.id,state:t.state,usedTokens:t.usedTokens??0};
  }
- return Object.freeze({claim,verify,validateScope,renew,beginModel,finishModel,complete});
+ return Object.freeze({claim,verify,validateScope,renew,beginModel,markModelSubmitted,rejectPreparedModel,finishModel,beginImage,advanceImage,complete});
 }

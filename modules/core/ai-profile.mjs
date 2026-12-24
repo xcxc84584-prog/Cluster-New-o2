@@ -32,6 +32,16 @@ export function resolveProfile(level=DEFAULT_PROFILE,{provider={},account={},sto
  }
  return Object.freeze({level,version:PROFILE_VERSION,limits:Object.freeze(limits),clamps:Object.freeze(clamps),domains:resourceDomains(limits,{storageFreeBytes})});
 }
+// The room profile is the upper bound for an agent-created collaboration tree.
+// Explicit narrower profiles remain valid; model-selected escalation does not.
+export function resolveCollabRoomProfile(roomLevel,requested){
+ const origin=PROFILE_LEVELS.indexOf(roomLevel);
+ if(origin<0)throw fault(PROFILE_ERRORS.invalid);
+ const level=requested??roomLevel,i=PROFILE_LEVELS.indexOf(level);
+ if(i<0)throw fault(PROFILE_ERRORS.invalid);
+ if(i>origin)throw fault('COLLAB_PROFILE_ESCALATION_DENIED');
+ return level;
+}
 export function normalizeConfig(raw={}){
  const model=raw.model??CHAT_POLICY.defaultMode;
  if(!MODEL_MODES.includes(model))throw fault(PROFILE_ERRORS.invalidModel);

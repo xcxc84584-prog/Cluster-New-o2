@@ -35,7 +35,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
   const timing=()=>({permission_wait_ms:Math.round(permissionMs),execution_ms:Math.max(0,Math.round(clock()-started-permissionMs))});
   const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:chatAgent?.traceId||id,trace_id:chatAgent?.traceId||null,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
-   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:request?.engine||'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':chatAgent?'COLLAB_AGENT':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,agent_id:chatAgent?.agentId||null,tree_id:chatAgent?.treeId||null,...(remoteTiming||{}),...timing(),...extra}});
+   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:request?.engine||'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':chatAgent?.treeId?'COLLAB_AGENT':chatAgent?'CHAT':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,agent_id:chatAgent?.agentId||null,tree_id:chatAgent?.treeId||null,...(remoteTiming||{}),...timing(),...extra}});
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   const cancelFromUser=()=>{task.cancelled=true;task.controller.abort()};
@@ -50,9 +50,10 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     if(remote&&(!claimed||owner||![agentSession,remoteTask].every(v=>/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v||''))))throw fail('SESSION_CLOSED');
     if(remote&&!spec.sources.mcp)throw fail('PLUGIN_MCP_UNAVAILABLE');
     if(!remote&&(!owner||typeof verifyPluginSession!=='function'))throw fail('SESSION_CLOSED');
+    if(chatAgent?.treeId){if(chatAgent.actorId!==actorId||typeof verifyRemote!=='function'||spec.rwxd.includes('R')&&!chatAgent.capabilities?.includes('read')||/[WD]/.test(spec.rwxd)&&!chatAgent.capabilities?.includes('write')||spec.rwxd.includes('X')&&!chatAgent.capabilities?.includes('execute'))throw fail('COLLAB_DELEGATION_DENIED');}
     const budget=Math.max(1,Math.ceil(Math.min(settings.timeoutSec*1000,remoteDeadline-clock())));
     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
-    const verify=async()=>{if(!active)throw fail('SESSION_CLOSED');signal.throwIfAborted();const checked=await (remote?verifyRemote():verifyPluginSession());if(checked===false)throw fail('SESSION_CLOSED');signal.throwIfAborted();return true;};
+    const verify=async()=>{if(!active)throw fail('SESSION_CLOSED');signal.throwIfAborted();const checked=await (remote?verifyRemote():verifyPluginSession());if(chatAgent?.treeId)await verifyRemote();if(checked===false)throw fail('SESSION_CLOSED');signal.throwIfAborted();return true;};
     const result=await runPlugin(text,{taskId:remoteTask||id,source:remote?'mcp':'web',agentSession,verify,signal,payload,onProgress,onPhase});
     safeAudit(event(result.status,result.error_code));return {...result,id,timing:timing()};
    }
@@ -74,7 +75,8 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    if(remoteMerge&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
    if(merge&&!remoteMerge&&!agentLocalMerge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
    const remoteRuntime=runtime&&claimedRemote;
-   if(scopedAgent&&request.engine==='WPS'&&!collabAgent&&!runtime){const op=commandFor(request.command)?.operation||'';if(op.includes('R')&&!chatAgent.capabilities?.includes('read')||/[WD]/.test(op)&&!chatAgent.capabilities?.includes('write')||op.includes('X')&&!chatAgent.capabilities?.includes('execute'))throw fail('COLLAB_DELEGATION_DENIED');}
+   if(scopedAgent&&['WPS','MindMap'].includes(request.engine)&&!collabAgent&&!runtime){const op=commandFor(request.command)?.operation||'';if(op.includes('R')&&!chatAgent.capabilities?.includes('read')||/[WD]/.test(op)&&!chatAgent.capabilities?.includes('write')||op.includes('X')&&!chatAgent.capabilities?.includes('execute'))throw fail('COLLAB_DELEGATION_DENIED');}
+   if(scopedAgent&&request.engine==='MindMap'&&['mindmap.permission.set','mindmap.permission.unify'].includes(request.action))throw fail('MINDMAP_OWNER_ONLY');
    if(scopedAgent&&runtime&&request.action!=='runtime.status')throw fail('COLLAB_RUNTIME_OWNER_ONLY');
    if(scopedAgent&&collabAgent&&request.args['tree-id']!==chatAgent.treeId)throw fail('COLLAB_DELEGATION_DENIED');
    if(scopedAgent&&request.engine==='WPS'&&!merge&&!request.action.startsWith('system.lps.')&&/[WD]/.test(commandFor(request.command)?.operation||''))throw fail('COLLAB_TRANSACTION_REQUIRED');
@@ -207,7 +209,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(!mutating)guard();
      return result;
     }
-    const invoke=()=>linker.invoke(request,{actorId,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
+    const invoke=()=>linker.invoke(request,{actorId,catalogCompact:Boolean(chatAgent),progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
      guard();
      if(detail.kind!=='browser'){
       const choice=await approve({...detail,id,actorId,agentSession,request,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});guard();return choice==='once';

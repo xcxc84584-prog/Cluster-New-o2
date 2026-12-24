@@ -2212,7 +2212,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  }):null;
  const linker=createChatLinker({
   request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;anyModelRequest=true;if(triggerFiles.length&&!attachmentRequestDispatched){attachmentRequestDispatched=true;attachmentAudit('HTTP_DISPATCH',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:true,agent:true});}return host.request(...args);},
-  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,collabRunner?{chatAgent:{actorId:host.actor,agentId:runId,roomId:id},chatRuntime:collabRunner}:{});},audit:host.audit,
+  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,collabRunner?{chatAgent:{actorId:host.actor,agentId:runId,roomId:id,profileLevel:snapshot?.profileLevel||config.profileLevel},chatRuntime:collabRunner}:{});},audit:host.audit,
  });
  if(existing)renderMessages();
  const taskMessages=()=>entry.detached?.data.messages||messages;
@@ -2415,7 +2415,7 @@ function createRoomPlugins(room,verifyRoom,persist,flush,modelConfig){
  const workerWeb=nativeWebEnabled&&typeof host.request==='function'
   ?createWorkerNativeWebProviders({request:host.request,getModelConfig:()=>modelConfig||{model:'web'},onSearchUsage:receipt=>recordSearchUsage(roomStore,receipt)})
   :null;
- const workerImagine=typeof host.request==='function'?createWorkerImagineProvider({request:host.request,getModelConfig:()=>modelConfig}):null;
+ const workerImagine=typeof host.request==='function'?createWorkerImagineProvider({request:host.request,collabRequest:host.collabRequest,getModelConfig:()=>modelConfig}):null;
  const imageProviders={...rawProviders,...(Object.hasOwn(rawProviders,'imagine')||!workerImagine?{}:{imagine:workerImagine})};
  const providers=workerWeb?{
   ...imageProviders,

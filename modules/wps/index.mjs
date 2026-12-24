@@ -24,7 +24,8 @@ export function createWps({permissions,mounts,mergeStore}){
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
    if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
-   if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
+   if(action==='command.list'){
+    const commands=[...COMMANDS,...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
      ...(c.id.startsWith('wps collab agent-')?{agentScoped:true,requiresConsent:true}:{}),
      ...(c.id.startsWith('wps collab merge ')?{agentScoped:true}:{}),
      ...(['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
@@ -32,7 +33,20 @@ export function createWps({permissions,mounts,mergeStore}){
      ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{}),
      ...(c.engine==='Plugin'?{commandId:c.commandId,plugin:c.plugin,capability:c.capability,requiresProvider:c.requiresProvider,asyncPhase:c.asyncPhase,rwxd:c.rwxd,requiresConsent:c.requiresConsent,sources:c.sources,mcpSupported:c.sources.mcp,required:c.required,optional:c.optional,description:c.description}:{}),
      ...(c.id.startsWith('artifact ')?{mcpSupported:true,via:'wps collab remote-artifact '+(catalogLeaf(c.id)??'run'),roomScoped:true,...(catalogLeaf(c.id)==='template-read'?{accountScoped:true,mountedTemplateAccess:false}:{})}:{})
-    }))};
+    }));
+    const root=args.root?.trim().toLowerCase(),query=args.query?.trim().toLowerCase();
+    if(root&&root.length>120||query&&query.length>256)throw fail('INVALID_ARGUMENT');
+    const filtered=commands.filter(c=>(!root||c.command.toLowerCase()===root||c.command.toLowerCase().startsWith(root+' '))&&(!query||[c.command,c.usage,...Object.values(c.description||{})].some(v=>v.toLowerCase().includes(query))));
+    const paging=args.offset!==undefined||args.limit!==undefined||Boolean(root||query);
+    const offset=Number(args.offset??0),limit=Number(args.limit??(paging?30:filtered.length));
+    if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1&&paging||paging&&limit>100)throw fail('INVALID_ARGUMENT');
+    const selected=filtered.slice(offset,offset+limit);
+    // AI sees a short discovery index, and requests full metadata only for
+    // matching commands. Human CLI / MCP exports retain the complete catalog.
+    const compact=context.catalogCompact&&!paging;
+    return {commands:compact?selected.map(c=>({command:c.command,usage:c.usage,...(c.mcpClaimOnly?{mcpClaimOnly:true}:{}),...(c.ownerOnly?{ownerOnly:true}:{}),...(c.requiresConsent?{requiresConsent:true}:{}),...(c.agentScoped?{agentScoped:true}:{})})):selected,
+     ...(paging||compact?{total:filtered.length,offset,nextOffset:offset+selected.length<filtered.length?offset+selected.length:null,compact:Boolean(compact),hint:'Use wps direct command list --root "imagine" --query "generate" --limit 30 --offset 0 to discover details.'}:{})};
+   }
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];
    let id=args.resource;

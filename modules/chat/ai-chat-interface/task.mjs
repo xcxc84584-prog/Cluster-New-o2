@@ -1,7 +1,7 @@
 import {CHAT_POLICY,assertRequestSize} from "../../core/ai-profile.mjs";
 const fail=(code,diagnostic=null)=>Object.assign(Error(code),{code,...(diagnostic?{diagnostic}:{})});
 export async function* streamResponse(response,signal){
- if(!response.ok){let code='API_ERROR',diagnostic=null;try{const body=await response.json();code=body?.error?.code||code;diagnostic=body?.error?.diagnostic??null}catch{}if(diagnostic?.network_search_usage){const {network_search_usage,...rest}=diagnostic;yield {networkSearchUsage:network_search_usage};diagnostic=rest;}throw fail(code,diagnostic)}
+ if(!response.ok){let code='API_ERROR',diagnostic=null;try{const body=await response.json();code=(typeof body?.error==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(body.error)?body.error:body?.error?.code)||code;diagnostic=body?.error?.diagnostic??null}catch{}if(diagnostic?.network_search_usage){const {network_search_usage,...rest}=diagnostic;yield {networkSearchUsage:network_search_usage};diagnostic=rest;}throw fail(code,diagnostic)}
  if(!response.body)throw fail('EMPTY_STREAM');
  const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',done=false;
  const abort=()=>{void reader.cancel(signal.reason).catch(()=>{})};
