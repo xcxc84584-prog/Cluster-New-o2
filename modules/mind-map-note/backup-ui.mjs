@@ -17,6 +17,30 @@ const words={
  cancel:['取消','Cancel','Annuler','キャンセル','Cancelar','रद्द करें'],
  close:['關閉','Close','Fermer','閉じる','Cerrar','बंद करें'],
  submit:['提交與備份','Commit & backup','Valider et sauvegarder','コミットとバックアップ','Guardar y respaldar','कमिट और बैकअप'],
+ restore:['還原上次備份','Restore last backup','Restaurer la dernière sauvegarde','前回バックアップを復元','Restaurar última copia','पिछला बैकअप बहाल करें'],
+ zip:['下載 ZIP 備份','Download ZIP backup','Télécharger la sauvegarde ZIP','ZIP バックアップをダウンロード','Descargar copia ZIP','ZIP बैकअप डाउनलोड करें'],
+ sourceTime:['來源檔案修改時間','Source file modified time','Modification du fichier source','バックアップファイルの更新日時','Modificación del archivo origen','स्रोत फ़ाइल का संशोधन समय'],
+ sourceVersion:['格式版本／版本鏈','Format version / chain','Version du format / chaîne','形式バージョン／チェーン','Versión del formato / cadena','प्रारूप संस्करण / शृंखला'],
+ sourceNote:['筆記識別','Note identity','Identité de la note','ノート ID','Identidad de nota','नोट की पहचान'],
+ nodes:['節點','Nodes','Nœuds','ノード','Nodos','नोड'],
+ edges:['連線','Connections','Liens','接続','Conexiones','कनेक्शन'],
+ chats:['聊天室','Chats','Discussions','チャット','Chats','चैट'],
+ messages:['訊息','Messages','Messages','メッセージ','Mensajes','संदेश'],
+ files:['附件節點檔案','Node files','Fichiers de nœuds','ノードファイル','Archivos de nodos','नोड फ़ाइलें'],
+ displaced:['覆蓋時移至回收站的節點','Nodes moved to recycle bin on replacement','Nœuds mis en corbeille lors du remplacement','上書き時にごみ箱へ移すノード','Nodos enviados a la papelera al reemplazar','बदलने पर रीसायकल बिन में जाने वाले नोड'],
+ overwrite:['覆蓋目前筆記','Replace current note','Remplacer la note actuelle','現在のノートを上書き','Reemplazar nota actual','वर्तमान नोट बदलें'],
+ newNote:['還原為新筆記','Restore as new note','Restaurer comme nouvelle note','新しいノートとして復元','Restaurar como nota nueva','नए नोट के रूप में बहाल करें'],
+ restoreDirty:['目前筆記可能含未同步變更。請確認是否覆蓋，或另存為新筆記。','The current note may contain unsynced changes. Confirm replacement or restore a separate note.','La note peut contenir des changements non synchronisés. Confirmez le remplacement ou créez une nouvelle note.','未同期の変更が含まれる可能性があります。上書きするか別のノートに復元してください。','La nota puede tener cambios sin sincronizar. Confirma reemplazarla o crea otra nota.','वर्तमान नोट में असिंक बदलाव हो सकते हैं। बदलने की पुष्टि करें या अलग नोट बनाएँ।'],
+ overwriteWarning:['將覆蓋目前筆記的內容。原節點移至回收站；還原節點使用新識別碼，保留目前筆記權限。不會寫入本地備份。','Replace this note’s contents. Previous nodes move to the recycle bin; restored nodes receive fresh IDs. Current permissions stay. The folder backup is not modified.','Remplace le contenu de cette note. Les anciens nœuds vont dans la corbeille ; les nouveaux ont des identifiants neufs. Les droits restent inchangés. La sauvegarde locale reste intacte.','ノート内容を上書きし、旧ノードはごみ箱へ移します。復元ノードには新しい ID が割り当てられます。現在の権限と保存先は変更しません。','Reemplaza el contenido. Los nodos anteriores pasan a la papelera y los restaurados tienen nuevos ID. Se conservan los permisos y la copia local.','नोट की सामग्री बदलेगी। पुराने नोड रीसायकल बिन में जाएँगे, बहाल नोड को नए ID मिलेंगे। वर्तमान अनुमतियाँ व स्थानीय बैकअप नहीं बदलेंगे।'],
+ newWarning:['建立獨立筆記、聊天室與附件，不覆蓋目前筆記或本地備份。新筆記使用預設權限。','Create an independent note, chats and attachments, leaving the current note and folder unchanged. The new note uses default permissions.','Crée une note indépendante, ses discussions et fichiers ; la note et le dossier actuels restent inchangés. Droits par défaut.','新しいノート、チャット、添付を作ります。現在のノートと保存先は変更せず、初期権限を適用します。','Crea una nota independiente con chats y archivos. No cambia la nota actual ni la copia local. Usa permisos predeterminados.','अलग नोट, चैट और अटैचमेंट बनाएँ। मौजूदा नोट व बैकअप नहीं बदलेंगे। नए नोट की डिफ़ॉल्ट अनुमतियाँ रहेंगी।'],
+ confirmRestore:['確認還原','Confirm restore','Confirmer la restauration','復元を確認','Confirmar restauración','बहाली की पुष्टि करें'],
+ restored:['已還原並驗證筆記','Note restored and verified','Note restaurée et vérifiée','ノートを復元して検証しました','Nota restaurada y verificada','नोट बहाल और सत्यापित'],
+ restoredNew:['已還原為新筆記，請返回我的筆記開啟。','Restored as a new note; open it from My notes.','Nouvelle note restaurée ; ouvrez-la dans Mes notes.','新しいノートとして復元しました。マイノートから開いてください。','Restaurada como nota nueva; ábrela en Mis notas.','नए नोट के रूप में बहाल हुआ; मेरे नोट्स में खोलें।'],
+ zipHint:['僅下載目前單篇筆記。將 ZIP 放在存儲庫資料夾，再導入存儲庫即可還原為獨立新筆記；相同備份不會重複自動導入。','Download only this note. Put the ZIP in your repository folder and import the repository to restore a separate note. Identical backups are not auto-imported twice.','Télécharge cette note seule. Placez le ZIP dans le dossier du dépôt puis importez-le pour restaurer une nouvelle note. Les sauvegardes identiques ne sont pas réimportées.','現在のノートのみダウンロードします。ZIP を保存先フォルダーに置き、保存先を取り込むと別ノートとして復元されます。同一内容は重複取り込みしません。','Descarga solo esta nota. Coloca el ZIP en la carpeta e importa el repositorio para restaurar otra nota. No se importan dos veces copias idénticas.','केवल वर्तमान नोट डाउनलोड करें। ZIP को भंडार फ़ोल्डर में रखकर भंडार आयात करें; अलग नोट बनेगा। समान बैकअप दोबारा स्वतः आयात नहीं होगा।'],
+ zipReady:['ZIP 已準備並開始下載','ZIP prepared; download started','ZIP prêt ; téléchargement lancé','ZIP を準備しダウンロードを開始しました','ZIP preparado; descarga iniciada','ZIP तैयार; डाउनलोड शुरू'],
+ noBackup:['沒有可還原的已驗證備份。','No verified backup is available.','Aucune sauvegarde vérifiée disponible.','復元可能な検証済みバックアップがありません。','No hay una copia verificada disponible.','सत्यापित बैकअप उपलब्ध नहीं है।'],
+ badBackup:['備份格式、版本鏈或完整性驗證失敗，未還原。','Backup format, version chain or integrity check failed; nothing restored.','Format, chaîne de versions ou intégrité non valides ; rien restauré.','形式、バージョンチェーンまたは整合性の検証に失敗しました。復元していません。','Falló la verificación de formato, cadena o integridad; no se restauró nada.','प्रारूप, संस्करण शृंखला या अखंडता जाँच विफल; कुछ बहाल नहीं हुआ।'],
+ busyRoom:['聊天室仍在編輯或執行任務，請結束後重試或還原為新筆記。','A chat is still being edited or running a task. Finish it or restore as a new note.','Une discussion est en cours de modification ou exécution. Terminez ou restaurez une nouvelle note.','チャットを編集中または実行中です。終了するか新しいノートとして復元してください。','Hay un chat en edición o ejecución. Finaliza o restaura una nota nueva.','चैट में संपादन या कार्य जारी है। उसे समाप्त करें या नया नोट बहाल करें।'],
  full:['完整備份','Full backup','Sauvegarde complète','完全バックアップ','Copia completa','पूर्ण बैकअप'],
  differential:['差異備份','Differential backup','Sauvegarde différentielle','差分バックアップ','Copia diferencial','अंतर बैकअप'],
  incremental:['增量備份','Incremental backup','Sauvegarde incrémentale','増分バックアップ','Copia incremental','वृद्धिशील बैकअप'],
@@ -41,7 +65,7 @@ const words={
 export const backupText=(key,lang=0)=>words[key]?.[Number(lang)||0]||words[key]?.[0]||key;
 const icon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1"/></svg>';
 export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction,onImport,onChange,audit}){
- let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null;
+ let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,abortWork=null;
  const storageBusy=()=>storageControl?.setAttribute('aria-busy',String(picking||syncing));
  const t=k=>backupText(k,lang),make=(tag,cl,text)=>{const e=document.createElement(tag);if(cl)e.className=cl;if(text!==undefined)e.textContent=text;return e};
  const dialog=make('dialog','note-backup-dialog'),heading=make('h2'),body=make('div','note-backup-body'),status=make('p','note-backup-status');status.setAttribute('role','status');
@@ -50,13 +74,13 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  const actions=(...buttons)=>{const row=make('div','note-backup-actions');row.append(...buttons);return row};
  const get=async()=>{if(closed||!getDb())throw Error('SESSION_CLOSED');if(service)return service;if(!pending)pending=openBackupStore({actor,db:getDb(),getChats,alive:()=>!closed&&!!getDb(),onImport,onChange,audit}).then(s=>{if(closed){s.dispose();throw Error('SESSION_CLOSED')}return service=s}).catch(e=>{pending=null;throw e});return pending};
  const show=()=>{if(!dialog.open){if(interaction)interaction.open(dialog);else dialog.showModal()}};
- const err=e=>t(({BACKUP_CONFLICT:'conflict',BACKUP_FULL_REQUIRED:'fullRequired',BACKUP_RWXD_DENIED:'permissionHint',BACKUP_NATIVE_DENIED:'permissionHint',BACKUP_QUERY_REQUIRED:'permissionHint',BACKUP_NOT_MOUNTED:'missing',BACKUP_LIMIT:'limit',BACKUP_ATTACHMENT_LIMIT:'limit',VERSION_CONFLICT:'conflict'})[e?.code]||'error')+(e?.code?' ('+e.code+')':'');
- async function work(fn){
-  if(working||closed)return;working=true;dialog.setAttribute('aria-busy','true');status.textContent=t('working');for(const b of body.querySelectorAll('button'))b.disabled=true;
-  try{await fn()}catch(e){status.textContent=e.name==='AbortError'?'':err(e)}
-  finally{working=false;dialog.removeAttribute('aria-busy');for(const b of body.querySelectorAll('button'))b.disabled=false}
+ const err=e=>t(({BACKUP_CONFLICT:'conflict',BACKUP_FULL_REQUIRED:'fullRequired',BACKUP_RWXD_DENIED:'permissionHint',BACKUP_NATIVE_DENIED:'permissionHint',BACKUP_QUERY_REQUIRED:'permissionHint',BACKUP_NOT_MOUNTED:'missing',BACKUP_LIMIT:'limit',BACKUP_ATTACHMENT_LIMIT:'limit',VERSION_CONFLICT:'conflict',BACKUP_NOT_FOUND:'noBackup',BACKUP_INTEGRITY:'badBackup',BACKUP_INVALID:'badBackup',BACKUP_ZIP_INVALID:'badBackup',CHAT_ROOM_BUSY:'busyRoom',CHAT_TASK_PROTECTED:'busyRoom',MOUNT_CHANGED:'conflict'})[e?.code]||'error')+(e?.code?' ('+e.code+')':'');
+ async function work(fn,abort=null){
+  if(working||closed)return;working=true;abortWork=abort;dialog.setAttribute('aria-busy','true');status.textContent=t('working');for(const b of body.querySelectorAll('button'))b.disabled=!(abort&&b.hasAttribute('data-cancel-work'));
+  try{await fn()}catch(e){if(e.name==='AbortError'){status.textContent='';dialog.close()}else status.textContent=err(e)}
+  finally{working=false;abortWork=null;dialog.removeAttribute('aria-busy');for(const b of body.querySelectorAll('button'))b.disabled=false}
  }
- dialog.addEventListener('cancel',e=>{if(working)e.preventDefault()});
+ dialog.addEventListener('cancel',e=>{if(working){e.preventDefault();abortWork?.()}});
  function result(r){return t('imported')+' '+r.imported+' · '+t('kept')+' '+r.kept+(r.failed?' · '+t('failed')+' '+r.failed+(r.lastError?' ('+r.lastError+')':''):'')}
  const footer=make('div','note-repository-footer'),hint=make('p','note-repository-hint'),more=button('more',()=>void sync(true,true));hint.setAttribute('role','status');footer.append(hint,more);footer.hidden=true;
  function drawFooter(){footer.hidden=!repository?.enabled&&!notice;const label=notice?.result?result(notice.result):notice?.error?err(notice.error):notice?.key?t(notice.key):'';hint.textContent=[label,repository?.enabled&&(repository.more||repository.blocked)?t('partial'):'',repository?.blocked?t('failed')+' '+repository.blocked:''].filter(Boolean).join(' · ');hint.hidden=!hint.textContent;more.hidden=!repository?.enabled||!repository.more;more.disabled=syncing;more.textContent=t(syncing?'working':'more')}
@@ -77,6 +101,40 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  }
  function submitDialog(note,kind){if(working)return;heading.textContent=t(kind);status.textContent='';body.replaceChildren(make('p','',t(kind==='full'?'fullWarning':'diffWarning')),make('p','',t('warning')));
   body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))})),button('cancel',()=>{if(!working)dialog.close()})));show()
+ }
+ function restoreDialog(note){
+  if(working||closed)return;heading.textContent=t('restore');status.textContent='';body.replaceChildren(button('cancel',()=>dialog.close()));show();
+  void work(async()=>{
+   const preview=await(await get()).previewRestore(note);if(closed)return;
+   const locale=['zh-TW','en','fr','ja','es','hi'][lang]||'en';
+   const details=()=>[
+    make('p','',t('sourceNote')+': '+preview.name+' · '+preview.note),
+    make('p','',t('sourceTime')+': '+new Date(preview.modified).toLocaleString(locale)),
+    make('p','',t('sourceVersion')+': '+preview.format+' / '+preview.chain+' · SHA-256 '+preview.hash),
+    make('p','',Object.entries(preview.counts).map(([key,n])=>t(key)+' '+n).join(' · ')),
+    ...(preview.dirty?[make('p','',t('restoreDirty'))]:[])
+   ];
+   function confirm(mode){
+    heading.textContent=t(mode==='overwrite'?'overwrite':'newNote');status.textContent='';
+    body.replaceChildren(...details(),...(mode==='overwrite'?[make('p','',t('displaced')+': '+preview.displaced)]:[]),make('p','',t(mode==='overwrite'?'overwriteWarning':'newWarning')),actions(button('confirmRestore',()=>void work(async()=>{
+     await(await get()).restore(note,preview,mode);
+     status.textContent=t(mode==='overwrite'?'restored':'restoredNew');body.replaceChildren(button('close',()=>dialog.close()));
+    })),button('cancel',()=>dialog.close())));
+   }
+   status.textContent='';body.replaceChildren(...details(),actions(button('overwrite',()=>confirm('overwrite')),button('newNote',()=>confirm('new'))),button('cancel',()=>dialog.close()));
+  });
+ }
+ function zipDialog(note){
+  if(working||closed)return;heading.textContent=t('zip');status.textContent='';
+  const cancel=button('cancel',()=>{if(working)abortWork?.();else dialog.close()});cancel.dataset.cancelWork='true';
+  body.replaceChildren(make('p','',t('zipHint')),make('p','',t('warning')),actions(button('zip',()=>{
+   const controller=new AbortController();void work(async()=>{
+    const {blob,name}=await(await get()).downloadZip(note,{signal:controller.signal});controller.signal.throwIfAborted();if(closed)return;
+    const url=URL.createObjectURL(blob),link=make('a');link.href=url;link.download=name;dialog.append(link);
+    try{if(interaction)interaction.clickDownload(link);else link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+    status.textContent=t('zipReady');body.replaceChildren(button('close',()=>dialog.close()));
+   },()=>controller.abort())
+  }),cancel));show()
  }
  function bulkSummary(r){return [t('written')+' '+r.written,t('unchanged')+' '+r.unchanged,t('conflicts')+' '+r.conflicts,t('failed')+' '+r.failed,t('folderOnly')+' '+r.folderOnly,r.interrupted?t('interrupted'):''].filter(Boolean).join(' · ')}
  function bulkDialog(){
@@ -99,5 +157,5 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   b.onclick=()=>void openStorage();const apply=info=>{if(b.isConnected){flag.textContent=t(info.enabled?'enabled':'disabled')+(info.name?' · '+info.name:'');b.dataset.enabled=String(info.enabled);b.title=info.name||t('local')}};
   if(repository)apply(repository);void (async()=>{try{const info=await(await get()).info();repository=info;apply(info);drawFooter()}catch{}})();
  }
- return Object.freeze({decorate,footer,submitDialog,bulkDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;service?.dispose();dialog.remove();footer.remove()}});
+ return Object.freeze({decorate,footer,submitDialog,restoreDialog,zipDialog,bulkDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;abortWork?.();service?.dispose();dialog.remove();footer.remove()}});
 }

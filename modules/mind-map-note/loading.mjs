@@ -260,13 +260,35 @@ export function recoverOriginalNote(db,account,id,name){
 export function hasProjectKey(db,account,id){return transaction(db,[PROJECTS],'readonly',(tx,set)=>{
  const req=tx.objectStore(PROJECTS).getKey(projectKey(account,id));req.onsuccess=()=>set(req.result!==undefined);
 })}
-export function importBackupProject(db,row,nodes,edges,chunks){
+export function importBackupProject(db,row,nodes,edges,chunks,{replace=null,guard=()=>{}}={}){
  return transaction(db,[...STORES,...GRAPH_STORES],'readwrite',(tx,set)=>{
-  tx.objectStore(PROJECTS).add(row);addPostings(tx.objectStore(POSTINGS),row);
-  for(const node of nodes)tx.objectStore('map-nodes').add(node);
-  for(const edge of edges)tx.objectStore('map-edges').add(edge);
-  for(const [key,record] of chunks)tx.objectStore('map-file-data').add(record,key);
-  tx.objectStore('map-revisions').add({actor:row.accountId,note:row.id,revision:0,count:nodes.length});
-  advanceRevision(tx,row.accountId,set);
+  const projects=tx.objectStore(PROJECTS),revisions=tx.objectStore('map-revisions');
+  const ns=tx.objectStore('map-nodes'),es=tx.objectStore('map-edges'),prefix=[row.accountId,row.id];
+  const publish=()=>{try{
+   guard();if(replace){projects.put(row);revisions.put({actor:row.accountId,note:row.id,revision:replace.graph+1,count:nodes.length})}
+   else{projects.add(row);revisions.add({actor:row.accountId,note:row.id,revision:0,count:nodes.length})}
+   addPostings(tx.objectStore(POSTINGS),row);
+   for(const node of nodes)ns.add(node);
+   for(const edge of edges)es.add(edge);
+   for(const [key,record] of chunks)tx.objectStore('map-file-data').add(record,key);
+   advanceRevision(tx,row.accountId,set);
+  }catch(e){try{tx.abort()}catch{}}};
+  if(!replace){publish();return}
+  // Overwrite the live snapshot atomically, keeping displaced nodes, binary
+  // chunks and room references in the existing recycle stores. Restored IDs
+  // must be fresh; add() and CAS prevent silent collision or stale overwrite.
+  const current=projects.get(row.key);current.onsuccess=()=>{
+   if(!current.result||current.result.deletedAt||current.result.accountId!==row.accountId||(current.result.revision||0)!==replace.project){set(false);return}
+   const r=revisions.get(prefix);r.onsuccess=()=>{
+    if((r.result?.revision||0)!==replace.graph){set(false);return}
+    const range=IDBKeyRange.bound(prefix,[...prefix,[]],false,true),now=Date.now();
+    function archive(source,target,done,isEdge=false){
+     const req=source.openCursor(range);req.onsuccess=()=>{const c=req.result;if(!c){done();return}
+      if(isEdge)target.put(c.value);else target.add({...c.value,deletedAt:now});c.delete();c.continue();
+     };
+    }
+    archive(ns,tx.objectStore('map-trash-nodes'),()=>archive(es,tx.objectStore('map-trash-edges'),publish,true));
+   };
+  };
  });
 }

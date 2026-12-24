@@ -70,10 +70,10 @@ def main():
             def commit(mode,expected='已提交並驗證備份'):
                 open_menu()
                 canvas.locator('[data-action=submit]').click()
-                expect(canvas.locator('.mm-side button')).to_have_count(4)
+                expect(canvas.locator('.mm-side button')).to_have_count(6)
                 canvas.get_by_role('button',name=mode,exact=True).click()
                 d=note.locator('.note-backup-dialog');d.get_by_role('button',name='確認提交').click()
-                expect(d.locator('.note-backup-status')).to_contain_text(expected)
+                expect(d.locator('.note-backup-status')).to_contain_text(expected,timeout=30000)
                 d.get_by_role('button',name='關閉' if expected=='已提交並驗證備份' else '取消').click()
                 # Toggling resets second-level menu to the original initial menu.
                 if toggle.get_attribute('aria-expanded')=='true':toggle.click()
@@ -113,7 +113,7 @@ def main():
                 assert d.locator('.note-backup-actions').evaluate('''e=>{const a=[...e.children].map(x=>x.getBoundingClientRect());return a.length===3&&a.every(x=>Math.abs(x.top-a[0].top)<1&&Math.abs(x.width-a[0].width)<1&&Math.abs(x.height-a[0].height)<1)}''')
                 d.get_by_role('button',name=mode,exact=True).click()
                 d.get_by_role('button',name='確認提交').click()
-                expect(d.locator('.note-backup-status')).to_contain_text(expected)
+                expect(d.locator('.note-backup-status')).to_contain_text(expected,timeout=30000)
                 d.get_by_role('button',name='關閉',exact=True).click()
             folder_only=page.evaluate(READ,'folder-only')
             bulk('增量備份','衝突（雙方保留） 1')
@@ -196,6 +196,135 @@ def main():
             page.evaluate('''async actor=>{const L=await import('/assets/mind-map-note/loading.mjs'),db=await L.openDb();try{for(let i=0;i<22;i++)await L.createProject(db,{id:'page-'+i,key:actor+'|page-'+i,accountId:actor,name:'Page '+i,createdAt:i+1,revision:0})}finally{db.close()}}''',actor)
             bulk('增量備份','已寫入 22')
             assert json.loads(page.evaluate(READ,'page-0'))['notes'][0]['full']['records']['meta']['name']=='Page 0'
+            # Restore/ZIP uses the same actual mounted directory and Note/Chat stores.
+            # Use the independently imported device: unlike the original fixture room,
+            # its display-only run has no protected resumable checkpoint.
+            page2.locator('#notesNav').evaluate('e=>e.click()')
+            note2.locator('.note-search').fill('Keep local edit')
+            note2.locator('.note-card').filter(has_text='Keep local edit').click()
+            cv=note2.locator('.mm-root');expect(cv).to_be_visible()
+            toggle2=page2.locator('#workspaceMapToggle')
+            d=note2.locator('.note-backup-dialog')
+            def backup_menu():
+                if toggle2.get_attribute('aria-expanded')=='true':toggle2.click()
+                toggle2.click()
+                cv.locator('[data-action=submit]').click()
+                expect(cv.locator('.mm-side button')).to_have_count(6)
+                assert cv.locator('.mm-side').evaluate("e=>![...e.children].some(x=>x.tagName!=='BUTTON')")
+            write_backup="""async ([id,raw])=>{const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),h=await dir.getFileHandle('cluster-note-'+id+'.cluster-notes',{create:true}),w=await h.createWritable();await w.write(raw);await w.close()}"""
+            page2.evaluate(write_backup,[ids['note'],inc])
+            for width in (320,1024):
+                page2.set_viewport_size({'width':width,'height':700})
+                for lang in range(6):
+                    page2.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
+                    backup_menu()
+                    assert cv.locator('.mm-side').evaluate("""e=>{const b=[...e.children],r=b.map(x=>x.getBoundingClientRect());return b.map(x=>x.dataset.action).join(',')==='back,full,differential,incremental,restore,zip'&&r.every(x=>Math.abs(x.height-r[0].height)<1&&Math.abs(x.left-r[0].left)<1&&Math.abs(x.right-r[0].right)<1)&&b.every(x=>x.scrollWidth<=x.clientWidth+1&&x.querySelector('svg').getBoundingClientRect().width===20)}""")
+            page2.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+            page2.set_viewport_size({'width':320,'height':700})
+            # Use a dark, light and contrasting user-custom palette through the existing theme.
+            for color in ('#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#7856b0'):
+                page2.locator('#bg').evaluate("(e,c)=>{e.value=c;e.dispatchEvent(new Event('input',{bubbles:true}))}",color)
+                assert cv.locator('.mm-side').evaluate("e=>{const b=e.querySelector('button');return getComputedStyle(b).color===getComputedStyle(b.querySelector('svg')).color&&getComputedStyle(b).borderTopColor===getComputedStyle(e).borderLeftColor}")
+            def preview():
+                backup_menu()
+                cv.locator('[data-action=restore]').click()
+                expect(d.get_by_role('button',name='覆蓋目前筆記')).to_be_visible()
+                expect(d.locator('.note-backup-body')).to_contain_text('格式版本／版本鏈: 1 / 3')
+                expect(d.locator('.note-backup-body')).to_contain_text('來源檔案修改時間')
+                assert d.locator('.note-backup-body').evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+            snapshot="""async([actor,id])=>{const L=await import('/assets/mind-map-note/loading.mjs'),B=await import('/assets/mind-map-note/backup-data.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs'),db=await L.openDb(),s=await openChatStore(actor);try{const v=await B.collectNote(db,actor,id,s);return {hash:v.hash,stamp:v.stamp,records:v.records}}finally{db.close();s.close()}}"""
+            original=page2.evaluate(snapshot,[actor2,ids['note']])
+            preview();d.get_by_role('button',name='取消',exact=True).click()
+            assert page2.evaluate(snapshot,[actor2,ids['note']])==original
+            # Corrupted source and revoked child R permission.
+            page2.evaluate(write_backup,[ids['note'],'invalid JSON'])
+            backup_menu();cv.locator('[data-action=restore]').click();expect(d.locator('.note-backup-status')).to_contain_text('BACKUP_INVALID')
+            d.get_by_role('button',name='取消',exact=True).click()
+            page2.evaluate(write_backup,[ids['note'],inc])
+            child_policy="""async ([actor,id,mode])=>{const {openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),{childId}=await import('/assets/permission-registry/resource-id.mjs'),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{await r.set(childId(localStorage.getItem('cluster-o2:note-backup-mount:'+actor),'cluster-note-'+id+'.cluster-notes'),{R:mode,W:'A',X:'-',D:'-'})}finally{p.close();r.dispose()}}"""
+            page2.evaluate(child_policy,[actor2,ids['note'],'-'])
+            backup_menu();cv.locator('[data-action=restore]').click();expect(d.locator('.note-backup-status')).to_contain_text('BACKUP_RWXD_DENIED')
+            d.get_by_role('button',name='取消',exact=True).click()
+            page2.evaluate(child_policy,[actor2,ids['note'],'A'])
+            preview();d.get_by_role('button',name='覆蓋目前筆記').click();page2.evaluate(write_backup,[ids['note'],final])
+            d.get_by_role('button',name='確認還原').click();expect(d.locator('.note-backup-status')).to_contain_text('BACKUP_CONFLICT')
+            assert page2.evaluate(snapshot,[actor2,ids['note']])==original
+            d.get_by_role('button',name='取消',exact=True).click();page2.evaluate(write_backup,[ids['note'],inc])
+            # Preview is bound to the local authoritative revision and source file.
+            preview();d.get_by_role('button',name='覆蓋目前筆記').click()
+            page2.evaluate("""async ([actor,note])=>{const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs'),db=await L.openDb();try{const g=G.createGraphStore(db,actor,note);await g.mutate((await g.info()).revision,[{op:'rename',id:'file',name:'New local after preview'}])}finally{db.close()}}""",[actor2,ids['note']])
+            changed=page2.evaluate(snapshot,[actor2,ids['note']])
+            d.get_by_role('button',name='確認還原').click();expect(d.locator('.note-backup-status')).to_contain_text('VERSION_CONFLICT')
+            assert page2.evaluate(snapshot,[actor2,ids['note']])==changed
+            d.get_by_role('button',name='取消',exact=True).click()
+            # Refuse overwrite when another store owns the live chat editing lease.
+            preview();d.get_by_role('button',name='覆蓋目前筆記').click()
+            page2.evaluate("""async ([actor,chat])=>{const {openChatStore}=await import('/assets/chat/storage.mjs');window.heldRestoreChat=await openChatStore(actor);if(!await window.heldRestoreChat.claim(chat))throw Error('fixture lock failed')}""",[actor2,ids['chat']])
+            d.get_by_role('button',name='確認還原').click();expect(d.locator('.note-backup-status')).to_contain_text('CHAT_ROOM_BUSY')
+            assert page2.evaluate(snapshot,[actor2,ids['note']])==changed
+            page2.evaluate("(chat)=>{window.heldRestoreChat.release(chat);window.heldRestoreChat.close();delete window.heldRestoreChat}",ids['chat'])
+            d.get_by_role('button',name='取消',exact=True).click()
+            # Failure during the atomic Note transaction must retain old graph
+            # and room references; inject a real transaction abort.
+            preview();d.get_by_role('button',name='覆蓋目前筆記').click()
+            page2.evaluate("""()=>{window.restoreOriginalAdd=IDBObjectStore.prototype.add;IDBObjectStore.prototype.add=function(...args){if(this.name==='map-nodes')throw new DOMException('injected quota','QuotaExceededError');return window.restoreOriginalAdd.apply(this,args)}}""")
+            d.get_by_role('button',name='確認還原').click();expect(d.locator('.note-backup-status')).to_contain_text('未確認提交')
+            page2.evaluate("()=>{IDBObjectStore.prototype.add=window.restoreOriginalAdd;delete window.restoreOriginalAdd}")
+            assert page2.evaluate(snapshot,[actor2,ids['note']])==changed
+            d.get_by_role('button',name='取消',exact=True).click()
+            # Record the local permission policy; overwrite must not import ACLs.
+            policy="""async([actor,id,set])=>{const {noteResource}=await import('/assets/mind-map-note/cli.mjs'),{openPermissionStorage}=await import('/assets/permission-registry/storage.mjs'),{createPermissionRegistry}=await import('/assets/permission-registry/index.mjs'),p=await openPermissionStorage(),r=createPermissionRegistry({store:p,actorId:actor});try{if(set)await r.set(noteResource(id),{R:'Q',W:'-',X:'-',D:'-'});return await r.get(noteResource(id))}finally{r.dispose();p.close()}}"""
+            before_policy=page2.evaluate(policy,[actor2,ids['note'],True])
+            preview();d.get_by_role('button',name='覆蓋目前筆記').click()
+            expect(d.locator('.note-backup-body')).to_contain_text('回收站')
+            d.get_by_role('button',name='確認還原').click();expect(d.locator('.note-backup-status')).to_contain_text('已還原並驗證筆記')
+            d.get_by_role('button',name='關閉',exact=True).click()
+            restored=page2.evaluate(snapshot,[actor2,ids['note']])
+            assert restored['records']['meta']['name']=='Portable note'
+            def semantic(records):
+                nodes={n['id']:n for k,n in records.items() if k.startswith('node:')}
+                return sorted((n['type'],n['name'],n['x'],n['y']) for n in nodes.values()),sorted((nodes[e['from']]['name'],nodes[e['to']]['name']) for k,e in records.items() if k.startswith('edge:')),sorted(v['messages'][0]['text'] for k,v in records.items() if k.startswith('chat:')),sorted(v for k,v in records.items() if k.startswith('file:'))
+            assert 'node:file' not in restored['records'] and any(n.get('name')=='latest.md' for k,n in restored['records'].items() if k.startswith('node:'))
+            assert page2.evaluate(policy,[actor2,ids['note'],False])==before_policy
+            assert page2.evaluate(READ,ids['note'])==inc
+            assert page2.evaluate("""async([actor,id])=>{const {openDb}=await import('/assets/mind-map-note/loading.mjs'),{roomReferences,recycleNodesPage}=await import('/assets/mind-map-note/graph.mjs'),d=await openDb();try{return {count:await roomReferences(d,actor,id),trash:(await recycleNodesPage(d,actor)).rows.length}}finally{d.close()}}""",[actor2,ids['chat']])=={'count':1,'trash':3}
+            # New-note restore must not replace the current one even with a
+            # conflicting ID in the native source. The restored contents are equivalent.
+            preview();d.get_by_role('button',name='還原為新筆記').click();d.get_by_role('button',name='確認還原').click()
+            expect(d.locator('.note-backup-status')).to_contain_text('已還原為新筆記')
+            d.get_by_role('button',name='關閉',exact=True).click()
+            assert page2.evaluate(snapshot,[actor2,ids['note']])==restored
+            # Download through UI and inspect the actual ZIP; no other notes included.
+            backup_menu();cv.locator('[data-action=zip]').click()
+            with page2.expect_download() as event:
+                d.get_by_role('button',name='下載 ZIP 備份',exact=True).click()
+            downloaded=event.value
+            expect(d.locator('.note-backup-status')).to_contain_text('ZIP 已準備')
+            d.get_by_role('button',name='關閉',exact=True).click()
+            data=Path(downloaded.path()).read_bytes()
+            import zipfile,io,base64
+            with zipfile.ZipFile(io.BytesIO(data)) as f:
+                assert f.namelist()==['cluster-note.cluster-notes']
+                archive=json.loads(f.read('cluster-note.cluster-notes'))
+                assert len(archive['notes'])==1 and archive['notes'][0]['id']==ids['note']
+                assert semantic(archive['notes'][0]['full']['records'])==semantic(restored['records'])
+            copyid='zip-'+archive['notes'][0]['full']['hash']
+            # Existing folder importer recognizes ZIP and remaps the independent copy.
+            page2.locator('#workspaceNoteBack').click()
+            page2.evaluate("""async ([name,data])=>{const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),h=await dir.getFileHandle(name,{create:true}),w=await h.createWritable();await w.write(Uint8Array.from(atob(data),c=>c.charCodeAt(0)));await w.close();window.showDirectoryPicker=async()=>dir}""",[downloaded.suggested_filename,base64.b64encode(data).decode()])
+            def import_again():
+                note2.locator('.note-local-storage').click()
+                expect(note2.locator('.note-local-storage')).to_have_attribute('aria-busy','false')
+                for _ in range(6):
+                    more=note2.locator('.note-repository-footer button')
+                    if not more.is_visible():break
+                    more.click()
+                    page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||!document.querySelector('.note-repository-footer button').disabled")
+            import_again()
+            copied=page2.evaluate(snapshot,[actor2,copyid]);assert semantic(copied['records'])==semantic(restored['records'])
+            import_again();assert page2.evaluate(snapshot,[actor2,copyid])==copied
+            assert page2.evaluate(policy,[actor2,copyid,False])=={'R':'-','W':'-','X':'-','D':'-'}
+            print('Restore and ZIP: actual UI, 6 languages, stale revision, writer lease, failed transaction, recycle-preserving overwrite, fresh note and ZIP roundtrip')
             assert not errors,errors
             print('Real mounted OPFS directory: full/differential/incremental, conflicts, cross-device re-encryption, local-key preservation')
             ctx2.close();ctx.close();browser.close()

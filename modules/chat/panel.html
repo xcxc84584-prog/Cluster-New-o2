@@ -235,7 +235,10 @@ try{
 }catch{}
 function action(a){if(fileIO&&selectionMode)return;if(selectionMode&&(a.startsWith('view:')||a==='main'))endSelect();if(sets()[a]){menu=a;if(a==='main'&&view!=='chat'){switchLibraryView('chat')}renderMenu(true);return}if(a.startsWith('view:')){menu='chat';open=true;switchLibraryView(a.slice(5));renderMenu(true);return}switch(a){case'chatHistory':void historyUI.open();break;case'config':openConfig();break;case'usage':openUsage();break;case'enter':enter=!enter;renderMenu();break;case'attach':$('attachInput').click();break;case'import':if(!hasWork())$('zipInput').click();else setNotice('runningChat');break;case'export':exportZIP();break;case'markdown':exportMarkdown();break}}
 let noticeKey='',noticeDetail='';
-function renderNotice(){$('notice').textContent=noticeKey?t(noticeKey)+(noticeDetail?' · '+noticeDetail:''):''}
+function renderNotice(){
+ const specific=attachmentErrorCopy(noticeDetail);
+ $('notice').textContent=noticeKey?(specific&&(noticeKey==='apiError'||noticeKey==='attachmentPrepareFailed')?specific:t(noticeKey))+(noticeDetail?' · '+noticeDetail:''):'';
+}
 function setNotice(k='',detail=''){noticeKey=k;noticeDetail=detail;renderNotice()}
 function localize(){renderReplicaComposer();renderDetached();renderNotice();localizeMessageEditor();document.documentElement.lang=lang==='zh'?'zh-Hant':lang;document.querySelectorAll('[data-t]').forEach(e=>e.textContent=t(e.dataset.t));document.querySelectorAll('[data-icon]').forEach(e=>e.innerHTML=icon(e.dataset.icon));document.querySelectorAll('.close').forEach(e=>{e.innerHTML=icon('close');e.setAttribute('aria-label',t('close'))});$('key').placeholder='API KEY';renderSendState();$('billDownload').innerHTML=icon('download');$('billDownload').append(document.createTextNode(t('download')));renderMenu();renderUsage();renderMessages();renderBinding();renderRange();$('historyButton').innerHTML=icon('history');$('historyButton').title=t('chatHistory');$('historyButton').setAttribute('aria-label',t('chatHistory'));$('newChat').innerHTML=icon('newChat');$('newChat').setAttribute('aria-label',t('newChat'));$('newChat').title=t('newChat');syncChatName();renderModelOptions();historyUI.localize();imageViewer.localize();markdownViewer.setLanguage(lang);pdfViewer.setLanguage(lang);textViewer.setLanguage(lang);codeEditor?.setLanguage(lang);attachmentCards.localize();renderPending();syncModel()}
 $('plus').innerHTML=icon('plus');$('send').innerHTML=icon('send');$('plus').onclick=()=>{if(roomObserver||yieldingRoom)return;open=!open;if(!open)menu='main';renderMenu()};document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>$ (b.dataset.close).close());
@@ -257,7 +260,7 @@ window.addEventListener('resize',resize);$('msg').onkeydown=e=>{if(roomObserver|
 function renderPending(){
  const root=$('pending');root.replaceChildren();
  if(pending.length)root.append(attachmentCards.render(pending,{pending:true,canAppend:true}));
- resize();
+ resize();renderSendState();
 }
 async function readLocalAttachment(f){
  const descriptor={name:f.name,type:f.type,size:f.size};
@@ -270,6 +273,7 @@ async function readLocalAttachment(f){
  return {...descriptor,data};
 }
 function checkAttachmentSelection(existing,files){
+ if(existing.length+files.length>STORAGE_POLICY.attachmentGroupFiles)throw Object.assign(Error('ATTACHMENT_LIMIT'),{code:'ATTACHMENT_LIMIT'});
  let total=existing.reduce((n,f)=>n+f.size,0);
  for(const f of files){
   total+=f.size;
@@ -280,12 +284,17 @@ function checkAttachmentSelection(existing,files){
 $('attachInput').onchange=async()=>{
  const input=$('attachInput'),files=Array.from(input.files||[]);input.value='';
  if(!ready||roomObserver||hasWork()||!files.length)return;
- fileIO=true;
+ const earlier=pending,id=chatId,target=store;fileIO=true;renderSendState();setNotice('attachmentPreparing');
  try{
-  for(const f of files){checkAttachmentSelection(pending,[f]);pending.push(await readLocalAttachment(f));}
+  checkAttachmentSelection(earlier,files);
+  const staged=[];
+  for(const f of files)staged.push(await readLocalAttachment(f));
+  if(!ready||disposed||roomObserver||id!==chatId||target!==store||earlier!==pending)throw Error('ATTACHMENT_TARGET_CHANGED');
+  pending=[...earlier,...staged];
+  await saveChat();await flushChat();
   setNotice();
- }catch{setNotice('error')}
- finally{fileIO=false;renderPending();saveChat();}
+ }catch(e){if(!disposed&&id===chatId&&target===store&&!roomObserver){pending=earlier;setNotice(storageFailed?'storageError':'attachmentPrepareFailed',e.code||'');}}
+ finally{if(id===chatId&&target===store){fileIO=false;if(!disposed)renderPending();}}
 };
 async function appendCollectionFiles(target,files,current){
  const room=chatId,m=target.message,prior=target.pending?pending:m?.files;
@@ -295,7 +304,7 @@ async function appendCollectionFiles(target,files,current){
  checkAttachmentSelection(prior,files);
  const selector=m?'.msgrow[data-seq="'+m._seq+'"]':null;
  const setFiles=next=>{if(target.pending)pending=next;else m.files=next;};
- fileIO=true;
+ fileIO=true;renderSendState();
  try{
   await flushChat();
   const additions=[];
@@ -313,9 +322,9 @@ async function appendCollectionFiles(target,files,current){
   const owner=(m?$('workspace').querySelector(selector):$('pending'))?.querySelector('.attachment-group');
   auditAttachment('APPEND');
   return {files:next,owner};
- }finally{fileIO=false;}
+ }finally{fileIO=false;renderSendState();}
 }
-function send(){const value=$('msg').value;if(!value.trim()&&!pending.length)return;messages.push({role:'user',format:'md',text:value,files:pending,time:new Date().toISOString(),favorite:false});pending=[];syncChatName();$('msg').value='';view='chat';renderPending();renderMessages();renderMenu();setNotice();$('workspace').scrollTop=$('workspace').scrollHeight}$('send').onclick=send;
+function send({runId=null,modelAttachments=false}={}){const value=$('msg').value;if(!value.trim()&&!pending.length)return;messages.push({role:'user',format:'md',text:value,files:pending,time:new Date().toISOString(),favorite:false,...(runId?{modelTaskId:runId}:{}),...(modelAttachments?{modelAttachments:true,modelAttachmentIds:pending.map(f=>f._file)}:{})});pending=[];syncChatName();$('msg').value='';view='chat';renderPending();renderMessages();renderMenu();setNotice();$('workspace').scrollTop=$('workspace').scrollHeight}$('send').onclick=send;
 function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);modalGuard.clickDownload(a);a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function fileMime(file){
  if(/\.pdf$/i.test(file.name))return 'application/pdf';
@@ -1088,7 +1097,7 @@ function renderSendState(){
   sendButton.dataset.mode=mode;
  }
  sendButton.setAttribute('aria-label',label);sendButton.title=label;
- sendButton.disabled=!ready||switching||(!active&&!roomObserver&&storageFailed)||(roomObserver&&replicaMessage===3);
+ sendButton.disabled=!ready||switching||(!active&&!roomObserver&&(storageFailed||fileIO||sending||configuring))||(roomObserver&&replicaMessage===3);
 }
 function canDetachRun(entry){
  return Boolean(entry?.eligible&&entry.requestStarted&&entry.phase==='MODEL_PENDING'&&
@@ -1962,12 +1971,16 @@ function drawRun(){
   h.innerHTML=icon('agent')+'<span>'+runStateLabel(run)+'</span><small>'+runTokenLabel(run)+'</small><span></span>';
   if(run===log&&waitingForTool(run)){h.children[1].textContent=toolWaitWords[lang]||toolWaitWords.en;el.dataset.waitingForTool='true';}
   const expanded=run===log?!collapsed:!!run.expanded;h.lastElementChild.textContent=expanded?'⌃':'⌄';h.onclick=()=>{if(run===log)collapsed=!collapsed;else run.expanded=!expanded;drawRun()};el.append(h);
+  if(canRetryAttachment(run)){
+   const retry=document.createElement('button');retry.type='button';retry.className='md-copy';retry.dataset.retryAttachment='true';
+   retry.textContent=t('retryAttachment');retry.onclick=()=>void retryAttachmentRun(run);el.append(retry);
+  }
   if(canResume(run)){const resumeButton=document.createElement('button');resumeButton.type='button';resumeButton.className='md-copy';resumeButton.textContent=t('resumeTask');resumeButton.onclick=()=>void resumeRun();el.append(resumeButton);}
   if(run===log&&!roomObserver&&waitingForTool(run)){const stop=document.createElement('button');stop.type='button';stop.className='md-copy';stop.textContent=t('stop');stop.onclick=()=>void cancelWaitingTool(run);el.append(stop);}
   if(run.state===2&&run.errorCode&&run.errorCode!=='DAILY_QUOTA_EXCEEDED'){
    const diag=document.createElement('small');diag.className='rundiag';diag.setAttribute('role','status');
    diag.style.cssText='display:block;padding:6px 10px;opacity:.88;color:inherit;overflow-wrap:anywhere;word-break:break-word;font-size:12px;border-top:1px solid var(--control-border,rgba(128,128,128,.25))';
-   const d=run.errorDiagnostic||{},ew=runExtraWords(),parts=[run.errorCode];
+   const d=run.errorDiagnostic||{},ew=runExtraWords(),parts=[attachmentErrorCopy(run.errorCode),run.errorCode].filter(Boolean);
    if(d.stage)parts.push(ew[5]+': '+d.stage);
    if(typeof d.retryable==='boolean')parts.push(d.retryable?ew[3]:ew[4]);
    if(d.reason)parts.push(d.reason);
@@ -2001,31 +2014,103 @@ function updateRuntimeVisibility(){
 }
 window.clusterChatSurfaceVisible=value=>{chatSurfaceVisible=Boolean(value);updateRuntimeVisibility();};
 document.addEventListener('visibilitychange',updateRuntimeVisibility,{signal:outsideMenu.signal});
-const sourceHasAttachments=messages=>messages.at(-1)?.files?.length>0;
 const originalSend=send;
+let sendGate=null;
+function enterSendGate(){
+ const gate=Symbol('send');sendGate=gate;sending=true;renderSendState();return gate;
+}
+function leaveSendGate(gate){
+ if(sendGate!==gate)return;
+ sendGate=null;sending=false;if(!disposed)renderSendState();
+}
+function modelRunSnapshot(id,runId,config){
+ return profileSnapshot({taskId:runId,actorId:host.actor,roomId:id,modelId:config.modelId||webModelId||CHAT_POLICY.defaultWebModel,profileLevel:config.profileLevel,modelMode:config.model});
+}
+function archiveRun(id){
+ if(runs[id]){
+  const previous=runs[id];if(previous.checkpoint){const {history,contexts,supportsReview,...meta}=previous.checkpoint;previous.checkpoint=meta;}
+  (archivedRuns[id]||=[]).push(previous);
+ }
+}
+function stageAttachmentRun(id,runId,snapshot){
+ // Persist this task identity in the same room transaction as its user message.
+ // If the browser closes before request admission, a deliberate retry uses the
+ // already stored message; no page reload or handoff triggers model work.
+ archiveRun(id);
+ log=runs[id]={id:runId,chat:id,state:2,tokens:null,usageRounds:[],rows:[],snapshot,
+  configRevision:bound.revision,chainId:CHAT_POLICY.chainId,checkpoint:{status:'NOT_SUBMITTED'},
+  outcome:'FAILED',errorCode:'CHAT_ATTACHMENT_NOT_SUBMITTED'};
+}
+async function sendPersistedRun({id,config,runId,snapshot,gate}){
+ const target=store;
+ await saveChat();await flushChat();
+ const source=await target.recentMessages(id,snapshot.effectiveLimits.history);
+ if(!ready||disposed||id!==chatId||target!==store||roomObserver)throw Error('CHAT_ROOM_CHANGED');
+ // Retry excludes the previous partial answer in model context, but never
+ // deletes the user-visible transcript or changes the original attachment.
+ const failedAttachments=new Set(source.filter(m=>m.role==='user'&&m.modelAttachments&&!m.modelAttachmentDelivered&&m.modelTaskId!==runId).map(m=>m.modelTaskId).filter(Boolean));
+ leaveSendGate(gate);
+ await executeRun({id,config,runId,snapshot,source:source.filter(m=>!m.modelRetryExcluded&&!failedAttachments.has(m.runId)&&(!m.modelAttachments||m.modelAttachmentDelivered||m.modelTaskId===runId))});
+}
 send=async function(){
  if(roomObserver||yieldingRoom||switching)return;
  if(attachedRun){if(localTaskRuntime.cancel(chatId))saveChat();return}
  if(localTaskRuntime.full){setNotice('runningChat');return}
  if(!ready||roomObserver||storageFailed||sending||configuring||switching||fileIO)return;
- chatWindowEnd=null;virtualForceTail=true;const before=messages.length;originalSend();if(messages.length===before){virtualForceTail=false;return;}sending=true;saveChat();await saving;sending=false;
- if(storageFailed||bound.model==='none')return;
- if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return}
- if(sourceHasAttachments(messages)){setNotice('attachmentsLocal');return}
- const id=chatId,config={...bound,key:secrets.get(id)||''},runId=crypto.randomUUID();
- // Sending a new prompt replaces a paused task, never authorizes its tools.
- const prior=runs[id];
- if(prior?.checkpoint?.status==='TOOL_READY'){
-  if(!await cancelWaitingTool(prior))return;
- }
- messages.at(-1).modelTaskId=runId;
- const snapshot=profileSnapshot({taskId:runId,actorId:host.actor,roomId:id,modelId:bound.modelId||webModelId||CHAT_POLICY.defaultWebModel,profileLevel:bound.profileLevel,modelMode:bound.model});
- let source;
- sending=true;
- try{source=await store.recentMessages(id,snapshot.effectiveLimits.history)}catch{setNotice('storageError');return}finally{sending=false}
- if(!ready||id!==chatId)return;
- await executeRun({id,config,runId,snapshot,source});
+ if(!$('msg').value.trim()&&!pending.length)return;
+ if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return;}
+ const prior=runs[chatId];
+ if(prior?.checkpoint?.status==='TOOL_READY'&&!await cancelWaitingTool(prior))return;
+ if(!ready||disposed||roomObserver||!$('msg').value.trim()&&!pending.length)return;
+ const id=chatId,config={...bound,key:secrets.get(id)||''},byok=isByok(config.model),modelAttachments=byok&&pending.length>0;
+ const localOnly=bound.model==='none'||(!byok&&pending.length>0);
+ const runId=localOnly?null:crypto.randomUUID();
+ const snapshot=runId?modelRunSnapshot(id,runId,config):null;
+ const gate=enterSendGate();
+ try{
+  for(const f of pending)f._file||=crypto.randomUUID();
+  chatWindowEnd=null;virtualForceTail=true;originalSend({runId,modelAttachments});
+  if(modelAttachments)stageAttachmentRun(id,runId,snapshot);
+  if(localOnly){await saveChat();await flushChat();if(bound.model!=='none')setNotice('attachmentsLocal');return;}
+  await sendPersistedRun({id,config,runId,snapshot,gate});
+ }catch(e){if(!disposed&&id===chatId){setNotice('storageError');drawRun();}}
+ finally{leaveSendGate(gate);}
 };
+function retryTrigger(run){
+ const last=messages.findLast(m=>m.role==='user');
+ return last?.modelAttachments&&last.files?.some(f=>last.modelAttachmentIds?.includes(f._file))&&last.modelTaskId===run?.id?last:null;
+}
+function canRetryAttachment(run){
+ return !roomObserver&&!storageFailed&&run===log&&run?.state===2&&retryTrigger(run)&&
+  !['ROUND_READY','TOOL_READY'].includes(run.checkpoint?.status);
+}
+async function retryAttachmentRun(run){
+ if(!canRetryAttachment(run)||hasWork()||localTaskRuntime.full)return;
+ if(!isByok(bound.model)||!secrets.has(chatId)){setNotice('rebind');return}
+ const trigger=retryTrigger(run),id=chatId;
+ // Unknown provider outcomes must never be retried automatically, even when a
+ // browser reopens. An explicit, guarded confirmation warns of possible usage.
+ if(run.outcome!=='FAILED'&&run.checkpoint?.status!=='NOT_SUBMITTED'){
+  const ok=await new Promise(resolve=>{
+   const close=()=>resolve(false);confirmation.addEventListener('close',close,{once:true});
+   confirmation.querySelector('header').textContent=t('retryAttachment');
+   confirmation.querySelector('p').textContent=t('retryAttachmentUnknown');
+   const cancel=button('close',ops().cancel,()=>confirmation.close(),'tool');
+   const retry=button('send',t('retryAttachment'),()=>{confirmation.removeEventListener('close',close);confirmation.close();resolve(true)},'tool');
+   confirmation.querySelector('.opgrid').replaceChildren(cancel,retry);openOperation(confirmation);cancel.focus();
+  });
+  if(!ok||id!==chatId||!canRetryAttachment(run)||hasWork())return;
+ }
+ const config={...bound,key:secrets.get(id)||''},runId=crypto.randomUUID(),snapshot=modelRunSnapshot(id,runId,config);
+ const gate=enterSendGate();
+ try{
+  for(const m of messages)if(m.role==='assistant'&&m.runId===run.id)m.modelRetryExcluded=true;
+  trigger.modelTaskId=runId;trigger.modelAttachmentDelivered=false;
+  stageAttachmentRun(id,runId,snapshot);
+  await sendPersistedRun({id,config,runId,snapshot,gate});
+ }catch{if(!disposed&&id===chatId){setNotice('storageError');drawRun();}}
+ finally{leaveSendGate(gate);}
+}
 const canResume=run=>!roomObserver&&run===log&&run?.state===2&&['ROUND_READY','TOOL_READY'].includes(run.checkpoint?.status)&&run.snapshot?.profileVersion===PROFILE_VERSION&&run.configRevision===bound.revision&&run.snapshot.modelMode===bound.model&&remainingMs(run.snapshot)>0;
 async function cancelWaitingTool(run){
  if(!ready||hasWork()||roomObserver||run!==log||!waitingForTool(run))return false;
@@ -2052,13 +2137,10 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  const execution=localTaskRuntime.start({roomId:id,taskId:runId});if(!execution)return;
  if(resume){log=runs[id];log.state=0;delete log.stopReason;delete log.errorCode;delete log.errorDiagnostic;delete log.outcome;}
  else{
-  if(runs[id]){
-   // Never archive tool continuation payloads. Preserve only metadata/receipts.
-   const previous=runs[id];if(previous.checkpoint){const {history,contexts,supportsReview,...meta}=previous.checkpoint;previous.checkpoint=meta;}
-   (archivedRuns[id]||=[]).push(previous);
-  }
+  if(runs[id]?.id!==runId)archiveRun(id);
   log=runs[id]={id:runId,chat:id,state:0,tokens:null,usageRounds:[],rows:[],snapshot,configRevision:bound.revision,chainId:CHAT_POLICY.chainId,checkpoint:null};
  }
+
  collapsed=false;saveChat();drawRun();
  const existing=resume?messages.find(m=>m.runId===runId&&m.role==='assistant'):null;
  const answer=existing||{role:'assistant',format:'md',text:'',files:[],time:new Date().toISOString(),favorite:false,runId};
@@ -2099,7 +2181,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  const artifactTarget={id:runId,choose:()=>answer,attach:addAnswer};
  let paused=false;
  try{
- const outcome=await linker.run({beforeToolRound:canContinue,messages:source,config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),emit:event=>{
+ const outcome=await linker.run({beforeToolRound:canContinue,messages:source,readAttachment:async f=>{needsRoom();const full=await originStore.file(id,f);needsRoom();return full;},config,snapshot,resume,signal:execution.signal,runId,checkpoint:async state=>{entry.phase=state.status;if(state.status==='MODEL_PENDING')entry.requestStarted=false;run.checkpoint=state;await persist();await flush();},artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),emit:event=>{
   if(disposed||!execution.current())return;
   if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
   if(event.type==='snapshot'){run.snapshot=event.snapshot;persist();}
@@ -2141,7 +2223,10 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
 
  },publish:async()=>{
   if(disposed||!execution.current())return;
-  execution.signal.throwIfAborted();addAnswer();run.state=1;run.outcome='COMPLETE';if(foreground())collapsed=true;await persist();await flush();
+  execution.signal.throwIfAborted();addAnswer();run.state=1;run.outcome='COMPLETE';
+  const trigger=taskMessages().find(m=>m.role==='user'&&m.modelTaskId===runId);
+  if(trigger?.modelAttachments)trigger.modelAttachmentDelivered=true;
+  if(foreground())collapsed=true;await persist();await flush();
  },getOutput:()=>answer.text});
  if(outcome?.paused){
   paused=true;run.state=2;await persist();await flush();
@@ -2200,6 +2285,30 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
 $('send').onclick=()=>roomObserver?void takeOverRoom():void send();
 const labels={zh:['實際 API 模型 ID','驗證成功','需要重新綁定金鑰','模型 API 錯誤','儲存失敗，停止送出','附件僅保存本地，未傳給模型','停止','生成已停止','請先完成當前任務','每日額度','此帳號在此瀏覽器的全域用量'],en:['Actual API model ID','Verified','Rebind API key','Model API error','Storage failed; sending stopped','Attachments are local only, not sent','Stop','Generation stopped','Finish current task first','Daily quota','Account-wide usage in this browser'],fr:['ID réel du modèle API','Vérifié','Relier la clé API','Erreur API','Échec du stockage','Pièces jointes locales uniquement','Arrêter','Génération arrêtée','Terminer la tâche en cours','Quota quotidien','Usage du compte dans ce navigateur'],ja:['実際のAPIモデルID','検証済み','APIキーを再設定','モデルAPIエラー','保存失敗・送信停止','添付はローカルのみ','停止','生成を停止','現在のタスクを完了してください','日次上限','このブラウザーでのアカウント全体の使用量'],es:['ID real del modelo API','Verificado','Vincular clave API','Error de API','Error de almacenamiento','Adjuntos solo locales','Detener','Generación detenida','Termina la tarea actual','Cuota diaria','Uso de la cuenta en este navegador'],hi:['वास्तविक API मॉडल ID','सत्यापित','API कुंजी फिर जोड़ें','मॉडल API त्रुटि','भंडारण विफल','अटैचमेंट केवल स्थानीय','रोकें','निर्माण रुका','पहले मौजूदा कार्य पूरा करें','दैनिक सीमा','इस ब्राउज़र में खाते का कुल उपयोग']};
 for(const [l,v] of Object.entries(labels))Object.assign(dict[l],Object.fromEntries(['modelId','verified','rebind','apiError','storageError','attachmentsLocal','stop','stopped','runningChat','dailyQuota','totalDescription'].map((k,i)=>[k,v[i]])));
+const attachmentErrorKeys=Object.freeze({
+ CHAT_ATTACHMENT_FORMAT_UNSUPPORTED:'attachmentFormat',CHAT_ATTACHMENT_BYTES_INVALID:'attachmentInvalid',
+ CHAT_ATTACHMENT_LIMIT:'attachmentLimits',ATTACHMENT_LIMIT:'attachmentLimits',
+ CHAT_ATTACHMENT_BYOK_REQUIRED:'attachmentByok',CHAT_MODEL_ATTACHMENT_UNSUPPORTED:'attachmentModel',
+ CHAT_MODEL_ATTACHMENT_REJECTED:'attachmentRejected',CHAT_ATTACHMENT_MISSING:'attachmentMissing',
+ CHAT_ATTACHMENT_NO_MODEL_INPUT:'attachmentNoInput',CHAT_ATTACHMENT_NOT_SUBMITTED:'attachmentNotSubmitted',
+});
+function attachmentErrorCopy(code){return Object.hasOwn(attachmentErrorKeys,code)?t(attachmentErrorKeys[code]):''}
+for(const [l,copy] of Object.entries({
+ zh:['不支援此附件格式。請選擇相容的檔案。','附件損壞或為空檔。','附件超出大小或數量限制。請減少檔案。','傳送附件需要個人 API Key。','模型不支援此附件類型。請選擇相容模型。','供應商拒絕附件。請檢查檔案及模型能力。','附件無法讀取或驗證失敗。','沒有可傳送的文字或附件。','請求尚未送出。可重試已儲存的訊息。'],
+ en:['Unsupported attachment format. Choose a compatible file.','Attachment is invalid or empty.','Attachment size or count limit exceeded. Select fewer or smaller files.','Sending attachments requires a personal API key.','Model does not support this attachment type. Choose a compatible model.','Provider rejected the attachment. Check the file and model capabilities.','Attachment could not be read or verified.','No sendable text or attachment.','Request not submitted. Retry the saved message.'],
+ fr:['Format non pris en charge. Choisissez un fichier compatible.','Pièce jointe invalide ou vide.','Limite de taille ou de nombre dépassée. Réduisez les fichiers.','Une clé API personnelle est requise pour les pièces jointes.','Type de pièce jointe non pris en charge par ce modèle. Choisissez un modèle compatible.','Pièce jointe refusée. Vérifiez le fichier et le modèle.','Lecture ou vérification impossible.','Aucun texte ni fichier à envoyer.','Requête non envoyée. Réessayez le message enregistré.'],
+ ja:['未対応の添付形式です。対応ファイルを選択してください。','添付が破損しているか空です。','添付の容量または個数制限を超えています。ファイルを減らしてください。','添付の送信には個人のAPIキーが必要です。','モデルがこの添付形式に対応していません。対応モデルを選択してください。','プロバイダーが添付を拒否しました。ファイルとモデルを確認してください。','添付の読み込みまたは検証に失敗しました。','送信できる文字や添付がありません。','リクエスト未送信です。保存済みメッセージを再試行できます。'],
+ es:['Formato de adjunto no compatible. Elige un archivo compatible.','El adjunto no es válido o está vacío.','Límite de tamaño o número superado. Reduce los archivos.','Enviar adjuntos requiere una clave API personal.','El modelo no admite este tipo de adjunto. Elige un modelo compatible.','El proveedor rechazó el adjunto. Comprueba el archivo y el modelo.','No se pudo leer o verificar el adjunto.','No hay texto ni adjunto para enviar.','Solicitud no enviada. Reintenta el mensaje guardado.'],
+ hi:['अटैचमेंट प्रारूप समर्थित नहीं है। संगत फ़ाइल चुनें।','अटैचमेंट अमान्य या खाली है।','आकार या संख्या सीमा पार हुई। कम या छोटी फ़ाइलें चुनें।','अटैचमेंट भेजने के लिए व्यक्तिगत API कुंजी चाहिए।','मॉडल इस प्रकार का अटैचमेंट नहीं पढ़ सकता। संगत मॉडल चुनें।','प्रदाता ने अटैचमेंट अस्वीकार किया। फ़ाइल और मॉडल जाँचें।','अटैचमेंट पढ़ा या सत्यापित नहीं जा सका।','भेजने योग्य टेक्स्ट या अटैचमेंट नहीं है।','अनुरोध नहीं भेजा गया। सहेजे गए संदेश को फिर भेजें।'],
+}))Object.assign(dict[l],Object.fromEntries(['attachmentFormat','attachmentInvalid','attachmentLimits','attachmentByok','attachmentModel','attachmentRejected','attachmentMissing','attachmentNoInput','attachmentNotSubmitted'].map((k,i)=>[k,copy[i]])));
+for(const [l,copy] of Object.entries({
+ zh:['正在準備附件…','附件準備失敗，請重新選取。','重試附件訊息','上次請求結果不明，重試可能再次產生用量。確定重試？'],
+ en:['Preparing attachments…','Attachment preparation failed. Select again.','Retry attachment message','Last request outcome is uncertain. Retrying may incur additional usage. Continue?'],
+ fr:['Préparation des pièces jointes…','Échec de préparation. Sélectionnez à nouveau.','Réessayer le message joint','Résultat précédent incertain. Réessayer peut entraîner une consommation supplémentaire. Continuer ?'],
+ ja:['添付ファイルを準備中…','添付の準備に失敗しました。選び直してください。','添付メッセージを再試行','前回の結果は不明です。再試行で追加利用量が発生する場合があります。続けますか？'],
+ es:['Preparando adjuntos…','Error al preparar adjuntos. Vuelve a seleccionar.','Reintentar mensaje adjunto','Resultado anterior incierto. Reintentar puede generar consumo adicional. ¿Continuar?'],
+ hi:['अटैचमेंट तैयार हो रहे हैं…','अटैचमेंट तैयार नहीं हुए। फिर चुनें।','अटैचमेंट संदेश पुनः भेजें','पिछला परिणाम अज्ञात है। दोबारा भेजने पर अतिरिक्त उपयोग हो सकता है। जारी रखें?']
+}))Object.assign(dict[l],Object.fromEntries(['attachmentPreparing','attachmentPrepareFailed','retryAttachment','retryAttachmentUnknown'].map((k,i)=>[k,copy[i]])));
 for(const [l,copy] of Object.entries({
  zh:'剩餘Token額度不足以完成任務', en:'Not enough tokens left to complete the task.',
  fr:'Solde de jetons insuffisant pour terminer la tâche.', ja:'タスクを完了するための残りトークンが不足しています。',

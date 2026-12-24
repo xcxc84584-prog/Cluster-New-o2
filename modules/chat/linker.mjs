@@ -1,12 +1,13 @@
-import {CHAT_POLICY,PROFILE_ERRORS,resolveProfile,remainingMs,fault,byteSize} from "../core/ai-profile.mjs";
+import {CHAT_POLICY,PROFILE_ERRORS,resolveProfile,remainingMs,fault,byteSize,isByok} from "../core/ai-profile.mjs";
 import {PDF_VISION_POLICY} from '../core/ai-main-core.mjs';
 import {processInput} from './ai-io-processor/input.mjs';
+import {prepareUserAttachmentContent} from './ai-io-processor/model-attachments.mjs';
 import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailure} from './wps-linker.mjs';
 import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
- return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true}){
+ return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null}){
   const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),failedTools=new Map(),imageTaskFaults=new Map(),activityThrottle=createActivityThrottle();
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
   const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
@@ -48,12 +49,18 @@ export function createChatLinker({request,tool,audit=()=>true}){
     audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
    }else{
     log('chain','STARTED');await checkpointState('STARTED');log('input','STARTED');const input=await processInput(messages.filter(m=>m.quotaStopped!==true).slice(-limits.history),{runId});log('input','SUCCESS');
-    history=input.map(m=>{
+    const attachments=isByok(config.model)&&input.some(m=>m.role==='user'&&m.modelAttachments===true&&m.files?.length)?
+     await prepareUserAttachmentContent(input,{readFile:readAttachment||(()=>{throw fault('CHAT_ATTACHMENT_MISSING')}),limit:limits.requestBytes,signal}):new Map();
+    history=input.flatMap(m=>{
      const refs=m.role==='assistant'?(m.files||[]).filter(f=>/^art_[0-9a-f]{32}$/.test(f.artifactId||'')&&Number.isSafeInteger(f.artifactVersion))
       .slice(0,CHAT_POLICY.maxArtifactRefs).map(f=>({name:f.name,id:f.artifactId,version:f.artifactVersion})):[];
-     return {role:m.role==='assistant'?'assistant':'user',content:m.text+(refs.length?'\n\n[Cluster Artifact attachment references] '+JSON.stringify(refs):'')};
+     const content=attachments.get(m)??((m.text||'')+(refs.length?'\n\n[Cluster Artifact attachment references] '+JSON.stringify(refs):''));
+     // Historical attachments sent under local-only/shared Web mode must not
+     // leak on later key binding. A textless local-only message is omitted.
+     return typeof content==='string'&&!content.trim()?[]:[{role:m.role==='assistant'?'assistant':'user',content}];
     });
    }
+   if(!history.length)throw fault('CHAT_ATTACHMENT_NO_MODEL_INPUT');
    for(let round=meter.rounds-Number(pendingToolRound);round<limits.rounds;round++){
     let supportsReview=false,calls;
     if(pendingToolRound&&round===resume.meter.rounds-1){
@@ -228,7 +235,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
     'MODEL_OUTPUT_LIMIT_REACHED','MODEL_INCOMPLETE','MODEL_PROVIDER_FAILED','MODEL_RESPONSE_INVALID',
     'PROVIDER_REJECTED','PROVIDER_UNAVAILABLE','WEB_MODEL_UNAVAILABLE','DAILY_QUOTA_EXCEEDED',
     'COLLAB_BUDGET_EXCEEDED','INVALID_MODEL_CAP','INVALID_MESSAGES','INVALID_REQUEST','INVALID_RESPONSE_ITEMS',
-    'TOOLS_DISABLED',PROFILE_ERRORS.tools,PROFILE_ERRORS.budget,PROFILE_ERRORS.loop,PROFILE_ERRORS.request,
+    'TOOLS_DISABLED','CHAT_ATTACHMENT_FORMAT_UNSUPPORTED','CHAT_ATTACHMENT_BYTES_INVALID','CHAT_ATTACHMENT_LIMIT','CHAT_ATTACHMENT_BYOK_REQUIRED','CHAT_MODEL_ATTACHMENT_UNSUPPORTED','CHAT_MODEL_ATTACHMENT_REJECTED','CHAT_ATTACHMENT_MISSING','CHAT_ATTACHMENT_NO_MODEL_INPUT',PROFILE_ERRORS.tools,PROFILE_ERRORS.budget,PROFILE_ERRORS.loop,PROFILE_ERRORS.request,
     PROFILE_ERRORS.history,
    ]);
    const status=userSignal.aborted?'CANCELLED':KNOWN_MODEL_FAILURES.has(code)?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':'FAILED';

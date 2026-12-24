@@ -3,7 +3,7 @@
 // runnable checkpoints, permissions or deleted/recycled content.
 import {NOTE_BACKUP_POLICY as P,STORAGE_POLICY as S,MINDMAP_POLICY as G} from '../core/ai-main-core.mjs';
 import {normalizeConfig} from '../core/ai-profile.mjs';
-import {createGraphStore,ownedFiles,prepareOwnedAttachment} from './graph.mjs';
+import {createGraphStore,ownedFiles,prepareOwnedAttachment,roomReferences} from './graph.mjs';
 import {readProject,hasProjectKey,importBackupProject} from './loading.mjs';
 import {fault,validId,hash} from './backup-format.mjs';
 const check=(ok,code='BACKUP_INVALID')=>{if(!ok)throw fault(code)};
@@ -48,14 +48,15 @@ export async function noteStamp(db,actor,note,store){
  check((await graph.info()).revision===info.revision,'VERSION_CONFLICT');
  return JSON.stringify([project.revision||0,info.revision,rooms]);
 }
-export async function collectNote(db,actor,note,store){
+export async function collectNote(db,actor,note,store,guard=()=>{}){
+ guard();
  const project=await readProject(db,actor,note);check(project,'NOTE_NOT_FOUND');
  const graph=createGraphStore(db,actor,note),info=await graph.info(),nodes=await graphRows(graph);
  const records=Object.create(null);let used=0,count=0;const add=(key,value)=>{used+=enc.encode(JSON.stringify(value)).length+key.length+5;check(used<=P.fileBytes&&count++<P.records,'BACKUP_LIMIT');records[key]=value};
  add('meta',{id:note,name:project.name,createdAt:project.createdAt||0});
  const rooms=[];
  for(const n of nodes){
-  const common={id:n.id,type:n.type,name:n.name,x:n.x,y:n.y};
+  guard();const common={id:n.id,type:n.type,name:n.name,x:n.x,y:n.y};
   if(n.type==='chat'){
    check(uuid(n.chatId),'BACKUP_INVALID');const status=await roomScope(store,n);rooms.push([n.id,status?.revision??null]);
    let data={customName:n.name,time:new Date(project.createdAt||0).toISOString(),draft:'',messages:[],pending:[],favoriteFiles:[],run:null,archivedRuns:[]};
@@ -69,41 +70,42 @@ export async function collectNote(db,actor,note,store){
    check(n.type==='attachment'&&n.ownedFile,'BACKUP_UNSUPPORTED_NODE');
    const members=ownedFiles(n);check(members.length>0&&members.length<=S.attachmentGroupFiles,'BACKUP_INVALID');
    const files=[];
-   for(const f of members){const meta=fileMeta(f);check(used+Math.ceil(meta.size/3)*4<=P.fileBytes,'BACKUP_LIMIT');
+   for(const f of members){guard();const meta=fileMeta(f);check(used+Math.ceil(meta.size/3)*4<=P.fileBytes,'BACKUP_LIMIT');
     const {parts}=await graph.ownedChunks(n.id,store.mindMapFileCodec(note,n.id,f.version,f.id),0,null,f.id);
     const m={...meta,id:f.id,version:f.version};files.push(m);add('file:'+n.id+':'+(f.id??'single'),base64(parts));
    }
    add('node:'+n.id,{...common,files});
   }
-  let after=null;do{const p=await graph.relations({id:n.id,after});for(const e of p.edges)add('edge:'+e.from+':'+e.to,{from:e.from,to:e.to});after=p.next}while(after);
+  let after=null;do{guard();const p=await graph.relations({id:n.id,after});for(const e of p.edges)add('edge:'+e.from+':'+e.to,{from:e.from,to:e.to});after=p.next}while(after);
  }
  const stamp=JSON.stringify([project.revision||0,info.revision,rooms]);
  check(stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
- return {records,stamp,hash:await hash(records)};
+ guard();const digest=await hash(records);guard();return {records,stamp,hash:digest};
 }
 // Validate every key, node, relationship, file length and room scope before
 // registering any project. No backup input can set another actor's identity.
-export async function importNote(db,actor,note,records,store,guard=()=>{}){
+export async function importNote(db,actor,note,records,store,guard=()=>{},{sourceId=note,remap=false,replace=null,beforeCommit=async()=>{}}={}){
  guard();
- check(validId(note)&&records.meta?.id===note&&validName(records.meta.name)&&finiteTime(records.meta.createdAt));
- if(await hasProjectKey(db,actor,note))return {existing:true};
- const row={id:note,key:actor+'|'+note,accountId:actor,name:records.meta.name,createdAt:records.meta.createdAt,revision:0};
- const nodes=[],edges=[],chunks=[],rooms=[],keys=new Set(['meta']),ids=new Set(),roomIds=new Set();
+ check(validId(note)&&validId(sourceId)&&records.meta?.id===sourceId&&validName(records.meta.name)&&finiteTime(records.meta.createdAt));
+ if(!replace&&await hasProjectKey(db,actor,note))return {existing:true};
+ if(replace)check(remap&&replace.stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
+ const row={id:note,key:actor+'|'+note,accountId:actor,name:records.meta.name,createdAt:records.meta.createdAt,revision:replace?replace.project+1:0};
+ const nodes=[],edges=[],chunks=[],rooms=[],keys=new Set(['meta']),ids=new Set(),roomIds=new Set(),mapped=new Map();
  for(const key of Object.keys(records).filter(k=>k.startsWith('node:')).sort()){
   guard();
   const n=records[key];check(n&&validId(n.id)&&key==='node:'+n.id&&validName(n.name)&&dim(n.x)&&dim(n.y)&&nodes.length<P.nodes);keys.add(key);ids.add(n.id);
-  const node={actor,note,id:n.id,type:n.type,name:n.name,x:n.x,y:n.y,cx:Math.floor(n.x/G.tile),cy:Math.floor(n.y/G.tile)};
+  const node={actor,note,id:remap?crypto.randomUUID():n.id,type:n.type,name:n.name,x:n.x,y:n.y,cx:Math.floor(n.x/G.tile),cy:Math.floor(n.y/G.tile)};mapped.set(n.id,node.id);
   if(n.type==='chat'){
-   check(uuid(n.chatId)&&!roomIds.has(n.chatId));roomIds.add(n.chatId);node.chatId=n.chatId;
-   const k='chat:'+n.id;keys.add(k);rooms.push({node,room:portableRoom(records[k],n.chatId)});
+   check(uuid(n.chatId)&&!roomIds.has(n.chatId));roomIds.add(n.chatId);node.chatId=remap?crypto.randomUUID():n.chatId;
+   const k='chat:'+n.id;keys.add(k);rooms.push({node,room:portableRoom(records[k],node.chatId)});
   }else{
    check(n.type==='attachment'&&Array.isArray(n.files)&&n.files.length>0&&n.files.length<=S.attachmentGroupFiles);
    let total=0;const members=new Set(),meta=[];
    for(const f of n.files){
     const m=fileMeta(f);total+=m.size;check(total<=S.attachmentPendingBytes&&Number.isSafeInteger(f.version)&&f.version>0&&((n.files.length===1&&f.id===null)||(n.files.length>1&&validId(f.id)))&&!members.has(f.id));members.add(f.id);
     const k='file:'+n.id+':'+(f.id??'single');keys.add(k);const bytes=bytesFrom(records[k],m.size);
-    const upload=await prepareOwnedAttachment(new File([bytes],m.name,{type:m.type}),store.mindMapFileCodec(note,n.id,f.version,f.id));
-    const prefix=f.id===null?[actor,note,n.id]:[actor,note,n.id,f.id];
+    const upload=await prepareOwnedAttachment(new File([bytes],m.name,{type:m.type}),store.mindMapFileCodec(note,node.id,f.version,f.id));
+    const prefix=f.id===null?[actor,note,node.id]:[actor,note,node.id,f.id];
     upload.chunks.forEach((record,i)=>chunks.push([[...prefix,i],record]));meta.push({...m,id:f.id,version:f.version});
    }
    node.ownedFile=true;
@@ -114,13 +116,28 @@ export async function importNote(db,actor,note,records,store,guard=()=>{}){
  const degree=new Map();
  for(const key of Object.keys(records).filter(k=>k.startsWith('edge:'))){const e=records[key];check(e&&ids.has(e.from)&&ids.has(e.to)&&e.from!==e.to&&key==='edge:'+e.from+':'+e.to);keys.add(key);
   for(const id of [e.from,e.to]){const d=(degree.get(id)||0)+1;check(d<=G.degree);degree.set(id,d)}
-  edges.push({actor,note,from:e.from,to:e.to});
+  edges.push({actor,note,from:mapped.get(e.from),to:mapped.get(e.to)});
  }
  check(Object.keys(records).every(k=>keys.has(k)),'BACKUP_INVALID');
  // The project is not visible until all room snapshots have been saved.
  // Use the existing exclusive per-room lease and never overwrite a room.
- const created=[];
+ const created=[],leases=[];
+ let published=false;
  try{
+  if(replace){
+   // No live writer or protected task may be displaced. Hold exclusive room
+   // leases until publication, and compare the complete preview stamp again.
+   const current=createGraphStore(db,actor,note);
+   for(const old of await graphRows(current))if(old.type==='chat'){
+    const status=await roomScope(store,old);if(!status)continue;
+    check(!status.protectedTask,'CHAT_TASK_PROTECTED');
+    let claim;try{claim=await store.claim(old.chatId,{allowMapCreate:{note,node:old.id}})}catch(e){if(e.code==='CHAT_ALREADY_CLAIMED')throw fault('CHAT_ROOM_BUSY');throw e}
+    if(!claim)throw fault('CHAT_ROOM_BUSY');
+    leases.push(old.chatId);
+    check(!(await roomScope(store,old))?.protectedTask,'CHAT_TASK_PROTECTED');
+   }
+   check(replace.stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
+  }
   for(const {node,room} of rooms){
    guard();const scope={note,node:node.id};
    if(await store.mapRoomStatus(node.chatId))throw fault('BACKUP_ROOM_CONFLICT');
@@ -129,13 +146,16 @@ export async function importNote(db,actor,note,records,store,guard=()=>{}){
    try{await store.save({id:node.chatId,_mindMap:scope,...room,bound:normalizeConfig({model:'none'}),usage:[]},{keepActive:true,credential:null});created.push({id:node.chatId,scope,revision:(await store.mapRoomStatus(node.chatId)).revision})}
    finally{store.release(node.chatId)}
   }
-  guard();const revision=await importBackupProject(db,row,nodes,edges,chunks);
+  await beforeCommit();guard();if(replace)check(replace.stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
+  const revision=await importBackupProject(db,row,nodes,edges,chunks,{replace,guard});check(Number.isSafeInteger(revision),'VERSION_CONFLICT');published=true;
   let stamp=null;try{stamp=await noteStamp(db,actor,note,store)}catch{}
   return {revision,stamp};
  }catch(e){
   // Roll back only rooms created by this attempt, and only while no project
   // exists. Existing rooms, later edits and active tasks are never purged.
-  for(const r of created)try{await store.purgeMapRoom(r.id,r.scope,r.revision,async()=>{check(!await hasProjectKey(db,actor,note),'BACKUP_ROOM_CONFLICT')})}catch{}
+  if(!published)for(const r of created)try{await store.purgeMapRoom(r.id,r.scope,r.revision,async()=>{
+   check(await roomReferences(db,actor,r.id)===0,'BACKUP_ROOM_CONFLICT');
+  })}catch{}
   throw e;
- }
+ }finally{for(const id of leases)store.release(id)}
 }
