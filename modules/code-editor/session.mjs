@@ -679,7 +679,307 @@ export function createMountedFileIoAdapter({
    lastStamp=stampOf(after);
    return {file:{...file,size:after.size},sha256,mode:'DIRECT'};
   },
+  // V1.1 large-file primitives (20-1,000 MB bounded window + streaming commit).
+  async stat({signal}={}){
+   signal?.throwIfAborted?.();
+   const {cap,handle,policy}=await verifyAccess('R');
+   boundRoot=cap.handle;
+   boundRevision=cap.revision;
+   boundHandle=handle;
+   const snap=await readMountedSnapshot({
+    handle,
+    resolve:resolveHandleOnly,
+    verify:async()=>{signal?.throwIfAborted?.();await checkRwxda('R');},
+   });
+   lastStamp=stampOf(snap);
+   const head=new Uint8Array(await snap.slice(0,Math.min(snap.size,4096)).arrayBuffer());
+   const tailOff=Math.max(0,snap.size-Math.min(snap.size,4096));
+   const tail=tailOff>0?new Uint8Array(await snap.slice(tailOff,snap.size).arrayBuffer()):new Uint8Array(0);
+   const fingerprint=`${snap.size}:${snap.lastModified}:${digest(head).slice(0,12)}:${digest(tail).slice(0,12)}`;
+   return {
+    name:snap.name,
+    size:snap.size,
+    lastModified:snap.lastModified,
+    type:snap.type||'',
+    fingerprint,
+    editable:policy?.W==='A'||policy?.W==='Q',
+    readOnlyReason:(policy?.W==='A'||policy?.W==='Q')?null:'RWXD_READ_ONLY',
+    atomicity:'NON_ATOMIC_COMMIT',
+   };
+  },
+  async readRange(offset,length,{signal}={}){
+   signal?.throwIfAborted?.();
+   const {handle}=await verifyAccess('R');
+   if(boundHandle&&typeof handle.isSameEntry==='function'&&!await handle.isSameEntry(boundHandle)){
+    throw createLocatedError('CONFLICT','modules/code-editor/session.mjs:mountReadRange','Mounted file identity changed');
+   }
+   const f=await handle.getFile();
+   const lo=Math.max(0,Math.min(f.size,offset));
+   const hi=Math.max(lo,Math.min(f.size,lo+Math.max(0,length)));
+   return new Uint8Array(await f.slice(lo,hi).arrayBuffer());
+  },
+  async verifyCurrentVersion({expectedFingerprint,signal}={}){
+   signal?.throwIfAborted?.();
+   const {handle}=await verifyAccess('R');
+   if(boundHandle&&typeof handle.isSameEntry==='function'&&!await handle.isSameEntry(boundHandle)){
+    throw createLocatedError('CONFLICT','modules/code-editor/session.mjs:mountVerifyVersion','Mounted file identity changed');
+   }
+   const snap=await handle.getFile();
+   if(lastStamp!==null&&stampOf(snap)!==lastStamp){
+    throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:mountVerifyVersion','Mounted file was modified externally','Reload the latest file or copy your draft before retrying.');
+   }
+   if(expectedFingerprint){
+    const head=new Uint8Array(await snap.slice(0,Math.min(snap.size,4096)).arrayBuffer());
+    const tailOff=Math.max(0,snap.size-Math.min(snap.size,4096));
+    const tail=tailOff>0?new Uint8Array(await snap.slice(tailOff,snap.size).arrayBuffer()):new Uint8Array(0);
+    const currentFp=`${snap.size}:${snap.lastModified}:${digest(head).slice(0,12)}:${digest(tail).slice(0,12)}`;
+    if(currentFp!==expectedFingerprint){
+     throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:mountVerifyVersion','Mounted file content fingerprint changed externally','Reload the latest file or copy your draft before retrying.');
+    }
+   }
+   return true;
+  },
+  async computeStreamingSha256({signal,onProgress}={}){
+   const {handle}=await verifyAccess('R');
+   const snap=await handle.getFile();
+   const sha256=await scan(snap,{
+    verify:async()=>{signal?.throwIfAborted?.();await checkRwxda('R');},
+    progress:(phase,done,total)=>onProgress?.({phase,bytesWritten:done,totalBytes:total}),
+   });
+   lastStamp=stampOf(snap);
+   lastSha256=sha256;
+   return {size:snap.size,sha256};
+  },
+  async openLargeWriter({signal}={}){
+   signal?.throwIfAborted?.();
+   const {handle}=await verifyAccess('W');
+   if(boundHandle&&typeof handle.isSameEntry==='function'&&!await handle.isSameEntry(boundHandle)){
+    throw createLocatedError('CONFLICT','modules/code-editor/session.mjs:mountOpenLargeWriter','Mounted file identity changed');
+   }
+   if(typeof handle.createWritable!=='function'){
+    throw createLocatedError('NOT_SUPPORTED','modules/code-editor/session.mjs:mountOpenLargeWriter','Browser does not support createWritable');
+   }
+   const writer=await handle.createWritable({keepExistingData:false,mode:'exclusive'});
+   return {
+    atomicity:'NON_ATOMIC_COMMIT',
+    write:chunk=>writer.write(chunk),
+    close:async()=>{await writer.close();boundHandle=handle;},
+    abort:()=>writer.abort?.(),
+   };
+  },
  });
+}
+
+// Adapter 4: OPFS Workspace adapter with atomic temp-file move when supported (PR-06, PR-08).
+export function createOpfsFileIoAdapter({
+ dirHandle,
+ filename,
+ permissions=null,
+ resourceId=null,
+ approve=async()=>false,
+ downloadFile=null,
+}){
+ if(!dirHandle||typeof dirHandle.getFileHandle!=='function'||!filename){
+  throw new TypeError('OPFS_IO_INVALID');
+ }
+ let lastStamp=null;
+ let lastFingerprint=null;
+ const stampOf=f=>`${f.size}:${f.lastModified}`;
+ const makeFingerprint=async snap=>{
+  const head=new Uint8Array(await snap.slice(0,Math.min(snap.size,4096)).arrayBuffer());
+  const tailOff=Math.max(0,snap.size-Math.min(snap.size,4096));
+  const tail=tailOff>0?new Uint8Array(await snap.slice(tailOff,snap.size).arrayBuffer()):new Uint8Array(0);
+  return `${snap.size}:${snap.lastModified}:${digest(head).slice(0,12)}:${digest(tail).slice(0,12)}`;
+ };
+ async function checkOp(op){
+  if(!permissions||!resourceId)return {R:'A',W:'A',X:'-',D:'-'};
+  const policy=await permissions.get(resourceId);
+  const bit=({R:'10000',W:'01000',X:'00100',D:'00010'})[op];
+  const mode=policy?.[op]??'-';
+  const rules=mode==='A'?[bit.slice(0,4)+'1']:mode==='Q'?[bit]:[];
+  const evalResult=evaluateRwxda({rules,operation:op});
+  if(!evalResult.allowed)throw createLocatedError('RWXD_DENIED','modules/code-editor/session.mjs:opfsCheck',`Operation ${op} denied for OPFS resource`);
+  if(evalResult.decision==='QUERY'){
+   const ok=await approve({kind:'resource',operation:op,resource:resourceId});
+   if(!ok)throw createLocatedError('RWXD_DENIED','modules/code-editor/session.mjs:opfsCheck',`Operation ${op} not approved`);
+  }
+  return policy;
+ }
+ async function getHandle(){
+  return dirHandle.getFileHandle(filename,{create:false});
+ }
+ return Object.freeze({
+  sourceKind:'opfs',
+  resourceId,
+  atomicity:'ATOMIC_RENAME_IF_SUPPORTED',
+  async checkAccess(){
+   try{
+    if(!permissions||!resourceId)return {canRead:true,canWrite:true,reason:null};
+    const p=await permissions.get(resourceId);
+    const canRead=p?.R==='A'||p?.R==='Q';
+    const canWrite=p?.W==='A'||p?.W==='Q';
+    return {canRead,canWrite,reason:!canRead?'PERMISSION_REVOKED':canWrite?null:'RWXD_READ_ONLY'};
+   }catch{
+    return {canRead:false,canWrite:false,reason:'PERMISSION_REVOKED'};
+   }
+  },
+  async stat({signal}={}){
+   signal?.throwIfAborted?.();
+   const policy=await checkOp('R');
+   const fh=await getHandle();
+   const snap=await fh.getFile();
+   lastStamp=stampOf(snap);
+   lastFingerprint=await makeFingerprint(snap);
+   return {
+    name:snap.name,
+    size:snap.size,
+    lastModified:snap.lastModified,
+    type:snap.type||'',
+    fingerprint:lastFingerprint,
+    editable:policy?.W==='A'||policy?.W==='Q',
+    readOnlyReason:(policy?.W==='A'||policy?.W==='Q')?null:'RWXD_READ_ONLY',
+   };
+  },
+  async read(_file,{signal}={}){
+   signal?.throwIfAborted?.();
+   const policy=await checkOp('R');
+   const fh=await getHandle();
+   const snap=await fh.getFile();
+   if(snap.size>CODE_EDITOR_POLICY.maxEditableBytes){
+    return {file:{name:snap.name,size:snap.size,type:snap.type||''},bytes:new Uint8Array(0),editable:false,readOnlyReason:'USE_WINDOWED_MODE'};
+   }
+   const bytes=new Uint8Array(await snap.arrayBuffer());
+   lastStamp=stampOf(snap);
+   lastFingerprint=await makeFingerprint(snap);
+   return {
+    file:{name:snap.name,size:snap.size,type:snap.type||'',_resourceId:resourceId},
+    bytes,
+    sha256:digest(bytes),
+    editable:policy?.W==='A'||policy?.W==='Q',
+    readOnlyReason:(policy?.W==='A'||policy?.W==='Q')?null:'RWXD_READ_ONLY',
+   };
+  },
+  async readRange(offset,length,{signal}={}){
+   signal?.throwIfAborted?.();
+   await checkOp('R');
+   const fh=await getHandle();
+   const snap=await fh.getFile();
+   const lo=Math.max(0,Math.min(snap.size,offset));
+   const hi=Math.max(lo,Math.min(snap.size,lo+Math.max(0,length)));
+   return new Uint8Array(await snap.slice(lo,hi).arrayBuffer());
+  },
+  async verifyCurrentVersion({expectedFingerprint,signal}={}){
+   signal?.throwIfAborted?.();
+   await checkOp('R');
+   const fh=await getHandle();
+   const snap=await fh.getFile();
+   if(lastStamp!==null&&stampOf(snap)!==lastStamp){
+    throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:opfsVerify','OPFS file was modified externally','Reload the latest file or copy your draft before retrying.');
+   }
+   const fp=await makeFingerprint(snap);
+   if(expectedFingerprint&&fp!==expectedFingerprint){
+    throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:opfsVerify','OPFS file fingerprint changed externally');
+   }
+   return true;
+  },
+  async computeStreamingSha256({signal,onProgress}={}){
+   const fh=await getHandle();
+   const snap=await fh.getFile();
+   const sha256=await scan(snap,{
+    verify:async()=>{signal?.throwIfAborted?.();await checkOp('R');},
+    progress:(phase,done,total)=>onProgress?.({phase,bytesWritten:done,totalBytes:total}),
+   });
+   lastStamp=stampOf(snap);
+   lastFingerprint=await makeFingerprint(snap);
+   return {size:snap.size,sha256};
+  },
+  async save({file,bytes,sha256,signal}){
+   signal?.throwIfAborted?.();
+   await checkOp('W');
+   const writer=await this.openLargeWriter({operationId:'small_'+Date.now(),expectedBytes:bytes.byteLength,signal});
+   let closed=false;
+   try{
+    await writer.write(bytes);
+    await writer.close();
+    closed=true;
+   }finally{if(!closed)await writer.abort?.().catch(()=>{});}
+   const verified=await this.computeStreamingSha256({signal});
+   if(verified.sha256!==sha256)throw createLocatedError('UNKNOWN_OUTCOME','modules/code-editor/session.mjs:opfsSave','OPFS post-write checksum mismatch');
+   return {file:{...file,size:verified.size},sha256,mode:writer.atomicity};
+  },
+  async openLargeWriter({operationId,signal}={}){
+   signal?.throwIfAborted?.();
+   await checkOp('W');
+   const probeHandle=await getHandle();
+   const canAtomicMove=typeof probeHandle.move==='function';
+   if(canAtomicMove){
+    const tmpName=`.cluster-tmp-${String(operationId||crypto.randomUUID()).replace(/[^a-zA-Z0-9_-]/g,'')}`;
+    const tmpHandle=await dirHandle.getFileHandle(tmpName,{create:true});
+    const writer=await tmpHandle.createWritable({keepExistingData:false});
+    return {
+     atomicity:'ATOMIC_RENAME',
+     write:chunk=>writer.write(chunk),
+     close:async()=>{
+      await writer.close();
+      await tmpHandle.move(dirHandle,filename);
+     },
+     abort:async()=>{
+      await writer.abort?.().catch(()=>{});
+      await dirHandle.removeEntry(tmpName).catch(()=>{});
+     },
+    };
+   }
+   const writer=await probeHandle.createWritable({keepExistingData:false});
+   return {
+    atomicity:'NON_ATOMIC_COMMIT',
+    write:chunk=>writer.write(chunk),
+    close:async()=>{await writer.close();},
+    abort:()=>writer.abort?.(),
+   };
+  },
+  async download(file,{signal}={}){
+   await checkOp('R');
+   if(typeof downloadFile==='function')return downloadFile(file,{signal});
+   const fh=await getHandle();
+   return fh.getFile();
+  },
+ });
+}
+
+// Streaming import helper so read-only / limited sources can move to OPFS without full-file buffering.
+export async function importToOpfsWorkspace({
+ dirHandle,
+ filename,
+ size,
+ readRange,
+ chunkBytes=CODE_EDITOR_POLICY.largeCommitChunkBytes,
+ signal,
+ onProgress=()=>{},
+}){
+ if(!dirHandle||typeof dirHandle.getFileHandle!=='function'||typeof readRange!=='function'){
+  throw new TypeError('OPFS_IMPORT_INVALID');
+ }
+ const safeName=String(filename||'imported.txt').replace(/[\\/\0]/g,'_');
+ const fh=await dirHandle.getFileHandle(safeName,{create:true});
+ const writer=await fh.createWritable({keepExistingData:false});
+ let written=0;
+ let closed=false;
+ try{
+  while(written<size){
+   signal?.throwIfAborted?.();
+   const len=Math.min(chunkBytes,size-written);
+   const slice=await readRange(written,len,{signal});
+   const bytes=slice instanceof Uint8Array?slice:new Uint8Array(slice);
+   await writer.write(bytes);
+   written+=bytes.byteLength;
+   onProgress({phase:'IMPORTING',bytesWritten:written,totalBytes:size});
+  }
+  await writer.close();
+  closed=true;
+  return {filename:safeName,size:written,handle:fh};
+ }finally{
+  if(!closed)await writer.abort?.().catch(()=>{});
+ }
 }
 
 // Adapter 3: Bounded LRU paged reader for Tier-3 large read-only files (PRD-25).
