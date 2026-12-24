@@ -210,7 +210,7 @@ def main():
                 toggle2.click()
                 cv.locator('[data-action=submit]').click()
                 expect(cv.locator('.mm-side button')).to_have_count(6)
-                assert cv.locator('.mm-side').evaluate("e=>![...e.children].some(x=>x.tagName!=='BUTTON')")
+                assert cv.locator('.mm-side').evaluate("e=>e.children.length===1&&e.firstElementChild.classList.contains('mm-backup-list')&&[...e.firstElementChild.children].every(x=>x.tagName==='BUTTON')")
             write_backup="""async ([id,raw])=>{const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),h=await dir.getFileHandle('cluster-note-'+id+'.cluster-notes',{create:true}),w=await h.createWritable();await w.write(raw);await w.close()}"""
             page2.evaluate(write_backup,[ids['note'],inc])
             for width in (320,1024):
@@ -218,8 +218,27 @@ def main():
                 for lang in range(6):
                     page2.locator('#lang').evaluate("(e,i)=>{e.value=i;e.dispatchEvent(new Event('change',{bubbles:true}))}",str(lang))
                     backup_menu()
-                    assert cv.locator('.mm-side').evaluate("""e=>{const b=[...e.children],r=b.map(x=>x.getBoundingClientRect());return b.map(x=>x.dataset.action).join(',')==='back,full,differential,incremental,restore,zip'&&r.every(x=>Math.abs(x.height-r[0].height)<1&&Math.abs(x.left-r[0].left)<1&&Math.abs(x.right-r[0].right)<1)&&b.every(x=>x.scrollWidth<=x.clientWidth+1&&x.querySelector('svg').getBoundingClientRect().width===20)}""")
+                    assert cv.locator('.mm-side').evaluate("""e=>{const b=[...e.querySelectorAll('.mm-backup-list > button')],r=b.map(x=>x.getBoundingClientRect());return b.map(x=>x.dataset.action).join(',')==='back,full,differential,incremental,restore,zip'&&r.every(x=>Math.abs(x.height-r[0].height)<1&&Math.abs(x.left-r[0].left)<1&&Math.abs(x.right-r[0].right)<1)&&b.every(x=>x.scrollWidth<=x.clientWidth+1&&x.querySelector('svg').getBoundingClientRect().width===20)}""")
             page2.locator('#lang').evaluate("e=>{e.value='0';e.dispatchEvent(new Event('change',{bubbles:true}))}")
+            # Regression for the real mobile screenshot: the submenu must not
+            # distribute unused viewport height among its options. It shares
+            # the primary drawer's sizing metrics and can scroll in landscape.
+            def menu_metrics():
+                return cv.locator('.mm-side').evaluate("""e=>{const row=e.querySelector('button'),s=getComputedStyle(row),d=getComputedStyle(e);return {height:row.getBoundingClientRect().height,drawerWidth:e.getBoundingClientRect().width,minWidth:d.minWidth,maxWidth:d.maxWidth,minHeight:s.minHeight,gap:s.gap,padding:s.padding,lineHeight:s.lineHeight,listHeight:e.querySelector('.mm-backup-list')?.getBoundingClientRect().height||0,drawerHeight:e.clientHeight,scrollHeight:e.scrollHeight}}""")
+            page2.set_viewport_size({'width':390,'height':800})
+            if toggle2.get_attribute('aria-expanded')=='true':toggle2.click()
+            toggle2.click();primary=menu_metrics()
+            cv.locator('[data-action=submit]').click();compact=menu_metrics()
+            for key in ('minWidth','maxWidth','minHeight','gap','padding','lineHeight'):
+                assert primary[key]==compact[key],(key,primary,compact)
+            assert abs(primary['height']-compact['height'])<1,(primary,compact)
+            assert compact['listHeight']<=compact['height']*6+1 and compact['listHeight']<compact['drawerHeight']*.8,compact
+            page2.set_viewport_size({'width':390,'height':1100})
+            tall=menu_metrics();assert abs(tall['height']-compact['height'])<1 and abs(tall['listHeight']-compact['listHeight'])<1,tall
+            page2.set_viewport_size({'width':700,'height':300})
+            short=menu_metrics();assert short['scrollHeight']>=short['listHeight']-1,short
+            cv.locator('[data-action=zip]').scroll_into_view_if_needed();expect(cv.locator('[data-action=zip]')).to_be_visible()
+            print('Compact backup submenu: primary row metrics, stable height at 800/1100px and scrollable landscape')
             page2.set_viewport_size({'width':320,'height':700})
             # Use a dark, light and contrasting user-custom palette through the existing theme.
             for color in ('#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#7856b0'):

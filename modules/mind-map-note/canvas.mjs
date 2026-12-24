@@ -78,7 +78,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  const t=k=>labels[k]?.[lang]||labels[k]?.[1]||backupText(k,lang);
 
  function button(parent,label,fn,aria){const b=make('button','',label);b.type='button';b.onclick=fn;if(aria)b.setAttribute('aria-label',aria);parent.append(b);return b}
- function action(icon,label,fn){const b=button(side,'',fn);b.dataset.action=icon;const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',actionGlyph[icon]);svg.append(path);b.append(svg,make('span','mm-action-label',t(label)));return b}
+ function action(icon,label,fn,parent=side){const b=button(parent,'',fn);b.dataset.action=icon;const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',actionGlyph[icon]);svg.append(path);b.append(svg,make('span','mm-action-label',t(label)));return b}
  function save(){try{sessionStorage.setItem(key,JSON.stringify({...v,sideOpen:!side.hidden,gridVisible,multi,selected:[...selected.keys()].slice(0,P.batch)}))}catch{}}
  const report=code=>{status.textContent=t(code==='VERSION_CONFLICT'?'conflict':code==='ATTACHMENT_LIMIT'?'limit':'unavailable');setPanel(true);onError?.(code)};
  function transform(){layer.style.transform=`translate(${v.x}px,${v.y}px) scale(${v.k})`;view.style.backgroundSize=20*v.k+'px '+20*v.k+'px';view.style.backgroundPosition=`${v.x}px ${v.y}px`}
@@ -184,9 +184,10 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    return;
   }
   if(mode==='backup'){
-   action('back','back',()=>drawSide());
-   for(const kind of ['full','differential','incremental'])action(kind,kind,()=>backupUI?.submitDialog(note,kind));
-   action('restore','restore',()=>backupUI?.restoreDialog(note));action('zip','zip',()=>backupUI?.zipDialog(note));
+   const list=make('div','mm-backup-list');side.append(list);
+   action('back','back',()=>drawSide(),list);
+   for(const kind of ['full','differential','incremental'])action(kind,kind,()=>backupUI?.submitDialog(note,kind),list);
+   action('restore','restore',()=>backupUI?.restoreDialog(note),list);action('zip','zip',()=>backupUI?.zipDialog(note),list);
    return;
   }
   if(mode==='child'||mode==='create'){
