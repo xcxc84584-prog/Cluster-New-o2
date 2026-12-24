@@ -110,16 +110,16 @@ html:has(.wps-approval-host dialog[data-reserve-gutter]:modal){scrollbar-gutter:
 .wps-scroll-frame{flex:1 1 auto;min-height:120px;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;touch-action:pan-y;border-top:1px solid var(--border);border-bottom:1px solid var(--border)}
 .wps-panel .wps-settings-tab:not(.lps-settings-pane){flex:1 1 auto;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}
 .wps-panel .wps-settings-tab.lps-settings-pane{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;overflow:hidden;max-width:none;margin-inline:0;padding:12px}
-.lps-settings-stack{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+.lps-settings-stack{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden}
 .lps-card{border:1px solid var(--control-border);border-radius:12px;padding:12px;background:var(--panel);min-width:0}
-.lps-card h3{font-size:15px;margin:0 0 8px;overflow-wrap:anywhere}
-.lps-card-mcp{flex:0 0 auto}
+.lps-card h3{font-size:15px;margin:0 0 6px;overflow-wrap:anywhere}
+.lps-card-mcp{flex:0 0 auto;padding:10px 12px;overflow:visible}
 .lps-card-devices{flex:1 1 auto;min-height:0;display:flex;flex-direction:column;overflow:hidden;gap:8px}
-.lps-device-head{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
-.lps-device-head h3{margin:0;min-width:0}
-.lps-device-actions{display:flex;align-items:center;gap:6px;margin-left:auto;flex-shrink:0}
+.lps-device-head{flex:0 0 auto;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:nowrap;min-width:0}
+.lps-device-head h3{margin:0;min-width:0;flex:1 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lps-device-actions{display:flex;align-items:center;gap:6px;margin-left:auto;flex:0 0 auto}
 .lps-device-actions .wps-setting-control{min-height:38px;padding:6px 10px;white-space:nowrap}
-.lps-device-scroll{flex:1 1 auto;min-height:120px;padding-block:4px}
+.lps-device-scroll{flex:1 1 auto;min-height:200px;padding-block:4px}
 .lps-device-row{display:grid;gap:6px;padding:10px 6px;border-bottom:1px solid var(--border);min-width:0}
 .lps-device-row:last-child{border-bottom:0}
 .lps-device-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
@@ -127,6 +127,7 @@ html:has(.wps-approval-host dialog[data-reserve-gutter]:modal){scrollbar-gutter:
 .lps-device-row small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 .lps-device-row-actions{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .lps-device-badge[data-status=ONLINE]{background:var(--selected);color:var(--selected-fg);border-color:var(--selected-edge)}
+.lps-device-badge[data-status=PENDING_BIND]{border-style:dashed;border-color:var(--selected-edge);color:var(--fg)}
 .lps-device-badge[data-status=EXPIRED],.lps-device-badge[data-status=STOPPED]{border-color:var(--error);color:var(--error)}
 .lps-cmd-row{cursor:pointer;user-select:none;-webkit-user-select:none;touch-action:pan-y;padding-inline:6px}
 .lps-cmd-row.selected{background:var(--selected);color:var(--selected-fg)}

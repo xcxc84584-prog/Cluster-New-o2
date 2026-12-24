@@ -80,7 +80,15 @@ const words={
  operationError:['操作失敗','Operation failed','Échec de l’opération','操作に失敗しました','Operación fallida','कार्रवाई विफल'],
  countFmt:['共','Total','Total','合計','Total','कुल'],
  selectedFmt:['已選','Selected','Sélection','選択中','Seleccionados','चयनित'],
- cmdDownloaded:['已產生並下載啟動器 CMD','Launcher CMD downloaded','Lanceur CMD téléchargé','CMD ランチャーをダウンロードしました','CMD descargado','CMD लॉन्चर डाउनलोड हुआ'],
+ cmdDownloaded:['已下載 CMD 啟動器，請在 Windows 執行後回到此視窗輸入 Port 與 Token 完成綁定。','CMD launcher downloaded. Run it on Windows, then enter the displayed Port and Token here to finish binding.','Lanceur CMD téléchargé. Exécutez-le sous Windows puis saisissez le Port et le Token affichés.','CMD をダウンロードしました。Windows で実行後、表示された Port と Token をここに入力してください。','CMD descargado. Ejecútalo en Windows e introduce aquí el puerto y token mostrados.','CMD डाउनलोड हो गया। Windows पर चलाएँ और दिखाया गया Port व Token यहाँ दर्ज करें।'],
+ completeBind:['完成綁定','Complete bind','Finaliser','バインド完了','Completar','बाइंड पूरा करें'],
+ pendingHint:['待手動確認 Port 與 Token','Awaiting Port & Token confirmation','En attente du Port et Token','Port・Token の確認待ち','Esperando puerto y token','Port और Token की पुष्टि लंबित'],
+ errPortMismatch:['Port 與該裝置啟動的本地 Port 不符','Port does not match the running device','Le port ne correspond pas à l’appareil','Port が起動中の端末と一致しません','El puerto no coincide con el dispositivo','Port डिवाइस से मेल नहीं खाता'],
+ errPairingExpired:['配對 Token 已過期，請重新下載 CMD 啟動器','Pairing token expired; download a new CMD launcher','Jeton expiré ; téléchargez un nouveau CMD','Token の期限切れです。CMD を再取得してください','Token expirado; descarga un nuevo CMD','टोकन समाप्त; नया CMD डाउनलोड करें'],
+ errPairingUsed:['此配對 Token 已使用，無法重複綁定','Pairing token already used','Ce jeton a déjà été utilisé','この Token は使用済みです','Este token ya fue utilizado','यह टोकन पहले उपयोग हो चुका है'],
+ errPairingInvalid:['Token 無效或非目前帳號的配對階段','Invalid token or wrong account session','Jeton invalide ou mauvais compte','Token が無効か別アカウントのものです','Token inválido o sesión incorrecta','अमान्य टोकन या गलत खाता'],
+ errBlockedPort:['此 Port 受到瀏覽器安全限制，請更換其他 Port','Port is restricted by browser security policy','Port bloqué par la politique du navigateur','この Port はブラウザ制限対象です','Puerto restringido por el navegador','यह पोर्ट ब्राउज़र नीति द्वारा अवरुद्ध है'],
+ errNotBound:['裝置尚未完成手動綁定，無法執行命令','Device binding not confirmed yet','L’appareil n’est pas encore lié','端末のバインドが未完了です','El dispositivo aún no está vinculado','डिवाइस अभी बाइंड नहीं हुआ है'],
 };
 const statusWords={
  SUCCESS:['成功','Success','Succès','成功','Éxito','सफल'],
@@ -91,6 +99,7 @@ const statusWords={
  STARTED:['執行中','Running','En cours','実行中','En curso','चल रहा है'],
 };
 const deviceStatusWords={
+ PENDING_BIND:['待綁定','Pending bind','En attente','バインド待ち','Pendiente','बाइंड लंबित'],
  ONLINE:['在線','Online','En ligne','オンライン','En línea','ऑनलाइन'],
  OFFLINE:['離線','Offline','Hors ligne','オフライン','Sin conexión','ऑफ़लाइन'],
  STOPPED:['已停止','Stopped','Arrêté','停止中','Detenido','रुका हुआ'],
@@ -351,6 +360,19 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   if(!shown)box.append(el('div',t('emptyLogs'),'lps-empty'));
  }
 
+ function pairingErrorText(code){
+  const map={
+   LPS_PORT_MISMATCH:'errPortMismatch',
+   LPS_PAIRING_EXPIRED:'errPairingExpired',
+   LPS_PAIRING_ALREADY_USED:'errPairingUsed',
+   LPS_PAIRING_INVALID:'errPairingInvalid',
+   LPS_BLOCKED_PORT:'errBlockedPort',
+   LPS_DEVICE_NOT_BOUND:'errNotBound',
+  };
+  const key=map[code];
+  return key?`${t(key)} (${code})`:`${t('operationError')} · ${code||'ERROR'}`;
+ }
+
  function renderDevices(){
   const box=$('deviceList');
   box.replaceChildren();
@@ -370,15 +392,32 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   for(const d of activeDevices){
    const card=el('div',undefined,'lps-device-row');
    card.dataset.deviceId=d.device_id;
+   card.dataset.status=d.status;
    const head=el('div',undefined,'lps-device-meta');
    const badge=el('span',deviceStatusLabel(d.status),'wps-settings-badge lps-device-badge');
    badge.dataset.status=d.status;
    head.append(el('strong',d.name),badge);
-   const detail=el('small',`${t('port')}: ${d.local_port} · ${t('sessions')}: ${d.active_sessions}/${d.max_sessions} · ${t('expires')}: ${d.expires_at?new Date(d.expires_at).toLocaleString(locales[lang]||'en'):'—'}`);
+   const expTs=d.status==='PENDING_BIND'?(d.bind_expires_at||d.expires_at):d.expires_at;
+   const expText=expTs?new Date(expTs).toLocaleString(locales[lang]||'en'):'—';
+   const detailText=d.status==='PENDING_BIND'
+    ?`${t('pendingHint')} · ${t('port')}: ${d.local_port} · ${t('expires')}: ${expText}`
+    :`${t('port')}: ${d.local_port} · ${t('sessions')}: ${d.active_sessions}/${d.max_sessions} · ${t('expires')}: ${expText}`;
+   const detail=el('small',detailText);
    const actions=el('div',undefined,'lps-device-row-actions');
    if(!d.revoked){
-    if(d.status==='ONLINE')actions.append(btn(t('stop'),async()=>{try{await client.stopDevice({deviceId:d.device_id});await refreshDevices();}catch(e){notice(t('operationError')+' · '+(e.code||'ERROR'));}},undefined,'wps-setting-control'));
-    else actions.append(btn(t('reconnect'),async()=>{try{await client.reconnectDevice({deviceId:d.device_id,durationMinutes:LPS_POLICY.defaultDurationMinutes});await refreshDevices();}catch(e){notice(t('operationError')+' · '+(e.code||'ERROR'));}},undefined,'wps-setting-control'));
+    if(d.status==='PENDING_BIND'){
+     actions.append(btn(t('completeBind'),()=>{
+      activePairing=d.pairing_id?{pairing_id:d.pairing_id}:null;
+      $('pairPort').value=String(d.local_port||LPS_POLICY.defaultLocalPort);
+      $('pairToken').value='';
+      $('pairStatus').textContent=t('pendingHint');
+      $('pairDialog').showModal();
+     },undefined,'wps-setting-control lps-primary'));
+    }else if(d.status==='ONLINE'){
+     actions.append(btn(t('stop'),async()=>{try{await client.stopDevice({deviceId:d.device_id});await refreshDevices();}catch(e){notice(pairingErrorText(e.code));}},undefined,'wps-setting-control'));
+    }else{
+     actions.append(btn(t('reconnect'),async()=>{try{await client.reconnectDevice({deviceId:d.device_id,durationMinutes:LPS_POLICY.defaultDurationMinutes});await refreshDevices();}catch(e){notice(pairingErrorText(e.code));}},undefined,'wps-setting-control'));
+    }
     actions.append(btn(t('unbind'),()=>{unbindTarget=d.device_id;$('unbindDialog').showModal();},undefined,'wps-setting-control lps-danger'));
    }
    card.append(head,detail,actions);
@@ -520,7 +559,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
     origin:location.origin,
     durationMinutes:mins,
     pairingId:pairing.pairing_id,
-    pairingToken:pairing.pairing_token,
+    bootstrapToken:pairing.bootstrap_token,
     localPort:port,
     runtimeSha256:manifest.sha256,
     locale:locale(),
@@ -530,11 +569,12 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
    const hostNode=$('pairDialog').open?$('pairDialog'):document.body;
    a.href=url;a.download=launcherFilename(mins);hostNode.append(a);a.click();a.remove();
    setTimeout(()=>URL.revokeObjectURL(url),1000);
-   // Surface pairing id/port hint; never write token to chat or logs.
+   // Never mark as bound here; wait for runtime registration + manual Port/Token confirmation.
    $('pairPort').value=String(port);
    $('pairStatus').textContent=`${t('cmdDownloaded')} (${mins} min)`;
+   void refreshDevices();
   }catch(e){
-   $('pairStatus').textContent=`${t('operationError')} · ${e.code||'ERROR'}`;
+   $('pairStatus').textContent=pairingErrorText(e.code);
   }
  };
  $('submitPair').onclick=async()=>{
@@ -543,13 +583,13 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   try{
    if(!client)throw Object.assign(Error('LPS_UNAVAILABLE'),{code:'LPS_UNAVAILABLE'});
    const port=validateLocalPort($('pairPort').value||LPS_POLICY.defaultLocalPort);
-   await client.completePairing({pairingId:activePairing?.pairing_id,pairingToken:tok,localPort:port});
+   const bound=await client.completePairing({pairingId:activePairing?.pairing_id,pairingToken:tok,localPort:port});
    activePairing=null;
    $('pairDialog').close();
-   notice(t('pairSuccess'));
+   notice(`${t('pairSuccess')} · ${deviceStatusLabel(bound?.status||'OFFLINE')}`);
    await refreshDevices();
   }catch(e){
-   $('pairStatus').textContent=`${t('operationError')} · ${e.code||'ERROR'}`;
+   $('pairStatus').textContent=pairingErrorText(e.code);
   }
  };
  $('unbindCancel').onclick=()=>{unbindTarget=null;$('unbindDialog').close();};
@@ -557,7 +597,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   const id=unbindTarget;unbindTarget=null;$('unbindDialog').close();
   if(!id||!client)return;
   try{await client.unbindDevice({deviceId:id});await refreshDevices();notice(t('saved'));}
-  catch(e){notice(t('operationError')+' · '+(e.code||'ERROR'));}
+  catch(e){notice(pairingErrorText(e.code));}
  };
 
  const onKey=e=>{if(e.key==='Escape'&&selectMode)exitSelection();};

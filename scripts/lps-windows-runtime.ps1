@@ -1,22 +1,131 @@
 param(
   [Parameter(Mandatory=$true)][string]$Origin,
   [Parameter(Mandatory=$true)][ValidateRange(1,1440)][int]$DurationMinutes,
-  [Parameter(Mandatory=$true)][ValidateRange(1024,65535)][int]$LocalPort,
+  [Parameter(Mandatory=$true)][ValidateRange(1024,65535)][int]$PreferredPort,
   [Parameter(Mandatory=$true)][string]$PairingId,
-  [Parameter(Mandatory=$true)][string]$PairingToken,
+  [Parameter(Mandatory=$true)][string]$BootstrapToken,
   [int]$MaxSessions = 8
 )
 
 $ErrorActionPreference = 'Stop'
-$HomeDir = Join-Path $env:LOCALAPPDATA 'ClusterNewO2'
-if (-not (Test-Path $HomeDir)) { New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null }
-$StatePath = Join-Path $HomeDir 'lps-state.json'
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$StartedAt = [DateTimeOffset]::UtcNow
-$ExpiresAt = $StartedAt.AddMinutes($DurationMinutes)
-$Children = @{}
+$HomeDir = Join-Path $env:LOCALAPPDATA 'ClusterNewO2'
+if (-not (Test-Path -LiteralPath $HomeDir)) { New-Item -ItemType Directory -Path $HomeDir -Force | Out-Null }
+$StatePath = Join-Path $HomeDir 'lps-state.json'
+$ReadyPath = Join-Path $HomeDir "pair-ready-$PairingId.json"
+$BlockedPorts = @(1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080)
+$MaxOutputChars = 524288
+
+function Write-Utf8NoBom($Path, $Text) {
+  $utf8 = New-Object Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText($Path, $Text, $utf8)
+}
+
+function Select-FreePort([int]$StartPort) {
+  for ($offset = 0; $offset -lt 64; $offset++) {
+    $candidate = $StartPort + $offset
+    if ($candidate -gt 65535) { $candidate = 1024 + ($candidate - 65536) }
+    if ($BlockedPorts -contains $candidate) { continue }
+    $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $candidate)
+    try {
+      $listener.Server.ExclusiveAddressUse = $true
+      $listener.Start()
+      return $candidate
+    } catch {
+      continue
+    } finally {
+      try { $listener.Stop() } catch {}
+    }
+  }
+  throw 'LPS_NO_FREE_PORT'
+}
+
+function New-RandomToken([string]$Prefix, [int]$ByteCount = 24) {
+  $bytes = New-Object byte[] $ByteCount
+  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  return $Prefix + ([BitConverter]::ToString($bytes) -replace '-', '').ToLowerInvariant()
+}
+
+function Get-Sha256Hex([string]$Text) {
+  $bytes = [Text.Encoding]::UTF8.GetBytes($Text)
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try {
+    return ([BitConverter]::ToString($sha.ComputeHash($bytes)) -replace '-', '').ToLowerInvariant()
+  } finally {
+    $sha.Dispose()
+  }
+}
+
+function Format-WindowsArg([string]$Arg) {
+  if ($Arg -eq '') { return '""' }
+  if ($Arg -notmatch '[\s"]') { return $Arg }
+  $sb = New-Object Text.StringBuilder
+  [void]$sb.Append('"')
+  $bs = 0
+  foreach ($ch in $Arg.ToCharArray()) {
+    if ($ch -eq '\') {
+      $bs++
+    } elseif ($ch -eq '"') {
+      [void]$sb.Append(('\' * ($bs * 2 + 1)))
+      [void]$sb.Append('"')
+      $bs = 0
+    } else {
+      if ($bs -gt 0) { [void]$sb.Append(('\' * $bs)); $bs = 0 }
+      [void]$sb.Append($ch)
+    }
+  }
+  if ($bs -gt 0) { [void]$sb.Append(('\' * ($bs * 2))) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+function Resolve-SafeExecutable([string]$Exe) {
+  if ([string]::IsNullOrWhiteSpace($Exe)) { throw 'LPS_INVALID_EXECUTABLE' }
+  if ($Exe -match '[;&|`$<>"\r\n\0]') { throw 'LPS_INVALID_EXECUTABLE' }
+  if ($Exe -match '(^|[\\/])\.\.([\\/]|$)') { throw 'LPS_INVALID_EXECUTABLE' }
+  if ($Exe.Contains('\') -or $Exe.Contains('/')) {
+    if (-not (Test-Path -LiteralPath $Exe -PathType Leaf)) { throw 'LPS_EXECUTABLE_NOT_FOUND' }
+    return (Resolve-Path -LiteralPath $Exe).Path
+  }
+  $cmd = Get-Command -Name $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $cmd) { throw 'LPS_EXECUTABLE_NOT_FOUND' }
+  return $cmd.Source
+}
+
+function Stop-ProcessTree($Proc) {
+  if (-not $Proc) { return }
+  try {
+    if ($Proc.HasExited) { return }
+    $taskkill = Get-Command -Name 'taskkill.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($taskkill) {
+      & $taskkill.Source /PID $Proc.Id /T /F 2>$null | Out-Null
+    }
+  } catch {}
+  try {
+    if (-not $Proc.HasExited) { $Proc.Kill() }
+  } catch {}
+}
+
+function Stop-AllChildren {
+  foreach ($key in @($Children.Keys)) {
+    $entry = $Children[$key]
+    Stop-ProcessTree $entry.Process
+    try { $entry.Process.Dispose() } catch {}
+    $Children.Remove($key)
+  }
+}
+
+function Invoke-LpsApi([string]$Route, $Body, [string]$DeviceToken) {
+  $headers = @{ 'Content-Type' = 'application/json' }
+  if ($DeviceToken) { $headers['Authorization'] = "Bearer $DeviceToken" }
+  $json = $Body | ConvertTo-Json -Depth 8 -Compress
+  return Invoke-RestMethod -Method Post -Uri "$Origin$Route" -Headers $headers -Body $json -TimeoutSec 20
+}
 
 function Save-State($DeviceId, $Status) {
+  # Never persist bootstrap, bind, or device tokens to disk state.
   $doc = @{
     device_id = $DeviceId
     status = $Status
@@ -25,100 +134,206 @@ function Save-State($DeviceId, $Status) {
     expires_at = $ExpiresAt.ToString('o')
     child_pids = @($Children.Values | ForEach-Object { $_.Process.Id })
   }
-  $doc | ConvertTo-Json -Depth 4 | Set-Content -Path $StatePath -Encoding UTF8
+  Write-Utf8NoBom $StatePath ($doc | ConvertTo-Json -Depth 4)
 }
 
-function Stop-AllChildren {
-  foreach ($key in @($Children.Keys)) {
-    $entry = $Children[$key]
-    try {
-      if ($entry.Process -and -not $entry.Process.HasExited) {
-        $entry.Process.Kill($true)
-      }
-    } catch {}
-    $Children.Remove($key)
-  }
+function Read-TaskText($ReadTask) {
+  if (-not $ReadTask) { return '' }
+  try {
+    if (-not $ReadTask.IsCompleted) { $null = $ReadTask.Wait(2000) }
+    if ($ReadTask.IsCompleted -and -not $ReadTask.IsFaulted) {
+      $txt = [string]$ReadTask.Result
+      if ($txt.Length -gt $MaxOutputChars) { return $txt.Substring(0, $MaxOutputChars) }
+      return $txt
+    }
+  } catch {}
+  return ''
 }
 
-function Invoke-LpsApi($Route, $Body, $DeviceToken) {
-  $headers = @{ 'Content-Type' = 'application/json' }
-  if ($DeviceToken) { $headers['Authorization'] = "Bearer $DeviceToken" }
-  $json = $Body | ConvertTo-Json -Depth 8 -Compress
-  return Invoke-RestMethod -Method Post -Uri "$Origin$Route" -Headers $headers -Body $json -TimeoutSec 20
-}
-
-# Register with outbound HTTPS only; Cloudflare Worker never calls localhost.
-$reg = Invoke-LpsApi '/api/v1/lps/device/register' @{
-  pairing_id = $PairingId
-  pairing_token = $PairingToken
-  name = $env:COMPUTERNAME
-  local_port = $LocalPort
-  duration_minutes = $DurationMinutes
-  max_sessions = $MaxSessions
-  protocol_version = '1.0'
-  capabilities = @('powershell')
-} $null
-
-if ($reg.status -ne 'OK') { exit 10 }
-$DeviceId = $reg.output.device_id
-$DeviceToken = $reg.output.device_token
-Save-State $DeviceId 'ONLINE'
+$StartedAt = [DateTimeOffset]::UtcNow
+$ExpiresAt = $StartedAt.AddMinutes($DurationMinutes)
+$Children = @{}
+$DeviceId = $null
+$DeviceToken = $null
+$LocalPort = $PreferredPort
+$ReadyDeleteAt = [DateTimeOffset]::UtcNow.AddSeconds(30)
 
 try {
+  $LocalPort = Select-FreePort $PreferredPort
+  $BindToken = New-RandomToken 'lps_bind_' 24
+  $BindTokenDigest = Get-Sha256Hex $BindToken
+
+  # Outbound HTTPS registration only; Worker never calls localhost.
+  $reg = Invoke-LpsApi '/api/v1/lps/device/register' @{
+    pairing_id = $PairingId
+    bootstrap_token = $BootstrapToken
+    bind_token_digest = $BindTokenDigest
+    name = $env:COMPUTERNAME
+    local_port = $LocalPort
+    duration_minutes = $DurationMinutes
+    max_sessions = $MaxSessions
+    protocol_version = '1.0'
+    capabilities = @('powershell')
+  } $null
+
+  if ($reg.status -ne 'OK') { throw 'LPS_REGISTER_FAILED' }
+  $DeviceId = [string]$reg.output.device_id
+  $DeviceToken = [string]$reg.output.device_token
+
+  # Transient single-use handoff for CMD window display; removed immediately by CMD or after 30s.
+  $handoff = @{
+    status = 'PENDING_BIND'
+    local_port = $LocalPort
+    bind_token = $BindToken
+    bind_expires_at = [string]$reg.output.bind_expires_at
+    expires_at = [string]$reg.output.expires_at
+  }
+  Write-Utf8NoBom $ReadyPath ($handoff | ConvertTo-Json -Depth 4 -Compress)
+  $BindToken = $null
+  $BootstrapToken = $null
+  Save-State $DeviceId 'PENDING_BIND'
+
+  $currentStatus = 'PENDING_BIND'
   while ([DateTimeOffset]::UtcNow -lt $ExpiresAt) {
-    # Reap completed child PowerShell sessions
+    if ((Test-Path -LiteralPath $ReadyPath) -and ([DateTimeOffset]::UtcNow -ge $ReadyDeleteAt)) {
+      Remove-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue
+    }
+
+    # Reap completed or timed-out child processes
     foreach ($taskId in @($Children.Keys)) {
       $entry = $Children[$taskId]
-      if ($entry.Process.HasExited) {
-        $out = [IO.File]::ReadAllText($entry.Stdout)
-        $err = [IO.File]::ReadAllText($entry.Stderr)
-        if ($out.Length -gt 524288) { $out = $out.Substring(0, 524288) }
-        if ($err.Length -gt 524288) { $err = $err.Substring(0, 524288) }
-        $exitCode = $entry.Process.ExitCode
-        Remove-Item -Force -ErrorAction SilentlyContinue $entry.Stdout, $entry.Stderr
+      $timedOut = [DateTimeOffset]::UtcNow -ge $entry.Deadline
+      if ($entry.Process.HasExited -or $timedOut) {
+        if ($timedOut -and -not $entry.Process.HasExited) {
+          Stop-ProcessTree $entry.Process
+        }
+        $out = Read-TaskText $entry.StdoutTask
+        $err = Read-TaskText $entry.StderrTask
+        $exitCode = if ($timedOut) { -1 } else { $entry.Process.ExitCode }
+        $durationMs = [int][Math]::Round($entry.Stopwatch.Elapsed.TotalMilliseconds)
+        try { $entry.Process.Dispose() } catch {}
         $Children.Remove($taskId)
-        $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
-          device_id = $DeviceId
-          task_id = $taskId
-          status = $(if ($exitCode -eq 0) { 'COMPLETED' } else { 'FAILED' })
-          exit_code = $exitCode
-          stdout = $out
-          stderr = $err
-        } $DeviceToken
-        Save-State $DeviceId 'ONLINE'
+        $finalState = if ($timedOut -or $exitCode -ne 0) { 'FAILED' } else { 'COMPLETED' }
+        $errCode = if ($timedOut) { 'LPS_TASK_TIMEOUT' } elseif ($exitCode -ne 0) { 'LPS_NONZERO_EXIT' } else { $null }
+        try {
+          $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
+            task_id = $taskId
+            session_id = $entry.SessionId
+            status = $finalState
+            exit_code = $exitCode
+            duration_ms = $durationMs
+            error_code = $errCode
+            stdout = $out
+            stderr = $err
+          } $DeviceToken
+        } catch {}
+        Save-State $DeviceId $currentStatus
       }
     }
 
+    $activeTaskIds = @($Children.Keys)
     $hb = Invoke-LpsApi '/api/v1/lps/device/heartbeat' @{
-      device_id = $DeviceId
       active_sessions = $Children.Count
+      active_task_ids = $activeTaskIds
     } $DeviceToken
-    if ($hb.output.revoked -or $hb.output.status -eq 'STOPPED' -or $hb.output.status -eq 'EXPIRED') {
+
+    $currentStatus = [string]$hb.output.status
+    if ($hb.output.cancelled_task_ids) {
+      foreach ($cid in @($hb.output.cancelled_task_ids)) {
+        if ($Children.ContainsKey([string]$cid)) {
+          $entry = $Children[[string]$cid]
+          Stop-ProcessTree $entry.Process
+          try { $entry.Process.Dispose() } catch {}
+          $Children.Remove([string]$cid)
+        }
+      }
+    }
+    Save-State $DeviceId $currentStatus
+    if ($hb.output.revoked -or $currentStatus -in @('STOPPED','EXPIRED','UNBOUND')) {
       break
     }
 
-    if ($Children.Count -lt $MaxSessions) {
-      $poll = Invoke-LpsApi '/api/v1/lps/device/poll' @{ device_id = $DeviceId } $DeviceToken
+    # Poll and execute real structured ROOT commands ONLY after manual bind confirmation (ONLINE).
+    if ($currentStatus -eq 'ONLINE' -and $Children.Count -lt $MaxSessions) {
+      $poll = Invoke-LpsApi '/api/v1/lps/device/poll' @{} $DeviceToken
       $task = $poll.output
       if ($task -and $task.task_id) {
-        $stdoutFile = Join-Path $HomeDir "$($task.task_id).out.log"
-        $stderrFile = Join-Path $HomeDir "$($task.task_id).err.log"
-        $safeCmdId = ($task.command_id -replace '[^a-zA-Z0-9_-]', '')
-        $safeDir = if ($task.working_directory) { ($task.working_directory -replace "'", "''") } else { $null }
-        $envScript = if ($safeDir) {
-          "Set-Location -LiteralPath '$safeDir'; Write-Output 'LPS_TASK:$safeCmdId';"
-        } else {
-          "Write-Output 'LPS_TASK:$safeCmdId';"
+        $sessionId = 'lps_sess_' + ([Guid]::NewGuid().ToString('N'))
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        try {
+          $exePath = Resolve-SafeExecutable ([string]$task.executable)
+          $psi = New-Object Diagnostics.ProcessStartInfo
+          $psi.FileName = $exePath
+          $psi.UseShellExecute = $false
+          $psi.CreateNoWindow = $true
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $psi.StandardOutputEncoding = New-Object Text.UTF8Encoding($false)
+          $psi.StandardErrorEncoding = New-Object Text.UTF8Encoding($false)
+          $argItems = @()
+          if ($task.argv) { $argItems = @($task.argv | ForEach-Object { [string]$_ }) }
+          if ($psi.PSObject.Properties['ArgumentList']) {
+            foreach ($a in $argItems) { [void]$psi.ArgumentList.Add($a) }
+          } else {
+            $psi.Arguments = (($argItems | ForEach-Object { Format-WindowsArg $_ }) -join ' ')
+          }
+          if ($task.working_directory) {
+            if (-not (Test-Path -LiteralPath ([string]$task.working_directory) -PathType Container)) {
+              throw 'LPS_INVALID_PATH'
+            }
+            $psi.WorkingDirectory = (Resolve-Path -LiteralPath ([string]$task.working_directory)).Path
+          }
+          $proc = New-Object Diagnostics.Process
+          $proc.StartInfo = $psi
+          if (-not $proc.Start()) { throw 'LPS_SPAWN_FAILED' }
+          $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+          $stderrTask = $proc.StandardError.ReadToEndAsync()
+          $timeoutSec = if ($task.timeout_sec -and [int]$task.timeout_sec -ge 1) { [int]$task.timeout_sec } else { 300 }
+          $Children[[string]$task.task_id] = @{
+            Process = $proc
+            StdoutTask = $stdoutTask
+            StderrTask = $stderrTask
+            Stopwatch = $sw
+            SessionId = $sessionId
+            Deadline = [DateTimeOffset]::UtcNow.AddSeconds($timeoutSec)
+          }
+          $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
+            task_id = [string]$task.task_id
+            session_id = $sessionId
+            status = 'RUNNING'
+          } $DeviceToken
+          Save-State $DeviceId $currentStatus
+        } catch {
+          $errCode = if ($_.Exception.Message -match '^LPS_[A-Z0-9_]+$') { $_.Exception.Message } else { 'LPS_SPAWN_FAILED' }
+          try {
+            $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
+              task_id = [string]$task.task_id
+              session_id = $sessionId
+              status = 'FAILED'
+              exit_code = -1
+              duration_ms = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
+              error_code = $errCode
+              stderr = $_.Exception.Message
+            } $DeviceToken
+          } catch {}
         }
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($envScript))
-        $proc = Start-Process -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand',$encoded) -RedirectStandardOutput $stdoutFile -RedirectStandardError $stderrFile -WindowStyle Hidden -PassThru
-        $Children[$task.task_id] = @{ Process = $proc; Stdout = $stdoutFile; Stderr = $stderrFile }
-        Save-State $DeviceId 'ONLINE'
       }
     }
-    Start-Sleep -Seconds 2
+    Start-Sleep -Milliseconds 1000
   }
+} catch {
+  try {
+    if (-not $DeviceId) {
+      Write-Utf8NoBom $ReadyPath (@{ error = $_.Exception.Message } | ConvertTo-Json -Depth 2 -Compress)
+    }
+  } catch {}
+  exit 10
 } finally {
   Stop-AllChildren
-  Save-State $DeviceId 'EXPIRED'
+  if (Test-Path -LiteralPath $ReadyPath) {
+    Remove-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue
+  }
+  if ($DeviceId) {
+    try { Save-State $DeviceId 'EXPIRED' } catch {}
+  }
 }
