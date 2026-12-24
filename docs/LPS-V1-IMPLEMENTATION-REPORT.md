@@ -49,7 +49,7 @@
 | PRD-34｜手動配對驗證 | PASS | `pairing.complete` 嚴格核對 `actor_id`、`pairing_id`、`local_port`、`bind_token_digest`；`PENDING_BIND` 期間禁止派發／領取任務。 |
 | PRD-35｜配對生命週期（重複、過期、跨帳號、錯 Port） | PASS | `backend/test/lps.test.mjs` 驗證 401/400/403/409/410；PostgreSQL 實庫 Parity 測試交由 CI `verify` 執行。 |
 | PRD-36｜LPS 命令實際執行 | PASS（待本次推送 `windows-lps` CI 實機確認） | `resolveLpsExecutionPlan` + `ProcessStartInfo` 純 `argv` 執行；零 Shell 拼接；伺服器拒絕非零退出碼標記 `COMPLETED`。 |
-| PRD-37｜Runtime 背景執行（無提權、無自啟動） | PASS（待本次推送 `windows-lps` CI 實機確認） | 隱藏背景 `start "" /b` 啟動、關閉 CMD 後持續存活、到期或撤銷時 `taskkill /T /F` 回收。 |
+| PRD-37｜Runtime 背景執行（無提權、無自啟動） | PASS（待本次推送 `windows-lps` CI 實機確認） | `Start-Process -WindowStyle Hidden` 獨立背景啟動、關閉 CMD 後持續存活、到期或撤銷時 `taskkill /T /F` 回收。 |
 | PRD-38｜Session 並行與單任務中止 | PASS（待本次推送 `windows-lps` CI 實機確認） | `heartbeat` 回傳 `cancelled_task_ids` 精準中止單一子程序樹而不影響其他並行 Session。 |
 | PRD-39｜裝置六態權威同步 | PASS | `PENDING_BIND`, `ONLINE`, `OFFLINE`, `STOPPED`, `EXPIRED`, `UNBOUND`；前端禁止自行推測 `ONLINE`。 |
 | PRD-40｜BVnote-v4 配對對照驗證 | PASS | [`docs/LPS-V1-1-BVNOTE-COMPARISON.md`](./LPS-V1-1-BVNOTE-COMPARISON.md) |

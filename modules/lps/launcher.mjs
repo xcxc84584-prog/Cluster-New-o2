@@ -69,7 +69,7 @@ export function generateLpsSetupCmd({
   `  echo [ERROR] ${m.hashFail}`,
   '  exit /b 4',
   ')',
-  'start "" /b "%LPS_PS%" -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "%LPS_SCRIPT%" -Origin "%LPS_ORIGIN%" -DurationMinutes %LPS_DURATION_MINUTES% -PreferredPort %LPS_LOCAL_PORT% -PairingId "%LPS_PAIRING_ID%" -BootstrapToken "%LPS_BOOTSTRAP_TOKEN%"',
+  `"%LPS_PS%" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$q=[char]34; Start-Process -FilePath $env:LPS_PS -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-WindowStyle','Hidden','-ExecutionPolicy','Bypass','-File',($q+$env:LPS_SCRIPT+$q),'-Origin',$env:LPS_ORIGIN,'-DurationMinutes',$env:LPS_DURATION_MINUTES,'-PreferredPort',$env:LPS_LOCAL_PORT,'-PairingId',$env:LPS_PAIRING_ID,'-BootstrapToken',$env:LPS_BOOTSTRAP_TOKEN)"`,
   `"%LPS_PS%" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$p=$env:LPS_READY; $dl=(Get-Date).AddSeconds(20); while((Get-Date) -lt $dl -and -not (Test-Path -LiteralPath $p)){ Start-Sleep -Milliseconds 250 }; if(-not (Test-Path -LiteralPath $p)){ Write-Error 'LPS_RUNTIME_START_TIMEOUT'; exit 5 }; try { $d=Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json } finally { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }; if($d.error){ Write-Host ('[ERROR] ' + $d.error); exit 6 }; Write-Host ('Status: ' + $d.status); Write-Host ('Local Port: ' + $d.local_port); Write-Host ('Pairing Token: ' + $d.bind_token); Write-Host ('Bind Expires: ' + $d.bind_expires_at); Write-Host ('Runtime Expires: ' + $d.expires_at)"`,
   'if errorlevel 1 (',
   '  echo [ERROR] LPS_RUNTIME_START_FAILED',

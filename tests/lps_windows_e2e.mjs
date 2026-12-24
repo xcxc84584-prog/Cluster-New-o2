@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {spawnSync} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {lpsRoute} from '../backend/src/lps-api.mjs';
 import {digest,SESSION} from '../backend/src/google-oauth.mjs';
@@ -97,11 +97,25 @@ try{
  const cmdFile=path.join(tempDir,launcherFilename(30));
  fs.writeFileSync(cmdFile,cmdContent,'utf8');
 
- // 2. Run REAL cmd.exe launcher (LPS_NO_PAUSE=1 for CI). Runtime spawns detached and CMD exits 0.
- const cmdRun=spawnSync('cmd.exe',['/c',cmdFile],{
-  env:{...process.env,LPS_NO_PAUSE:'1'},
-  encoding:'utf8',
-  timeout:45000,
+ // 2. Run REAL cmd.exe launcher asynchronously (LPS_NO_PAUSE=1 for CI) so the in-process HTTP server stays responsive.
+ const cmdRun=await new Promise((resolve,reject)=>{
+  const child=spawn('cmd.exe',['/c',cmdFile],{
+   env:{...process.env,LPS_NO_PAUSE:'1'},
+   stdio:['ignore','pipe','pipe'],
+   windowsHide:true,
+  });
+  let stdout='',stderr='',settled=false;
+  const timer=setTimeout(()=>{
+   if(!settled){
+    settled=true;
+    try{child.kill();}catch{}
+    reject(new Error(`CMD timed out after 45000ms\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`));
+   }
+  },45000);
+  child.stdout.on('data',d=>{stdout+=d.toString('utf8');});
+  child.stderr.on('data',d=>{stderr+=d.toString('utf8');});
+  child.on('error',e=>{if(!settled){settled=true;clearTimeout(timer);reject(e);}});
+  child.on('close',code=>{if(!settled){settled=true;clearTimeout(timer);resolve({status:code,stdout,stderr});}});
  });
  console.log('CMD STDOUT:\n'+cmdRun.stdout);
  if(cmdRun.stderr)console.log('CMD STDERR:\n'+cmdRun.stderr);
@@ -174,6 +188,7 @@ try{
   await api(origin,{op:'device.unbind',device_id:deviceId}).catch(()=>{});
   await new Promise(r=>setTimeout(r,2000));
  }
+ server.closeAllConnections?.();
  server.close();
  fs.rmSync(tempDir,{recursive:true,force:true});
 }
