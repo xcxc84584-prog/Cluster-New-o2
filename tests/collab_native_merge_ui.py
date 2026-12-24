@@ -90,6 +90,46 @@ def main():
           return (await remote(p.sid,'delete reconcile'+scope+' --session '+opened.result.session)).result?.verified;
         }''',staged)
         assert result
+        agent_merge=page.evaluate(r'''async()=>{
+          const treeId=crypto.randomUUID(),agentId=crypto.randomUUID();
+          let live=true;
+          const principal={actorId:'owner',treeId,agentId,fence:1,capabilities:['read','write','execute']};
+          const invoke=(tail,scope=principal)=>core.execute('wps collab merge '+tail,{chatAgent:scope,verifyRemote:async()=>{if(!live)throw Object.assign(Error('STALE_FENCING_TOKEN'),{code:'STALE_FENCING_TOKEN'});return true}});
+          await put('a\nb\nc\n');
+          const base=await read(),next='a\nb\nC\n';
+          const plan=await invoke('prepare'+window.scope+' --base "'+base+'" --base-sha256 '+sha(base)+' --data "'+next+'"');
+          if(plan.status!=='SUCCESS'||await read()!==base||plan.result.mergeScope!=='COLLAB_AGENT')throw Error(JSON.stringify(plan));
+          const commit='commit'+window.scope+' --session '+plan.result.session+' --if-version '+plan.result.base+' --sha256 '+plan.result.sha256+' --idempotency-key agent-fixture';
+          const denied=await invoke(commit,{...principal,agentId:crypto.randomUUID()});
+          if(denied.status==='SUCCESS'||await read()!==base)throw Error(JSON.stringify(denied));
+          live=false;
+          const revoked=await invoke(commit);
+          if(revoked.error!=='STALE_FENCING_TOKEN'||await read()!==base)throw Error(JSON.stringify(revoked));
+          live=true;
+          const published=await invoke(commit);
+          if(published.status!=='SUCCESS'||await read()!==next)throw Error(JSON.stringify(published));
+          const direct=await core.execute('wps direct file write'+window.scope+' --data "no" --if-version '+sha(next),{chatAgent:principal,verifyRemote:async()=>true});
+          if(direct.error!=='COLLAB_TRANSACTION_REQUIRED'||await read()!==next)throw Error(JSON.stringify(direct));
+          const childScope=' --resource fixture --path agent-created.md';
+          const invokeCrud=(cmd,scope=principal)=>core.execute('wps collab agent-'+cmd,{chatAgent:scope,verifyRemote:async()=>true});
+          const contents='agent staged file',hash=sha(contents);
+          let opened=await invokeCrud('create open'+childScope+' --size '+contents.length+' --sha256 '+hash);
+          if(opened.status!=='SUCCESS')throw Error(JSON.stringify(opened));
+          const session=opened.result.session;
+          const stage=await invokeCrud('create write'+childScope+' --session '+session+' --index 0 --offset 0 --sha256 '+hash+' --data '+btoa(contents));
+          if(stage.status!=='SUCCESS')throw Error(JSON.stringify(stage));
+          const root=await navigator.storage.getDirectory();
+          const readNew=async()=>{try{return (await (await root.getFileHandle('agent-created.md')).getFile()).text();}catch(e){if(e.name==='NotFoundError')return null;throw e}};
+          if(await readNew()!==null)throw Error('premature create');
+          const made=await invokeCrud('create commit'+childScope+' --session '+session+' --sha256 '+hash+' --idempotency-key agent-create');
+          if(made.status!=='SUCCESS'||await readNew()!==contents)throw Error(JSON.stringify(made));
+          opened=await invokeCrud('delete open'+childScope+' --if-version '+hash);
+          if(opened.status!=='SUCCESS'||await readNew()!==contents)throw Error(JSON.stringify(opened));
+          const removed=await invokeCrud('delete commit'+childScope+' --session '+opened.result.session+' --if-version '+hash+' --idempotency-key agent-delete');
+          if(removed.status!=='SUCCESS'||await readNew()!==null)throw Error(JSON.stringify(removed));
+          return true;
+        }''')
+        assert agent_merge
         browser.close()
 
 if __name__=='__main__':

@@ -259,8 +259,9 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
   if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
-  if(detail.request.action==='merge.commit'){
-   rows.push(['approvalData','Session: '+args.session+'\nBase SHA-256: '+args['if-version']+'\nTarget SHA-256: '+args.sha256+'\nCommit key: '+args['idempotency-key']]);
+  if(detail.request.collabAgentScope){const s=detail.request.collabAgentScope;rows.push(['scope','Collab · '+s.treeId+' / '+s.agentId+' / '+s.fence]);}
+  if(detail.request.action.startsWith('merge.')&&detail.request.action.endsWith('.commit')){
+   rows.push(['approvalData','Session: '+args.session+'\nBase SHA-256: '+(args['if-version']??'—')+'\nTarget SHA-256: '+(args.sha256??'—')+'\nCommit key: '+args['idempotency-key']]);
   }
   if(args.executor)rows.push(['executor',args.executor]);
   if(args.encoding)rows.push(['encoding',args.encoding]);

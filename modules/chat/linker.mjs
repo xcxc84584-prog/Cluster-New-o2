@@ -219,6 +219,12 @@ export function createChatLinker({request,tool,audit=()=>true}){
      receipts.push(operation);
      await checkpointState('TOOL_COMPLETE');
      history.push({role:'tool',tool_call_id:call.id,content:encoded});
+      // A scoped Collab await receipt releases the parent lease. Never let the
+      // suspended model continue to issue tools in the same turn.
+      if(route.descriptor?.target==='wps collab agent await'&&result?.status==='SUCCESS'&&result.result?.collabWait===true&&Array.isArray(result.result.waitFor)&&result.result.waitFor.length){
+       await checkpointState('COLLAB_WAITING',{history:structuredClone(history),contexts:structuredClone(contexts)});
+       return {paused:true,waitFor:result.result.waitFor};
+      }
     }
     // Only this boundary is resumable. History and provider continuation are
     // temporarily sealed by the existing actor-scoped room store, never logged.

@@ -99,10 +99,11 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
  const aad=(task,field)=>encoder.encode(JSON.stringify([actorId,treeId,task.id,field]));
  async function transform(state,encrypt){
   const s=structuredClone(state);
-  for(const task of s.tasks)for(const field of ['prompt','result']){
-   if(encrypt&&typeof task[field]==='string'){
+  for(const task of s.tasks)for(const field of ['prompt','result','context','resources','params']){
+   const structured=!['prompt','result'].includes(field);
+   if(encrypt&&(structured?task[field]!==undefined:typeof task[field]==='string')){
     const nonce=crypto.getRandomValues(new Uint8Array(12));
-    const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:aad(task,field)},await key,encoder.encode(task[field]));
+    const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv:nonce,additionalData:aad(task,field)},await key,encoder.encode(structured?JSON.stringify(task[field]):task[field]));
     task[field+'Cipher']='b64:'+toBase64(nonce)+':'+toBase64(cipher);delete task[field];
    }else if(!encrypt&&typeof task[field+'Cipher']==='string'){
     const raw=task[field+'Cipher'];
@@ -114,7 +115,8 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
      const [nonce,cipher]=raw.split(':');
      nonceBytes=hex(nonce);cipherBytes=hex(cipher);
     }
-    task[field]=decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:nonceBytes,additionalData:aad(task,field)},await key,cipherBytes));
+    const plain=decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:nonceBytes,additionalData:aad(task,field)},await key,cipherBytes));
+    task[field]=structured?JSON.parse(plain):plain;
     delete task[field+'Cipher'];
    }else if(!encrypt&&typeof task[field]==='string')throw fail('COLLAB_UNENCRYPTED_STATE');
   }

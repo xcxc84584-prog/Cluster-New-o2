@@ -122,7 +122,7 @@ export async function readRange(blob,args,verify,progress){
 // MCP create/delete use a separate encrypted intent namespace. The only
 // native mutation is at the explicitly authorized commit boundary. The
 // browser API cannot provide a filesystem-wide atomic transaction.
-export async function transferCrud(action,args,{kind,scope,observe,create,remove,verify,progress=()=>{},markMutation,store=staging}){
+export async function transferCrud(action,args,{kind,scope,mergeScope='MCP_SESSION',observe,create,remove,verify,progress=()=>{},markMutation,store=staging}){
  if(!['CREATE','DELETE'].includes(kind)||typeof observe!=='function'||typeof verify!=='function'||typeof markMutation!=='function')throw fail('COLLAB_MERGE_INVALID');
  const opening=action==='open',id=opening?crypto.randomUUID():args.session;
  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id||''))throw fail('INVALID_ARGUMENT');
@@ -141,7 +141,7 @@ export async function transferCrud(action,args,{kind,scope,observe,create,remove
   }else m=await area.read();
   if(m.kind!==kind||m.session!==id)throw fail('STREAM_SESSION_NOT_FOUND');
   const count=Math.ceil(m.size/p.chunkBytes);
-  const status=()=>({session:id,kind,state:m.state,bytes:m.bytes,size:m.size,base:m.base,sha256:m.hash,chunkBytes:p.chunkBytes,expiry:m.expiry,revision:m.revision,mergeScope:'MCP_SESSION',stageLimit:MERGE_STAGE_BYTES,commitKey:m.key??null,missing:Array.from({length:count},(_,i)=>i).filter(i=>!m.chunks[i])});
+  const status=()=>({session:id,kind,state:m.state,bytes:m.bytes,size:m.size,base:m.base,sha256:m.hash,chunkBytes:p.chunkBytes,expiry:m.expiry,revision:m.revision,mergeScope,stageLimit:MERGE_STAGE_BYTES,commitKey:m.key??null,missing:Array.from({length:count},(_,i)=>i).filter(i=>!m.chunks[i])});
   if(m.expiry<=Date.now()&&m.state!=='COMMITTING')throw fail('STREAM_SESSION_EXPIRED');
   if(action==='commit'&&(kind==='CREATE'?args.sha256!==m.hash:args['if-version']!==m.base))throw fail('COLLAB_MERGE_MANIFEST_MISMATCH');
   const reconcile=async()=>{

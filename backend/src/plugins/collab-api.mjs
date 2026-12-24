@@ -1,9 +1,10 @@
 import {verifyClaimedCollab} from '../agent.mjs';
 import {digest,sessionToken} from '../google-oauth.mjs';
 import {CHAT_POLICY,DEFAULT_PROFILE,PROFILE_VERSION} from '../../../modules/core/ai-main-core.mjs';
-import {validModelId} from '../../../modules/core/ai-profile.mjs';
+import {isByok,validModelId} from '../../../modules/core/ai-profile.mjs';
 import {chatRoute} from './chat-api.mjs';
 import {createReadOnlyRuntime,READ_ONLY_RUNTIME_ENABLED} from '../collab-readonly.mjs';
+import {createBrowserRuntime} from '../collab-browser-runtime.mjs';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail=code=>Object.assign(Error(code),{code});
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -11,7 +12,7 @@ const bad=(error,status=400)=>json({error},status);
 async function boundedBody(request){
  const reader=request.body?.getReader();if(!reader)throw fail('INVALID_REQUEST');
  const decoder=new TextDecoder('utf-8',{fatal:true});let size=0,body='';
- try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>16384)throw fail('INVALID_REQUEST');body+=decoder.decode(value,{stream:true})}body+=decoder.decode();const parsed=JSON.parse(body);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw fail('INVALID_REQUEST');return parsed}
+ try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>CHAT_POLICY.maxBodyBytes+4096)throw fail('INVALID_REQUEST');body+=decoder.decode(value,{stream:true})}body+=decoder.decode();const parsed=JSON.parse(body);if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw fail('INVALID_REQUEST');if(parsed.op!=='model'&&size>16384)throw fail('INVALID_REQUEST');return parsed}
  finally{await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 function providerConfigured(env){
@@ -59,30 +60,34 @@ export async function collabRoute(request,env,db,options={}){
  if(request.method!=='POST')return bad('METHOD_NOT_ALLOWED',405);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return bad('ACCESS_DENIED',403);
  if(!db)return bad('AUTH_UNAVAILABLE',503);
- let actor,hash,input,ready=false;
+ let actor,hash,input,ready=false,autonomousReady=false;
  try{const token=sessionToken(request);if(!token)return bad('AUTH_REQUIRED',401);hash=await digest(token);actor=await db.session(hash);if(!actor)return bad('AUTH_REQUIRED',401);if(actor.kind==='visitor')return bad('COLLAB_MEMBER_REQUIRED',403);input=await boundedBody(request)}catch{return bad('INVALID_REQUEST')}
  if(!uuid.test(actor.id||''))return bad('AUTH_REQUIRED',401);
  if(input.actorId!==actor.id)return bad('COLLAB_ACTOR_MISMATCH',403);
  const keys={
   status:['op'],
-  create:['op','prompt','budget','profileLevel','factorCeilings','mode','capabilities'],
-  inspect:['op','treeId'],
+  create:['op','prompt','budget','profileLevel','factorCeilings','mode','capabilities','originRoomId'],
+  inspect:['op','treeId','scope'],
   run:['op','treeId','drain'],
   stop:['op','treeId'],
-  spawn:['op','treeId','callerAgentId','prompt','budget','capabilities','depends','priority','context','autoTerminate','operationId'],
-  dispatch:['op','treeId','callerAgentId','targetAgentId','prompt','depends','priority','context','operationId'],
-  collect:['op','treeId','callerAgentId','taskIds'],
-  cancel:['op','treeId','taskId','reason'],
-  terminate:['op','treeId','agentId'],
+  spawn:['op','treeId','scope','callerAgentId','prompt','budget','capabilities','depends','priority','context','autoTerminate','operationId'],
+  dispatch:['op','treeId','scope','callerAgentId','targetAgentId','prompt','depends','priority','context','operationId'],
+  collect:['op','treeId','scope','callerAgentId','taskIds'],
+  cancel:['op','treeId','scope','taskId','reason'],
+  terminate:['op','treeId','scope','agentId'],
+  claim:['op','treeId','originRoomId'],verify:['op','treeId','scope'],renew:['op','treeId','scope'],
+  model:['op','treeId','scope','body'],complete:['op','treeId','scope','outcome','result','waitFor','errorCode','lpsTaskIds'],
  };
- if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>!['actorId','remote'].includes(k)&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
+ if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>!['actorId','remote','originRoomId'].includes(k)&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
  let remote=null,signal=request.signal;
  if(input.remote!==undefined){
   try{remote=await verifyClaimedCollab(env,db,actor.id,input,hash);signal=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(remote.remaining)))])}
   catch{return bad('COLLAB_REMOTE_DENIED',403)}
  }
- try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&providerConfigured(env)&&await db.collabReady?.()===true}catch{}
- if(input.op==='status')return json({runtimeEnabled:ready,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',autonomousSupported:ready,mergeEnabled:false,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:ready});
+ try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&await db.collabReady?.()===true}catch{}
+ const readOnlyReady=ready&&providerConfigured(env);
+ try{autonomousReady=ready&&await db.collabAutonomousReady?.()===true}catch{}
+ if(input.op==='status')return json({runtimeEnabled:readOnlyReady,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',autonomousSupported:autonomousReady&&!remote,autonomousExecution:'BROWSER_BYOK',mergeEnabled:false,mergeMode:'NO_SERVER_MOUNT_WRITER',agentMergeSupported:autonomousReady&&!remote,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:readOnlyReady});
  if(input.op==='run'&&input.drain!==undefined&&typeof input.drain!=='boolean')return bad('INVALID_REQUEST');
  if(!ready)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
  const treeId=input.op==='create'?(remote?.taskId??crypto.randomUUID()):input.treeId;
@@ -96,29 +101,92 @@ export async function collabRoute(request,env,db,options={}){
    async read(){await verifyRemote();const s=await baseStore.read();if(s&&s.remoteSessionId!==remote.sessionId)throw fail('COLLAB_REMOTE_DENIED');return s},
    async commit(expected,state,event){await verifyRemote();if(state.remoteSessionId!==remote.sessionId)throw fail('COLLAB_REMOTE_DENIED');return baseStore.commit(expected,state,event)}
   }:baseStore;
-  const reqMode=input.op==='create'?(input.mode==='AUTONOMOUS'?'AUTONOMOUS':'READ_ONLY'):'READ_ONLY';
+  const state=input.op==='create'?null:await store.read();
+  const reqMode=input.op==='create'?(input.mode??'READ_ONLY'):state?.mode;
+  if(input.op!=='create'&&!state)return bad('COLLAB_TREE_NOT_FOUND',404);
+  if(!['READ_ONLY','AUTONOMOUS'].includes(reqMode))return bad('COLLAB_INVALID_TASK');
   if(remote&&reqMode==='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
-  const runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId,model:createChatModel({request,env,db,actorId:actor.id,allowTools:reqMode==='AUTONOMOUS',...options})});
+  if(reqMode==='AUTONOMOUS'&&state&&input.originRoomId!==undefined&&state.originRoomId!==input.originRoomId)return bad('COLLAB_BYOK_ROOM_REQUIRED',403);
+  if(reqMode==='AUTONOMOUS'&&!autonomousReady)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
+  if(reqMode==='READ_ONLY'&&!readOnlyReady)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
+  const runtime=createReadOnlyRuntime({store,actorId:actor.id,treeId,model:createChatModel({request,env,db,actorId:actor.id,...options,allowTools:false})});
   if(input.op==='create'){
+   if(reqMode==='AUTONOMOUS'&&!uuid.test(input.originRoomId||''))return bad('COLLAB_BYOK_ROOM_REQUIRED');
+   if(reqMode==='AUTONOMOUS'&&input.capabilities!==undefined&&(!Array.isArray(input.capabilities)||input.capabilities.some(c=>!['read','write','execute'].includes(c))))return bad('COLLAB_INVALID_TASK');
    if(remote){const existing=await store.read();if(existing)return json({runtimeEnabled:true,tree:existing});}
-   return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,remoteSessionId:remote?.sessionId,mode:reqMode,capabilities:Array.isArray(input.capabilities)?input.capabilities:[]})},201);
+   return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,remoteSessionId:remote?.sessionId,mode:reqMode,capabilities:reqMode==='AUTONOMOUS'?(input.capabilities??['read','write','execute']):[],originRoomId:reqMode==='AUTONOMOUS'?input.originRoomId:null})},201);
   }
-  if(input.op==='inspect'){const tree=await runtime.read();return tree?json({runtimeEnabled:true,tree}):bad('COLLAB_TREE_NOT_FOUND',404)}
-  if(input.op==='stop')return json({runtimeEnabled:true,tree:(await runtime.stop()).state});
+  if(['claim','verify','renew','model','complete'].includes(input.op)){
+   if(remote||reqMode!=='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
+   const browser=createBrowserRuntime({store,actorId:actor.id,treeId});
+   if(input.op==='claim'){if(!uuid.test(input.originRoomId||'')||state.originRoomId!==input.originRoomId)return bad('COLLAB_BYOK_ROOM_REQUIRED',403);return json(await browser.claim());}
+   const scope=input.scope;
+   if(!scope||Array.isArray(scope)||!uuid.test(scope.taskId||'')||!uuid.test(scope.agentId||'')||!Number.isSafeInteger(scope.fence)||!Number.isSafeInteger(scope.generation))return bad('COLLAB_INVALID_TASK');
+   if(input.op==='verify')return json(await browser.verify(scope));
+   if(input.op==='renew')return json(await browser.renew(scope));
+   if(input.op==='complete'){
+    const ids=input.lpsTaskIds??[];
+    if(!Array.isArray(ids)||ids.length>128||new Set(ids).size!==ids.length||ids.some(id=>!uuid.test(id)))return bad('COLLAB_INVALID_TASK');
+    await browser.verify(scope);
+    const receipts=[];
+    for(const id of ids){
+     const row=await db.lps?.getTask(actor.id,id);
+     if(!row||row.agent_id!==scope.agentId||row.trace_id!==treeId||!['COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME'].includes(row.state))return bad('COLLAB_DELEGATION_DENIED',403);
+     receipts.push({task_id:row.task_id,operation_id:row.operation_id,agent_id:row.agent_id,state:row.state,exit_code:row.exit_code,error_code:row.error_code,signature_id:row.signature_id,signature_digest:row.signature_digest});
+    }
+    return json(await browser.complete(scope,{...input,receipts}));
+   }
+   const body=input.body;
+   if(!body||body.op!=='stream'||!isByok(body.model)||body.actorId&&body.actorId!==actor.id)return bad('COLLAB_INVALID_TASK');
+   const budget=await browser.beginModel(scope,body);
+   const headers=new Headers({'Content-Type':'application/json','Origin':new URL(request.url).origin,'Cookie':request.headers.get('Cookie')||''});
+   return chatRoute(new Request(new URL('/api/v1/chat',request.url),{method:'POST',headers,body:JSON.stringify({...body,actorId:actor.id}),signal}),env,db,{...options,collabBudget:budget,onCollabRoundSettled:(outcome,usage)=>browser.finishModel(scope,body,outcome,usage)});
+  }
+  if(input.op==='inspect'){
+   const tree=await runtime.read();if(!tree)return bad('COLLAB_TREE_NOT_FOUND',404);
+   if(input.scope){
+    await createBrowserRuntime({store,actorId:actor.id,treeId}).verify(input.scope);
+    const ids=new Set([input.scope.agentId,...tree.agents.filter(a=>a.parent===input.scope.agentId).map(a=>a.id)]);
+    return json({runtimeEnabled:true,tree:{id:tree.id,mode:tree.mode,agents:tree.agents.filter(a=>ids.has(a.id)),tasks:tree.tasks.filter(t=>ids.has(t.agentId))}});
+   }
+   return json({runtimeEnabled:true,tree});
+  }
+  if(input.op==='stop'){if(reqMode==='AUTONOMOUS'&&state.tasks.some(t=>t.state==='RUNNING'))return bad('COLLAB_RECONCILIATION_REQUIRED',409);return json({runtimeEnabled:true,tree:(await runtime.stop()).state});}
   if(['spawn','dispatch','collect','cancel','terminate'].includes(input.op)){
-   if(remote)return bad('COLLAB_REMOTE_DENIED',403);
+   if(remote||reqMode!=='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
    const {createAutonomousCollabCoordinator}=await import('../../../modules/collab/autonomous-orchestrator.mjs');
-   const coord=createAutonomousCollabCoordinator({store,executor:null});
-   if(input.op==='spawn')return json({runtimeEnabled:true,...await coord.spawn({callerAgentId:input.callerAgentId,prompt:input.prompt,budget:input.budget,capabilities:input.capabilities,depends:input.depends,priority:input.priority,context:input.context,autoTerminate:Boolean(input.autoTerminate),operationId:input.operationId})},201);
-   if(input.op==='dispatch')return json({runtimeEnabled:true,...await coord.dispatch({callerAgentId:input.callerAgentId,targetAgentId:input.targetAgentId,prompt:input.prompt,depends:input.depends,priority:input.priority,context:input.context,operationId:input.operationId})},201);
-   if(input.op==='collect')return json({runtimeEnabled:true,...await coord.collect({callerAgentId:input.callerAgentId,taskIds:Array.isArray(input.taskIds)?input.taskIds:[]})});
+   const scopedRuntime=createBrowserRuntime({store,actorId:actor.id,treeId});
+   const coord=createAutonomousCollabCoordinator({store,executor:null,validateMutation:(s,now)=>{
+    if(input.scope)scopedRuntime.validateScope(s,input.scope,now);
+    if(input.op==='cancel'&&s.tasks.some(t=>t.id===input.taskId&&t.state==='RUNNING'))throw fail('COLLAB_RECONCILIATION_REQUIRED');
+    if(input.op==='terminate'){
+     const ids=new Set([input.agentId]);let grew=true;
+     while(grew){grew=false;for(const a of s.agents)if(ids.has(a.parent)&&!ids.has(a.id)){ids.add(a.id);grew=true;}}
+     if(s.tasks.some(t=>ids.has(t.agentId)&&t.state==='RUNNING'))throw fail('COLLAB_RECONCILIATION_REQUIRED');
+    }
+   }});
+   // Control requests from an active subagent are bound to the current lease,
+   // never to an agent ID chosen by the model. Same-account owner requests
+   // without a lease remain administrative operations.
+   let caller=input.callerAgentId||state.agents.find(a=>a.parent===null)?.id;
+   if(input.scope){
+    const browser=createBrowserRuntime({store,actorId:actor.id,treeId});
+    await browser.verify(input.scope);caller=input.scope.agentId;
+    const childIds=new Set(state.agents.filter(a=>a.parent===caller).map(a=>a.id));
+    if(input.op==='terminate'&&!childIds.has(input.agentId)||input.op==='cancel'&&!state.tasks.some(t=>t.id===input.taskId&&childIds.has(t.agentId)))return bad('COLLAB_DELEGATION_DENIED',403);
+   }
+   if(input.op==='spawn')return json({runtimeEnabled:true,...await coord.spawn({callerAgentId:caller,callerTaskId:input.scope?.taskId,prompt:input.prompt,budget:input.budget,capabilities:input.capabilities,depends:input.depends,priority:input.priority,context:input.context,autoTerminate:Boolean(input.autoTerminate),operationId:input.operationId})},201);
+   if(input.op==='dispatch')return json({runtimeEnabled:true,...await coord.dispatch({callerAgentId:caller,callerTaskId:input.scope?.taskId,targetAgentId:input.targetAgentId,prompt:input.prompt,depends:input.depends,priority:input.priority,context:input.context,operationId:input.operationId})},201);
+   if(input.op==='collect'&&input.scope&&(!Array.isArray(input.taskIds)||input.taskIds.some(id=>!state.tasks.some(t=>t.id===id))))return bad('COLLAB_TASK_NOT_FOUND',404);
+   if(input.op==='collect')return json({runtimeEnabled:true,...await coord.collect({callerAgentId:caller,taskIds:Array.isArray(input.taskIds)?input.taskIds:[]})});
    if(input.op==='cancel')return json({runtimeEnabled:true,tree:(await coord.cancel({taskId:input.taskId,reason:input.reason})).state});
    return json({runtimeEnabled:true,tree:(await coord.terminate({agentId:input.agentId})).state});
   }
   // Explicit bounded drain can advance subsequent delegated tasks without
   // a separate click. The default remains one wave.
+  if(reqMode==='AUTONOMOUS')return bad('COLLAB_BROWSER_EXECUTOR_REQUIRED',409);
   const outcomes=await runtime.runBatch({signal,drain:input.drain===true});
-  const state=await runtime.read();if(!state)return bad('COLLAB_TREE_NOT_FOUND',404);
-  return json({runtimeEnabled:true,tree:state,outcomes:outcomes.map(r=>r.status==='fulfilled'?{status:'COMPLETED'}:{status:'NOT_COMPLETED',code:r.reason?.code||'COLLAB_UNKNOWN_OUTCOME'})});
+  const finished=await runtime.read();if(!finished)return bad('COLLAB_TREE_NOT_FOUND',404);
+  return json({runtimeEnabled:true,tree:finished,outcomes:outcomes.map(r=>r.status==='fulfilled'?{status:'COMPLETED'}:{status:'NOT_COMPLETED',code:r.reason?.code||'COLLAB_UNKNOWN_OUTCOME'})});
  }catch(e){const code=e?.code||'COLLAB_STORAGE_UNAVAILABLE';return bad(code,code==='COLLAB_REMOTE_DENIED'?403:code==='COLLAB_TREE_NOT_FOUND'?404:code==='COLLAB_INVALID_TASK'?400:code==='COLLAB_STORAGE_UNAVAILABLE'?503:409)}
 }

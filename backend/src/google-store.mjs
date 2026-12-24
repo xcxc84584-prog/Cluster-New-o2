@@ -38,6 +38,10 @@ export function makeStore(sql,runtimeKey) {
       const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.read_session_tree(text,text)'),'EXECUTE'),false) AND COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.commit_session_tree(text,text,integer,uuid,text,jsonb,text)'),'EXECUTE'),false) AS ready");
       return r?.ready===true;
     },
+    async collabAutonomousReady(){
+      const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.renew_session_tree(text,text,text,text,bigint,bigint,uuid,text)'),'EXECUTE'),false) AS ready");
+      return r?.ready===true;
+    },
     collabRuntime:spec=>createSessionRuntimeStore({query,...spec,encryptionKey:runtimeKey}),
     admin:databaseAdminStore(query),
     agent:agentStore(query,recordSystemEvents),

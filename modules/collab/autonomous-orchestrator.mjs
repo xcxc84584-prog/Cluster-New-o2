@@ -16,6 +16,7 @@ export function createAutonomousCollabCoordinator({
  clock=Date.now,
  defaultProfile='L3',
  maxRetries=16,
+ validateMutation=null,
 }){
  if(!store?.read||!store?.commit)throw fail('COLLAB_RUNTIME_PORT_REQUIRED');
  const activeControllers=new Map(); // `${treeId}:${taskId}` -> {controller, fence, agentId}
@@ -36,6 +37,7 @@ export function createAutonomousCollabCoordinator({
    const state=await store.read();
    if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
    const now=clock();
+   validateMutation?.(state,now);
    const next=fn(state,now);
    if(!next?.event)return {state:next?.state??state,event:null,replayed:Boolean(next?.replayed),extra:next};
    const status=await store.commit(state.revision,next.state,next.event);
@@ -247,9 +249,10 @@ export function createAutonomousCollabCoordinator({
   const state=await store.read();
   if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
   const out=Object.create(null);
-  const allDone=taskIds.every(tid=>{
+  let allDone=true;
+  for(const tid of taskIds){
    const t=state.tasks.find(x=>x.id===tid);
-   if(!t)return false;
+   if(!t){allDone=false;continue;}
    const agent=state.agents.find(a=>a.id===t.agentId);
    if(callerAgentId&&agent&&agent.id!==callerAgentId&&agent.parent!==callerAgentId)throw fail('COLLAB_DELEGATION_DENIED');
    out[tid]=Object.freeze({
@@ -262,8 +265,8 @@ export function createAutonomousCollabCoordinator({
     lpsReceipts:t.lpsReceipts??[],
     finishedAt:t.finishedAt??null,
    });
-   return TERMINAL.has(t.state);
-  });
+   if(!TERMINAL.has(t.state))allDone=false;
+  }
   return Object.freeze({allDone,tasks:out,liveSubagents:tree.countLiveSubagents(state),totalSpawnedSubagents:state.totalSpawnedSubagents||0});
  }
 

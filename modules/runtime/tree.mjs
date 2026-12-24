@@ -89,6 +89,7 @@ function delegateInPlace(s,{parentId,childId,capabilities,budget,now,operationId
  const p=agent(s,parentId);unique(s.agents,childId);
  const cap=maxSubagentsOf(s);
  const live=countLiveSubagents(s);
+ if(s.tasks.some(t=>t.agentId===parentId&&t.pendingModel))fail('COLLAB_MODEL_IN_FLIGHT');
  if(!active(p)||now>=s.deadline||(cap!==null&&live>=cap))fail('COLLAB_AGENT_LIMIT');
  if(!Array.isArray(capabilities)||capabilities.some(c=>!p.capabilities.includes(c)))fail('COLLAB_DELEGATION_DENIED');
  // A parent's reservation is conserved even after a child terminates; no

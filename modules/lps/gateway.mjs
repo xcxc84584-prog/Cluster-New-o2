@@ -159,8 +159,9 @@ export function createLpsGateway({
  async function execute(args,ctx={}){
   const started=now();
   const opId=ctx.operationId||ctx.taskId||('lps_'+crypto.randomUUID().replaceAll('-',''));
-  const traceId=args['trace-id']||ctx.traceId||ctx.trace_id||opId;
-  const agentId=args['agent-id']||ctx.agentId||ctx.agentSession||null;
+  if(ctx.treeId&&(args['agent-id']&&args['agent-id']!==ctx.agentId||args['trace-id']&&args['trace-id']!==ctx.traceId))throw lpsError('COLLAB_DELEGATION_DENIED');
+  const traceId=ctx.treeId?ctx.traceId:args['trace-id']||ctx.traceId||ctx.trace_id||opId;
+  const agentId=ctx.treeId?ctx.agentId:args['agent-id']||ctx.agentId||ctx.agentSession||null;
   const cmdId=validateRootId(args.id);
   const spec=store.inspect(cmdId);
   if(!spec)throw lpsError('LPS_COMMAND_NOT_FOUND',`ROOT command "${cmdId}" is not registered`);
