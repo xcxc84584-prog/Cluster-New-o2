@@ -8,7 +8,7 @@ import {createChatPlugins} from '../chat/plugin-host.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
-export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,mindMapApi,lpsApi=null,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
+export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,collabAgentApi=null,artifactApi,mindMapApi,lpsApi=null,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
  const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
  let active=true;const activeTasks=new Map(),pluginScopes=new Map();
  let cliPlugins;
@@ -28,14 +28,14 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
  }
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
  function safeAudit(fields){if(audit(fields)===false)throw fail('AUDIT_UNAVAILABLE');}
- async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null,owner=false,payload=null}={}){
-  const id=crypto.randomUUID(),started=clock(),taskKey=agentSession||(!remoteTask&&owner&&/^wps\s+(?:collab|c)\s+runtime\s+(?:status|inspect|stop)(?:\s|$)/.test(text)?'local-collab-control':'local');let request,deadline=Infinity,mutating=false,permissionMs=0;
+ async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null,owner=false,payload=null,chatAgent=null}={}){
+  const id=crypto.randomUUID(),started=clock(),taskKey=chatAgent?.agentId?('agent:'+chatAgent.agentId+':'+id):(agentSession||(!remoteTask&&owner&&/^wps\s+(?:collab|c)\s+runtime\s+(?:status|inspect|stop)(?:\s|$)/.test(text)?'local-collab-control':'local'));let request,deadline=Infinity,mutating=false,permissionMs=0;
   const remoteDeadline=remoteBudgetMs==null?Infinity:started+Math.max(0,remoteBudgetMs);
   const wallDeadline=remoteBudgetMs==null?Infinity:Date.now()+Math.max(0,remoteBudgetMs);
   const timing=()=>({permission_wait_ms:Math.round(permissionMs),execution_ms:Math.max(0,Math.round(clock()-started-permissionMs))});
-  const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:id,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
+  const event=(status,error_code=null,extra={})=>({operation_id:id,chain_run_id:chatAgent?.traceId||id,trace_id:chatAgent?.traceId||null,plugin_id:'command-core',task_id:request?.action||'cli.parse',status,error_code,
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
-   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:request?.engine||'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,...(remoteTiming||{}),...timing(),...extra}});
+   duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:request?.engine||'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':chatAgent?'COLLAB_AGENT':'LOCAL',remote_task_id:remoteTask,agent_session_id:agentSession,agent_id:chatAgent?.agentId||null,tree_id:chatAgent?.treeId||null,...(remoteTiming||{}),...timing(),...extra}});
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
   const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   try{
@@ -56,10 +56,11 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    }
    request=parse(text,settings.limitMiB,{internal:!agentSession&&!remoteTask||claimed});if(agentSession)request=Object.freeze({...request,agentSession});
    safeAudit(event('STARTED'));
-   const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),merge=request.action.startsWith('merge.');
+   const factor=request.action.startsWith('factor.'),runtime=request.action.startsWith('runtime.'),collabAgent=request.action.startsWith('agent.'),merge=request.action.startsWith('merge.');
    const claimedRemote=!owner&&typeof verifyRemote==='function'&&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(agentSession||'')&&
     /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(remoteTask||'')&&Number.isFinite(remoteBudgetMs)&&remoteBudgetMs>0;
+   const trustedCollabAgent=Boolean(chatAgent&&chatAgent.actorId===actorId&&typeof chatAgent.agentId==='string'&&chatAgent.agentId);
    if(request.engine==='MindMap'&&['mindmap.permission.set','mindmap.permission.unify'].includes(request.action)&&(!owner||agentSession||remoteTask))throw fail('MINDMAP_OWNER_ONLY');
    const remoteArtifact=request.action.startsWith('remoteArtifact.');
    if(remoteArtifact&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
@@ -67,7 +68,8 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    if(remoteMerge&&!claimedRemote)throw fail('COLLAB_MCP_CLAIM_REQUIRED');
    if(merge&&!remoteMerge&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_MERGE_OWNER_ONLY');
    const remoteRuntime=runtime&&claimedRemote;
-   if(runtime&&!remoteRuntime&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
+   if(runtime&&!remoteRuntime&&!trustedCollabAgent&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
+   if(collabAgent&&!trustedCollabAgent&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_RUNTIME_OWNER_ONLY');
    if(factor&&['factor.set','factor.reset'].includes(request.action)&&(!owner||agentSession||remoteTask||verifyRemote))throw fail('COLLAB_FACTOR_OWNER_ONLY');
    const run=async()=>{
     let snapshot=policy.read();const revision=snapshot.revision;
@@ -149,6 +151,15 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(op==='run'&&route&&!['read','inspect','check','stream-read'].includes(route.command.action)){mutating=true;task.mutation=true;}
      await verify();return result;
     }
+    if(collabAgent){
+     if(typeof collabAgentApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
+     const op=request.action.slice(6);
+     const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
+     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+     const result=await collabAgentApi(op,request.args,{signal,owner,actorId,chatAgent,taskId:id,guard});
+     guard();
+     return result;
+    }
     if(runtime){
      if(typeof collabApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
      // Local owner Factor preferences may only narrow the server's current profile.
@@ -175,7 +186,9 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(typeof lpsApi!=='function')throw fail('LPS_UNAVAILABLE');
      const op=request.action.slice(11);
      const result=await lpsApi(op,request.args,{
-      owner,actorId,agentSession,remoteTask,taskId:id,guard,approve,
+      owner,actorId,agentSession:chatAgent?.agentId||agentSession,agentId:chatAgent?.agentId||agentSession||null,
+      treeId:chatAgent?.treeId||null,traceId:request.args['trace-id']||chatAgent?.traceId||id,
+      remoteTask,taskId:id,guard,approve,
       signal:task.controller.signal,onProgress,onPhase,
       resolveWpsPermission:cmd=>{try{return policy.effective(cmd);}catch{return 'QUERY';}},
      });

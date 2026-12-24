@@ -6,7 +6,7 @@ const fail=code=>Object.assign(Error(code),{code});
 const supported=['wps direct file inspect','wps direct file read','wps direct file create','wps direct file write','wps direct file delete','wps stream read'];
 const hash=/^[a-f0-9]{64}$/;
 const maxRead=65536;
-export function createScopedCommandGateway({staging,authorizeCommand}){
+export function createScopedCommandGateway({staging,authorizeCommand,delegateCommand=null}){
  if(!staging?.attach||!staging?.stage||!staging?.read||typeof authorizeCommand!=='function')throw fail('COLLAB_COMMAND_PORT_REQUIRED');
  function bind(scope,signal){
   const trusted=Object.freeze({...scope});
@@ -15,8 +15,16 @@ export function createScopedCommandGateway({staging,authorizeCommand}){
   const check=()=>signal?.throwIfAborted();
   async function invoke(command,{operationId}={}){
    check();
-   const request=parse(command,1);
-   if(!supported.includes(request.command))throw fail('COLLAB_COMMAND_NOT_IMPLEMENTED');
+   const request=parse(command,64,{internal:true});
+   if(!supported.includes(request.command)){
+    if(typeof delegateCommand!=='function')throw fail('COLLAB_COMMAND_NOT_IMPLEMENTED');
+    const policyGuard=await authorizeCommand(trusted,request);
+    if(typeof policyGuard!=='function')throw fail('COMMAND_DENIED');
+    const guard=async()=>{check();if(await policyGuard()===false)throw fail('COMMAND_DENIED');check()};
+    await guard();
+    const res=await delegateCommand(command,{scope:trusted,operationId,signal,guard});
+    return res;
+   }
    const policyGuard=await authorizeCommand(trusted,request);
    if(typeof policyGuard!=='function')throw fail('COMMAND_DENIED');
    const guard=async()=>{check();if(await policyGuard()===false)throw fail('COMMAND_DENIED');check()};

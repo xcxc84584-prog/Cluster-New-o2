@@ -4,30 +4,68 @@ import {COLLAB_FACTOR,COLLAB_PROFILE_FACTORS} from '../core/ai-main-core.mjs';
 const fail=code=>Object.assign(new Error(code),{code});
 export const factorKeys=Object.freeze(Object.keys(COLLAB_FACTOR));
 const defaults=()=>Object.fromEntries(factorKeys.map(key=>[key,COLLAB_FACTOR[key].default]));
+const NULLABLE_KEYS=new Set(['maxSubagents','maxAgentsPerTree','maxAgentDepth','maxChildAgents']);
 export function validateFactors(values){
- if(!values||Object.keys(values).length!==factorKeys.length)throw fail('COLLAB_FACTOR_INVALID');
+ if(!values||typeof values!=='object'||Array.isArray(values))throw fail('COLLAB_FACTOR_INVALID');
+ const keys=Object.keys(values);
+ if(keys.some(k=>!factorKeys.includes(k)))throw fail('COLLAB_FACTOR_INVALID');
+ const normalized={...values};
+ if(!Object.hasOwn(normalized,'maxSubagents')){
+  if(keys.length!==factorKeys.length-1)throw fail('COLLAB_FACTOR_INVALID');
+  normalized.maxSubagents=Number.isSafeInteger(normalized.maxAgentsPerTree)?Math.max(1,normalized.maxAgentsPerTree-1):COLLAB_FACTOR.maxSubagents.default;
+ }else if(keys.length!==factorKeys.length){
+  throw fail('COLLAB_FACTOR_INVALID');
+ }
  for(const key of factorKeys){
-  const n=values[key],spec=COLLAB_FACTOR[key];
+  const n=normalized[key],spec=COLLAB_FACTOR[key];
+  if(n===null&&NULLABLE_KEYS.has(key))continue;
   if(!Number.isSafeInteger(n)||n<spec.min||n>spec.max)throw fail('COLLAB_FACTOR_INVALID');
  }
- if(values.maxConcurrentAgents>values.maxAgentsPerTree||values.maxChildAgents>values.maxAgentsPerTree||
-    values.leaseSeconds<3*values.heartbeatSeconds)throw fail('COLLAB_FACTOR_INCOMPATIBLE');
- return Object.freeze({...values});
+ const maxTotal=normalized.maxAgentsPerTree===null?Infinity:normalized.maxAgentsPerTree;
+ if(normalized.maxConcurrentAgents>maxTotal||normalized.leaseSeconds<3*normalized.heartbeatSeconds){
+  throw fail('COLLAB_FACTOR_INCOMPATIBLE');
+ }
+ return Object.freeze(normalized);
 }
-// The selected profile is a preference ceiling. Authoritative caller-supplied
-// limits may only lower it; never let a preference elevate system limits.
+// The selected profile limits live subagents to 2^L (INF = null / no level cap).
+// Depth and direct-child caps are removed (PRD 06, PRD 07); caller ceilings may
+// only narrow subagent count, concurrency, or budget.
 export function resolveProfileFactors(level,ceilings={}){
  if(!Object.hasOwn(COLLAB_PROFILE_FACTORS,level))throw fail('COLLAB_FACTOR_INVALID');
  if(!ceilings||typeof ceilings!=='object'||Array.isArray(ceilings)||Object.keys(ceilings).some(key=>!factorKeys.includes(key)))throw fail('COLLAB_FACTOR_INVALID');
- const preset=COLLAB_PROFILE_FACTORS[level],values={};
- for(const key of factorKeys){
-  const spec=COLLAB_FACTOR[key],ceiling=Object.hasOwn(ceilings,key)?ceilings[key]:spec.max;
-  if(!Number.isSafeInteger(ceiling)||ceiling<spec.min)throw fail('COLLAB_FACTOR_INVALID');
-  values[key]=Math.min(preset[key]??spec.max,spec.max,ceiling);
+ const preset=COLLAB_PROFILE_FACTORS[level];
+ let maxSubagents=preset.maxSubagents;
+ if(Object.hasOwn(ceilings,'maxSubagents')&&ceilings.maxSubagents!==null){
+  const c=ceilings.maxSubagents;
+  if(!Number.isSafeInteger(c)||c<COLLAB_FACTOR.maxSubagents.min)throw fail('COLLAB_FACTOR_INVALID');
+  maxSubagents=maxSubagents===null?c:Math.min(maxSubagents,c);
  }
- values.maxConcurrentAgents=Math.min(values.maxConcurrentAgents,values.maxAgentsPerTree);
- values.maxChildAgents=Math.min(values.maxChildAgents,values.maxAgentsPerTree-1);
- if(values.maxAgentDepth===0||values.maxChildAgents===0)Object.assign(values,{maxAgentDepth:0,maxChildAgents:0,maxAgentsPerTree:1,maxConcurrentAgents:1});
+ if(Object.hasOwn(ceilings,'maxAgentsPerTree')&&ceilings.maxAgentsPerTree!==null){
+  const c=ceilings.maxAgentsPerTree;
+  if(!Number.isSafeInteger(c)||c<1)throw fail('COLLAB_FACTOR_INVALID');
+  const fromTree=Math.max(1,c-1);
+  maxSubagents=maxSubagents===null?fromTree:Math.min(maxSubagents,fromTree);
+ }
+ const maxAgentsPerTree=maxSubagents===null?null:maxSubagents+1;
+ const pickInt=(key)=>{
+  const spec=COLLAB_FACTOR[key];
+  const rawPreset=preset[key];
+  const hasCeil=Object.hasOwn(ceilings,key)&&ceilings[key]!==null;
+  const ceiling=hasCeil?ceilings[key]:spec.max;
+  if(!Number.isSafeInteger(ceiling)||ceiling<spec.min)throw fail('COLLAB_FACTOR_INVALID');
+  return Math.min(rawPreset??spec.max,spec.max,ceiling);
+ };
+ const maxConcurrentAgents=Math.min(pickInt('maxConcurrentAgents'),maxAgentsPerTree??COLLAB_FACTOR.maxConcurrentAgents.max);
+ const values={
+  maxSubagents,
+  maxAgentDepth:null,
+  maxChildAgents:null,
+  maxAgentsPerTree,
+  maxConcurrentAgents,
+  treeTokenBudget:pickInt('treeTokenBudget'),
+  heartbeatSeconds:pickInt('heartbeatSeconds'),
+  leaseSeconds:pickInt('leaseSeconds'),
+ };
  return validateFactors(values);
 }
 export function createFactorService({storage,actorId}){
@@ -38,7 +76,7 @@ export function createFactorService({storage,actorId}){
    if(raw===null)return {schema:1,revision:0,values:defaults()};
    const state=JSON.parse(raw);
    if(state.schema!==1||!Number.isSafeInteger(state.revision)||state.revision<0)throw Error();
-   validateFactors(state.values);return state;
+   return {...state,values:validateFactors(state.values)};
   }catch{throw fail('COLLAB_FACTOR_STORAGE_UNAVAILABLE');}
  }
  function execute(action,args,{guard,audit,owner,markMutation}){

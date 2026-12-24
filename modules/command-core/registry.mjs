@@ -120,13 +120,28 @@ export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,
  requiresConsent:path.startsWith('permission ')&&path!=='permission get',
  description:Object.freeze(mapDescriptions[path]||['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
 })));
+const agentCommands=Object.entries({
+ spawn:[['tree-id','prompt','budget'],['parent','capabilities','depends','priority','context','auto-terminate','operation-id']],
+ dispatch:[['tree-id','agent-id','prompt'],['parent','depends','priority','context','operation-id']],
+ await:[['tree-id','task-ids'],['timeout-ms']],
+ collect:[['tree-id','task-ids'],[]],
+ status:[['tree-id'],[]],
+ cancel:[['tree-id','task-id'],['reason']],
+ terminate:[['tree-id','agent-id'],[]],
+ list:[['tree-id'],[]],
+}).map(([name,[required,optional]])=>Object.freeze({
+ id:'wps collab agent '+name,action:'agent.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
+ requiresConsent:false,
+ required:Object.freeze(required),optional:Object.freeze(optional),
+ description:Object.freeze(['Autonomous subagent','自主子代理','Sous-agent autonome','自律サブエージェント','Subagente autónomo','स्वायत्त सब-एजेंट'].map(x=>x+' · '+name))
+}));
 const lpsSystemSpecs={
- register:[['id'],['name','description','source','executable','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
+ register:[['id'],['name','description','source','executable','kind','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
  unregister:[['id'],[],null],
  list:[[],['filter','query'],null],
  inspect:[['id'],[],null],
  status:[[],['device'],null],
- execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision'],'X'],
+ execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision','trace-id','agent-id'],'X'],
 };
 const lpsSystemDescriptions={
  register:['Register an LPS ROOT command with a one-time permission snapshot','註冊 LPS ROOT 命令（一次性複製權限快照）','Enregistrer une commande ROOT LPS (instantané unique des droits)','LPS ROOT コマンドを登録（登録時に権限スナップショットを複製）','Registrar comando ROOT LPS (instantánea única de permisos)','LPS ROOT कमांड पंजीकृत करें (एक बार अनुमति स्नैपशॉट)'],
@@ -144,7 +159,7 @@ const lpsSystemCommands=Object.entries(lpsSystemSpecs).map(([name,[required,opti
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands,lpsSystemCommands));
+})).concat(streamCommands,factorCommands,runtimeCommands,agentCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands,lpsSystemCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -212,7 +227,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(mindmap)words[0]='MindMap';
  if(!mindmap&&words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=mindmap?'mindmap':Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(!['factor','runtime','agent','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mindmap){if(!mode)words.splice(1,0,'direct');else words[1]=mode;}
  const depth=mindmap?(['list','info'].includes(words[1])?2:3):mode==='stream'?3:(words[2]==='system'&&words[3]==='lps')?5:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
