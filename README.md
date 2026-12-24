@@ -1,5 +1,7 @@
 # Cluster New-o2
 
+V42｜[Markdown 檢視器](docs/V42-MARKDOWN-VIEWER.md)與[頂欄、側欄](docs/V42-WORKSPACE-SHELL.md)更新。本次版本同步無 SQL Migration。
+
 V41 候選｜Collab V5 第一階段（[範圍與發布門檻](docs/V41-COLLAB-FOUNDATION.md)）；正式協作與合併寫入仍未開放，無 SQL migration。
 
 V39 檔案庫多選與彈窗修正（[實作與驗收](docs/V39-LIBRARY-UI.md)）。無 SQL Migration。
