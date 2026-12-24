@@ -6,7 +6,7 @@ export const ROUTES = Object.freeze({guest:'/api/v1/auth/visitor',logs:'/api/v1/
 export const APP_VERSION = 'V41';
 export const TOOLBAR_COLLAPSE_MS = 200;
 
-export {CHAT_POLICY,PROFILE_VERSION,PROFILE_PARAMETERS,PROFILE_LEVELS,DEFAULT_PROFILE,MODEL_MODES} from '../../../modules/core/ai-main-core.mjs';
+export {CHAT_POLICY,PROFILE_VERSION,PROFILE_PARAMETERS,PROFILE_LEVELS,DEFAULT_PROFILE,MODEL_MODES,LPS_POLICY} from '../../../modules/core/ai-main-core.mjs';
 
 // Admin log protocol: bounded read batches; no client-specified resource ceilings.
 export const ADMIN_POLICY = Object.freeze({
