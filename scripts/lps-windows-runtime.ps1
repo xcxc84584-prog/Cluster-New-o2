@@ -242,7 +242,7 @@ try {
     }
 
     $activeTaskIds = @($Children.Keys)
-    $wantTask = ($currentStatus -eq 'ONLINE' -and $Children.Count -lt $MaxSessions)
+    $wantTask = ($currentStatus -in @('PENDING_BIND','ONLINE') -and $Children.Count -lt $MaxSessions)
     $hb = Invoke-LpsApi '/api/v1/lps/device/heartbeat' @{
       active_sessions = $Children.Count
       active_task_ids = $activeTaskIds
