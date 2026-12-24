@@ -1,0 +1,393 @@
+/* Cluster Code Editor V4 UI — strictly 1 top toolbar + 1 bottom toolbar.
+   Inherits Cluster global palette (--bg, --ink, --surface, --soft, --line, --muted, --accent). */
+dialog.codev{
+ box-sizing:border-box;
+ position:fixed;
+ inset:var(--codev-visible-top,0px) auto auto var(--codev-visible-left,0px);
+ margin:0;
+ width:var(--codev-visible-width,100%);
+ max-width:none;
+ height:var(--codev-visible-height,100dvh);
+ max-height:none;
+ padding:0;
+ border:0;
+ border-radius:0;
+ overflow:hidden;
+ container-type:inline-size;
+ background:var(--bg);
+ color:var(--ink);
+ --codev-control-size:44px;
+ --codev-control-radius:10px;
+ --codev-control-gap:6px;
+ --codev-control-line:color-mix(in srgb,var(--line) 82%,var(--surface));
+ --codev-line-h:22px;
+}
+dialog.codev[open]{
+ display:grid;
+ grid-template-rows:auto minmax(0,1fr) auto;
+ animation:none;
+}
+.codev *[hidden]{display:none!important}
+.codev-top,.codev-bottom{
+ display:flex;
+ flex-wrap:nowrap;
+ align-items:center;
+ gap:var(--codev-control-gap);
+ padding:7px 10px;
+ background:var(--surface);
+ min-width:0;
+ box-sizing:border-box;
+}
+.codev-top{
+ grid-row:1;
+ border-bottom:1px solid var(--line);
+ padding-top:max(7px,env(safe-area-inset-top));
+}
+.codev-main{
+ grid-row:2;
+ position:relative;
+ display:flex;
+ min-width:0;
+ min-height:0;
+ overflow:hidden;
+ background:var(--bg);
+}
+.codev-bottom{
+ grid-row:3;
+ border-top:1px solid var(--line);
+ padding-bottom:max(7px,env(safe-area-inset-bottom));
+}
+.codev-top button,.codev-bottom button{
+ display:grid;
+ place-items:center;
+ box-sizing:border-box;
+ flex:0 0 var(--codev-control-size);
+ width:var(--codev-control-size);
+ min-width:var(--codev-control-size);
+ height:var(--codev-control-size);
+ padding:0;
+ border:1px solid var(--codev-control-line);
+ border-radius:var(--codev-control-radius);
+ background:var(--surface);
+ color:var(--ink);
+ cursor:pointer;
+ touch-action:manipulation;
+}
+.codev-top button:not(:disabled):hover,.codev-bottom button:not(:disabled):hover{background:var(--soft)}
+.codev-top button:disabled,.codev-bottom button:disabled{opacity:.5;cursor:default}
+.codev-top button[aria-pressed=true],.codev-top button[aria-expanded=true],.codev-bottom button[aria-pressed=true]{
+ color:var(--accent,var(--ink));
+ border-color:var(--accent,var(--ink));
+ background:color-mix(in srgb,var(--accent,var(--ink)) 14%,var(--surface));
+}
+.codev-top button:focus-visible,.codev-bottom button:focus-visible,.codev-bottom input:focus-visible{
+ outline:2px solid var(--accent,var(--ink));
+ outline-offset:-2px;
+}
+.codev-icon{
+ display:block;
+ width:20px;
+ height:20px;
+ flex:none;
+ stroke:currentColor;
+ stroke-width:1.8;
+ stroke-linecap:round;
+ stroke-linejoin:round;
+ fill:none;
+}
+.codev-meta{
+ flex:1 1 0;
+ min-width:0;
+ text-align:center;
+ overflow:hidden;
+}
+#codev-title{
+ margin:0;
+ font-size:15px;
+ font-weight:600;
+ line-height:1.25;
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+}
+#codev-meta-sub{
+ display:block;
+ font-size:11px;
+ line-height:1.25;
+ color:var(--muted);
+ white-space:nowrap;
+ overflow:hidden;
+ text-overflow:ellipsis;
+}
+.codev-bottom input{
+ box-sizing:border-box;
+ height:var(--codev-control-size);
+ min-height:0;
+ min-width:0;
+ border:1px solid var(--codev-control-line);
+ border-radius:var(--codev-control-radius);
+ background:var(--bg);
+ color:var(--ink);
+ font:inherit;
+ font-size:14px;
+ padding:0 8px;
+}
+#codev-goto{
+ flex:0 0 62px;
+ width:62px;
+ text-align:center;
+ font-variant-numeric:tabular-nums;
+}
+/* Hide number spinners cleanly while keeping numeric inputmode. */
+#codev-goto::-webkit-outer-spin-button,#codev-goto::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+#codev-goto[type=number]{-moz-appearance:textfield;appearance:textfield}
+.codev-search-wrap{
+ box-sizing:border-box;
+ display:flex;
+ align-items:center;
+ gap:4px;
+ flex:1 1 60px;
+ min-width:0;
+ height:var(--codev-control-size);
+ border:1px solid var(--codev-control-line);
+ border-radius:var(--codev-control-radius);
+ background:var(--bg);
+ overflow:hidden;
+}
+.codev-search-wrap:focus-within{
+ outline:2px solid var(--accent,var(--ink));
+ outline-offset:-2px;
+}
+#codev-search{
+ flex:1 1 0;
+ width:0;
+ height:100%;
+ border:0;
+ border-radius:0;
+ background:transparent;
+ padding:0 7px;
+ outline:none;
+}
+#codev-search:focus-visible{outline:none}
+#codev-match-count{
+ flex:none;
+ font-size:11px;
+ color:var(--muted);
+ padding-inline-end:6px;
+ white-space:nowrap;
+ font-variant-numeric:tabular-nums;
+}
+#codev-match-count:empty{display:none}
+/* Outline drawer lives strictly inside .codev-main so it never covers either toolbar. */
+#codev-outline{
+ width:clamp(220px,28%,300px);
+ flex:none;
+ min-height:0;
+ display:flex;
+ flex-direction:column;
+ border-inline-end:1px solid var(--line);
+ background:var(--surface);
+ color:var(--ink);
+ overflow:hidden;
+}
+.codev-outline-title{
+ margin:0;
+ padding:10px 12px 6px;
+ font-size:13px;
+ font-weight:600;
+ color:var(--muted);
+ border-bottom:1px solid var(--line);
+}
+#codev-outline-list{
+ flex:1;
+ min-height:0;
+ overflow:auto;
+ overscroll-behavior:contain;
+ padding:6px;
+}
+.codev-outline-group{list-style:none;margin:0;padding:0}
+.codev-outline-row{
+ display:flex;
+ align-items:center;
+ gap:2px;
+ padding-inline-start:calc(var(--codev-depth,0) * 10px);
+ min-width:0;
+}
+.codev-outline-branch{
+ flex:0 0 28px;
+ width:28px;
+ height:32px;
+ min-height:32px;
+ border:0;
+ background:transparent;
+ color:var(--muted);
+ border-radius:6px;
+ display:grid;
+ place-items:center;
+ cursor:pointer;
+ padding:0;
+}
+.codev-outline-branch:hover{background:var(--soft);color:var(--ink)}
+.codev-outline-leaf{flex:0 0 18px;display:grid;place-items:center;color:var(--muted);font-size:10px}
+.codev-outline-jump{
+ flex:1 1 0;
+ min-width:0;
+ min-height:34px;
+ text-align:start;
+ padding:5px 7px;
+ border:0;
+ border-radius:7px;
+ background:transparent;
+ color:var(--ink);
+ cursor:pointer;
+ display:flex;
+ justify-content:space-between;
+ align-items:baseline;
+ gap:6px;
+ font-size:13px;
+ line-height:1.35;
+}
+.codev-outline-jump:hover{background:var(--soft)}
+.codev-outline-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.codev-outline-line{flex:none;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.codev-outline-empty{margin:12px 8px;font-size:13px;color:var(--muted)}
+#codev-outline-shade{
+ display:none;
+ position:absolute;
+ inset:0;
+ z-index:4;
+ background:rgb(0 0 0 / .32);
+}
+/* Host for CodeMirror 6. Restores text selection overridden by global dialog styles. */
+#codev-host{
+ flex:1 1 0;
+ min-width:0;
+ min-height:0;
+ overflow:hidden;
+ position:relative;
+}
+dialog.codev .cm-editor{
+ height:100%;
+ width:100%;
+ background:var(--bg);
+ color:var(--ink);
+ font:14px/var(--codev-line-h) ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+ outline:none;
+}
+dialog.codev .cm-scroller{
+ overflow:auto;
+ overscroll-behavior:contain;
+ font-family:inherit;
+ line-height:var(--codev-line-h);
+}
+dialog.codev .cm-content,
+dialog.codev .cm-content :where(*){
+ -webkit-user-select:text;
+ user-select:text;
+ -webkit-touch-callout:default;
+ caret-color:var(--ink);
+}
+dialog.codev .cm-content{padding:10px 0}
+dialog.codev .cm-line{padding:0 12px}
+dialog.codev .cm-gutters{
+ background:var(--bg);
+ color:var(--muted);
+ border-right:1px solid var(--line);
+ min-width:44px;
+}
+dialog.codev .cm-activeLine{
+ background:color-mix(in srgb,var(--accent,var(--ink)) 8%,transparent);
+}
+dialog.codev .cm-activeLineGutter{
+ background:color-mix(in srgb,var(--accent,var(--ink)) 14%,transparent);
+ color:var(--ink);
+}
+dialog.codev .cm-selectionBackground,
+dialog.codev .cm-content ::selection{
+ background:color-mix(in srgb,var(--accent,var(--ink)) 28%,transparent)!important;
+}
+/* Adaptive syntax tokens (zero inline scripts or untrusted HTML). */
+dialog.codev[data-codev-theme="dark"]{
+ --ce-kw:#c792ea;--ce-str:#c3e88d;--ce-com:#8a96aa;--ce-num:#ffcb6b;--ce-fn:#82aaff;--ce-type:#ffcb6b;--ce-prop:#f07178;--ce-op:#89ddff;--ce-tag:#f07178;--ce-match:#6e5720;--ce-match-cur:#9e7b18;
+}
+dialog.codev[data-codev-theme="light"]{
+ --ce-kw:#7c3aed;--ce-str:#166534;--ce-com:#64748b;--ce-num:#b45309;--ce-fn:#1d4ed8;--ce-type:#9a3412;--ce-prop:#9f1239;--ce-op:#0f766e;--ce-tag:#b91c1c;--ce-match:#fde68a;--ce-match-cur:#f59e0b;
+}
+dialog.codev .codev-match{background:var(--ce-match);color:var(--ink);border-radius:2px}
+dialog.codev .codev-match-current{background:var(--ce-match-cur);color:#111;outline:1px solid var(--accent,var(--ink));border-radius:2px}
+dialog.codev .codev-jump-line{background:color-mix(in srgb,var(--accent,var(--ink)) 24%,transparent)!important}
+/* Non-blocking overlays inside .codev-main (never add a 3rd toolbar). */
+#codev-status{
+ position:absolute;
+ z-index:6;
+ inset:auto 10px 8px auto;
+ max-width:calc(100% - 20px);
+ padding:5px 9px;
+ border:1px solid var(--line);
+ border-radius:8px;
+ background:var(--surface);
+ color:var(--ink);
+ font-size:12px;
+ overflow-wrap:anywhere;
+ pointer-events:none;
+ box-shadow:0 3px 12px rgb(0 0 0 / .2);
+}
+#codev-status:empty{display:none}
+.codev-overlay{
+ position:absolute;
+ z-index:7;
+ inset:auto 8px 8px;
+ display:flex;
+ align-items:center;
+ flex-wrap:wrap;
+ gap:8px;
+ padding:10px;
+ border:1px solid var(--line);
+ border-radius:10px;
+ background:var(--surface);
+ color:var(--ink);
+ box-shadow:0 6px 22px rgb(0 0 0 / .28);
+ font-size:13px;
+}
+.codev-overlay span{flex:1 1 160px;min-width:0;overflow-wrap:anywhere}
+.codev-overlay button{
+ height:36px;
+ min-height:36px;
+ padding:0 10px;
+ border:1px solid var(--codev-control-line);
+ border-radius:8px;
+ background:var(--bg);
+ color:var(--ink);
+ cursor:pointer;
+ font-size:12px;
+}
+.codev-overlay button:hover{background:var(--soft)}
+@container (max-width:760px){
+ #codev-outline{
+  position:absolute;
+  inset-block:0;
+  inset-inline-start:0;
+  width:min(76vw,300px);
+  z-index:5;
+  box-shadow:6px 0 20px rgb(0 0 0 / .28);
+ }
+ #codev-outline-shade.open{display:block}
+}
+@container (max-width:430px){
+ dialog.codev{--codev-control-size:38px;--codev-control-gap:5px;--codev-control-radius:9px}
+ .codev-top,.codev-bottom{padding:6px 7px}
+ .codev-icon{width:19px;height:19px}
+ #codev-goto{flex-basis:48px;width:48px;font-size:12px;padding:0 4px}
+ #codev-search{font-size:12px;padding:0 5px}
+}
+@container (max-width:355px){
+ dialog.codev{--codev-control-size:34px;--codev-control-gap:4px;--codev-control-radius:8px}
+ .codev-top,.codev-bottom{padding:5px 6px}
+ .codev-icon{width:18px;height:18px}
+ #codev-title{font-size:14px}
+ #codev-goto{flex-basis:42px;width:42px;font-size:11px;padding:0 3px}
+ #codev-search{font-size:11px;padding:0 4px}
+ #codev-match-count{font-size:10px;padding-inline-end:4px}
+}
+/* One-finger native scroll inside editor. */
+:where(.codev[data-local-viewer],.codev[data-local-viewer] *){touch-action:pan-x pan-y}
