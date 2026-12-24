@@ -1,7 +1,7 @@
 // Code Editor Core Logic (PRD-05, 07, 08, 09, 10, 14, 15, 17).
 // Pure ESM module: zero DOM dependencies, shared by browser Code Editor UI,
 // Session/IO adapters, benchmarks, and Node unit/contract tests.
-import {CODE_EDITOR_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
+import {CODE_EDITOR_POLICY,CODE_EDITOR_SOURCE_CAPABILITIES,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 import {defaultTextFormats,encodeValidUtf8,extensionOf,isValidTextAttachment,sha256Hex} from '../artifact/text-engine.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
 
@@ -32,17 +32,17 @@ const LANGUAGE_MAP=Object.freeze({
  '.h':Object.freeze({id:'cpp',label:'C Header',bundle:'cpp',options:Object.freeze({})}),
  '.hpp':Object.freeze({id:'cpp',label:'C++ Header',bundle:'cpp',options:Object.freeze({})}),
  '.sh':Object.freeze({id:'shell',label:'Shell',bundle:'shell',options:Object.freeze({mode:'shell'})}),
- '.yaml':Object.freeze({id:'yaml',label:'YAML',bundle:'shell',options:Object.freeze({mode:'yaml'})}),
- '.yml':Object.freeze({id:'yaml',label:'YAML',bundle:'shell',options:Object.freeze({mode:'yaml'})}),
- '.toml':Object.freeze({id:'toml',label:'TOML',bundle:'shell',options:Object.freeze({mode:'toml'})}),
- '.sql':Object.freeze({id:'sql',label:'SQL',bundle:'shell',options:Object.freeze({mode:'sql'})}),
- '.rs':Object.freeze({id:'rust',label:'Rust',bundle:'shell',options:Object.freeze({mode:'rust'})}),
- '.go':Object.freeze({id:'go',label:'Go',bundle:'shell',options:Object.freeze({mode:'go'})}),
- '.java':Object.freeze({id:'java',label:'Java',bundle:'shell',options:Object.freeze({mode:'java'})}),
- '.kt':Object.freeze({id:'kotlin',label:'Kotlin',bundle:'shell',options:Object.freeze({mode:'kotlin'})}),
- '.swift':Object.freeze({id:'swift',label:'Swift',bundle:'shell',options:Object.freeze({mode:'swift'})}),
- '.cs':Object.freeze({id:'csharp',label:'C#',bundle:'shell',options:Object.freeze({mode:'csharp'})}),
- '.rb':Object.freeze({id:'ruby',label:'Ruby',bundle:'shell',options:Object.freeze({mode:'ruby'})}),
+ '.yaml':Object.freeze({id:'yaml',label:'YAML',bundle:'config',options:Object.freeze({mode:'yaml'})}),
+ '.yml':Object.freeze({id:'yaml',label:'YAML',bundle:'config',options:Object.freeze({mode:'yaml'})}),
+ '.toml':Object.freeze({id:'toml',label:'TOML',bundle:'config',options:Object.freeze({mode:'toml'})}),
+ '.sql':Object.freeze({id:'sql',label:'SQL',bundle:'sql',options:Object.freeze({mode:'sql'})}),
+ '.rs':Object.freeze({id:'rust',label:'Rust',bundle:'clike',options:Object.freeze({mode:'rust'})}),
+ '.go':Object.freeze({id:'go',label:'Go',bundle:'clike',options:Object.freeze({mode:'go'})}),
+ '.java':Object.freeze({id:'java',label:'Java',bundle:'clike',options:Object.freeze({mode:'java'})}),
+ '.kt':Object.freeze({id:'kotlin',label:'Kotlin',bundle:'clike',options:Object.freeze({mode:'kotlin'})}),
+ '.swift':Object.freeze({id:'swift',label:'Swift',bundle:'clike',options:Object.freeze({mode:'swift'})}),
+ '.cs':Object.freeze({id:'csharp',label:'C#',bundle:'clike',options:Object.freeze({mode:'csharp'})}),
+ '.rb':Object.freeze({id:'ruby',label:'Ruby',bundle:'clike',options:Object.freeze({mode:'ruby'})}),
  '.md':Object.freeze({id:'markdown',label:'Markdown',bundle:'markdown',options:Object.freeze({})}),
  '.markdown':Object.freeze({id:'markdown',label:'Markdown',bundle:'markdown',options:Object.freeze({})}),
  '.txt':Object.freeze({id:'plain',label:'Plain Text',bundle:null,options:Object.freeze({})}),
@@ -99,38 +99,76 @@ export function resolveEditorLanguage(filename,mimeType=''){
  return LANGUAGE_MAP['.txt'];
 }
 
-export function classifyCodeEditorFile(file,{allowMarkdown=false,formats=defaultTextFormats,policy=CODE_EDITOR_POLICY}={}){
+export function resolveSyntaxDegradation({sizeBytes=0,languageId='plain',maxLineLength=0,policy=CODE_EDITOR_POLICY}={}){
+ if(!languageId||languageId==='plain')return Object.freeze({mode:'PLAIN',reason:'PLAIN_TEXT'});
+ if(maxLineLength>policy.largeSyntaxMaxLineLen)return Object.freeze({mode:'PLAIN',reason:'LINE_TOO_LONG'});
+ if(sizeBytes>policy.largeTier500MB)return Object.freeze({mode:'PLAIN',reason:'LARGE_FILE_WORKING_SET'});
+ if(sizeBytes>policy.largeTier100MB){
+  const complex=languageId==='html'||languageId==='cpp'||languageId==='javascript'||languageId==='typescript'||languageId==='markdown';
+  return Object.freeze({mode:complex?'LINE_TOKEN':'WINDOW_PARTIAL',reason:complex?'COMPLEX_GRAMMAR_DEGRADED':'PARTIAL_WINDOW_PARSE'});
+ }
+ if(sizeBytes>policy.maxEditableBytes)return Object.freeze({mode:'WINDOW_PARTIAL',reason:'PARTIAL_WINDOW_PARSE'});
+ return Object.freeze({mode:'FULL',reason:'SMALL_FULL_PARSE'});
+}
+
+export function classifyCodeEditorFile(file,{source='chat-artifact',allowMarkdown=false,formats=defaultTextFormats,policy=CODE_EDITOR_POLICY}={}){
+ const cap=Object.hasOwn(CODE_EDITOR_SOURCE_CAPABILITIES,source)?CODE_EDITOR_SOURCE_CAPABILITIES[source]:CODE_EDITOR_SOURCE_CAPABILITIES['chat-artifact'];
  if(!file||typeof file.name!=='string'||!file.name.trim()||!Number.isSafeInteger(file.size)||file.size<0){
-  return Object.freeze({route:'REJECT',tier:'INVALID',editable:false,reason:'Invalid file descriptor',errorCode:'CODE_EDITOR_INVALID_FILE',extension:'',language:LANGUAGE_MAP['.txt']});
+  return Object.freeze({route:'REJECT',mode:'NONE',source,tier:'INVALID',editable:false,canSaveAsLocal:false,fallbackAction:null,reason:'Invalid file descriptor',errorCode:'CODE_EDITOR_INVALID_FILE',extension:'',language:LANGUAGE_MAP['.txt']});
  }
  const ext=extensionOf(file.name);
  const mime=String(file.type||'').trim();
- if(file.size>STORAGE_POLICY.attachmentUploadBytes){
-  return Object.freeze({route:'REJECT',tier:'OVERSIZE',editable:false,reason:`File exceeds ${STORAGE_POLICY.attachmentUploadBytes} bytes`,errorCode:'ARTIFACT_TOO_LARGE',extension:ext,language:resolveEditorLanguage(file.name,mime)});
- }
  if(isMarkdownExt(ext)){
   if(!allowMarkdown){
-   return Object.freeze({route:'MARKDOWN_VIEWER',tier:'MARKDOWN',editable:false,reason:'Markdown files remain owned by Markdown Viewer',errorCode:null,extension:ext,language:LANGUAGE_MAP['.md']});
+   return Object.freeze({route:'MARKDOWN_VIEWER',mode:'NONE',source,tier:'MARKDOWN',editable:false,canSaveAsLocal:false,fallbackAction:null,reason:'Markdown files remain owned by Markdown Viewer',errorCode:null,extension:ext,language:LANGUAGE_MAP['.md']});
   }
  }else if(!ext||!formats.has(ext)){
-  return Object.freeze({route:'UNSUPPORTED',tier:'UNSUPPORTED',editable:false,reason:`Unsupported extension: ${ext||'(none)'}`,errorCode:'ARTIFACT_UNSUPPORTED_EXTENSION',extension:ext,language:LANGUAGE_MAP['.txt']});
- }else if(!isValidTextAttachment(file,formats)&&file.size<=policy.maxEditableBytes){
-  return Object.freeze({route:'REJECT',tier:'OVERSIZE',editable:false,reason:'Attachment rejected by text policy',errorCode:'ARTIFACT_TOO_LARGE',extension:ext,language:resolveEditorLanguage(file.name,mime)});
+  return Object.freeze({route:'UNSUPPORTED',mode:'NONE',source,tier:'UNSUPPORTED',editable:false,canSaveAsLocal:false,fallbackAction:null,reason:`Unsupported extension: ${ext||'(none)'}`,errorCode:'ARTIFACT_UNSUPPORTED_EXTENSION',extension:ext,language:LANGUAGE_MAP['.txt']});
  }
  if(mime&&(BINARY_MIME_REJECT.test(mime)||!ALLOWED_TEXT_MIME.test(mime))){
-  return Object.freeze({route:'REJECT',tier:'BINARY_MIME',editable:false,reason:`Non-text MIME type: ${mime}`,errorCode:'TEXT_INVALID_MIME',extension:ext,language:resolveEditorLanguage(file.name,mime)});
+  return Object.freeze({route:'REJECT',mode:'NONE',source,tier:'BINARY_MIME',editable:false,canSaveAsLocal:false,fallbackAction:null,reason:`Non-text MIME type: ${mime}`,errorCode:'TEXT_INVALID_MIME',extension:ext,language:resolveEditorLanguage(file.name,mime)});
  }
  const language=resolveEditorLanguage(file.name,mime);
+ const isWindowedCapable=cap.maxWindowedEditBytes>0;
+ if(!isWindowedCapable){
+  if(file.size>cap.maxPreviewBytes||file.size>STORAGE_POLICY.attachmentUploadBytes){
+   return Object.freeze({route:'REJECT',mode:'NONE',source,tier:'OVERSIZE',editable:false,canSaveAsLocal:true,fallbackAction:cap.fallbackAction,reason:`File exceeds ${source} limit (${cap.maxPreviewBytes} bytes)`,errorCode:'ARTIFACT_TOO_LARGE',extension:ext,language});
+  }
+  if(!isMarkdownExt(ext)&&!isValidTextAttachment(file,formats)&&file.size<=policy.maxEditableBytes){
+   return Object.freeze({route:'REJECT',mode:'NONE',source,tier:'OVERSIZE',editable:false,canSaveAsLocal:false,fallbackAction:null,reason:'Attachment rejected by text policy',errorCode:'ARTIFACT_TOO_LARGE',extension:ext,language});
+  }
+  if(file.size<=policy.directEditableMaxBytes){
+   return Object.freeze({route:'CODE_EDITOR',mode:'SMALL',source,tier:'DIRECT',editable:cap.supportsInPlaceWrite,canSaveAsLocal:false,fallbackAction:null,sizeUnit:'KiB',reason:'Direct full load and edit',errorCode:null,extension:ext,language});
+  }
+  if(file.size<=policy.maxEditableBytes){
+   return Object.freeze({route:'CODE_EDITOR',mode:'SMALL',source,tier:'CONTROLLED',editable:cap.supportsInPlaceWrite,canSaveAsLocal:false,fallbackAction:null,sizeUnit:'MiB',reason:'Controlled full edit with incremental patch support',errorCode:null,extension:ext,language});
+  }
+  if(file.size<=cap.maxPreviewBytes){
+   return Object.freeze({route:'TEXT_VIEWER_PAGED',mode:'PAGED_READONLY',source,tier:'LARGE_PAGED_READONLY',editable:false,canSaveAsLocal:true,fallbackAction:cap.fallbackAction,sizeUnit:'MiB',reason:'File exceeds editable limit; routed to bounded paged read-only preview',errorCode:null,extension:ext,language});
+  }
+  return Object.freeze({route:'REJECT',mode:'NONE',source,tier:'OVERSIZE',editable:false,canSaveAsLocal:true,fallbackAction:cap.fallbackAction,reason:'File exceeds preview limit',errorCode:'ARTIFACT_TOO_LARGE',extension:ext,language});
+ }
+
+ // Windowed large-file capable sources: mount, opfs, local-import (MB = 1,000,000 bytes).
+ if(file.size>cap.maxPreviewBytes){
+  return Object.freeze({route:'REJECT',mode:'NONE',source,tier:'OVERSIZE',editable:false,canSaveAsLocal:false,fallbackAction:null,sizeUnit:'MB',reason:`File exceeds ${policy.largeFileMaxBytes} bytes (1,000 MB)`,errorCode:'CODE_EDITOR_FILE_TOO_LARGE',extension:ext,language});
+ }
  if(file.size<=policy.directEditableMaxBytes){
-  return Object.freeze({route:'CODE_EDITOR',tier:'DIRECT',editable:true,reason:'Direct full load and edit',errorCode:null,extension:ext,language});
+  return Object.freeze({route:'CODE_EDITOR',mode:'SMALL',source,tier:'DIRECT',editable:cap.supportsInPlaceWrite,canSaveAsLocal:false,fallbackAction:cap.fallbackAction,sizeUnit:'KiB',persistentIndex:false,boundedWorkingSet:false,reason:'Direct full load and edit',errorCode:null,extension:ext,language});
  }
  if(file.size<=policy.maxEditableBytes){
-  return Object.freeze({route:'CODE_EDITOR',tier:'CONTROLLED',editable:true,reason:'Controlled full edit with incremental patch support',errorCode:null,extension:ext,language});
+  return Object.freeze({route:'CODE_EDITOR',mode:'SMALL',source,tier:'CONTROLLED',editable:cap.supportsInPlaceWrite,canSaveAsLocal:false,fallbackAction:cap.fallbackAction,sizeUnit:'MiB',persistentIndex:false,boundedWorkingSet:false,reason:'Controlled full edit',errorCode:null,extension:ext,language});
  }
- if(file.size<=policy.maxPreviewBytes){
-  return Object.freeze({route:'TEXT_VIEWER_PAGED',tier:'LARGE_PAGED_READONLY',editable:false,reason:'File exceeds editable limit; routed to bounded paged read-only preview',errorCode:null,extension:ext,language});
+ if(file.size<=policy.largeTier20MB){
+  return Object.freeze({route:'CODE_EDITOR',mode:'WINDOWED',source,tier:'WINDOWED_2_20MB',editable:cap.supportsInPlaceWrite,canSaveAsLocal:!cap.supportsInPlaceWrite,fallbackAction:cap.fallbackAction,sizeUnit:'MB',persistentIndex:false,boundedWorkingSet:true,reason:'Bounded windowed edit (2 MiB–20 MB)',errorCode:null,extension:ext,language});
  }
- return Object.freeze({route:'REJECT',tier:'OVERSIZE',editable:false,reason:'File exceeds preview limit',errorCode:'ARTIFACT_TOO_LARGE',extension:ext,language});
+ if(file.size<=policy.largeTier100MB){
+  return Object.freeze({route:'CODE_EDITOR',mode:'WINDOWED',source,tier:'WINDOWED_20_100MB',editable:cap.supportsInPlaceWrite,canSaveAsLocal:!cap.supportsInPlaceWrite,fallbackAction:cap.fallbackAction,sizeUnit:'MB',persistentIndex:false,boundedWorkingSet:true,reason:'Bounded windowed edit (20–100 MB)',errorCode:null,extension:ext,language});
+ }
+ if(file.size<=policy.largeTier500MB){
+  return Object.freeze({route:'CODE_EDITOR',mode:'WINDOWED',source,tier:'WINDOWED_100_500MB',editable:cap.supportsInPlaceWrite,canSaveAsLocal:!cap.supportsInPlaceWrite,fallbackAction:cap.fallbackAction,sizeUnit:'MB',persistentIndex:true,boundedWorkingSet:true,reason:'Windowed edit with persistent line index & journal (100–500 MB)',errorCode:null,extension:ext,language});
+ }
+ return Object.freeze({route:'CODE_EDITOR',mode:'WINDOWED',source,tier:'WINDOWED_500_1000MB',editable:cap.supportsInPlaceWrite,canSaveAsLocal:!cap.supportsInPlaceWrite,fallbackAction:cap.fallbackAction,sizeUnit:'MB',persistentIndex:true,boundedWorkingSet:true,reason:'Windowed edit with bounded working set & resumable commit (500–1,000 MB)',errorCode:null,extension:ext,language});
 }
 
 // PRD-17: Strict UTF-8 decoding with BOM & EOL detection. Never replaces invalid bytes.
