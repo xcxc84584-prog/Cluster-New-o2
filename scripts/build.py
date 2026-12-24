@@ -200,6 +200,15 @@ def build(*, pages_only=False, worker_only=False):
             shutil.copytree(ROOT/"modules"/"imagine",out/"assets"/"imagine",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"web",out/"assets"/"web",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"code-editor",out/"assets"/"code-editor",dirs_exist_ok=True)
+            lps_out=out/"assets"/"lps"
+            shutil.copytree(ROOT/"modules"/"lps",lps_out,dirs_exist_ok=True)
+            ps_bytes=(ROOT/"scripts"/"lps-windows-runtime.ps1").read_bytes()
+            (lps_out/"runtime.ps1").write_bytes(ps_bytes)
+            ps_sha256=sha256(ps_bytes).hexdigest()
+            (lps_out/"runtime-manifest.json").write_text(
+                json.dumps({"schema":1,"version":"1.0","script":"runtime.ps1","sha256":ps_sha256,"bytes":len(ps_bytes)},indent=2)+"\n",
+                encoding="utf-8",
+            )
             subprocess.run(["node",str(ROOT/"scripts"/"bundle-codemirror.mjs"),str(out/"assets"/"codemirror")],cwd=ROOT,check=True)
             (out/"_headers").write_text(
                 "/assets/codemirror/*\n"
