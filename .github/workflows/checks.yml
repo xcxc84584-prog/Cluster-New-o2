@@ -69,6 +69,8 @@ jobs:
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/attachment_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
+      - run: python tests/chat_attachment_send_ui.py
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/chat_multitab.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/usage_global_ui.py

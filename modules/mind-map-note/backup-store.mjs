@@ -8,10 +8,13 @@ import {childId} from '../permission-registry/resource-id.mjs';
 import {NOTE_BACKUP_POLICY as P} from '../core/ai-main-core.mjs';
 import {fault,validId,decodeRepository,encodeRepository,commitEntry} from './backup-format.mjs';
 import {collectNote,importNote,noteStamp} from './backup-data.mjs';
+import {readNoteZip,buildNoteZip} from './backup-zip.mjs';
 import {hasProjectKey,listSlice,readProject,readIndexState} from './loading.mjs';
+import {createGraphStore} from './graph.mjs';
 
 const filename=id=>{if(!validId(id))throw fault('BACKUP_INVALID');return 'cluster-note-'+id+'.cluster-notes'};
 const fileId=name=>/^cluster-note-([A-Za-z0-9_-]{1,128})\.cluster-notes$/.exec(name)?.[1]||null;
+const zipName=name=>/^cluster-note-[A-Za-z0-9_-]{1,128}(?: \(\d{1,6}\))?\.zip$/i.test(name);
 export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport=()=>{},onChange=()=>{},audit=()=>{}}){
  const settingsKey='cluster-o2:note-backup-mount:'+actor;
  const memory=await openMountStorage();let policyStore;
@@ -61,9 +64,9 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
  }
  async function findFile(cap,id){try{return await cap.handle.getFileHandle(filename(id))}catch(e){if(e.name==='NotFoundError')return null;throw e}}
  function remember(mount,id,file,hash){heads.set(id,{mount,size:file.size,modified:file.modified,hash});if(heads.size>P.notes)heads.delete(heads.keys().next().value)}
- async function serial(fn){
+ async function serial(fn,{signal}={}){
   if(busy)throw fault('BACKUP_BUSY');busy=true;
-  try{return await navigator.locks.request('cluster-o2:note-backup:'+actor,async()=>{guard();return await fn()})}
+  try{return await navigator.locks.request('cluster-o2:note-backup:'+actor,signal?{signal}:{},async()=>{guard();return await fn()})}
   finally{busy=false}
  }
  // One page only, with a scan limit even when directory has thousands of
@@ -78,12 +81,23 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
    try{while(examined<P.syncScan&&candidates<P.syncPage){
     guard();await access(mount.id,'R',interactive,cap);
     const row=await scan.iterator.next();if(row.done){scan.done=true;break}
-    examined++;const [name,handle]=row.value,id=fileId(name);
-    if(!id||handle.kind!=='file')continue;
+    examined++;const [name,handle]=row.value,id=fileId(name),zip=zipName(name);
+    if((!id&&!zip)||handle.kind!=='file')continue;
     candidates++;
-    if(await hasProjectKey(db,actor,id)){kept++;continue}
+    if(id&&await hasProjectKey(db,actor,id)){kept++;continue}
     try{
      await access(mount.id,'R',interactive,cap,name);
+     if(zip){
+      // The existing directory importer also understands portable ZIP
+      // wrappers. The verified content hash makes auto-import idempotent
+      // across tabs/reloads (including after explicit note deletion).
+      const archive=await readNoteZip(await handle.getFile(),guard),copy='zip-'+archive.head.hash;
+      if(await hasProjectKey(db,actor,copy)){kept++;continue}
+      await access(mount.id,'R',interactive,cap,name);
+      const chats=await getChats(),result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>importNote(db,actor,copy,archive.head.records,chats,guard,{sourceId:archive.id,remap:true,beforeCommit:async()=>{await access(mount.id,'R',interactive,cap,name)}}));
+      if(result.existing){kept++;continue}
+      imported++;committed.push([copy,result.revision]);continue;
+     }
      const file=await readFile(handle,id),head=file.heads.get(id);if(!head)throw fault('BACKUP_INVALID');
      await access(mount.id,'R',interactive,cap,name);
      const chats=await getChats(),result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>importNote(db,actor,id,head.records,chats,guard));
@@ -179,6 +193,64 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
    onChange();return result;
   });
  }
+ // Only the requested note's mounted file is read, with both mount and
+ // child read permissions and native capability checks. Reconstruct and
+ // verify the whole baseline/delta chain; preview retains no file payload.
+ async function restoreSource(note,expected=null){
+  const mount=await info();if(!mount.enabled)throw fault('BACKUP_NOT_MOUNTED');
+  const name=filename(note),cap=await access(mount.id,'R',true,null,name);
+  if(expected&&(expected.mount!==mount.id||expected.mountRevision!==cap.revision))throw fault('MOUNT_CHANGED');
+  const handle=await findFile(cap,note);if(!handle)throw fault('BACKUP_NOT_FOUND');
+  const file=await readFile(handle,note),head=file.heads.get(note);if(!head)throw fault('BACKUP_NOT_FOUND');
+  await access(mount.id,'R',true,cap,name);
+  if(expected&&(head.hash!==expected.hash||file.modified!==expected.modified||file.size!==expected.size))throw fault('BACKUP_CONFLICT');
+  return {mount,cap,handle,file,head,name};
+ }
+ const counts=records=>Object.keys(records).reduce((out,key)=>{
+  if(key.startsWith('node:'))out.nodes++;else if(key.startsWith('edge:'))out.edges++;
+  else if(key.startsWith('chat:')){out.chats++;out.messages+=Array.isArray(records[key]?.messages)?records[key].messages.length:0}
+  else if(key.startsWith('file:'))out.files++;
+  return out;
+ },{nodes:0,edges:0,chats:0,messages:0,files:0});
+ async function previewRestore(note){
+  return serial(async()=>{
+   const {mount,cap,file,head}=await restoreSource(note),chats=await getChats(),stamp=await noteStamp(db,actor,note,chats),base=baseline(mount.id,note);
+   const old=await createGraphStore(db,actor,note).info();if(old.revision!==JSON.parse(stamp)[1])throw fault('VERSION_CONFLICT');
+   return Object.freeze({note,mount:mount.id,mountRevision:cap.revision,hash:head.hash,modified:file.modified,size:file.size,
+    format:file.repo.version,chain:file.repo.notes[0].deltas.length+1,name:head.records.meta?.name,counts:counts(head.records),displaced:old.count,stamp,
+    dirty:!base||stamp!==base.stamp||head.hash!==base.hash});
+  });
+ }
+ async function restore(note,preview,mode){
+  try{return await serial(async()=>{
+   if(preview?.note!==note||!['overwrite','new'].includes(mode))throw fault('BACKUP_INVALID');
+   const source=await restoreSource(note,preview),chats=await getChats();
+   const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,async()=>{
+    guard();const current=await noteStamp(db,actor,note,chats);if(current!==preview.stamp)throw fault('VERSION_CONFLICT');
+    const [project,graph]=JSON.parse(current),target=mode==='new'?crypto.randomUUID():note;
+    const restored=await importNote(db,actor,target,source.head.records,chats,guard,{sourceId:note,remap:true,
+     replace:mode==='overwrite'?{project,graph,stamp:current}:null,beforeCommit:async()=>{
+      const latest=await restoreSource(note,preview);if(!await source.handle.isSameEntry(latest.handle)||source.file.raw!==latest.file.raw)throw fault('BACKUP_CONFLICT');
+     }});
+    if(restored.existing)throw fault('BACKUP_CONFLICT');return {target,...restored};
+   });
+   // Publication is already committed. Local baseline metadata is only an
+   // optimization; failure to remember it must not misreport a rollback.
+   if(mode==='overwrite')try{mark(source.mount.id,note,{hash:source.head.hash,stamp:result.stamp});remember(source.mount.id,note,source.file,source.head.hash)}catch{}
+   try{onImport(result.target,result.revision)}catch{}
+   if(mode==='overwrite')try{const c=new BroadcastChannel('cluster-o2:mindmap:'+JSON.stringify([actor,note]));c.postMessage({restored:true});c.close()}catch{}
+   emit('MINDMAP_BACKUP_RESTORE','SUCCESS');try{onChange()}catch{}return result;
+  })}catch(e){emit('MINDMAP_BACKUP_RESTORE','ERROR',e.code||'BACKUP_ERROR');throw e}
+ }
+ async function downloadZip(note,{signal}={}){
+  try{return await serial(async()=>{
+   const check=()=>{guard();signal?.throwIfAborted()};check();
+   const chats=await getChats(),snapshot=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,signal?{signal}:{},()=>collectNote(db,actor,note,chats,check));
+   const blob=await buildNoteZip(note,snapshot,check);check();
+   if(snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('VERSION_CONFLICT');
+   check();emit('MINDMAP_BACKUP_ZIP','SUCCESS');return {blob,name:'cluster-note-'+note+'.zip'};
+  },{signal})}catch(e){emit('MINDMAP_BACKUP_ZIP',e.name==='AbortError'?'CANCELLED':'ERROR',e.name==='AbortError'?'BACKUP_CANCELLED':e.code||'BACKUP_ERROR');throw e}
+ }
  async function check(note){
   try{const mount=await info();if(mount.enabled&&(await permissions.get(childId(mount.id,filename(note)))).R==='A'&&!busy){
    const cap=await access(mount.id,'R',false,null,filename(note)),handle=await findFile(cap,note);
@@ -187,5 +259,5 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
   }catch{heads.delete(note)}
   return status(note);
  }
- return Object.freeze({info,bind,sync,status,submit,submitAll,check,dispose(){closed=true;reset();mounts.dispose();permissions.dispose();memory.close();policyStore.close()}});
+ return Object.freeze({info,bind,sync,status,submit,submitAll,previewRestore,restore,downloadZip,check,dispose(){closed=true;reset();mounts.dispose();permissions.dispose();memory.close();policyStore.close()}});
 }

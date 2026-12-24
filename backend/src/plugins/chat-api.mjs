@@ -1,4 +1,5 @@
-import {IMAGINE_WEB_POLICY,PDF_VISION_POLICY} from '../../../modules/core/ai-main-core.mjs';
+import {IMAGINE_WEB_POLICY,PDF_VISION_POLICY,STORAGE_POLICY} from '../../../modules/core/ai-main-core.mjs';
+import {validateUserAttachmentContent} from '../../../modules/chat/ai-io-processor/model-attachments.mjs';
 import {parseArtifactCommand} from '../../../modules/artifact/cli.mjs';
 import {defaultPluginRegistry} from '../../../modules/plugin-core/registry.mjs';
 import {sessionToken,digest} from '../google-oauth.mjs';
@@ -130,7 +131,8 @@ export const webTool=defaultPluginRegistry.toChatToolSchema('web');
 const toolNames=new Set([wpsTool.name,artifactTool.name,imagineTool.name,webTool.name]);
 const validArgument=(name,args)=>toolNames.has(name)&&typeof args==='string'&&byteSize(args)<=CHAT_POLICY.maxToolArgumentBytes;
 const validCallId=id=>typeof id==='string'&&id.length>0&&id.length<=CHAT_POLICY.maxCallIdLength;
-function cleanMessages(messages){
+function cleanMessages(messages,allowAttachments=false){
+ let attachmentCount=0;
  if(!Array.isArray(messages)||!messages.length||messages.length>CHAT_POLICY.maxHistory+CHAT_POLICY.maxRounds+CHAT_POLICY.maxTools)throw Error();
  return messages.map(m=>{
   if(!m||!['assistant','user','tool'].includes(m.role))throw Error();
@@ -141,7 +143,13 @@ function cleanMessages(messages){
     return {id:c.id,type:'function',function:{name:c.function.name,arguments:c.function.arguments}};
    });
   }
-  if(typeof safe.content!=='string'&&!(safe.content===null&&safe.tool_calls?.length))throw Error();
+  if(Array.isArray(safe.content)){
+   if(m.role!=='user')throw Error();
+   if(!allowAttachments)throw limitError('CHAT_ATTACHMENT_BYOK_REQUIRED');
+   safe.content=validateUserAttachmentContent(safe.content);
+   attachmentCount+=safe.content.filter(p=>p.type!=='input_text').length;
+   if(attachmentCount>STORAGE_POLICY.attachmentGroupFiles)throw limitError('CHAT_ATTACHMENT_LIMIT');
+  }else if(typeof safe.content!=='string'&&!(safe.content===null&&safe.tool_calls?.length))throw Error();
   if(m.role==='tool'){if(!validCallId(m.tool_call_id))throw Error();safe.tool_call_id=m.tool_call_id;}
   return safe;
  });
@@ -614,10 +622,18 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   !/^\/9j\/[A-Za-z0-9+/]*={0,2}$/.test(image.jpeg)))return err('PDF_VISION_INVALID_IMAGE');
  let messages,input,contexts,usedTools;
  try{
-  messages=cleanMessages(body.messages);contexts=(body.contexts||[]).map(responseItems);input=inputItems(messages,contexts,image);
+  messages=cleanMessages(body.messages,isByok(body.model));contexts=(body.contexts||[]).map(responseItems);input=inputItems(messages,contexts,image);
   usedTools=contexts.reduce((n,items)=>n+items.filter(i=>i.type==='function_call').length,0);
   if(contexts.length!==body.round-1)throw Error();
- }catch{return err('INVALID_MESSAGES')}
+ }catch(e){
+  const attachmentErrors=['CHAT_ATTACHMENT_FORMAT_UNSUPPORTED','CHAT_ATTACHMENT_BYTES_INVALID','CHAT_ATTACHMENT_LIMIT','CHAT_ATTACHMENT_BYOK_REQUIRED'];
+  if(attachmentErrors.includes(e.code))return err(e.code,e.code==='CHAT_ATTACHMENT_LIMIT'?413:422,{stage:'ATTACHMENT_PREFLIGHT',retryable:false,hint:'Use supported, valid attachments within the current profile and personal API key.'});
+  return err('INVALID_MESSAGES');
+ }
+ const hasAttachments=messages.some(m=>m.role==='user'&&Array.isArray(m.content));
+ // Known non-Responses model families cannot consume these native inputs.
+ if(hasAttachments&&/^(?:gpt-image-|text-embedding-|whisper-|tts-|omni-moderation-|sora-)/i.test(model))
+  return err('CHAT_MODEL_ATTACHMENT_UNSUPPORTED',422,{stage:'CAPABILITY',retryable:false,hint:'Choose a Responses model supporting file or image inputs.'});
  if(messages.filter(m=>m.role!=='tool'&&!m.tool_calls?.length).length>limits.history)return err(PROFILE_ERRORS.history,413);
  if(body.round<1||body.round>limits.rounds||usedTools>limits.tools)return err(PROFILE_ERRORS.budget,429);
  const tools=body.tools&&usedTools<limits.tools&&body.round<limits.rounds;
@@ -742,7 +758,13 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status,0,{stage:'MODEL_REQUEST',http_status:response.status,retryable:false,hint:'Upstream redirected /responses; redirect blocked.'});
  if(!response.ok){
   const providerError=await readSafeProviderError(response);
-  const info=classifyProviderHttpError(response.status);
+  let info=classifyProviderHttpError(response.status);
+  if(hasAttachments&&(response.status===400||response.status===422)){
+   // Do not claim an unsupported model from a generic bad request. Preserve
+   // provider code and classify capability only when explicitly reported.
+   const unsupported=/unsupported_(?:input|content|modality|file|image)|(?:input|content|modality|file|image)_not_supported|model_not_supported|unsupported_model/i.test(providerError||'');
+   info={code:unsupported?'CHAT_MODEL_ATTACHMENT_UNSUPPORTED':'CHAT_MODEL_ATTACHMENT_REJECTED',status:422,retryable:false,hint:unsupported?'Selected model cannot consume this attachment modality. Choose a compatible Responses model.':'Provider rejected the attachment request; check model support, file format and input limits.'};
+  }
   return failRound(info.code,info.status,response.status,response.status>=400&&response.status<500&&response.status!==408?0:null,{stage:'MODEL_REQUEST',http_status:response.status,...(providerError?{provider_error:providerError}:{}),retryable:info.retryable,hint:info.hint});
  }
  if(!response.body||!response.headers.get('content-type')?.includes('text/event-stream')){

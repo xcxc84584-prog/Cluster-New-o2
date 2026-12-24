@@ -42,3 +42,10 @@
 .mm-side .mm-action-label{min-width:0;overflow-wrap:anywhere}
 
 .mm-sync-status{display:flex;align-items:center;gap:5px;margin-top:3px;color:var(--muted);font-size:11px}.mm-sync-circle{display:inline-grid;place-items:center;box-sizing:border-box;border:1px solid currentColor;border-radius:50%;width:14px;height:14px;flex:none;font-size:10px;line-height:1;font-weight:650}
+
+/* Backup submenu is a pure six-row list, no title/status decoration.
+   Equal rows adapt to available viewport; narrow short screens can scroll. */
+.mm-side[data-backup-menu]:not([hidden]){display:grid;grid-template-rows:repeat(6,minmax(58px,1fr));align-content:start;max-width:min(260px,78%);min-width:min(190px,60%);border-inline:1px solid var(--border);border-bottom:1px solid var(--border);border-radius:0 0 12px 12px}
+.mm-side[data-backup-menu] button{min-height:58px;gap:12px;padding:10px 12px;line-height:1.2}
+.mm-side[data-backup-menu] button:last-child{border-bottom:0}
+.mm-side[data-backup-menu] button:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
