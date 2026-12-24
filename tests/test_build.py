@@ -54,9 +54,18 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/imagine/adapter.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/web/engine.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/plugin-host.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/codemirror/core.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/codemirror/lang-javascript.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/code-editor/core.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/code-editor/session.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/chat/code-editor.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/chat/code-editor.css").is_file())
+        self.assertTrue((root/"backend/dist/assets/chat/viewer-shell.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/plugin-core").exists())
         self.assertFalse((root/"pages-dist/assets/imagine").exists())
         self.assertFalse((root/"pages-dist/assets/web").exists())
+        self.assertFalse((root/"pages-dist/assets/codemirror").exists())
+        self.assertFalse((root/"pages-dist/assets/code-editor").exists())
 
     def test_pdfjs_and_fonts_are_required_worker_assets(self):
         builder.build(worker_only=True)

@@ -81,7 +81,7 @@ export async function showPermissionEditor({title,policy,language=0,save,guard,c
   if(guard)guard.open(d);else d.showModal()
  });
 }
-export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null,audit=()=>{}}){
+export async function mountPermissionPanel(host,{registry,mounts,language=0,picker=globalThis,viewKey=null,audit=()=>{},openFile=null,canOpenFile=null}){
  let lang=language,active=true,busy=false,editing=null,draft=null,progress=null,rows=[],autoProgress=null;const autoAttempted=new Set();const expanded=new Set(),descendants=new Map(),nodes=new Map();
  let saved={};try{if(viewKey)saved=JSON.parse(localStorage.getItem(viewKey)||'{}')||{};}catch{}
  for(const id of (Array.isArray(saved.expanded)?saved.expanded:[]).slice(0,256))if(typeof id==='string')expanded.add(id);
@@ -173,6 +173,15 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
      n.toggle.style.visibility=folder&&typeof mounts.children==='function'?'visible':'hidden';
      n.toggle.textContent=open?'⌄':'›';n.toggle.disabled=busy;n.toggle.setAttribute('aria-expanded',String(open));n.toggle.setAttribute('aria-label',t(open?'collapse':'expand')+' '+r.name);
      n.name.textContent=r.name;n.name.title=r.name;
+     const openable=typeof openFile==='function'&&r.kind==='file'&&r.state==='granted'&&(!canOpenFile||canOpenFile(r));
+     if(openable){
+      n.label.setAttribute('role','button');n.label.tabIndex=0;n.label.style.cursor='pointer';
+      n.label.onclick=()=>{if(!busy)void openFile(n.data);};
+      n.label.onkeydown=e=>{if(!busy&&(e.key==='Enter'||e.key===' ')){e.preventDefault();void openFile(n.data);}};
+     }else if(n.label.hasAttribute('role')){
+      n.label.removeAttribute('role');n.label.removeAttribute('tabindex');n.label.style.cursor='';
+      n.label.onclick=null;n.label.onkeydown=null;
+     }
      const code=r.state==='granted'&&r.policy?encodeHex(r.policy):t(r.state==='granted'?'recover':r.state);
      n.tab.title=r.state==='granted'&&r.policy?encodePolicy(r.policy):code;n.tab.setAttribute('aria-label',code);
      if(n.tab.textContent!==code)n.tab.textContent=code;n.tab.disabled=busy;n.tab.dataset.state=r.state;

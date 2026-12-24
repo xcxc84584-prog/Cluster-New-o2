@@ -2,6 +2,7 @@ import {createMarkdownMathLayout} from './markdown-math-layout.mjs';
 // Markdown attachment UI. All writes and downloads are delegated to the chat host.
 import {viewerZoom} from "./viewer-zoom.mjs";
 import {RENDER_POLICY} from "../core/ai-main-core.mjs";
+import {VIEWER_LANGUAGES,formatByteSize,normalizeViewerLang,positionDialogViewport} from './viewer-shell.mjs';
 const labels = {
  zh:['Markdown 文件','目錄','瀏覽','原始碼','搜尋文件','上一筆','下一筆','下載','儲存','關閉','沒有標題','尚未儲存','儲存中…','已儲存','無法儲存，修改仍保留。','無法下載。','捨棄修改？','捨棄','繼續編輯','唯讀','無相符結果','無法顯示預覽，可切到原始碼。'],
  en:['Markdown document','Outline','Preview','Source','Search document','Previous match','Next match','Download','Save','Close','No headings','Unsaved changes','Saving…','Saved','Could not save. Your edits are still here.','Could not download.','Discard unsaved changes?','Discard','Keep editing','Read only','No matches','Preview unavailable. Switch to Source.'],
@@ -10,7 +11,7 @@ const labels = {
  es:['Documento Markdown','Índice','Vista previa','Código fuente','Buscar documento','Coincidencia anterior','Siguiente coincidencia','Descargar','Guardar','Cerrar','Sin encabezados','Cambios sin guardar','Guardando…','Guardado','No se pudo guardar. Se conservaron los cambios.','No se pudo descargar.','¿Descartar los cambios?','Descartar','Seguir editando','Solo lectura','Sin coincidencias','Vista previa no disponible. Abre el código fuente.'],
  hi:['Markdown दस्तावेज़','विषय-सूची','पूर्वावलोकन','स्रोत','दस्तावेज़ खोजें','पिछला परिणाम','अगला परिणाम','डाउनलोड','सहेजें','बंद करें','कोई शीर्षक नहीं','बदलाव सहेजे नहीं गए','सहेजा जा रहा है…','सहेजा गया','सहेज नहीं सके। बदलाव अभी मौजूद हैं।','डाउनलोड नहीं हो सका।','बिना सहेजे बदलाव हटाएँ?','हटाएँ','संपादन जारी रखें','केवल पढ़ें','कोई परिणाम नहीं','पूर्वावलोकन उपलब्ध नहीं है। स्रोत खोलें।'],
 };
-const languages = ['zh','en','fr','ja','es','hi'];
+const languages = VIEWER_LANGUAGES;
 const largeNotice={zh:'大文件：僅顯示部分原始碼，請下載完整原檔。',en:'Large file: partial source preview; download the full original.',fr:'Fichier volumineux : aperçu source partiel ; téléchargez l’original complet.',ja:'大容量ファイル：ソースの一部を表示。完全な原本をダウンロードしてください。',es:'Archivo grande: vista parcial del código; descargue el original completo.',hi:'बड़ी फ़ाइल: आंशिक स्रोत पूर्वावलोकन; पूरी मूल फ़ाइल डाउनलोड करें।'};
 const outlineLabels={
  zh:['展開：','收合：'],en:['Expand: ','Collapse: '],fr:['Développer : ','Replier : '],
@@ -122,7 +123,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   by('title').title=file?.name||'';
   if(file){
    const size=Number.isSafeInteger(file.size)?file.size:utf8.encode(saved).length;
-   by('size').textContent=size<1024?size+' B':new Intl.NumberFormat(lang,{maximumFractionDigits:1}).format(size/1024)+' KiB';
+   by('size').textContent=formatByteSize(size,lang);
   }
   by('save').disabled=!editable||!dirty()||busy;
   source.readOnly=!editable||busy;
@@ -255,15 +256,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   (mode==='source'?source:preview).scrollTop=viewScroll[mode];
  }
  function position(){
-  if(!dialog.open)return;
-  const v=viewportHost.visualViewport;
-  const frame=viewportHost===window?{left:0,top:0}:window.frameElement.getBoundingClientRect();
-  const x=(v?.offsetLeft??0)-frame.left,y=(v?.offsetTop??0)-frame.top;
-  const left=Math.min(innerWidth,Math.max(0,x)),top=Math.min(innerHeight,Math.max(0,y));
-  const right=Math.min(innerWidth,x+(v?.width??viewportHost.innerWidth));
-  const bottom=Math.min(innerHeight,y+(v?.height??viewportHost.innerHeight));
-  const props={left,top,width:Math.max(0,right-left),height:Math.max(0,bottom-top)};
-  for(const [part,value] of Object.entries(props))dialog.style.setProperty('--mdv-visible-'+part,value+'px');
+  positionDialogViewport(dialog,viewportHost,'mdv');
  }
  function watchPosition(active){
   const op=active?'addEventListener':'removeEventListener';
@@ -324,8 +317,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   finally{busy=false;if(!disposed)renderControls();}
  };
  function setLanguage(language){
-  lang=languages[language]||String(language).toLowerCase().split('-')[0];
-  if(!labels[lang])lang='en';
+  lang=normalizeViewerLang(language,languages);
   renderControls();renderOutline();updateReadout();
  }
  setLanguage(language);

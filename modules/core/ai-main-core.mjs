@@ -187,4 +187,21 @@ export const IMAGINE_WEB_POLICY=Object.freeze({
  nativeWebProbeMaxTokens:64,
 });
 
-
+// Code Editor Plugin V1 authority policy (Standard 11).
+// Tier 1 (<= directEditableMaxBytes): Direct full load & edit.
+// Tier 2 (<= maxEditableBytes): Controlled edit via CodeMirror 6 + CoW patch.
+// Tier 3 (> maxEditableBytes && <= maxPreviewBytes): Paged read-only via text-viewer.
+export const CODE_EDITOR_POLICY=Object.freeze({
+ schemaVersion:1,
+ directEditableMaxBytes:TEXT_PLUGIN_POLICY.directBlobMaxBytes,
+ maxEditableBytes:RENDER_POLICY.markdownRenderBytes,
+ maxPreviewBytes:STORAGE_POLICY.attachmentUploadBytes,
+ maxOutlineBytes:512*KiB,
+ maxOutlineItems:500,
+ maxSearchMatches:1000,
+ searchDebounceMs:120,
+ outlineDebounceMs:220,
+ pagedRangeBytes:TEXT_PLUGIN_POLICY.chunkBytes,
+ pagedCachePages:8,
+ maxLineLengthWarning:10000,
+});
