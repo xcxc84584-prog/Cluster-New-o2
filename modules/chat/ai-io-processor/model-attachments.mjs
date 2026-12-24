@@ -4,6 +4,8 @@
 import {CHAT_POLICY,STORAGE_POLICY} from '../../core/ai-main-core.mjs';
 import {byteSize,fault} from '../../core/ai-profile.mjs';
 
+// Known incompatible families, not a speculative deny-list for custom models.
+export const knownUnsupportedAttachmentModel=model=>/^(?:gpt-image-|text-embedding-|whisper-|tts-|omni-moderation-|sora-)/i.test(model||'');
 const imageMimes=Object.freeze({png:'image/png',jpg:'image/jpeg',jpeg:'image/jpeg',webp:'image/webp',gif:'image/gif'});
 const textExtensions=new Set('asm bat c cc conf cpp css cxx def dic eml h hh htm html ics ifb in js json ksh list log markdown md mht mhtml mime mjs nws pl py rst s sql srt text txt vcf vtt xml ts tsx jsx yaml yml toml java go rs sh bash rb php swift kt ini diff patch tex'.split(' '));
 const documentMimes=Object.freeze({

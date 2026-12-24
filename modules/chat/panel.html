@@ -180,7 +180,7 @@ dialog{max-height:min(85dvh,calc(100dvh - 16px));overscroll-behavior:contain}
 </style><script type="module">
 import {nativeFileNames} from "./history-zip.mjs";
 import {paintActivity} from './tool-activity.mjs';
-import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VERSION,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,isByok,validModelId,remainingMs} from "../core/ai-profile.mjs";
+import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VERSION,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,isByok,attachmentSendMode,validModelId,remainingMs} from "../core/ai-profile.mjs";
 import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
 import {createStreamCheckpoint} from "./stream-checkpoint.mjs";
 import {createChatLinker} from "./linker.mjs";
@@ -2023,6 +2023,25 @@ function leaveSendGate(gate){
  if(sendGate!==gate)return;
  sendGate=null;sending=false;if(!disposed)renderSendState();
 }
+// Audit only coarse attachment metadata and opaque IDs, never filenames,
+// credentials, message bodies, request payloads or raw provider exceptions.
+function attachmentAudit(stage,{id=chatId,runId=null,config=bound,files=[],mode=null,hasKey=false,http=false,agent=false,code=null,status='SUCCESS'}={}){
+ try{
+  const kinds=[...new Set(files.map(f=>/^image\//i.test(f.type||'')?'image':/\.pdf$/i.test(f.name||'')?'pdf':'document'))];
+  host?.audit?.({plugin_id:'chat',task_id:'chat.attachment.send',chain_id:CHAT_POLICY.chainId,...(runId?{chain_run_id:runId}:{}),category:'EC',event_type:'CHAT_ATTACHMENT_'+stage,status,message:'Attachment send lifecycle.',attributes:{source:'modules/chat/panel.html',room_id:id,model_mode:config.model,provider:isByok(config.model)?'OpenAI':config.model==='web'?'shared-web':'none',attachment_count:files.length,attachment_types:kinds.join(','),binding:mode||attachmentSendMode(config,hasKey?'present':null),credential_present:hasKey,http_dispatched:http,agent_started:agent,...(code?{error_code:String(code).replace(/[^A-Z0-9_]/g,'').slice(0,100)}:{})}});
+ }catch{}
+}
+async function authoritativeAttachmentBinding(id,target){
+ // Upload commits draft and attachment descriptors before enabling Send.
+ // Re-read the active room's owned, committed binding (not the global
+ // preference or DOM picker). No network, no fallback to another room's key.
+ await saving;if(storageFailed)throw Error('STORAGE_ERROR');
+ const stored=await target.readRoomBinding(id);
+ if(!ready||disposed||roomObserver||chatId!==id||store!==target)throw Error('CHAT_ROOM_CHANGED');
+ const changed=JSON.stringify(bound)!==JSON.stringify(stored.bound)||(secrets.get(id)||null)!==stored.credential;
+ if(changed){bound=stored.bound;if(stored.credential)secrets.set(id,stored.credential);else secrets.delete(id);renderBinding();}
+ return {...stored,changed};
+}
 function modelRunSnapshot(id,runId,config){
  return profileSnapshot({taskId:runId,actorId:host.actor,roomId:id,modelId:config.modelId||webModelId||CHAT_POLICY.defaultWebModel,profileLevel:config.profileLevel,modelMode:config.model});
 }
@@ -2058,22 +2077,27 @@ send=async function(){
  if(localTaskRuntime.full){setNotice('runningChat');return}
  if(!ready||roomObserver||storageFailed||sending||configuring||switching||fileIO)return;
  if(!$('msg').value.trim()&&!pending.length)return;
- if(isByok(bound.model)&&!secrets.has(chatId)){setNotice('rebind');return;}
- const prior=runs[chatId];
+ const originId=chatId,prior=runs[originId];
  if(prior?.checkpoint?.status==='TOOL_READY'&&!await cancelWaitingTool(prior))return;
- if(!ready||disposed||roomObserver||!$('msg').value.trim()&&!pending.length)return;
- const id=chatId,config={...bound,key:secrets.get(id)||''},byok=isByok(config.model),modelAttachments=byok&&pending.length>0;
- const localOnly=bound.model==='none'||(!byok&&pending.length>0);
- const runId=localOnly?null:crypto.randomUUID();
- const snapshot=runId?modelRunSnapshot(id,runId,config):null;
- const gate=enterSendGate();
+ if(!ready||disposed||roomObserver||originId!==chatId||hasWork()||!$('msg').value.trim()&&!pending.length)return;
+ const id=chatId,target=store,files=[...pending],gate=enterSendGate();
+ let config=bound,mode=null,runId=null;
  try{
+  const binding=files.length?await authoritativeAttachmentBinding(id,target):{bound,credential:secrets.get(id)||null};
+  config={...binding.bound,key:binding.credential||''};
+  mode=attachmentSendMode(binding.bound,binding.credential);
+  if(mode==='REBIND'){if(files.length)attachmentAudit('BINDING',{id,config,files,mode,code:'KEY_REQUIRED',status:'REJECTED'});setNotice('rebind');return;}
+  const modelAttachments=mode==='BYOK'&&files.length>0;
+  const localOnly=mode==='LOCAL_NONE'||(mode==='LOCAL_WEB'&&files.length>0);
+  runId=localOnly?null:crypto.randomUUID();
+  if(files.length)attachmentAudit('BINDING',{id,runId,config,files,mode,hasKey:!!binding.credential});
+  const snapshot=runId?modelRunSnapshot(id,runId,config):null;
   for(const f of pending)f._file||=crypto.randomUUID();
   chatWindowEnd=null;virtualForceTail=true;originalSend({runId,modelAttachments});
   if(modelAttachments)stageAttachmentRun(id,runId,snapshot);
-  if(localOnly){await saveChat();await flushChat();if(bound.model!=='none')setNotice('attachmentsLocal');return;}
+  if(localOnly){await saveChat();await flushChat();if(files.length)setNotice(mode==='LOCAL_WEB'?'attachmentWebLocal':'attachmentNoneLocal');return;}
   await sendPersistedRun({id,config,runId,snapshot,gate});
- }catch(e){if(!disposed&&id===chatId){setNotice('storageError');drawRun();}}
+ }catch(e){if(files.length)attachmentAudit('COMPOSER_ERROR',{id,runId,config,files,mode,code:e.code||'STORAGE_ERROR',status:'ERROR'});if(!disposed&&id===chatId){setNotice('storageError');drawRun();}}
  finally{leaveSendGate(gate);}
 };
 function retryTrigger(run){
@@ -2086,7 +2110,6 @@ function canRetryAttachment(run){
 }
 async function retryAttachmentRun(run){
  if(!canRetryAttachment(run)||hasWork()||localTaskRuntime.full)return;
- if(!isByok(bound.model)||!secrets.has(chatId)){setNotice('rebind');return}
  const trigger=retryTrigger(run),id=chatId;
  // Unknown provider outcomes must never be retried automatically, even when a
  // browser reopens. An explicit, guarded confirmation warns of possible usage.
@@ -2101,9 +2124,13 @@ async function retryAttachmentRun(run){
   });
   if(!ok||id!==chatId||!canRetryAttachment(run)||hasWork())return;
  }
- const config={...bound,key:secrets.get(id)||''},runId=crypto.randomUUID(),snapshot=modelRunSnapshot(id,runId,config);
  const gate=enterSendGate();
  try{
+  const binding=await authoritativeAttachmentBinding(id,store);
+  if(!canRetryAttachment(run)||chatId!==id)return;
+  if(attachmentSendMode(binding.bound,binding.credential)!=='BYOK'){setNotice('rebind');return;}
+  const config={...binding.bound,key:binding.credential},runId=crypto.randomUUID(),snapshot=modelRunSnapshot(id,runId,config);
+  attachmentAudit('BINDING',{id,runId,config,files:trigger.files,mode:'BYOK',hasKey:true});
   for(const m of messages)if(m.role==='assistant'&&m.runId===run.id)m.modelRetryExcluded=true;
   trigger.modelTaskId=runId;trigger.modelAttachmentDelivered=false;
   stageAttachmentRun(id,runId,snapshot);
@@ -2135,6 +2162,9 @@ async function resumeRun(){
 }
 async function executeRun({id,config,runId,snapshot,source,resume=null}){
  const execution=localTaskRuntime.start({roomId:id,taskId:runId});if(!execution)return;
+ const triggerFiles=(source.find(m=>m.role==='user'&&m.modelTaskId===runId&&m.modelAttachments)?.files||[]);
+ let attachmentRequestDispatched=false,anyModelRequest=Boolean(resume);
+ if(triggerFiles.length)attachmentAudit('RUN_STARTED',{id,runId,config,files:triggerFiles,hasKey:!!config.key,agent:true});
  if(resume){log=runs[id];log.state=0;delete log.stopReason;delete log.errorCode;delete log.errorDiagnostic;delete log.outcome;}
  else{
   if(runs[id]?.id!==runId)archiveRun(id);
@@ -2172,7 +2202,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   return runPlugins??=createRoomPlugins(id,needsRoom,persist,flush,config);
  };
  const linker=createChatLinker({
-  request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;return host.request(...args);},
+  request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;anyModelRequest=true;if(triggerFiles.length&&!attachmentRequestDispatched){attachmentRequestDispatched=true;attachmentAudit('HTTP_DISPATCH',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:true,agent:true});}return host.request(...args);},
   tool:async(...args)=>{needsRoom();await flush();needsRoom();return host.tool(...args);},audit:host.audit,
  });
  if(existing)renderMessages();
@@ -2262,7 +2292,8 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  }
  finally{
   entry.closing=true;
-  if(run.state!==1&&!paused&&!disposed)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
+  if(triggerFiles.length)attachmentAudit('RUN_RESULT',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:attachmentRequestDispatched,agent:true,code:run.errorCode,status:run.state===1?'SUCCESS':paused?'SUCCESS':execution.signal.aborted?'CANCELLED':'ERROR'});
+  if(run.state!==1&&!paused&&!disposed&&anyModelRequest)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
   if(run.state!==1&&!disposed)await persist();
   if(entry.detached){
    entry.detached.checkpoint.cancel();
@@ -2285,6 +2316,14 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
 $('send').onclick=()=>roomObserver?void takeOverRoom():void send();
 const labels={zh:['實際 API 模型 ID','驗證成功','需要重新綁定金鑰','模型 API 錯誤','儲存失敗，停止送出','附件僅保存本地，未傳給模型','停止','生成已停止','請先完成當前任務','每日額度','此帳號在此瀏覽器的全域用量'],en:['Actual API model ID','Verified','Rebind API key','Model API error','Storage failed; sending stopped','Attachments are local only, not sent','Stop','Generation stopped','Finish current task first','Daily quota','Account-wide usage in this browser'],fr:['ID réel du modèle API','Vérifié','Relier la clé API','Erreur API','Échec du stockage','Pièces jointes locales uniquement','Arrêter','Génération arrêtée','Terminer la tâche en cours','Quota quotidien','Usage du compte dans ce navigateur'],ja:['実際のAPIモデルID','検証済み','APIキーを再設定','モデルAPIエラー','保存失敗・送信停止','添付はローカルのみ','停止','生成を停止','現在のタスクを完了してください','日次上限','このブラウザーでのアカウント全体の使用量'],es:['ID real del modelo API','Verificado','Vincular clave API','Error de API','Error de almacenamiento','Adjuntos solo locales','Detener','Generación detenida','Termina la tarea actual','Cuota diaria','Uso de la cuenta en este navegador'],hi:['वास्तविक API मॉडल ID','सत्यापित','API कुंजी फिर जोड़ें','मॉडल API त्रुटि','भंडारण विफल','अटैचमेंट केवल स्थानीय','रोकें','निर्माण रुका','पहले मौजूदा कार्य पूरा करें','दैनिक सीमा','इस ब्राउज़र में खाते का कुल उपयोग']};
 for(const [l,v] of Object.entries(labels))Object.assign(dict[l],Object.fromEntries(['modelId','verified','rebind','apiError','storageError','attachmentsLocal','stop','stopped','runningChat','dailyQuota','totalDescription'].map((k,i)=>[k,v[i]])));
+for(const [l,v] of Object.entries({
+ zh:['目前聊天室使用網站模型，未綁定個人 API Key；附件僅儲存本地。','目前聊天室未配置模型，附件僅儲存本地。'],
+ en:['This chat uses the shared Web model, not a personal API key. Attachments saved locally only.','No model is bound to this chat. Attachments saved locally only.'],
+ fr:['Cette discussion utilise le modèle Web partagé, sans clé personnelle. Pièces jointes enregistrées localement.','Aucun modèle associé à cette discussion. Pièces jointes enregistrées localement.'],
+ ja:['このチャットは共有 Web モデルを使用し、個人 API キーは未設定です。添付はローカル保存のみ。','このチャットにはモデルが未設定です。添付はローカル保存のみ。'],
+ es:['Este chat usa el modelo Web compartido, sin clave personal. Adjuntos guardados solo localmente.','Este chat no tiene modelo asociado. Adjuntos guardados solo localmente.'],
+ hi:['इस चैट में साझा Web मॉडल है, व्यक्तिगत API कुंजी नहीं। अटैचमेंट केवल स्थानीय रूप से सहेजे गए।','इस चैट में मॉडल नहीं जुड़ा है। अटैचमेंट केवल स्थानीय रूप से सहेजे गए।'],
+}))Object.assign(dict[l],{attachmentWebLocal:v[0],attachmentNoneLocal:v[1]});
 const attachmentErrorKeys=Object.freeze({
  CHAT_ATTACHMENT_FORMAT_UNSUPPORTED:'attachmentFormat',CHAT_ATTACHMENT_BYTES_INVALID:'attachmentInvalid',
  CHAT_ATTACHMENT_LIMIT:'attachmentLimits',ATTACHMENT_LIMIT:'attachmentLimits',

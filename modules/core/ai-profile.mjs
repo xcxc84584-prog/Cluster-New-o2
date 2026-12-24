@@ -7,6 +7,16 @@ export const fault=code=>Object.assign(new Error(code),{code});
 export const byteSize=value=>new TextEncoder().encode(typeof value==='string'?value:JSON.stringify(value)).byteLength;
 export const validModelId=value=>typeof value==='string'&&value.length<=CHAT_POLICY.maxModelIdLength&&/^[A-Za-z0-9_.:-]+$/.test(value);
 export const isByok=mode=>['luna','sol','custom'].includes(mode);
+// One explicit authority decision for the composer. Having a stored key is
+// never enough to turn Web or a paused/None model into a BYOK model.
+export function attachmentSendMode(config,credential){
+ if(config?.model==='none')return 'LOCAL_NONE';
+ if(config?.model==='web')return 'LOCAL_WEB';
+ if(!isByok(config?.model))throw fault(PROFILE_ERRORS.invalidModel);
+ if(typeof credential!=='string'||!credential.trim())return 'REBIND';
+ return 'BYOK';
+}
+
 export function resolveProfile(level=DEFAULT_PROFILE,{provider={},account={},storageFreeBytes}={}){
  const i=PROFILE_LEVELS.indexOf(level);
  if(i<0)throw fault(PROFILE_ERRORS.invalid);

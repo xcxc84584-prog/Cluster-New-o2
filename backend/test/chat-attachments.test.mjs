@@ -20,9 +20,9 @@ function route(body,{fetcher,db={}}={}){
 const bodyWith=content=>({op:'stream',actorId:actor.id,model:'luna',modelId:'gpt-6-luna',key:'personal-key',taskId:task(),roomId,profileLevel:'L3',profileVersion:PROFILE_VERSION,requestId:task(),round:1,messages:[{role:'user',content}],contexts:[],tools:false});
 
 test('BYOK attachment-only through actual Linker and Worker: native document/image content, no text placeholder, real usage',async()=>{
- let requests=0,completed=false,usage;
+ let requests=0,completed=false,usage;const audit=[];
  const runId=task(),snapshot=profileSnapshot({taskId:runId,actorId:actor.id,roomId,modelId:'gpt-6-luna',modelMode:'luna',profileLevel:'L3'});
- const linker=createChatLinker({request:body=>route(body,{fetcher:async(url,opts)=>{
+ const linker=createChatLinker({request:body=>route(body,{db:{recordSystemEvent:async e=>audit.push(e)},fetcher:async(url,opts)=>{
   requests++;assert.equal(url,'https://api.openai.com/v1/responses');
   assert.equal(opts.headers.Authorization,'Bearer personal-key');assert.equal(JSON.parse(opts.body).store,false);
   assert.deepEqual(JSON.parse(opts.body).input,[{role:'user',content:[
@@ -32,6 +32,7 @@ test('BYOK attachment-only through actual Linker and Worker: native document/ima
  }}),tool:()=>assert.fail('no tools')});
  await linker.run({messages:[source],config:{model:'luna',modelId:'gpt-6-luna',key:'personal-key'},snapshot,signal,runId,readAttachment:async f=>({data:data[f._file]}),emit:e=>{if(e.type==='usage')usage=e.usage},publish:()=>{completed=true},getOutput:()=>''});
  assert.equal(requests,1);assert.equal(completed,true);assert.deepEqual([usage.input,usage.output],[10,2]);
+ const event=audit.find(e=>e.event_type==='CHAT_PROVIDER_STREAM');assert.equal(event.attributes.attachment_count,2);assert.equal(event.attributes.provider_request_dispatched,true);assert.equal(event.attributes.room_id,roomId);assert.equal(event.attributes.model_mode,'luna');assert.ok(!JSON.stringify(event).includes('personal-key')&&!JSON.stringify(event).includes('YWJj')&&!JSON.stringify(event).includes('資料.txt'));
 });
 test('attachment preflight does not read bytes beyond limit, unknown format or explicitly cancelled',async()=>{
  const readFile=()=>assert.fail('must not read attachment');
@@ -75,4 +76,19 @@ test('old local-only attachments are not implicitly sent by later API-key bindin
  const requests=[],linker=createChatLinker({request:async b=>{requests.push(b);return new Response('data: '+JSON.stringify({choices:[{delta:{content:'ok'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}})},tool:()=>assert.fail()});
  await linker.run({messages:[{...source,modelAttachments:false},{role:'user',text:'plain'}],config:{model:'luna',modelId:'gpt-6-luna',key:'personal'},runId:task(),signal,readAttachment:()=>assert.fail('previous local attachment must not be sent'),emit:()=>{},publish:()=>{},getOutput:()=>''});
  assert.deepEqual(requests[0].messages,[{role:'user',content:'plain'}]);
+});
+
+test('known non-attachment model fails locally before decrypting an input or issuing HTTP',async()=>{
+ const runId=task(),config={model:'custom',modelId:'text-embedding-3-large',key:'personal-fixture'},snapshot=profileSnapshot({taskId:runId,actorId:actor.id,roomId,modelId:config.modelId,modelMode:config.model,profileLevel:'L3'});
+ const linker=createChatLinker({request:()=>assert.fail('unexpected HTTP'),tool:()=>assert.fail('unexpected tool')});
+ await assert.rejects(linker.run({messages:[source],config,snapshot,runId,signal,readAttachment:()=>assert.fail('unnecessary attachment read'),emit:()=>{},publish:()=>{},getOutput:()=>''}),/CHAT_MODEL_ATTACHMENT_UNSUPPORTED/);
+});
+
+test('pure PNG from a validated personal room reaches actual Responses HTTP payload and completion',async()=>{
+ const png='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aMkAAAAASUVORK5CYII=';
+ const f={name:'sky.png',size:atob(png.split(',')[1]).length,_file:'png'},m={role:'user',text:'',files:[f],modelAttachments:true,modelAttachmentIds:['png']};
+ const runId=task(),config={model:'sol',modelId:'gpt-6.2-sol',key:'fixture-personal-key'},snapshot=profileSnapshot({taskId:runId,actorId:actor.id,roomId,modelId:config.modelId,modelMode:config.model,profileLevel:'L3'});
+ let hits=0,published=false;
+ const linker=createChatLinker({request:body=>route(body,{fetcher:async(url,opts)=>{hits++;assert.equal(url,'https://api.openai.com/v1/responses');assert.equal(opts.headers.Authorization,'Bearer fixture-personal-key');assert.deepEqual(JSON.parse(opts.body).input,[{role:'user',content:[{type:'input_image',image_url:png,detail:'auto'}]}]);return response();}}),tool:()=>assert.fail('no tools')});
+ await linker.run({messages:[m],config,snapshot,runId,signal,readAttachment:async()=>({data:png}),emit:()=>{},publish:()=>{published=true},getOutput:()=>''});assert.equal(hits,1);assert.equal(published,true);
 });

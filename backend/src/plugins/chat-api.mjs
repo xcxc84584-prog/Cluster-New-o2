@@ -1,5 +1,5 @@
 import {IMAGINE_WEB_POLICY,PDF_VISION_POLICY,STORAGE_POLICY} from '../../../modules/core/ai-main-core.mjs';
-import {validateUserAttachmentContent} from '../../../modules/chat/ai-io-processor/model-attachments.mjs';
+import {validateUserAttachmentContent,knownUnsupportedAttachmentModel} from '../../../modules/chat/ai-io-processor/model-attachments.mjs';
 import {parseArtifactCommand} from '../../../modules/artifact/cli.mjs';
 import {defaultPluginRegistry} from '../../../modules/plugin-core/registry.mjs';
 import {sessionToken,digest} from '../google-oauth.mjs';
@@ -487,8 +487,8 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  if(!web&&body.modelId&&body.modelId!==model)return err('MODEL_MISMATCH');
  if(!validModelId(model)||!validKey(key))return err(web?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',web?503:400);
  const auth={'Authorization':'Bearer '+key,'Content-Type':'application/json'};
- let admittedTrace=null;
- const audit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{task:uuid.test(body.taskId||'')?body.taskId:null,trace:admittedTrace,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
+ let admittedTrace=null,attachmentAudit=null;
+ const audit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{task:uuid.test(body.taskId||'')?body.taskId:null,trace:admittedTrace,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs',attachment:attachmentAudit});
  if(body.op==='verify'){
   // Workers before 2026-12-22 reject redirect:'error' before fetch. Manual
   // redirects are never followed, so Authorization cannot reach another origin.
@@ -631,8 +631,9 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
   return err('INVALID_MESSAGES');
  }
  const hasAttachments=messages.some(m=>m.role==='user'&&Array.isArray(m.content));
+ if(hasAttachments){const parts=messages.filter(m=>m.role==='user'&&Array.isArray(m.content)).flatMap(m=>m.content.filter(p=>p.type!=='input_text'));attachmentAudit={count:parts.length,types:[...new Set(parts.map(p=>p.type==='input_image'?'image':'file'))],mode:body.model,room:body.roomId,dispatched:false};}
  // Known non-Responses model families cannot consume these native inputs.
- if(hasAttachments&&/^(?:gpt-image-|text-embedding-|whisper-|tts-|omni-moderation-|sora-)/i.test(model))
+ if(hasAttachments&&knownUnsupportedAttachmentModel(model))
   return err('CHAT_MODEL_ATTACHMENT_UNSUPPORTED',422,{stage:'CAPABILITY',retryable:false,hint:'Choose a Responses model supporting file or image inputs.'});
  if(messages.filter(m=>m.role!=='tool'&&!m.tool_calls?.length).length>limits.history)return err(PROFILE_ERRORS.history,413);
  if(body.round<1||body.round>limits.rounds||usedTools>limits.tools)return err(PROFILE_ERRORS.budget,429);
@@ -753,7 +754,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null}={},
  if(!Number.isFinite(admission.remainingMs)||admission.remainingMs<=0)return failRound(PROFILE_ERRORS.deadline,408,null,0);
  const modelSignal=AbortSignal.any([request.signal,AbortSignal.timeout(Math.min(limits.modelMs,Math.max(1,admission.remainingMs)))]);
  let response;
- try{modelSubmitted=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
+ try{modelSubmitted=true;if(attachmentAudit)attachmentAudit.dispatched=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
  catch{return failRound(modelSignal.aborted?'MODEL_CONNECTION_TIMEOUT':'PROVIDER_UNAVAILABLE',502,null,null,{stage:'MODEL_REQUEST',retryable:true,hint:modelSignal.aborted?'Model request timed out.':'Could not reach model provider.'})}
  if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status,0,{stage:'MODEL_REQUEST',http_status:response.status,retryable:false,hint:'Upstream redirected /responses; redirect blocked.'});
  if(!response.ok){

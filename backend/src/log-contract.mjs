@@ -68,10 +68,12 @@ export function authEvents(flow, outcome, stage, reason) {
 }
 
 // Server-side only: callers supply verified actor IDs and fixed operation labels.
-export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=null,plugin='agent',category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs'}={}){
+export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=null,plugin='agent',category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs',attachment=null}={}){
   const eventId=crypto.randomUUID();
+  // Explicit server-only fields, no arbitrary request metadata or attachment content.
+  const info=attachment&&Number.isSafeInteger(attachment.count)&&attachment.count>0?{attachment_count:attachment.count,attachment_types:['image','file'].filter(x=>attachment.types?.includes(x)).join(','),model_mode:['luna','sol','custom'].includes(attachment.mode)?attachment.mode:null,provider:'OpenAI',provider_request_dispatched:attachment.dispatched===true,room_id:/^[0-9a-f-]{36}$/i.test(attachment.room||'')?attachment.room:null}:{};
   return {schema_version:1,project_id:PROJECT,plugin_id:plugin,task_id:event,event_id:eventId,timestamp_utc:new Date().toISOString(),actor_id:actor,
-    event_type:event,operation_id:trace?eventId:task,chain_id:trace?chainId:null,chain_run_id:trace||task,trace_id:trace,span_id:trace?eventId:null,parent_span_id:trace,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} )}};
+    event_type:event,operation_id:trace?eventId:task,chain_id:trace?chainId:null,chain_run_id:trace||task,trace_id:trace,span_id:trace?eventId:null,parent_span_id:trace,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} ),...info}};
 }
 export async function systemEvent(db,actor,event,status,detail={}){
   if(!db?.recordSystemEvent||!actor)return;

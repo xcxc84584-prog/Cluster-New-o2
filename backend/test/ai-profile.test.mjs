@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {chatRoute as route} from '../src/plugins/chat-api.mjs';
-import {CHAT_POLICY,PROFILE_VERSION,PROFILE_LEVELS,PROFILE_PARAMETERS,resolveProfile,normalizeConfig,profileSnapshot} from '../../modules/core/ai-profile.mjs';
+import {CHAT_POLICY,PROFILE_VERSION,PROFILE_LEVELS,PROFILE_PARAMETERS,resolveProfile,normalizeConfig,profileSnapshot,attachmentSendMode} from '../../modules/core/ai-profile.mjs';
 import {createChatLinker} from '../../modules/chat/linker.mjs';
 import {createArtifactCli} from '../../modules/artifact/cli.mjs';
 const actor={id:crypto.randomUUID(),kind:'visitor'},roomId=crypto.randomUUID();
@@ -51,6 +51,15 @@ test('configuration migration keeps none and BYOK intent, rejects unrecognised v
  assert.equal(normalizeConfig({model:'custom',modelId:'fixture-x'}).modelId,'fixture-x');
  assert.throws(()=>normalizeConfig({model:'custom',modelId:'https://example.test'}));
  assert.throws(()=>normalizeConfig({model:'web',profileVersion:'future'}));
+});
+test('attachment send uses the active model, never upgrades Web/None from a stored key',()=>{
+ for(const model of ['luna','sol','custom']){
+  const b=normalizeConfig({model,modelId:'fixture-vision'});
+  assert.equal(attachmentSendMode(b,'personal-fixture'),'BYOK');assert.equal(attachmentSendMode(b,null),'REBIND');
+ }
+ assert.equal(attachmentSendMode(normalizeConfig({model:'web'}),'orphan-fixture'),'LOCAL_WEB');
+ assert.equal(attachmentSendMode(normalizeConfig({model:'luna',replies:false}),'dormant-fixture'),'LOCAL_NONE');
+ assert.throws(()=>attachmentSendMode({model:'unknown'},'fixture'));
 });
 test('custom verification uses only the fixed provider endpoint, validates actual returned id',async()=>{
  const {db}=fixture();

@@ -1,7 +1,7 @@
 import {CHAT_POLICY,PROFILE_ERRORS,resolveProfile,remainingMs,fault,byteSize,isByok} from "../core/ai-profile.mjs";
 import {PDF_VISION_POLICY} from '../core/ai-main-core.mjs';
 import {processInput} from './ai-io-processor/input.mjs';
-import {prepareUserAttachmentContent} from './ai-io-processor/model-attachments.mjs';
+import {prepareUserAttachmentContent,knownUnsupportedAttachmentModel} from './ai-io-processor/model-attachments.mjs';
 import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailure} from './wps-linker.mjs';
@@ -49,7 +49,9 @@ export function createChatLinker({request,tool,audit=()=>true}){
     audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
    }else{
     log('chain','STARTED');await checkpointState('STARTED');log('input','STARTED');const input=await processInput(messages.filter(m=>m.quotaStopped!==true).slice(-limits.history),{runId});log('input','SUCCESS');
-    const attachments=isByok(config.model)&&input.some(m=>m.role==='user'&&m.modelAttachments===true&&m.files?.length)?
+    const hasAttachments=input.some(m=>m.role==='user'&&m.modelAttachments===true&&m.files?.length);
+    if(isByok(config.model)&&hasAttachments&&knownUnsupportedAttachmentModel(config.modelId))throw fault('CHAT_MODEL_ATTACHMENT_UNSUPPORTED');
+    const attachments=isByok(config.model)&&hasAttachments?
      await prepareUserAttachmentContent(input,{readFile:readAttachment||(()=>{throw fault('CHAT_ATTACHMENT_MISSING')}),limit:limits.requestBytes,signal}):new Map();
     history=input.flatMap(m=>{
      const refs=m.role==='assistant'?(m.files||[]).filter(f=>/^art_[0-9a-f]{32}$/.test(f.artifactId||'')&&Number.isSafeInteger(f.artifactVersion))
