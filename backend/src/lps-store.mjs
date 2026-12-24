@@ -168,6 +168,8 @@ export function lpsStore(query){
    );
   },
   async sweep(){
+   const avail=await first(`SELECT (to_regclass('cluster_o2_lps.pairings') IS NOT NULL AND to_regclass('cluster_o2_lps.devices') IS NOT NULL AND to_regclass('cluster_o2_lps.tasks') IS NOT NULL) AS available`,[]);
+   if(!avail?.available)return;
    await query(`UPDATE ${pairings} SET revoked_at=now() WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at<=now()`,[]);
    await query(`UPDATE ${devices} SET status='EXPIRED',active_sessions=0 WHERE revoked_at IS NULL AND status IN ('ONLINE','OFFLINE') AND expires_at<=now()`,[]);
    await query(`UPDATE ${tasks} SET state=CASE WHEN non_idempotent AND state IN ('CLAIMED','RUNNING','STREAMING') THEN 'UNKNOWN_OUTCOME' ELSE 'EXPIRED' END,error_code='LPS_DEVICE_EXPIRED',finished_at=now() WHERE state IN ('QUEUED','CLAIMED','RUNNING','STREAMING') AND expires_at<=now()`,[]);
