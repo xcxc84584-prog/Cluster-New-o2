@@ -1,6 +1,7 @@
 import {createSessionRuntimeStore} from './collab-runtime-store.mjs';
 import {databaseAdminStore} from './plugins/database-admin-store.mjs';
 import {agentStore} from './agent-store.mjs';
+import {lpsStore} from './lps-store.mjs';
 import {neon} from '@neondatabase/serverless';
 import {POLICY,CHAT_POLICY} from './core/main-core.mjs';
 import {claimAuthRun,insertAuthEvents} from './log-store.mjs';
@@ -40,6 +41,7 @@ export function makeStore(sql,runtimeKey) {
     collabRuntime:spec=>createSessionRuntimeStore({query,...spec,encryptionKey:runtimeKey}),
     admin:databaseAdminStore(query),
     agent:agentStore(query,recordSystemEvents),
+    lps:lpsStore(query),
     recordSystemEvent,recordSystemEvents,
     async reserveChat(actor,id,reserved,limit){return (await query("SELECT cluster_o2_chat.reserve($1,$2,$3,$4) AS decision",[actor,id,reserved,limit]))[0]?.decision},
     async settleChat(actor,id,actual){await query("SELECT cluster_o2_chat.settle($1,$2,$3)",[actor,id,actual])},

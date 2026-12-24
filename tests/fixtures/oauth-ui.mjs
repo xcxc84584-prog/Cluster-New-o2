@@ -1,6 +1,7 @@
 import {ARTIFACT_ASSET_PATHS} from '../../backend/src/artifact-assets.mjs';
 import {PLUGIN_ASSET_PATHS} from '../../backend/src/plugin-assets.mjs';
 import {CODE_EDITOR_ASSET_PATHS,isCodeMirrorAssetPath} from '../../backend/src/code-editor-assets.mjs';
+import {LPS_ASSET_PATHS} from '../../backend/src/lps-assets.mjs';
 /* HTTPS harness for Chromium: real Worker handlers, a fake Google callback,
    and isolated in-memory persistence; PostgreSQL is covered separately. */
 import {createHash} from 'node:crypto';
@@ -9,6 +10,7 @@ import {createServer} from 'node:https';
 import {makeWorker} from '../../backend/src/index.mjs';
 
 import {memoryAgent} from './agent-memory.mjs';
+import {memoryLps} from './lps-memory.mjs';
 let origin;
 const sessions=new Map();
 const devices=new Map();
@@ -37,6 +39,7 @@ const store={
     summary:async(h,fs,and)=>{requireAdmin(h);const list=events.filter(e=>selected(e,fs,and));return {total:list.length,http:0,errors:0,runs:1,truncated:false,bins:[{hour:12,label:'other',n:list.length}]}},
    },recordSystemEvent:async e=>events.push(e)}:{}),
   agent:memoryAgent(sessions),
+  lps:memoryLps(),
   ready:async()=>true,
   signIn:async({id,subject,name,tokenHash,audit,previous})=>{
     if(noteAccounts){id=noteAccounts.get(subject)||id;noteAccounts.set(subject,id)}
@@ -64,7 +67,7 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
 });
-const assets=new Set(['/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
+const assets=new Set(['/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...LPS_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
    ...(adminFixture?{DATABASE_PASSWORD:'fixture-database-admin-password'}:{}),
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
@@ -75,7 +78,7 @@ const env={
     if(!assets.has(path)&&!isCodeMirrorAssetPath(path)&&!/^\/assets\/chat\/[a-z0-9/.-]+$/.test(path)&&!/^\/assets\/typst\/(?:compiler\.mjs|manifest\.json|wasm-[0-9]+\.bin|NotoSansCJK-(?:Regular|Bold)\.ttc|math\.ttf|FONT-LICENSE|MATH-LICENSE|COMPILER-LICENSE)$/.test(path)&&!/^\/assets\/pdfjs\/(?:pdf(?:\.worker)?\.min\.mjs|LICENSE|(?:cmaps|standard_fonts|wasm|iccs)\/[a-zA-Z0-9_.-]+)$/.test(path))return new Response(null,{status:404});
     const filename=new URL('../../backend/dist'+path,import.meta.url);
     const body=await readFile(filename);
-    const contentType=/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.json')?'application/json':path.endsWith('.woff2')?'font/woff2':path.endsWith('.svg')?'image/svg+xml':path.endsWith('.wasm')?'application/wasm':path.endsWith('.ttc')?'font/collection':path.endsWith('.html')?'text/html':'application/octet-stream';
+    const contentType=/\.m?js$/.test(path)?'text/javascript':path.endsWith('.css')?'text/css':path.endsWith('.json')?'application/json':path.endsWith('.ps1')?'text/plain; charset=utf-8':path.endsWith('.woff2')?'font/woff2':path.endsWith('.svg')?'image/svg+xml':path.endsWith('.wasm')?'application/wasm':path.endsWith('.ttc')?'font/collection':path.endsWith('.html')?'text/html':'application/octet-stream';
     const etag='"'+createHash('sha256').update(body).digest('hex').slice(0,32)+'"';
     return new Response(body,{headers:{'Content-Type':contentType,'ETag':etag}});
   }}

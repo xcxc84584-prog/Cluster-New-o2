@@ -8,7 +8,7 @@ import {createChatPlugins} from '../chat/plugin-host.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
-export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,mindMapApi,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
+export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,artifactApi,mindMapApi,lpsApi=null,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
  const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
  let active=true;const activeTasks=new Map(),pluginScopes=new Map();
  let cliPlugins;
@@ -170,6 +170,18 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
       try{const status=await collabApi('status',{});guard();return {...info,runtimeEnabled:status.runtimeEnabled===true,runtimeMode:status.mode,mergeEnabled:false,localMergeEnabled:NATIVE_MERGE_ENABLED&&status.runtimeEnabled===true}}catch{guard()}
      }
      return info;
+    }
+    if(request.action.startsWith('system.lps.')){
+     if(typeof lpsApi!=='function')throw fail('LPS_UNAVAILABLE');
+     const op=request.action.slice(11);
+     const result=await lpsApi(op,request.args,{
+      owner,actorId,agentSession,remoteTask,taskId:id,guard,approve,
+      signal:task.controller.signal,onProgress,onPhase,
+      resolveWpsPermission:cmd=>{try{return policy.effective(cmd);}catch{return 'QUERY';}},
+     });
+     if(op==='execute'&&result?.mutating){mutating=true;task.mutation=true;}
+     if(!mutating)guard();
+     return result;
     }
     const invoke=()=>linker.invoke(request,{actorId,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
      guard();

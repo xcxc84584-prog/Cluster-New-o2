@@ -240,3 +240,25 @@ export const CODE_EDITOR_SOURCE_CAPABILITIES=Object.freeze({
  'local-import':Object.freeze({maxPreviewBytes:1000000000,maxDirectEditBytes:RENDER_POLICY.markdownRenderBytes,maxWindowedEditBytes:1000000000,supportsInPlaceWrite:false,commitAtomicity:'READ_ONLY',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
  'worker-api':Object.freeze({maxPreviewBytes:CHAT_POLICY.maxBodyBytes,maxDirectEditBytes:0,maxWindowedEditBytes:0,supportsInPlaceWrite:false,commitAtomicity:'UNSUPPORTED',fallbackAction:'IMPORT_TO_LOCAL_WORKSPACE'}),
 });
+
+export const LPS_POLICY=Object.freeze({
+ schemaVersion:1,
+ protocolVersion:'1.0',
+ defaultDurationMinutes:60,
+ minDurationMinutes:1,
+ maxDurationMinutes:1440,
+ durationPresets:Object.freeze([30,60,180,360,720,1440]),
+ maxDevicesPerActor:16,
+ maxConcurrentSessionsPerDevice:8,
+ maxCommandsPerActor:256,
+ maxOutputBytes:MiB,
+ pairingTokenTtlSec:600,
+ bindTokenTtlSec:600,
+ heartbeatStaleSec:45,
+ defaultTaskTimeoutSec:300,
+ maxTaskTimeoutSec:1800,
+ localPortMin:1024,
+ localPortMax:65535,
+ defaultLocalPort:8765,
+ blockedPorts:Object.freeze([1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080]),
+});

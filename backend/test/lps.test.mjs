@@ -1,0 +1,507 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {LPS_POLICY} from '../../modules/core/ai-main-core.mjs';
+import {
+ createDeviceDto,
+ createExecutionSignature,
+ isDeviceExpired,
+ isDeviceOnline,
+ LPS_DEVICE_STATES,
+ negotiateProtocolVersion,
+ redactSensitive,
+ validateDurationMinutes,
+ validateLocalPort,
+ validateRootId,
+ verifyExecutionSignature,
+} from '../../modules/lps/contracts.mjs';
+import {
+ exportLpsCommandCatalog,
+ parseLpsExecutionArgs,
+ resolveLpsExecutionPlan,
+ validateExecutable,
+ validateLpsRootSpec,
+ validateWorkingDirectory,
+} from '../../modules/lps/registry.mjs';
+import {parse} from '../../modules/command-core/registry.mjs';
+import {createCommandCore} from '../../modules/command-core/index.mjs';
+import {createLpsCommandStore,migrateLpsStore} from '../../modules/lps/store.mjs';
+import {createLpsConflictGuard} from '../../modules/lps/conflict-guard.mjs';
+import {createLpsSessionManager,createOutputChannel,selectLpsDevice} from '../../modules/lps/runtime-lifecycle.mjs';
+import {generateLpsSetupCmd,launcherFilename} from '../../modules/lps/launcher.mjs';
+import {createLpsGateway} from '../../modules/lps/gateway.mjs';
+import {lpsRoute} from '../src/lps-api.mjs';
+import {lpsStore} from '../src/lps-store.mjs';
+import {digest,SESSION} from '../src/google-oauth.mjs';
+import {memoryLps} from '../../tests/fixtures/lps-memory.mjs';
+import {activityIconPath,normalizeToolActivity,phaseLabel} from '../../modules/chat/tool-activity.mjs';
+
+const __dirname=path.dirname(fileURLToPath(import.meta.url));
+const rootDir=path.resolve(__dirname,'../..');
+const errCode=code=>({code});
+const memStorage=()=>{const m=new Map();return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)};};
+
+function makeEnv(){
+ return {O2_FLOW_KEY:'test-lps-flow-key-at-least-32-bytes-long'};
+}
+
+function makeDb({lpsImpl=memoryLps(),sessions=new Map(),audits=[]}={}){
+ return {
+  lps:lpsImpl,
+  audits,
+  session:async tokDigest=>sessions.get(tokDigest)||null,
+  recordSystemEvent:async evt=>{audits.push(evt);return true;},
+ };
+}
+
+async function postJson(url,body,{origin=new URL(url).origin,cookie='',bearer=''}={}){
+ const headers={'Content-Type':'application/json'};
+ if(origin!==null)headers.Origin=origin;
+ if(cookie)headers.Cookie=cookie;
+ if(bearer)headers.Authorization=`Bearer ${bearer}`;
+ return new Request(url,{method:'POST',headers,body:JSON.stringify(body)});
+}
+
+test('LPS_POLICY and contracts enforce duration, port/blocked ports, root ID, protocol, redaction, PENDING_BIND, and signatures',()=>{
+ assert.equal(LPS_POLICY.defaultDurationMinutes,60);
+ assert.equal(LPS_POLICY.minDurationMinutes,1);
+ assert.equal(LPS_POLICY.maxDurationMinutes,1440);
+ assert.ok(LPS_DEVICE_STATES.includes('PENDING_BIND'));
+ assert.equal(validateDurationMinutes(1),1);
+ assert.equal(validateDurationMinutes('1440'),1440);
+ assert.throws(()=>validateDurationMinutes(0),errCode('LPS_INVALID_DURATION'));
+ assert.throws(()=>validateDurationMinutes(1441),errCode('LPS_INVALID_DURATION'));
+ assert.throws(()=>validateDurationMinutes(60.5),errCode('LPS_INVALID_DURATION'));
+ assert.equal(validateLocalPort(8765),8765);
+ assert.throws(()=>validateLocalPort(80),errCode('LPS_INVALID_PORT'));
+ assert.throws(()=>validateLocalPort(70000),errCode('LPS_INVALID_PORT'));
+ assert.throws(()=>validateLocalPort(6000),errCode('LPS_BLOCKED_PORT'));
+ assert.throws(()=>validateLocalPort(5060),errCode('LPS_BLOCKED_PORT'));
+ assert.equal(validateRootId('git_status-1'),'git_status-1');
+ assert.throws(()=>validateRootId('Bad Name;rm'),errCode('LPS_INVALID_COMMAND_ID'));
+ assert.equal(negotiateProtocolVersion('1.2'),'1.0');
+ assert.throws(()=>negotiateProtocolVersion('2.0'),errCode('LPS_PROTOCOL_MISMATCH'));
+
+ const redacted=redactSensitive({
+  Authorization:'Bearer secret-token-123456',
+  note:'leaked lps_pair_abcdef123456 lps_boot_111122223333 lps_bind_444455556666 lps_dev_777788889999 and sk-987654321',
+  url:'https://example.test/x?token=mysecret&ok=1',
+ });
+ assert.equal(redacted.Authorization,'[REDACTED]');
+ for(const leaked of ['abcdef123456','111122223333','444455556666','777788889999','mysecret','987654321']){
+  assert.ok(!JSON.stringify(redacted).includes(leaked),`leaked ${leaked}`);
+ }
+
+ const now=Date.now();
+ const pending=createDeviceDto({device_id:'dp',actor_id:'a',last_seen_at:new Date(now).toISOString(),bind_expires_at:new Date(now+60000).toISOString(),expires_at:new Date(now+120000).toISOString(),status:'PENDING_BIND'},now);
+ assert.equal(pending.status,'PENDING_BIND');
+ assert.equal(pending.bound,false);
+ assert.equal(pending.online,false);
+ assert.equal(isDeviceOnline(pending,now),false);
+
+ const pendingExp=createDeviceDto({device_id:'dpx',actor_id:'a',bind_expires_at:new Date(now-1000).toISOString(),expires_at:new Date(now+120000).toISOString(),status:'PENDING_BIND'},now);
+ assert.equal(pendingExp.status,'EXPIRED');
+ assert.equal(pendingExp.bound,false);
+
+ const online=createDeviceDto({device_id:'d1',actor_id:'a',bound_at:new Date(now).toISOString(),last_seen_at:new Date(now).toISOString(),expires_at:new Date(now+60000).toISOString(),status:'ONLINE'},now);
+ assert.equal(online.status,'ONLINE');
+ assert.equal(online.bound,true);
+ assert.equal(isDeviceOnline(online,now),true);
+ assert.equal(isDeviceExpired(online,now),false);
+ const expired=createDeviceDto({device_id:'d2',actor_id:'a',bound_at:new Date(now).toISOString(),last_seen_at:new Date(now).toISOString(),expires_at:new Date(now-1000).toISOString(),status:'ONLINE'},now);
+ assert.equal(expired.status,'EXPIRED');
+ assert.equal(isDeviceExpired(expired,now),true);
+
+ const sig=createExecutionSignature({task_id:'t1',session_id:'s1',device_id:'d1',actor_id:'a',command:'echo',status:'COMPLETED',exit_code:0});
+ assert.equal(verifyExecutionSignature(sig),true);
+ assert.throws(()=>verifyExecutionSignature({...sig,exit_code:1}),errCode('LPS_SIGNATURE_TAMPERED'));
+});
+
+test('LPS flat ROOT registry validates executable, schema, workdir allowlist, version, and builds pure argv',()=>{
+ const spec=validateLpsRootSpec({
+  id:'build_app',
+  name:'Build App',
+  description:'Run build',
+  source_command:'wps file read',
+  executable:'node',
+  fixed_args:['--no-warnings'],
+  arg_schema:{
+   mode:{type:'string',flag:'--mode',required:true,enum:['dev','prod']},
+   verbose:{type:'boolean',flag:'--verbose'},
+   label:{type:'string',positional:true,pattern:'^[a-z0-9-]+$',maxLength:32},
+  },
+  default_working_directory:'C:\\work\\project',
+  allowed_working_directories:['C:\\work'],
+  timeout_sec:120,
+ });
+ assert.equal(spec.kind,'ROOT');
+ assert.throws(()=>validateExecutable('cmd;whoami'),errCode('LPS_INVALID_EXECUTABLE'));
+ assert.throws(()=>validateExecutable('..\\evil.exe'),errCode('LPS_INVALID_EXECUTABLE'));
+ assert.throws(()=>validateLpsRootSpec({id:'bad',name:'a && b'}),errCode('LPS_SHELL_INJECTION_REJECTED'));
+ assert.throws(()=>validateLpsRootSpec({id:'bad',name:'ok',source_command:'wps;whoami'}),errCode('LPS_INVALID_COMMAND'));
+ assert.deepEqual({...parseLpsExecutionArgs('{"target":"dist","verbose":true,"flags":["--ci"]}')},{target:'dist',verbose:true,flags:['--ci']});
+ assert.throws(()=>parseLpsExecutionArgs('{"nested":{"a":1}}'),errCode('LPS_INVALID_ARGUMENTS'));
+ assert.throws(()=>parseLpsExecutionArgs('[1,2]'),errCode('LPS_INVALID_ARGUMENTS'));
+ assert.equal(validateWorkingDirectory('C:\\work\\project'),'C:\\work\\project');
+ assert.throws(()=>validateWorkingDirectory('C:\\work\\..\\secret'),errCode('LPS_INVALID_PATH'));
+ assert.throws(()=>validateWorkingDirectory('C:\\work;whoami'),errCode('LPS_INVALID_PATH'));
+
+ const plan=resolveLpsExecutionPlan({...spec,revision:2},{mode:'prod',verbose:true,label:'rel-1'},{expectedRevision:2});
+ assert.equal(plan.executable,'node');
+ assert.deepEqual([...plan.argv],['--no-warnings','--mode','prod','--verbose','rel-1']);
+ assert.equal(plan.working_directory,'C:\\work\\project');
+ assert.equal(plan.timeout_sec,120);
+
+ // Reject missing executable, version mismatch, undeclared args, pattern fail, and outside working dir.
+ assert.throws(()=>resolveLpsExecutionPlan({...spec,executable:null,revision:1},{}),errCode('LPS_COMMAND_NOT_EXECUTABLE'));
+ assert.throws(()=>resolveLpsExecutionPlan({...spec,revision:2},{mode:'prod'},{expectedRevision:1}),errCode('LPS_COMMAND_VERSION_MISMATCH'));
+ assert.throws(()=>resolveLpsExecutionPlan({...spec,revision:1},{mode:'prod',extra:'x'}),errCode('LPS_INVALID_ARGUMENTS'));
+ assert.throws(()=>resolveLpsExecutionPlan({...spec,revision:1},{mode:'prod',label:'BAD;INJECT'}),errCode('LPS_INVALID_ARGUMENTS'));
+ assert.throws(()=>resolveLpsExecutionPlan({...spec,revision:1},{mode:'prod'},{workingDirectory:'C:\\other'}),errCode('LPS_WORKING_DIR_DENIED'));
+
+ const json=JSON.parse(exportLpsCommandCatalog([{...spec,permission:'QUERY',revision:2}],'en'));
+ assert.equal(json.type,'lps-command-registry');
+ assert.equal(json.commands[0].executable,'node');
+});
+
+test('command-core routes wps direct system lps (depth 5) with structured flags while keeping raw lps rejected',()=>{
+ const parsed=parse('wps direct system lps register --id demo_cmd --name "Demo" --executable node --timeout-sec 45');
+ assert.equal(parsed.action,'system.lps.register');
+ assert.equal(parsed.args.id,'demo_cmd');
+ assert.equal(parsed.args.executable,'node');
+ assert.equal(parsed.args['timeout-sec'],'45');
+ const ex=parse('wps direct system lps execute --id demo_cmd --command-revision 1');
+ assert.equal(ex.args['command-revision'],'1');
+ assert.equal(parse('wps direct system lps list').action,'system.lps.list');
+ assert.equal(parse('wps system status').action,'system.status');
+ assert.throws(()=>parse('lps file read'),errCode('UNKNOWN_COMMAND'));
+});
+
+test('LPS store migrates v0, protects duplicates, snapshots permissions independently, and checks revisions',()=>{
+ const storage=memStorage();
+ const migrated=migrateLpsStore([{id:'legacy_one',name:'Legacy',perm:'AUTO'},{id:'legacy_one',name:'Dup',perm:'DENY'}]);
+ assert.equal(migrated.schema,1);
+ assert.equal(migrated.commands.length,1);
+ assert.equal(migrated.commands[0].permission,'AUTO');
+
+ const storeA=createLpsCommandStore({storage,actorId:'actorA'});
+ const storeB=createLpsCommandStore({storage,actorId:'actorB'});
+ let wpsPerm='AUTO';
+ const created=storeA.register({id:'sync_docs',name:'Sync Docs',sourceCommand:'wps file read',executable:'pwsh',fixedArgs:['-NoProfile'],resolveSourcePermission:()=>wpsPerm});
+ assert.equal(created.permission,'AUTO');
+ assert.equal(created.executable,'pwsh');
+ assert.throws(()=>storeA.register({id:'sync_docs',name:'Overwrite',resolveSourcePermission:()=>'DENY'}),errCode('LPS_COMMAND_ALREADY_EXISTS'));
+ wpsPerm='DENY';
+ assert.equal(storeA.inspect('sync_docs').permission,'AUTO');
+ assert.equal(storeB.list().length,0);
+ assert.throws(()=>storeA.setPermission('sync_docs','QUERY',0),errCode('LPS_REVISION_CONFLICT'));
+ storeA.setPermission('sync_docs','DENY');
+ assert.equal(storeA.inspect('sync_docs').permission,'DENY');
+ wpsPerm='QUERY';
+ storeA.unregister('sync_docs');
+ assert.equal(storeA.register({id:'sync_docs',name:'Sync Docs',sourceCommand:'wps file read',resolveSourcePermission:()=>wpsPerm}).permission,'QUERY');
+ storeA.register({id:'second_cmd',name:'Second'});
+ assert.equal(storeA.bulkDelete(['sync_docs','second_cmd']).deleted.length,2);
+ assert.equal(storeA.list().length,0);
+});
+
+test('conflict guard allows parallel different targets and rejects same path or git branch conflicts',()=>{
+ const guard=createLpsConflictGuard();
+ guard.acquireWriteTarget({deviceId:'d1',sessionId:'s1',path:'C:\\repo\\a.txt',expectedVersion:'v1',currentVersion:'v1'});
+ guard.acquireWriteTarget({deviceId:'d1',sessionId:'s2',path:'C:\\repo\\b.txt'});
+ assert.throws(()=>guard.acquireWriteTarget({deviceId:'d1',sessionId:'s2',path:'C:/repo/a.txt'}),errCode('LPS_WRITE_TARGET_CONFLICT'));
+ assert.throws(()=>guard.acquireWriteTarget({deviceId:'d1',sessionId:'s3',path:'C:\\repo\\c.txt',expectedVersion:'v1',currentVersion:'v2'}),errCode('LPS_VERSION_CONFLICT'));
+ const wt1=guard.prepareGitWorktreePlan({deviceId:'d1',sessionId:'s1',repoPath:'C:\\repo',branch:'main'});
+ assert.ok(wt1.worktreeDir.includes('.cluster-lps-worktrees/s1'));
+ assert.throws(()=>guard.prepareGitWorktreePlan({deviceId:'d1',sessionId:'s2',repoPath:'C:\\repo',branch:'main'}),errCode('LPS_GIT_WORKTREE_CONFLICT'));
+ guard.prepareGitWorktreePlan({deviceId:'d1',sessionId:'s2',repoPath:'C:\\repo',branch:'feat'});
+ guard.releaseSession('s1');
+ guard.acquireWriteTarget({deviceId:'d1',sessionId:'s2',path:'C:\\repo\\a.txt'});
+ assert.equal(guard.activeStats().sessions,1);
+});
+
+test('runtime lifecycle rejects PENDING_BIND, runs concurrent sessions, handles clock-jump expiry and disconnect',async()=>{
+ let now=1000000;
+ assert.throws(()=>selectLpsDevice([{device_id:'pend',status:'PENDING_BIND',expires_at:new Date(now+60000).toISOString(),bind_expires_at:new Date(now+60000).toISOString()}],{nowMs:now}),errCode('LPS_DEVICE_NOT_BOUND'));
+ assert.throws(()=>selectLpsDevice([{device_id:'pend',status:'PENDING_BIND',expires_at:new Date(now+60000).toISOString(),bind_expires_at:new Date(now+60000).toISOString()}],{deviceId:'pend',nowMs:now}),errCode('LPS_DEVICE_NOT_BOUND'));
+
+ const terminated=[];
+ const mgr=createLpsSessionManager({
+  device:{device_id:'dev-1',started_at:new Date(now).toISOString(),expires_at:new Date(now+60000).toISOString(),status:'ONLINE'},
+  maxSessions:2,
+  now:()=>now,
+  onChildTerminate:e=>terminated.push(e),
+ });
+ let finishB;
+ const pA=mgr.startSession({taskId:'a',commandId:'cmd',run:({signal,output})=>new Promise((_,rej)=>{output.append('stdout','ok sk-secretvalue123');signal.addEventListener('abort',()=>rej(signal.reason));})});
+ const pB=mgr.startSession({taskId:'b',commandId:'cmd',nonIdempotent:true,run:({signal})=>new Promise(res=>{finishB=()=>res({exit_code:0});signal.addEventListener('abort',()=>{});})});
+ await assert.rejects(()=>mgr.startSession({taskId:'c',commandId:'cmd',run:async()=>({})}),errCode('LPS_DEVICE_CAPACITY_EXCEEDED'));
+ assert.equal(mgr.cancelSession('a'),true);
+ await assert.rejects(()=>pA,errCode('CANCELLED'));
+ const disc=mgr.handleDisconnect('b');
+ assert.equal(disc.status,'UNKNOWN_OUTCOME');
+ assert.equal(disc.retry_safe,false);
+ finishB?.();
+ await pB.catch(()=>{});
+
+ const out=createOutputChannel({maxBytes:12});
+ out.append('stdout','1234567890abcdef');
+ assert.equal(out.isTruncated(),true);
+ assert.ok(out.bytes()<=12);
+
+ const pD=mgr.startSession({taskId:'d',commandId:'cmd',run:({signal})=>new Promise((_,rej)=>signal.addEventListener('abort',()=>rej(signal.reason)))});
+ now+=120000;
+ assert.equal(mgr.checkExpiry(),true);
+ await assert.rejects(()=>pD,errCode('LPS_DEVICE_EXPIRED'));
+ assert.ok(terminated.some(x=>x.task_id==='d'&&x.reason==='LPS_DEVICE_EXPIRED'));
+
+ const re=mgr.reconnect({durationMinutes:30});
+ assert.equal(re.status,'ONLINE');
+ mgr.stop();
+ assert.throws(()=>selectLpsDevice([{device_id:'dev-1',status:'STOPPED',expires_at:new Date(now+60000).toISOString(),last_seen_at:new Date(now).toISOString()}],{nowMs:now}),errCode('LPS_DEVICE_OFFLINE'));
+ mgr.unbind();
+ assert.throws(()=>mgr.reconnect({durationMinutes:30}),errCode('LPS_DEVICE_REVOKED'));
+});
+
+test('launcher uses bootstrapToken only, waits for handoff file, deletes it, verifies SHA-256, and rejects unsafe origins/ports',()=>{
+ const hash='a'.repeat(64);
+ const cmd30=generateLpsSetupCmd({origin:'https://cluster.example.com',durationMinutes:30,pairingId:'11111111-1111-4111-8111-111111111111',bootstrapToken:'lps_boot_1234567890abcdef',runtimeSha256:hash});
+ const cmd60=generateLpsSetupCmd({origin:'https://cluster.example.com',durationMinutes:60,pairingId:'11111111-1111-4111-8111-111111111111',bootstrapToken:'lps_boot_1234567890abcdef',runtimeSha256:hash});
+ assert.notEqual(cmd30,cmd60);
+ assert.equal(launcherFilename(30),'LPS-Setup-30min.cmd');
+ assert.ok(cmd30.includes('\r\n'));
+ assert.ok(cmd30.includes(hash));
+ assert.ok(cmd30.includes('LPS_BOOTSTRAP_TOKEN=lps_boot_1234567890abcdef'));
+ assert.ok(cmd30.includes('pair-ready-%LPS_PAIRING_ID%.json'));
+ assert.ok(cmd30.includes('Remove-Item -LiteralPath $p -Force'));
+ assert.ok(!cmd30.includes('lps_bind_'));
+ assert.ok(!/schtasks|RunOnce|Start-Process.*-Verb\s+RunAs/i.test(cmd30));
+ assert.throws(()=>generateLpsSetupCmd({origin:'http://evil.example.com',durationMinutes:30,pairingId:'11111111-1111-4111-8111-111111111111',bootstrapToken:'lps_boot_1234567890abcdef',runtimeSha256:hash}),errCode('LPS_INVALID_ORIGIN'));
+ assert.throws(()=>generateLpsSetupCmd({origin:'https://cluster.example.com',durationMinutes:30,localPort:6000,pairingId:'11111111-1111-4111-8111-111111111111',bootstrapToken:'lps_boot_1234567890abcdef',runtimeSha256:hash}),errCode('LPS_BLOCKED_PORT'));
+});
+
+test('lps-api enforces two-step PENDING_BIND pairing, replay/port/expiry/cross-actor checks, cancelled sync, non-zero exit enforcement, and zero token leaks',async()=>{
+ const env=makeEnv();
+ const tokA='A'.repeat(43),tokB='B'.repeat(43);
+ const actorA='11111111-1111-4111-8111-111111111111';
+ const actorB='22222222-2222-4222-8222-222222222222';
+ const sessions=new Map([
+  [await digest(tokA),{id:actorA,kind:'google'}],
+  [await digest(tokB),{id:actorB,kind:'google'}],
+ ]);
+ const mem=memoryLps();
+ const db=makeDb({lpsImpl:mem,sessions});
+ const cookieA=`${SESSION}=${tokA}`,cookieB=`${SESSION}=${tokB}`;
+ const base='https://cluster.example.com';
+
+ // Reject cross-origin CSRF.
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'device.list'},{origin:'https://evil.test',cookie:cookieA}),env,db)).status,403);
+
+ // Issue bootstrap pairing for actor A.
+ const {output:pairing}=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.issue',duration_minutes:60,local_port:8765,name:'Work PC'},{cookie:cookieA}),env,db)).json();
+ assert.ok(pairing.bootstrap_token.startsWith('lps_boot_'));
+
+ // Runtime registers with bootstrap_token + CSPRNG bind_token digest -> MUST start in PENDING_BIND.
+ const bindToken='lps_bind_'+'c'.repeat(48);
+ const regRes=await lpsRoute(await postJson(`${base}/api/v1/lps/device/register`,{
+  pairing_id:pairing.pairing_id,
+  bootstrap_token:pairing.bootstrap_token,
+  bind_token_digest:await digest(bindToken),
+  local_port:8766,
+  name:'Work PC',
+  max_sessions:2,
+ },{origin:null}),env,db);
+ assert.equal(regRes.status,200);
+ const {output:reg}=await regRes.json();
+ assert.equal(reg.status,'PENDING_BIND');
+ assert.ok(reg.device_token.startsWith('lps_dev_'));
+
+ // Replaying bootstrap token fails.
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps/device/register`,{
+  pairing_id:pairing.pairing_id,bootstrap_token:pairing.bootstrap_token,bind_token_digest:await digest('lps_bind_'+'d'.repeat(48)),local_port:8766,
+ },{origin:null}),env,db)).status,401);
+
+ // Heartbeat while PENDING_BIND must NEVER promote to ONLINE.
+ const hbPending=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0},{origin:null,bearer:reg.device_token}),env,db)).json();
+ assert.equal(hbPending.output.status,'PENDING_BIND');
+ assert.equal(hbPending.output.bound,false);
+
+ // Enqueue & poll MUST fail/empty while PENDING_BIND.
+ const preEnqueue=await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.device_id,command_id:'cmd_one',executable:'node',argv:['-v']},{cookie:cookieA}),env,db);
+ assert.equal(preEnqueue.status,409);
+ assert.equal((await preEnqueue.json()).error.code,'LPS_DEVICE_NOT_BOUND');
+ const prePoll=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/poll`,{},{origin:null,bearer:reg.device_token}),env,db)).json();
+ assert.equal(prePoll.output,null);
+
+ // Wrong actor, wrong token, wrong port all fail without binding.
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindToken,local_port:8766},{cookie:cookieB}),env,db)).status,401);
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:'lps_bind_'+'0'.repeat(48),local_port:8766},{cookie:cookieA}),env,db)).status,401);
+ const portMismatch=await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindToken,local_port:8765},{cookie:cookieA}),env,db);
+ assert.equal(portMismatch.status,400);
+ assert.equal((await portMismatch.json()).error.code,'LPS_PORT_MISMATCH');
+
+ // Correct manual Port + Token confirms binding -> authoritative ONLINE.
+ const confirmRes=await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindToken,local_port:8766},{cookie:cookieA}),env,db);
+ assert.equal(confirmRes.status,200);
+ const confirmed=await confirmRes.json();
+ assert.equal(confirmed.output.status,'ONLINE');
+ assert.equal(confirmed.output.bound,true);
+
+ // Replaying bind token fails with 409 LPS_PAIRING_ALREADY_USED.
+ const replayBind=await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindToken,local_port:8766},{cookie:cookieA}),env,db);
+ assert.equal(replayBind.status,409);
+ assert.equal((await replayBind.json()).error.code,'LPS_PAIRING_ALREADY_USED');
+
+ // Enqueue 2 parallel tasks (allowed), 3rd hits max_sessions=2.
+ const t1=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.device_id,command_id:'cmd_one',command_revision:3,executable:'node',argv:['-e','console.log(1)'],args:{k:'secret-1'},timeout_sec:60},{cookie:cookieA}),env,db)).json();
+ const t2=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.device_id,command_id:'cmd_two',executable:'node',argv:['-e','console.log(2)']},{cookie:cookieA}),env,db)).json();
+ const t3=await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.device_id,command_id:'cmd_three',executable:'node',argv:[]},{cookie:cookieA}),env,db);
+ assert.equal(t1.output.command_revision,3);
+ assert.equal(t2.status,'OK');
+ assert.equal(t3.status,429);
+
+ // Cross-actor poll rejected.
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.poll',task_id:t1.output.task_id},{cookie:cookieB}),env,db)).status,404);
+
+ // Daemon polls task 1 and verifies full structured payload decrypted.
+ const polled=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/poll`,{},{origin:null,bearer:reg.device_token}),env,db)).json();
+ assert.equal(polled.output.task_id,t1.output.task_id);
+ assert.equal(polled.output.executable,'node');
+ assert.deepEqual(polled.output.argv,['-e','console.log(1)']);
+ assert.equal(polled.output.timeout_sec,60);
+
+ // Server refuses COMPLETED with non-zero exit_code -> forces FAILED (LPS_NONZERO_EXIT).
+ await lpsRoute(await postJson(`${base}/api/v1/lps/device/event`,{task_id:t1.output.task_id,status:'COMPLETED',exit_code:7,duration_ms:123,stdout:'bad Bearer supersecret999'},{origin:null,bearer:reg.device_token}),env,db);
+ const t1Browser=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.poll',task_id:t1.output.task_id},{cookie:cookieA}),env,db)).json();
+ assert.equal(t1Browser.output.state,'FAILED');
+ assert.equal(t1Browser.output.error_code,'LPS_NONZERO_EXIT');
+ assert.equal(t1Browser.output.exit_code,7);
+ assert.equal(t1Browser.output.duration_ms,123);
+ assert.ok(!t1Browser.output.stdout.includes('supersecret999'));
+
+ // Cancel task 2 and confirm heartbeat returns it in cancelled_task_ids.
+ await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.cancel',task_id:t2.output.task_id},{cookie:cookieA}),env,db);
+ const hbCancel=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:1,active_task_ids:[t2.output.task_id]},{origin:null,bearer:reg.device_token}),env,db)).json();
+ assert.deepEqual(hbCancel.output.cancelled_task_ids,[t2.output.task_id]);
+
+ // Stop then age heartbeat >45s -> reconnect returns authoritative OFFLINE (never fabricated ONLINE).
+ await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'device.stop',device_id:reg.device_id},{cookie:cookieA}),env,db);
+ mem._forceTimestamps(reg.device_id,{lastSeenAt:new Date(Date.now()-60000).toISOString()});
+ const recRes=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'device.reconnect',device_id:reg.device_id,duration_minutes:30},{cookie:cookieA}),env,db)).json();
+ assert.equal(recRes.output.status,'OFFLINE');
+
+ // Expired bind token returns 410 LPS_PAIRING_EXPIRED.
+ const {output:p2}=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.issue',duration_minutes:60,local_port:8770},{cookie:cookieA}),env,db)).json();
+ const bind2='lps_bind_'+'e'.repeat(48);
+ const reg2=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/register`,{pairing_id:p2.pairing_id,bootstrap_token:p2.bootstrap_token,bind_token_digest:await digest(bind2),local_port:8770},{origin:null}),env,db)).json();
+ mem._forceTimestamps(reg2.output.device_id,{bindExpiresAt:new Date(Date.now()-1000).toISOString()});
+ const expRes=await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:p2.pairing_id,pairing_token:bind2,local_port:8770},{cookie:cookieA}),env,db);
+ assert.equal(expRes.status,410);
+ assert.equal((await expRes.json()).error.code,'LPS_PAIRING_EXPIRED');
+
+ // Unbind revokes bearer token permanently.
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'device.unbind',device_id:reg.device_id},{cookie:cookieA}),env,db)).status,200);
+ assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps/device/poll`,{},{origin:null,bearer:reg.device_token}),env,db)).status,403);
+
+ // Zero raw tokens in audit logs.
+ const auditJson=JSON.stringify(db.audits);
+ for(const tok of [pairing.bootstrap_token,bindToken,reg.device_token,p2.bootstrap_token,bind2,reg2.output.device_token]){
+  assert.ok(!auditJson.includes(tok));
+ }
+});
+
+test('LPS gateway resolves executable plan, integrates with command-core, isolates audits, and formats 6-language phases',async()=>{
+ const storage=memStorage();
+ const store=createLpsCommandStore({storage,actorId:'u1'});
+ const audits=[];
+ let taskSeq=0;
+ let lastEnqueued=null;
+ const client={
+  listDevices:async()=>[{device_id:'d1',status:'ONLINE',bound:true,online:true,expired:false,revoked:false,active_sessions:0,max_sessions:2,expires_at:new Date(Date.now()+60000).toISOString(),last_seen_at:new Date().toISOString()}],
+  enqueueTask:async req=>{lastEnqueued=req;return {task_id:'task-'+(++taskSeq),state:'QUEUED'};},
+  pollTask:async({taskId})=>({task_id:taskId,state:'COMPLETED',exit_code:0,duration_ms:25,stdout:'ok',stderr:''}),
+  cancelTask:async()=>({state:'CANCELLED'}),
+ };
+ const gw=createLpsGateway({store,client,conflictGuard:createLpsConflictGuard(),actorId:'u1',approve:async()=>'once',audit:e=>audits.push(e),pollIntervalMs:1});
+ const core=createCommandCore({
+  actorId:'u1',storage,
+  engine:{execute:async()=>({})},
+  lpsApi:gw,
+  approve:async()=>'once',
+  audit:e=>audits.push(e),
+  locks:{request:async(_,__,fn)=>fn({})},
+ });
+ await core.execute(`wps direct system lps register --id hello_lps --name "Hello LPS" --executable node --fixed-args '["-e"]' --arg-schema '{"code":{"type":"string","positional":true,"required":true}}'`);
+ const listed=await core.execute('wps direct system lps list');
+ assert.equal(listed.result.commands.length,1);
+ const ran=await core.execute(`wps direct system lps execute --id hello_lps --args '{"code":"console.log(1)"}'`);
+ assert.equal(ran.status,'SUCCESS');
+ assert.equal(ran.result.stdout,'ok');
+ assert.equal(ran.result.duration_ms,25);
+ assert.equal(lastEnqueued.executable,'node');
+ assert.deepEqual(lastEnqueued.argv,['-e','console.log(1)']);
+ assert.ok(verifyExecutionSignature(ran.result.signature));
+ assert.ok(audits.some(e=>e.plugin_id==='lps'&&e.attributes?.source_channel==='LPS'&&e.event_type==='LPS_TASK_END'));
+
+ assert.ok(activityIconPath('terminal').includes('M9 20h6'));
+ for(const lang of ['zh','en','fr','ja','es','hi']){
+  const label=phaseLabel('LPS_EXECUTING',lang);
+  assert.ok(label.length>0);
+  const desc=normalizeToolActivity({tool:'lps',action:'hello_lps',phase:'LPS_EXECUTING',state:'running'},lang);
+  assert.equal(desc.label,label);
+  assert.equal(desc.icon,'terminal');
+ }
+});
+
+test('db/019_lps.sql + lpsStore match memory fixture parity on real PostgreSQL when O2_TEST_PG_URL is configured',async t=>{
+ const pgUrl=process.env.O2_TEST_PG_URL;
+ if(!pgUrl){t.skip('O2_TEST_PG_URL not set');return;}
+ const {default:pg}=await import('pg');
+ const sql=fs.readFileSync(path.join(rootDir,'db/019_lps.sql'),'utf8');
+ const pool=new pg.Pool({connectionString:pgUrl});
+ try{
+  // Apply twice to verify full idempotency including ALTER TABLE and CHECK constraint replacement.
+  await pool.query(sql);
+  await pool.query(sql);
+  const {rows}=await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema='cluster_o2_lps' ORDER BY table_name");
+  assert.deepEqual(rows.map(r=>r.table_name),['devices','pairings','tasks']);
+
+  const store=lpsStore((q,params)=>pool.query(q,params).then(r=>r.rows));
+  const actorA='aaaa1111-1111-4111-8111-111111111111';
+  const actorB='bbbb2222-2222-4222-8222-222222222222';
+  const env=makeEnv();
+  const tokA='X'.repeat(43),tokB='Y'.repeat(43);
+  const sessions=new Map([
+   [await digest(tokA),{id:actorA,kind:'google'}],
+   [await digest(tokB),{id:actorB,kind:'google'}],
+  ]);
+  const db=makeDb({lpsImpl:store,sessions});
+  const base='https://cluster.example.com';
+  const cookieA=`${SESSION}=${tokA}`,cookieB=`${SESSION}=${tokB}`;
+
+  const {output:pairing}=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.issue',duration_minutes:60,local_port:8765},{cookie:cookieA}),env,db)).json();
+  const bindTok='lps_bind_'+'9'.repeat(48);
+  const reg=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/register`,{pairing_id:pairing.pairing_id,bootstrap_token:pairing.bootstrap_token,bind_token_digest:await digest(bindTok),local_port:8765},{origin:null}),env,db)).json();
+  assert.equal(reg.output.status,'PENDING_BIND');
+  assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindTok,local_port:8765},{cookie:cookieB}),env,db)).status,401);
+  assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindTok,local_port:9999},{cookie:cookieA}),env,db)).status,400);
+  const okBind=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindTok,local_port:8765},{cookie:cookieA}),env,db)).json();
+  assert.equal(okBind.output.status,'ONLINE');
+  assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindTok,local_port:8765},{cookie:cookieA}),env,db)).status,409);
+
+  const enq=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
+  assert.equal(enq.status,'OK');
+  assert.equal(enq.output.command_revision,2);
+  await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.cancel',task_id:enq.output.task_id},{cookie:cookieA}),env,db);
+  const hb=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0,active_task_ids:[enq.output.task_id]},{origin:null,bearer:reg.output.device_token}),env,db)).json();
+  assert.deepEqual(hb.output.cancelled_task_ids,[enq.output.task_id]);
+
+  await store.sweep();
+  await pool.query('DELETE FROM cluster_o2_lps.devices WHERE actor_id IN ($1,$2)',[actorA,actorB]);
+  await pool.query('DELETE FROM cluster_o2_lps.pairings WHERE actor_id IN ($1,$2)',[actorA,actorB]);
+ }finally{
+  await pool.end();
+ }
+});

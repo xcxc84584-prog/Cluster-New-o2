@@ -120,6 +120,8 @@ jobs:
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/code_editor_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
+      - run: python tests/lps_ui.py
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/database_admin_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
   large-file-stress:
@@ -134,3 +136,20 @@ jobs:
           node-version: '22'
       - run: python3 scripts/build.py --worker-only
       - run: node scripts/code-editor-large-benchmark.mjs
+  windows-lps:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm --prefix backend ci --ignore-scripts
+      - run: python -c "import hashlib,json,pathlib; out=pathlib.Path('backend/dist/assets/lps'); out.mkdir(parents=True,exist_ok=True); b=pathlib.Path('scripts/lps-windows-runtime.ps1').read_bytes(); (out/'runtime.ps1').write_bytes(b); (out/'runtime-manifest.json').write_text(json.dumps({'schema':1,'version':'1.0','script':'runtime.ps1','sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)},indent=2)+'\n',encoding='utf-8')"
+      - run: node tests/lps_windows_e2e.mjs
+

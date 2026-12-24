@@ -120,10 +120,31 @@ export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,
  requiresConsent:path.startsWith('permission ')&&path!=='permission get',
  description:Object.freeze(mapDescriptions[path]||['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
 })));
+const lpsSystemSpecs={
+ register:[['id'],['name','description','source','executable','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
+ unregister:[['id'],[],null],
+ list:[[],['filter','query'],null],
+ inspect:[['id'],[],null],
+ status:[[],['device'],null],
+ execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision'],'X'],
+};
+const lpsSystemDescriptions={
+ register:['Register an LPS ROOT command with a one-time permission snapshot','註冊 LPS ROOT 命令（一次性複製權限快照）','Enregistrer une commande ROOT LPS (instantané unique des droits)','LPS ROOT コマンドを登録（登録時に権限スナップショットを複製）','Registrar comando ROOT LPS (instantánea única de permisos)','LPS ROOT कमांड पंजीकृत करें (एक बार अनुमति स्नैपशॉट)'],
+ unregister:['Unregister an LPS ROOT command','解除註冊 LPS ROOT 命令','Désinscrire une commande ROOT LPS','LPS ROOT コマンドの登録を解除','Anular registro de comando ROOT LPS','LPS ROOT कमांड हटाएँ'],
+ list:['List registered LPS ROOT commands','列出已註冊的 LPS ROOT 命令','Lister les commandes ROOT LPS','登録済み LPS ROOT コマンド一覧','Listar comandos ROOT LPS','पंजीकृत LPS ROOT कमांड सूची'],
+ inspect:['Inspect an LPS ROOT command','檢視 LPS ROOT 命令詳情','Inspecter une commande ROOT LPS','LPS ROOT コマンド詳細を確認','Inspeccionar comando ROOT LPS','LPS ROOT कमांड जाँचें'],
+ status:['Show bound LPS device and session status','查詢已綁定 LPS 裝置與 Session 狀態','Afficher l’état des appareils et sessions LPS','LPS 端末とセッション状態を表示','Mostrar estado de dispositivos y sesiones LPS','LPS डिवाइस और सत्र स्थिति दिखाएँ'],
+ execute:['Execute a registered LPS ROOT command on a bound device','在已綁定裝置執行已註冊的 LPS ROOT 命令','Exécuter une commande ROOT LPS sur un appareil lié','バインド済み端末で LPS ROOT コマンドを実行','Ejecutar comando ROOT LPS en un dispositivo vinculado','बाउंड डिवाइस पर LPS ROOT कमांड चलाएँ'],
+};
+const lpsSystemCommands=Object.entries(lpsSystemSpecs).map(([name,[required,optional,operation]])=>Object.freeze({
+ id:'wps direct system lps '+name,action:'system.lps.'+name,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
+ required:Object.freeze(required),optional:Object.freeze(optional),
+ description:Object.freeze(lpsSystemDescriptions[name]),
+}));
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands));
+})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands,lpsSystemCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -193,7 +214,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  const mode=mindmap?'mindmap':Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
  if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mindmap){if(!mode)words.splice(1,0,'direct');else words[1]=mode;}
- const depth=mindmap?(['list','info'].includes(words[1])?2:3):mode==='stream'?3:4;
+ const depth=mindmap?(['list','info'].includes(words[1])?2:3):mode==='stream'?3:(words[2]==='system'&&words[3]==='lps')?5:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
  // Positionals in schema order (resource, data/executor where applicable), or named flags.
  const args=Object.create(null),keys=[...c.required,...c.optional];

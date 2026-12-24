@@ -1,6 +1,8 @@
 import {ARTIFACT_ASSET_PATHS} from './artifact-assets.mjs';
 import {PLUGIN_ASSET_PATHS} from './plugin-assets.mjs';
 import {CODE_EDITOR_ASSET_PATHS,isCodeMirrorAssetPath,isImmutableCodeMirrorAsset,isCacheableCodeEditorAsset} from './code-editor-assets.mjs';
+import {LPS_ASSET_PATHS} from './lps-assets.mjs';
+import {lpsRoute} from './lps-api.mjs';
 import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
 import {collabRoute} from './plugins/collab-api.mjs';
@@ -20,6 +22,7 @@ const STATIC = new Set([...['panel.html','room-replica.mjs','local-task-runtime.
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...PLUGIN_ASSET_PATHS,
   ...CODE_EDITOR_ASSET_PATHS,
+  ...LPS_ASSET_PATHS,
   ...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,
   ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name),'/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n)]);
 const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
@@ -61,7 +64,7 @@ export function makeWorker(createStore = storeFor, exchange) {
   return {
     async scheduled(_event,env){
       if(!configured(env))return;
-      const db=createStore(env);await db.agent.sweep();await db.sweepChatTasks?.();
+      const db=createStore(env);await db.agent.sweep();await db.lps?.sweep?.();await db.sweepChatTasks?.();
     },
     async fetch(request,env) {
       const url = new URL(request.url);
@@ -78,6 +81,7 @@ export function makeWorker(createStore = storeFor, exchange) {
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
       if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
       if(path==='/api/v1/collab')return collabRoute(request,env,openDb());
+      if(path==='/api/v1/lps'||path.startsWith('/api/v1/lps/device/'))return lpsRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());
       if(path===ROUTES.guest || path===ROUTES.logs) {
         if(request.method!=='POST') return error(405,'METHOD_NOT_ALLOWED');
