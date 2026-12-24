@@ -402,14 +402,14 @@ def main():
                 card=chat.locator(".attachment-card").filter(has_text="MCP-native.txt")
                 expect(card).to_have_count(1)
                 card.locator("button.attachment-hit").click()
-                viewer=chat.locator("dialog.textv")
-                expect(viewer.locator(".textv-content")).to_have_text(sample)
+                viewer=chat.locator("dialog.codev")
+                expect(viewer.locator(".cm-content")).to_contain_text(sample,timeout=15000)
                 expect(viewer).to_have_attribute("data-modal-state","ACTIVE")
                 with page.expect_download() as downloaded:
-                    viewer.locator("header button").last.click()
+                    viewer.locator("#codev-download").click()
                 assert downloaded.value.suggested_filename=="MCP-native.txt"
                 assert Path(downloaded.value.path()).read_bytes()==sample.encode()
-                viewer.locator("header button").first.click()
+                viewer.locator("#codev-close").click()
                 expect(viewer).to_be_hidden()
                 page.locator("#explorerToggle").click()
                 page.locator("#wpsNav").click();page.locator("#explorerToggle").click()
