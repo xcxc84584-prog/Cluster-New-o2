@@ -52,6 +52,14 @@ const phases={
  ANALYZING_RESPONSE:['分析回應特徵','Analyzing response','Analyse de la réponse','応答を解析中','Analizando respuesta','प्रतिक्रिया विश्लेषण'],
  PROPOSING_MAPPING:['產生校準建議','Proposing mapping','Proposition de mappage','マッピングを提案中','Proponiendo mapeo','मैपिंग प्रस्तावित'],
  APPLYING_ON_CONFIRMATION:['套用校準設定','Applying config','Application de la config','設定を適用中','Aplicando configuración','विन्यास लागू'],
+ // LPS phases (PR-25)
+ LPS_CONNECTING:['連線本地裝置','Connecting device','Connexion à l’appareil','端末へ接続中','Conectando dispositivo','डिवाइस से जुड़ रहा है'],
+ LPS_AUTHORIZING:['驗證 LPS 權限','Authorizing LPS','Autorisation LPS','LPS 権限を確認中','Autorizando LPS','LPS अनुमति जाँच'],
+ LPS_EXECUTING:['本地執行中','Executing locally','Exécution locale','ローカル実行中','Ejecutando localmente','स्थानीय रूप से चल रहा है'],
+ LPS_STREAMING:['串流輸出中','Streaming output','Diffusion de la sortie','出力を受信中','Transmitiendo salida','आउटपुट स्ट्रीम हो रहा है'],
+ LPS_COMPLETED:['本地執行完成','Local run complete','Exécution terminée','ローカル実行完了','Ejecución completada','स्थानीय कार्य पूर्ण'],
+ LPS_ERROR:['本地執行失敗','Local run failed','Échec local','ローカル実行失敗','Ejecución fallida','स्थानीय कार्य विफल'],
+ LPS_EXPIRED:['裝置已到期','Device expired','Appareil expiré','端末の期限切れ','Dispositivo expirado','डिवाइस समाप्त'],
  DONE:['完成','Done','Terminé','完了','Listo','पूर्ण'],
 };
 
@@ -70,6 +78,7 @@ const TOOL_ICONS=Object.freeze({
  'web.http.post':'globe',
  'web.model_server.calibrate':'wrench',
  'web.model_server.test':'wrench',
+ 'lps':'terminal',
  'default':'tool',
 });
 
@@ -86,6 +95,7 @@ const ICON_PATHS=Object.freeze({
  globe:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18',
  'file-text':'M6 3h8l4 4v14H6V3zm8 0v4h4M9 12h6M9 16h6',
  wrench:'M14.7 6.3a4 4 0 0 0-5.4 5.4L4 17l3 3 5.3-5.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2-2 2.5-2.5z',
+ terminal:'M3 4h18v16H3z M7 8l4 4-4 4 M13 16h4 M9 20h6',
  check:'M5 13l4 4L19 7',
  alert:'M12 9v4m0 4h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z',
  tool:'M12 6v6l4 2M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z',
@@ -292,7 +302,8 @@ export function paintActivity(node,row,lang){
  const pdf=(row.phase.startsWith('PDF_')||row.phase.startsWith('TYPST_'))||['INSPECTING','VISUAL_CHECK'].includes(row.phase);
  const isImagine=row.tool==='imagine'||['VALIDATING_INPUT','PREPARING_PROVIDER','GENERATING','ANALYZING','EDITING','PROCESSING_IMAGE','SAVING_REFERENCE','PUBLISHING_TO_CHAT'].includes(row.phase);
  const isWeb=row.tool==='web'||['RESOLVING_PROVIDER','SEARCHING','CONNECTING','FETCHING','EXTRACTING','NORMALIZING_RESULTS','PUBLISHING_SOURCES','LOADING_DEFAULT','VALIDATING_SCHEMA','PROBING_PROVIDER','ANALYZING_RESPONSE','PROPOSING_MAPPING','APPLYING_ON_CONFIRMATION'].includes(row.phase);
- const prefix=pdf?'PDF · ':isImagine?'IMAGINE · ':isWeb?'WEB · ':'STREAM · ';
+ const isLps=row.tool==='lps'||String(row.phase).startsWith('LPS_');
+ const prefix=pdf?'PDF · ':isImagine?'IMAGINE · ':isWeb?'WEB · ':isLps?'LPS · ':'STREAM · ';
  detail.textContent=prefix+label;
  detail.setAttribute('aria-live','polite');
  if(row.phase==='PDF_REPAIR'&&row.total>0){detail.append(' · '+row.done+' / '+row.total);return}
@@ -300,7 +311,7 @@ export function paintActivity(node,row,lang){
   const bar=document.createElement('progress');bar.max=row.total;bar.value=row.done;bar.setAttribute('aria-label',label);
   const unitSuffix=row.unit?` ${row.unit}`:(pdf?'':' B');
   detail.append(' · '+Math.floor(100*row.done/row.total)+'% · '+row.done.toLocaleString()+' / '+row.total.toLocaleString()+unitSuffix,bar);
- }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING','PDF_REVIEW_RENDERING','GENERATING','SEARCHING','FETCHING','PROBING_PROVIDER'].includes(row.phase)){
+ }else if(row.state==='running'&&['PDF_COMMITTING','PDF_EXPORTING','PDF_REVIEW_RENDERING','GENERATING','SEARCHING','FETCHING','PROBING_PROVIDER','LPS_CONNECTING','LPS_EXECUTING','LPS_STREAMING'].includes(row.phase)){
   const bar=document.createElement('progress');bar.setAttribute('aria-label',label);detail.append(bar);
  }
  if((isImagine||isWeb)&&(row.summary||row.error)&&TERMINAL_ACTIVITY_STATES.has(row.state)){
