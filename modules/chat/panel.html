@@ -184,6 +184,7 @@ import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VE
 import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
 import {createStreamCheckpoint} from "./stream-checkpoint.mjs";
 import {createChatLinker} from "./linker.mjs";
+import {createBrowserCollabRunner} from "../collab/agent-executor.mjs";
 import {createLocalTaskRuntime} from './local-task-runtime.mjs';
 import {createRoomReplica} from './room-replica.mjs';
 import {createChatHistory} from "./history.mjs";
@@ -2201,9 +2202,17 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   needsRoom();
   return runPlugins??=createRoomPlugins(id,needsRoom,persist,flush,config);
  };
+ const collabRunner=typeof host.collabRequest==='function'&&isByok(config.model)&&config.key?createBrowserCollabRunner({
+  actorId:host.actor,roomId:id,config,api:host.collabRequest,tool:async(...args)=>{needsRoom();return host.tool(...args);},
+  artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),
+  audit:host.audit,profileSnapshot,guard:needsRoom,onEvent:event=>{
+   if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
+   if(event.type==='usage'&&event.usage){const u=event.usage;entry.usage.push([new Date().toISOString(),String(event.model).replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128),u.input,u.output,u.cached]);run.tokens=(run.tokens||0)+u.input+u.output;persist();}
+  },
+ }):null;
  const linker=createChatLinker({
   request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;anyModelRequest=true;if(triggerFiles.length&&!attachmentRequestDispatched){attachmentRequestDispatched=true;attachmentAudit('HTTP_DISPATCH',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:true,agent:true});}return host.request(...args);},
-  tool:async(...args)=>{needsRoom();await flush();needsRoom();return host.tool(...args);},audit:host.audit,
+  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,collabRunner?{chatAgent:{actorId:host.actor,agentId:runId,roomId:id},chatRuntime:collabRunner}:{});},audit:host.audit,
  });
  if(existing)renderMessages();
  const taskMessages=()=>entry.detached?.data.messages||messages;

@@ -25,7 +25,9 @@ export function createWps({permissions,mounts,mergeStore}){
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
    if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
    if(action==='command.list')return {commands:[...COMMANDS,...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
-     ...(c.id.startsWith('wps collab merge ')||['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
+     ...(c.id.startsWith('wps collab agent-')?{agentScoped:true,requiresConsent:true}:{}),
+     ...(c.id.startsWith('wps collab merge ')?{agentScoped:true}:{}),
+     ...(['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
      ...(c.id.startsWith('wps collab remote-')?{mcpClaimOnly:true,requiresConsent:true}:{}),
      ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{}),
      ...(c.engine==='Plugin'?{commandId:c.commandId,plugin:c.plugin,capability:c.capability,requiresProvider:c.requiresProvider,asyncPhase:c.asyncPhase,rwxd:c.rwxd,requiresConsent:c.requiresConsent,sources:c.sources,mcpSupported:c.sources.mcp,required:c.required,optional:c.optional,description:c.description}:{}),
@@ -84,7 +86,8 @@ export function createWps({permissions,mounts,mergeStore}){
    if(action==='document.index'||action==='document.search')return locate(await (await file()).getFile(),args,{verify,progress});
    if(action==='stream.read')return readRange(await (await file()).getFile(),args,verify,progress);
    if(/^merge\.(create|delete)\./.test(action)){
-    if(!request.agentSession||typeof context.verifyRemote!=='function'||!path.length||initial.kind!=='directory')throw fail('COLLAB_MCP_CLAIM_REQUIRED');
+    const scoped=request.collabAgentScope,remote=request.command.startsWith('wps collab remote-');
+    if((remote?!request.agentSession:!scoped)||typeof context.verifyRemote!=='function'||!path.length||initial.kind!=='directory')throw fail('COLLAB_AUTHORITY_REQUIRED');
     const [,type,phase]=action.split('.'),kind=type.toUpperCase(),parent=await directory(path.slice(0,-1)),name=path.at(-1);
     const verifyParent=async()=>{await verify();if(typeof parent.isSameEntry!=='function'||!await parent.isSameEntry(await directory(path.slice(0,-1))))throw fail('STREAM_VERSION_CONFLICT')};
     const observe=async()=>{
@@ -113,13 +116,15 @@ export function createWps({permissions,mounts,mergeStore}){
      if(now.version!==base||!prior.handle||!await prior.handle.isSameEntry(now.handle))throw fail('STREAM_VERSION_CONFLICT');
      await verifyParent();markMutation();await parent.removeEntry(name,{recursive:false});
     };
-    return transferCrud(phase,args,{kind,scope:[context.actorId,request.agentSession,id,initial.revision,path,'COLLAB_MCP_CRUD_V1',kind],
+    return transferCrud(phase,args,{kind,scope:[context.actorId,scoped?[scoped.treeId,scoped.agentId,scoped.fence]:request.agentSession,id,initial.revision,path,scoped?'COLLAB_AGENT_CRUD_V1':'COLLAB_MCP_CRUD_V1',kind],mergeScope:scoped?'COLLAB_AGENT':'MCP_SESSION',
      observe,create,remove,verify,progress,markMutation:context.markMutation,...(mergeStore?{store:mergeStore}:{})});
    }
    if(action.startsWith('merge.')){
     const remote=request.command.startsWith('wps collab remote-merge ');
     if(remote&&(!request.agentSession||typeof context.verifyRemote!=='function'))throw fail('COLLAB_MCP_CLAIM_REQUIRED');
-    const env={scope:[context.actorId,remote?request.agentSession:null,id,initial.revision,path,remote?'COLLAB_MCP_MERGE_V1':'COLLAB_OWNER_MERGE_V1'],file,verify,progress,markMutation:context.markMutation,strictMerge:true,mergeScope:remote?'MCP_SESSION':'OWNER_LOCAL',...(mergeStore?{store:mergeStore}:{})};
+    const scoped=request.collabAgentScope;
+    if(scoped&&typeof context.verifyRemote!=='function')throw fail('COLLAB_AUTHORITY_REQUIRED');
+    const env={scope:[context.actorId,scoped?[scoped.treeId,scoped.agentId,scoped.fence]:remote?request.agentSession:null,id,initial.revision,path,scoped?'COLLAB_AGENT_MERGE_V1':remote?'COLLAB_MCP_MERGE_V1':'COLLAB_OWNER_MERGE_V1'],file,verify,progress,markMutation:context.markMutation,strictMerge:true,mergeScope:scoped?'COLLAB_AGENT':remote?'MCP_SESSION':'OWNER_LOCAL',...(mergeStore?{store:mergeStore}:{})};
     const run=(op,options)=>transfer(op,options,env);
     if(action==='merge.prepare')return prepareTextMerge(args,{file,verify,progress,transfer:run,limit:max});
     return run(action.slice(6),args);

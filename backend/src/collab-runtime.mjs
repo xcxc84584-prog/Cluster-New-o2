@@ -57,36 +57,40 @@ export function createCollabRuntime({store,model,clock=Date.now,contexts,limits,
    const latest=await store.read(),current=latest.tasks.find(t=>t.id===taskId);
    if(current?.state!=='RUNNING'||current.fence!==fence||current.expiresAt<=clock()||latest.agents.find(a=>a.id===agentId)?.generation!==agent.generation)throw fail('STALE_FENCING_TOKEN');
    const nextContext=durableContext(answer.context??context);
+   const outcome=answer.outcome??'SUCCEEDED';
+   if(!['SUCCEEDED','FAILED','WAITING'].includes(outcome))throw fail('COLLAB_TASK_STATE');
    const children=(answer.delegations??[]);
-   if(!Array.isArray(children)||children.length>latest.limits.maxChildAgents)throw fail('COLLAB_AGENT_LIMIT');
+   if(!Array.isArray(children)||(outcome==='FAILED'&&children.length))throw fail('COLLAB_AGENT_LIMIT');
    const childIds=children.map(()=>[crypto.randomUUID(),crypto.randomUUID()]);
-   const complete=(s,a)=>{
-    const outcome=answer.outcome??'SUCCEEDED';
-    let next=tree.releaseAttempt(s,{...a,outcome,usedTokens:answer.usedTokens});
-    next.state.agents.find(a=>a.id===agentId).context=nextContext;
-    const delegates=children;
-    if(!Array.isArray(delegates)||delegates.length>s.limits.maxChildAgents||outcome!=='SUCCEEDED'&&delegates.length)throw fail('COLLAB_AGENT_LIMIT');
-    // The model can propose a child, but authority derives the parent from the
-    // claimed task, generates IDs, and validates rights and remaining budget.
-    for(const [index,child] of delegates.entries()){
-     if(next.state.tasks.length>=maxTasks)throw fail('COLLAB_TASK_COUNT_LIMIT');
+   const complete=(s,a)=>tree.mutateBatch(s,a.expected,draft=>{
+    const ev=tree.releaseAttemptInPlace(draft,{
+     taskId:a.taskId,
+     fence:a.fence,
+     now:a.now,
+     outcome,
+     usedTokens:answer.usedTokens,
+     ...(outcome==='WAITING'?{waitFor:answer.waitFor||[],waitForTerminalChildren:Boolean(answer.waitForTerminalChildren)}:{}),
+    });
+    draft.agents.find(x=>x.id===agentId).context=nextContext;
+    // The model can propose children, but authority derives the parent from the
+    // claimed task, generates IDs, and validates rights, 2^L quota, and budget.
+    for(const [index,child] of children.entries()){
+     if(draft.tasks.length>=maxTasks)throw fail('COLLAB_TASK_COUNT_LIMIT');
      const [childId,childTaskId]=childIds[index];
-     next=tree.delegate(next.state,{expected:next.state.revision,parentId:agentId,childId,capabilities:child.capabilities,budget:child.budget,now:a.now});
-     next=tree.createTask(next.state,{expected:next.state.revision,agentId:childId,taskId:childTaskId,now:a.now});
+     tree.delegateInPlace(draft,{parentId:agentId,childId,capabilities:child.capabilities,budget:child.budget,now:a.now,autoTerminate:Boolean(child.autoTerminate)});
+     tree.createTaskInPlace(draft,{agentId:childId,taskId:childTaskId,now:a.now,parentTaskId:a.taskId});
      if(child.context!==undefined||child.prompt!==undefined){
       if(child.prompt!==undefined&&(typeof child.prompt!=='string'||!child.prompt.trim()))throw fail('COLLAB_CONTEXT_INVALID');
-      next.state.agents.find(a=>a.id===childId).context=durableContext(child.context??[{role:'user',content:child.prompt}]);
+      draft.agents.find(x=>x.id===childId).context=durableContext(child.context??[{role:'user',content:child.prompt}]);
      }
     }
     if(outcome==='FAILED'){
      const bad=new Set([taskId]);
      let changed=true;
-     while(changed){changed=false;for(const t of next.state.tasks)if(['QUEUED','WAITING'].includes(t.state)&&t.depends.some(d=>bad.has(d))){bad.add(t.id);t.state='CANCELLED';t.fence++;changed=true;}}
+     while(changed){changed=false;for(const t of draft.tasks)if(['QUEUED','WAITING'].includes(t.state)&&t.depends.some(d=>bad.has(d))){bad.add(t.id);t.state='CANCELLED';t.fence++;changed=true;}}
     }
-    // The entire completion, including child reservations, is one durable CAS.
-    next.state.revision=s.revision+1;
-    return {state:next.state,event:{type:outcome==='FAILED'?'TASK_FAILED':'TASK_SUCCEEDED',taskId}};
-   };
+    return {event:{type:outcome==='FAILED'?'TASK_FAILED':outcome==='WAITING'?'TASK_WAITING':'TASK_SUCCEEDED',taskId,usedTokens:ev.usedTokens}};
+   });
    // Context, result authority and child reservations commit together.
    // The optional context port is only an initial seed; no pre-CAS write.
    complete(latest,{expected:latest.revision,now:clock(),taskId,fence});

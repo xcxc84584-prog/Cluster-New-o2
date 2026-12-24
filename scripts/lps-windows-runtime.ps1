@@ -90,8 +90,12 @@ function Resolve-SafeExecutable([string]$Exe) {
     return (Resolve-Path -LiteralPath $Exe).Path
   }
   $cmd = Get-Command -Name $Exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-  if (-not $cmd) { throw 'LPS_EXECUTABLE_NOT_FOUND' }
-  return $cmd.Source
+  if ($cmd) { return $cmd.Source }
+  $alias = Get-Command -Name $Exe -CommandType Alias -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($alias) { throw 'LPS_ALIAS_REQUIRES_POWERSHELL' }
+  $psCmd = Get-Command -Name $Exe -CommandType Cmdlet,Function -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($psCmd) { throw 'LPS_CMDLET_REQUIRES_POWERSHELL' }
+  throw 'LPS_EXECUTABLE_NOT_FOUND'
 }
 
 function Stop-ProcessTree($Proc) {
@@ -118,10 +122,11 @@ function Stop-AllChildren {
 }
 
 function Invoke-LpsApi([string]$Route, $Body, [string]$DeviceToken) {
-  $headers = @{ 'Content-Type' = 'application/json' }
+  $headers = @{}
   if ($DeviceToken) { $headers['Authorization'] = "Bearer $DeviceToken" }
   $json = $Body | ConvertTo-Json -Depth 8 -Compress
-  return Invoke-RestMethod -Method Post -Uri "$Origin$Route" -Headers $headers -Body $json -TimeoutSec 20
+  $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+  return Invoke-RestMethod -Method Post -Uri "$Origin$Route" -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $bytes -TimeoutSec 20
 }
 
 function Save-State($DeviceId, $Status) {
@@ -194,7 +199,9 @@ try {
   Save-State $DeviceId 'PENDING_BIND'
 
   $currentStatus = 'PENDING_BIND'
+  $idleDelayMs = 1000
   while ([DateTimeOffset]::UtcNow -lt $ExpiresAt) {
+    $didWork = $false
     if ((Test-Path -LiteralPath $ReadyPath) -and ([DateTimeOffset]::UtcNow -ge $ReadyDeleteAt)) {
       Remove-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue
     }
@@ -204,6 +211,7 @@ try {
       $entry = $Children[$taskId]
       $timedOut = [DateTimeOffset]::UtcNow -ge $entry.Deadline
       if ($entry.Process.HasExited -or $timedOut) {
+        $didWork = $true
         if ($timedOut -and -not $entry.Process.HasExited) {
           Stop-ProcessTree $entry.Process
         }
@@ -219,6 +227,8 @@ try {
           $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
             task_id = $taskId
             session_id = $entry.SessionId
+            terminal_event_id = "term_${taskId}_$($entry.SessionId)"
+            started_at = $entry.StartedAtIso
             status = $finalState
             exit_code = $exitCode
             duration_ms = $durationMs
@@ -232,15 +242,18 @@ try {
     }
 
     $activeTaskIds = @($Children.Keys)
+    $wantTask = ($currentStatus -in @('PENDING_BIND','ONLINE') -and $Children.Count -lt $MaxSessions)
     $hb = Invoke-LpsApi '/api/v1/lps/device/heartbeat' @{
       active_sessions = $Children.Count
       active_task_ids = $activeTaskIds
+      include_task = $wantTask
     } $DeviceToken
 
     $currentStatus = [string]$hb.output.status
     if ($hb.output.cancelled_task_ids) {
       foreach ($cid in @($hb.output.cancelled_task_ids)) {
         if ($Children.ContainsKey([string]$cid)) {
+          $didWork = $true
           $entry = $Children[[string]$cid]
           Stop-ProcessTree $entry.Process
           try { $entry.Process.Dispose() } catch {}
@@ -255,10 +268,17 @@ try {
 
     # Poll and execute real structured ROOT commands ONLY after manual bind confirmation (ONLINE).
     if ($currentStatus -eq 'ONLINE' -and $Children.Count -lt $MaxSessions) {
-      $poll = Invoke-LpsApi '/api/v1/lps/device/poll' @{} $DeviceToken
-      $task = $poll.output
+      $task = $null
+      if ($null -ne $hb.output.PSObject.Properties['task']) {
+        $task = $hb.output.task
+      } else {
+        $poll = Invoke-LpsApi '/api/v1/lps/device/poll' @{} $DeviceToken
+        $task = $poll.output
+      }
       if ($task -and $task.task_id) {
+        $didWork = $true
         $sessionId = 'lps_sess_' + ([Guid]::NewGuid().ToString('N'))
+        $taskStartedIso = [DateTimeOffset]::UtcNow.ToString('o')
         $sw = [Diagnostics.Stopwatch]::StartNew()
         try {
           $exePath = Resolve-SafeExecutable ([string]$task.executable)
@@ -295,11 +315,13 @@ try {
             StderrTask = $stderrTask
             Stopwatch = $sw
             SessionId = $sessionId
+            StartedAtIso = $taskStartedIso
             Deadline = [DateTimeOffset]::UtcNow.AddSeconds($timeoutSec)
           }
           $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
             task_id = [string]$task.task_id
             session_id = $sessionId
+            started_at = $taskStartedIso
             status = 'RUNNING'
           } $DeviceToken
           Save-State $DeviceId $currentStatus
@@ -309,6 +331,8 @@ try {
             $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
               task_id = [string]$task.task_id
               session_id = $sessionId
+              terminal_event_id = "term_$($task.task_id)_$sessionId"
+              started_at = $taskStartedIso
               status = 'FAILED'
               exit_code = -1
               duration_ms = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
@@ -319,7 +343,12 @@ try {
         }
       }
     }
-    Start-Sleep -Milliseconds 1000
+    if ($didWork -or $Children.Count -gt 0) {
+      $idleDelayMs = 1000
+    } else {
+      $idleDelayMs = [Math]::Min(15000, $idleDelayMs * 2)
+    }
+    Start-Sleep -Milliseconds $idleDelayMs
   }
 } catch {
   try {

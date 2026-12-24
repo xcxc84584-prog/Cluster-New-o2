@@ -3,12 +3,15 @@
 // Execution Signatures, and isolated LPS audit events (never mixed into WPS logs).
 import {LPS_POLICY} from '../core/ai-main-core.mjs';
 import {
+ createAuthoritativeLpsReceipt,
  createExecutionSignature,
  lpsError,
  redactSensitive,
+ summarizeOutputHashes,
  validateDurationMinutes,
  validateLocalPort,
  validateRootId,
+ verifyExecutionSignature,
 } from './contracts.mjs';
 import {parseLpsExecutionArgs,resolveLpsExecutionPlan,validateWorkingDirectory} from './registry.mjs';
 import {selectLpsDevice} from './runtime-lifecycle.mjs';
@@ -42,20 +45,25 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
   reconnectDevice:({deviceId,durationMinutes=LPS_POLICY.defaultDurationMinutes,signal}={})=>
    call('device.reconnect',{device_id:deviceId,duration_minutes:validateDurationMinutes(durationMinutes)},signal),
   unbindDevice:({deviceId,signal}={})=>call('device.unbind',{device_id:deviceId},signal),
-  enqueueTask:({deviceId,commandId,commandRevision=1,executable=null,argv=[],args,workingDirectory,timeoutSec=null,operationId,nonIdempotent,signal}={})=>
+  enqueueTask:({deviceId,commandId,commandRevision=1,executionKind='executable',executable=null,argv=[],args,workingDirectory,timeoutSec=null,operationId,traceId=null,agentId=null,nonIdempotent,signal}={})=>
    call('task.enqueue',{
     device_id:deviceId,
     command_id:commandId,
     command_revision:commandRevision,
+    execution_kind:executionKind,
     ...(executable?{executable}:{}),
     argv:Array.isArray(argv)?argv:[],
     args:args||{},
     working_directory:workingDirectory||null,
     ...(timeoutSec?{timeout_sec:timeoutSec}:{}),
     operation_id:operationId||null,
+    ...(traceId?{trace_id:traceId}:{}),
+    ...(agentId?{agent_id:agentId}:{}),
     non_idempotent:Boolean(nonIdempotent),
    },signal),
   pollTask:({taskId,signal}={})=>call('task.poll',{task_id:taskId},signal),
+  getTaskByOperation:({deviceId=null,operationId,signal}={})=>
+   call('task.by_operation',{...(deviceId?{device_id:deviceId}:{}),operation_id:operationId},signal),
   cancelTask:({taskId,signal}={})=>call('task.cancel',{task_id:taskId},signal),
   listTasks:({signal}={})=>call('task.list',{},signal),
   async runtimeManifest({signal}={}){
@@ -85,12 +93,12 @@ export function createLpsGateway({
   try{return JSON.parse(raw);}catch{throw lpsError(code,'Invalid JSON parameter');}
  }
 
- function emitAudit({operationId,taskId,commandId,status,errorCode=null,durationMs=0,attributes={}}){
+ function emitAudit({operationId,taskId,commandId,traceId=null,agentId=null,status,errorCode=null,durationMs=0,attributes={}}){
   try{
    audit({
     plugin_id:'lps',
     operation_id:operationId,
-    chain_run_id:taskId||operationId,
+    chain_run_id:traceId||taskId||operationId,
     task_id:taskId||operationId,
     category:'EC',
     event_type:status==='STARTED'?'LPS_TASK_START':'LPS_TASK_END',
@@ -103,15 +111,57 @@ export function createLpsGateway({
      source_channel:'LPS',
      command:commandId||null,
      actor_id:actorId||null,
+     ...(traceId?{trace_id:traceId}:{}),
+     ...(agentId?{agent_id:agentId}:{}),
      ...attributes,
     }),
    });
   }catch{/* Do not crash execution path on non-fatal audit failures */}
  }
 
+ function resolveAndVerifySignature(task,{remoteTaskId,sessionLeaseId,deviceId,agentId,traceId,commandId,commandRevision,effectiveWorkDir,startedIso,finishedIso,outputSummary}){
+  if(task?.signature&&typeof task.signature==='object'){
+   verifyExecutionSignature(task.signature);
+   return task.signature;
+  }
+  return createExecutionSignature({
+   signature_id:task.signature_id||undefined,
+   task_id:remoteTaskId,
+   operation_id:task.operation_id||remoteTaskId,
+   trace_id:task.trace_id||traceId||null,
+   session_id:task.session_id||sessionLeaseId,
+   device_id:deviceId,
+   actor_id:actorId||'',
+   agent_id:task.agent_id||agentId||null,
+   command:commandId,
+   command_revision:commandRevision,
+   working_directory:effectiveWorkDir,
+   started_at:task.started_at||startedIso,
+   finished_at:task.finished_at||finishedIso,
+   status:task.state,
+   exit_code:task.exit_code??null,
+   error_code:task.error_code||null,
+   stdout_sha256:outputSummary.stdout_sha256,
+   stderr_sha256:outputSummary.stderr_sha256,
+  });
+ }
+
+ async function reconcileOperation({deviceId=null,operationId,signal}={}){
+  if(!client||typeof client.getTaskByOperation!=='function'){
+   throw lpsError('LPS_UNAVAILABLE','LPS operation reconciliation is not available');
+  }
+  const task=await client.getTaskByOperation({deviceId,operationId,signal});
+  if(task?.signature)verifyExecutionSignature(task.signature);
+  const receipt=createAuthoritativeLpsReceipt(task,{signature:task.signature||null,outputSummary:task.output_summary||null});
+  return Object.freeze({...task,receipt});
+ }
+
  async function execute(args,ctx={}){
   const started=now();
   const opId=ctx.operationId||ctx.taskId||('lps_'+crypto.randomUUID().replaceAll('-',''));
+  if(ctx.treeId&&(args['agent-id']&&args['agent-id']!==ctx.agentId||args['trace-id']&&args['trace-id']!==ctx.traceId))throw lpsError('COLLAB_DELEGATION_DENIED');
+  const traceId=ctx.treeId?ctx.traceId:args['trace-id']||ctx.traceId||ctx.trace_id||opId;
+  const agentId=ctx.treeId?ctx.agentId:args['agent-id']||ctx.agentId||ctx.agentSession||null;
   const cmdId=validateRootId(args.id);
   const spec=store.inspect(cmdId);
   if(!spec)throw lpsError('LPS_COMMAND_NOT_FOUND',`ROOT command "${cmdId}" is not registered`);
@@ -119,7 +169,7 @@ export function createLpsGateway({
   // 1. Pre-execution permission check (independent of WPS).
   const initialRev=store.state().revision;
   if(spec.permission==='DENY'){
-   emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
+   emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,traceId,agentId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
    throw lpsError('COMMAND_DENIED',`LPS command "${cmdId}" is blocked`);
   }
   const plan=resolveLpsExecutionPlan(spec,args.args,{
@@ -137,10 +187,10 @@ export function createLpsGateway({
    const decision=await (ctx.approve||approve)({
     kind:'lps-command',
     onceOnly:true,
-    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,device:args.device??null,working_directory:workingDir}},
+    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,execution_kind:plan.execution_kind,device:args.device??null,working_directory:workingDir}},
     id:opId,
     actorId,
-    agentSession:ctx.agentSession||null,
+    agentSession:agentId,
     deadlineMs:LPS_POLICY.defaultTaskTimeoutSec*1000,
    });
    ctx.signal?.throwIfAborted?.();
@@ -149,7 +199,7 @@ export function createLpsGateway({
     throw lpsError('POLICY_CHANGED','LPS command policy changed during approval');
    }
    if(decision!=='once'){
-    emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
+    emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,traceId,agentId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
     throw lpsError('COMMAND_DENIED','LPS execution was not approved');
    }
   }
@@ -171,7 +221,7 @@ export function createLpsGateway({
     worktreePlan=conflictGuard.prepareGitWorktreePlan({deviceId:selected.device_id,sessionId:sessionLeaseId,repoPath:gitRepo,branch:args.branch||'HEAD'});
    }
    const effectiveWorkDir=worktreePlan?.worktreeDir||workingDir;
-   emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status:'STARTED',attributes:{device_id:selected.device_id,executable:plan.executable,working_directory:effectiveWorkDir}});
+   emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,traceId,agentId,status:'STARTED',attributes:{device_id:selected.device_id,executable:plan.executable,execution_kind:plan.execution_kind,working_directory:effectiveWorkDir}});
 
    await ctx.onPhase?.('LPS_EXECUTING');
    await ctx.onProgress?.({phase:'LPS_EXECUTING',tool:'lps',action:cmdId,state:'running'});
@@ -179,18 +229,22 @@ export function createLpsGateway({
     deviceId:selected.device_id,
     commandId:plan.command_id,
     commandRevision:plan.command_revision,
+    executionKind:plan.execution_kind,
     executable:plan.executable,
     argv:[...plan.argv],
     args:plan.args,
     workingDirectory:effectiveWorkDir,
     timeoutSec:plan.timeout_sec,
     operationId:reqId,
+    traceId,
+    agentId,
     nonIdempotent,
     signal:ctx.signal,
    });
    const remoteTaskId=enqueued.task_id;
    const pollDeadline=now()+plan.timeout_sec*1000;
    let task=enqueued;
+   let interval=Math.max(1,pollIntervalMs);
    while(!['COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME'].includes(task.state)){
     if(ctx.signal?.aborted){
      await client.cancelTask({taskId:remoteTaskId}).catch(()=>{});
@@ -200,7 +254,8 @@ export function createLpsGateway({
      const code=nonIdempotent?'UNKNOWN_OUTCOME':'TIMEOUT';
      throw lpsError(code,'LPS command timed out');
     }
-    await new Promise(r=>setTimeout(r,pollIntervalMs));
+    await new Promise(r=>setTimeout(r,interval));
+    interval=Math.min(2000,Math.round(interval*1.5));
     task=await client.pollTask({taskId:remoteTaskId,signal:ctx.signal});
     if(task.state==='STREAMING'||task.state==='RUNNING'){
      await ctx.onPhase?.('LPS_STREAMING');
@@ -212,29 +267,51 @@ export function createLpsGateway({
    if(!finalSpec||finalSpec.permission==='DENY'){
     throw lpsError('POLICY_CHANGED','LPS command permission was revoked');
    }
+   const stdout=redactSensitive(String(task.stdout||''));
+   const stderr=redactSensitive(String(task.stderr||''));
+   const outputSummary=task.output_summary||summarizeOutputHashes(stdout,stderr);
    const finishedAt=new Date(now()).toISOString();
-   const signature=createExecutionSignature({
-    signature_id:task.signature_id||undefined,
-    task_id:remoteTaskId,
-    session_id:task.session_id||sessionLeaseId,
-    device_id:selected.device_id,
-    actor_id:actorId||'',
-    agent_id:ctx.agentSession||null,
-    command:cmdId,
-    working_directory:effectiveWorkDir,
-    started_at:new Date(started).toISOString(),
-    finished_at:finishedAt,
-    status:task.state,
-    exit_code:task.exit_code??null,
+   const signature=resolveAndVerifySignature(task,{
+    remoteTaskId,
+    sessionLeaseId,
+    deviceId:selected.device_id,
+    agentId,
+    traceId,
+    commandId:cmdId,
+    commandRevision:plan.command_revision,
+    effectiveWorkDir,
+    startedIso:new Date(started).toISOString(),
+    finishedIso:finishedAt,
+    outputSummary,
    });
    const durationMs=Number.isFinite(task.duration_ms)?task.duration_ms:(now()-started);
+   const receipt=createAuthoritativeLpsReceipt({
+    task_id:remoteTaskId,
+    operation_id:task.operation_id||reqId,
+    trace_id:task.trace_id||traceId,
+    actor_id:actorId||null,
+    agent_id:task.agent_id||agentId,
+    device_id:selected.device_id,
+    session_id:task.session_id||sessionLeaseId,
+    command_id:cmdId,
+    command_revision:plan.command_revision,
+    state:task.state,
+    exit_code:task.exit_code??null,
+    error_code:task.error_code||(task.state==='EXPIRED'?'LPS_DEVICE_EXPIRED':null),
+    duration_ms:durationMs,
+    started_at:task.started_at||signature.started_at,
+    finished_at:task.finished_at||finishedAt,
+    deduplicated:Boolean(task.deduplicated),
+   },{signature,outputSummary});
    const auditStatus=task.state==='COMPLETED'?'SUCCESS':task.state==='CANCELLED'?'CANCELLED':task.state==='UNKNOWN_OUTCOME'?'UNKNOWN_OUTCOME':'ERROR';
    emitAudit({
     operationId:opId,
     taskId:remoteTaskId,
     commandId:cmdId,
+    traceId:receipt.trace_id,
+    agentId:receipt.agent_id,
     status:auditStatus,
-    errorCode:task.error_code||(task.state==='EXPIRED'?'LPS_DEVICE_EXPIRED':null),
+    errorCode:receipt.error_code,
     durationMs,
     attributes:{
      device_id:selected.device_id,
@@ -243,38 +320,47 @@ export function createLpsGateway({
      signature_digest:signature.digest,
      command_revision:plan.command_revision,
      executable:plan.executable,
+     execution_kind:plan.execution_kind,
      exit_code:task.exit_code??null,
      working_directory:effectiveWorkDir,
-     stdout:redactSensitive(String(task.stdout||'')).slice(0,4096),
-     stderr:redactSensitive(String(task.stderr||'')).slice(0,4096),
+     stdout:stdout.slice(0,4096),
+     stderr:stderr.slice(0,4096),
     },
    });
    onChange('logs');
    if(task.state!=='COMPLETED'){
     const code=task.state==='EXPIRED'?'LPS_DEVICE_EXPIRED':task.state==='CANCELLED'?'CANCELLED':task.state==='UNKNOWN_OUTCOME'?'UNKNOWN_OUTCOME':(task.error_code||'LPS_EXECUTION_FAILED');
-    throw lpsError(code,task.stderr||code);
+    const errObj=lpsError(code,stderr||code);
+    errObj.receipt=receipt;
+    errObj.signature=signature;
+    throw errObj;
    }
    await ctx.onProgress?.({phase:'LPS_COMPLETED',tool:'lps',action:cmdId,state:'done'});
    return Object.freeze({
     task_id:remoteTaskId,
+    operation_id:receipt.operation_id,
+    trace_id:receipt.trace_id,
+    agent_id:receipt.agent_id,
     device_id:selected.device_id,
     session_id:task.session_id||null,
     command:cmdId,
     command_revision:plan.command_revision,
+    execution_kind:plan.execution_kind,
     state:task.state,
     exit_code:task.exit_code??0,
     duration_ms:durationMs,
-    stdout:redactSensitive(String(task.stdout||'')),
-    stderr:redactSensitive(String(task.stderr||'')),
+    stdout,
+    stderr,
     signature,
+    receipt,
     worktree:worktreePlan,
     mutating:Boolean(workingDir||gitRepo||nonIdempotent),
    });
   }catch(err){
    const code=err?.code||'LPS_EXECUTION_FAILED';
-   if(code!=='COMMAND_DENIED'){
+   if(code!=='COMMAND_DENIED'&&!err?.receipt){
     const status=code==='CANCELLED'?'CANCELLED':code==='UNKNOWN_OUTCOME'?'UNKNOWN_OUTCOME':'ERROR';
-    emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status,errorCode:code,durationMs:now()-started,attributes:{device_id:selected.device_id}});
+    emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,traceId,agentId,status,errorCode:code,durationMs:now()-started,attributes:{device_id:selected.device_id}});
     onChange('logs');
    }
    throw err;
@@ -291,6 +377,7 @@ export function createLpsGateway({
     description:args.description,
     sourceCommand:args.source||null,
     executable:args.executable??null,
+    executionKind:args.kind||args['execution-kind']||'executable',
     fixedArgs:parseOptionalJson(args['fixed-args']),
     argSchema:parseOptionalJson(args['arg-schema']),
     defaultWorkingDirectory:args['working-dir']??null,
@@ -321,6 +408,9 @@ export function createLpsGateway({
    const devices=await client.listDevices({signal:ctx.signal});
    const filtered=args.device?devices.filter(d=>d.device_id===args.device):devices;
    return {available:true,devices:filtered,count:filtered.length};
+  }
+  if(op==='reconcile'){
+   return reconcileOperation({deviceId:args.device||null,operationId:args['operation-id']||args.operation_id||ctx.operationId,signal:ctx.signal});
   }
   if(op==='execute')return execute(args,ctx);
   throw lpsError('UNKNOWN_COMMAND',`Unknown LPS system operation: ${op}`);

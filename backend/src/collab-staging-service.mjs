@@ -20,15 +20,14 @@ export function createStagingService({store,workspace,manifests,authorize,observ
   if(!agent.capabilities.includes(right==='R'?'read':'write'))throw fail('COLLAB_WORKSPACE_DENIED');
   const canonical=await authorize(Object.freeze({...scope}),resource,right);
   if(typeof canonical!=='string'||!resourceId.test(canonical))throw fail('COLLAB_RESOURCE_UNVERIFIED');
-  return canonical;
+  return {canonical,state};
  }
  function entry(state,scope){
   return state.workspaces?.find(w=>w.taskId===scope.taskId&&w.fence===scope.fence&&w.generation===scope.generation);
  }
  async function edit(scope,transition,verify){
   for(let retry=0;retry<16;retry++){
-   await verify();
-   const state=await store.read();checked(state,scope);
+   const {state}=await verify();
    const prior=entry(state,scope),base=prior?.index??index.newWorkspaceIndex(scope);
    const next=transition(base);
    if(!next.event)return next;
@@ -51,12 +50,17 @@ export function createStagingService({store,workspace,manifests,authorize,observ
  }
  async function verifier(scope,resource,right,policyGuard=async()=>{}){
   await policyGuard();
-  const canonical=await guard(scope,resource,right);
-  return {canonical,verify:async()=>{await policyGuard();if(await guard(scope,resource,right)!==canonical)throw fail('COLLAB_RESOURCE_UNVERIFIED')}};
+  const initial=await guard(scope,resource,right);
+  const verify=async()=>{
+   await policyGuard();
+   const latest=await guard(scope,resource,right);
+   if(latest.canonical!==initial.canonical)throw fail('COLLAB_RESOURCE_UNVERIFIED');
+   return latest;
+  };
+  return {canonical:initial.canonical,state:initial.state,verify};
  }
  async function attach(scope,resource,{guard:policyGuard}={}){
-  const {canonical,verify}=await verifier(scope,resource,'R',policyGuard);
-  const state=await store.read();checked(state,scope);
+  const {canonical,state,verify}=await verifier(scope,resource,'R',policyGuard);
   const prior=entry(state,scope)?.index;
   if(prior&&index.inspect(prior,canonical)){await verify();return index.inspect(prior,canonical)}
   const blob=await observe(Object.freeze({...scope}),resource,canonical);
@@ -68,8 +72,7 @@ export function createStagingService({store,workspace,manifests,authorize,observ
  async function stage(scope,{resource,operationId,kind,before,blob,expected,guard:policyGuard}){
   if(!uuid.test(operationId||'')||!['CREATE','UPDATE','DELETE'].includes(kind)||!Number.isSafeInteger(expected)||
      (kind==='DELETE'?blob!==null:!(blob instanceof Blob)))throw fail('COLLAB_WORKSPACE_INVALID');
-  const {canonical,verify}=await verifier(scope,resource,kind==='DELETE'?'D':kind==='CREATE'?'WX':'W',policyGuard);
-  const state=await store.read();checked(state,scope);
+  const {canonical,state,verify}=await verifier(scope,resource,kind==='DELETE'?'D':kind==='CREATE'?'WX':'W',policyGuard);
   if(!entry(state,scope)?.index.entries.some(e=>e.resource===canonical))throw fail('COLLAB_WORKSPACE_NOT_ATTACHED');
   // The operation UUID is also its immutable snapshot ID. A retry is safe;
   // changed bytes under the same UUID fail pinning rather than overwrite it.
@@ -78,8 +81,7 @@ export function createStagingService({store,workspace,manifests,authorize,observ
   return next.receipt;
  }
  async function* read(scope,resource,{guard:policyGuard,version}={}){
-  const {canonical,verify}=await verifier(scope,resource,'R',policyGuard);
-  const state=await store.read();checked(state,scope);
+  const {canonical,state,verify}=await verifier(scope,resource,'R',policyGuard);
   const current=entry(state,scope)?.index.entries.find(e=>e.resource===canonical)?.current;
   if(!current)throw fail('COLLAB_WORKSPACE_NOT_FOUND');
   if(version!==undefined&&current.hash!==version)throw fail('COLLAB_WORKSPACE_VERSION_CONFLICT');
@@ -89,7 +91,7 @@ export function createStagingService({store,workspace,manifests,authorize,observ
  }
  async function inspect(scope,resource,{guard:policyGuard}={}){
   const {canonical,verify}=await verifier(scope,resource,'R',policyGuard);
-  const state=await store.read();checked(state,scope);await verify();
+  const {state}=await verify();
   const w=entry(state,scope)?.index;
   return {revision:w?.revision??0,entry:w?index.inspect(w,canonical):null};
  }

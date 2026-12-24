@@ -73,22 +73,38 @@ export const PDF_AUDIT_POLICY=Object.freeze({
  maxCounter:65535
 });
 
-// Collab factor schema: static defaults and hard safety boundaries. Account
-// preferences are not a grant; future scheduler must intersect negotiated budgets.
+// L0..L7 limit total live subagents in one Main Agent tree to 2^L (Main excluded).
+// INF imposes no level-based subagent count ceiling. Depth and direct-child caps
+// are intentionally removed (PRD 06, PRD 07); deprecated keys remain accepted
+// only for backward compatibility with legacy CLI factor storage.
+export const COLLAB_LEVEL_MAX_SUBAGENTS=Object.freeze({L0:1,L1:2,L2:4,L3:8,L4:16,L5:32,L6:64,L7:128,INF:null});
+
+// Collab factor schema: static defaults and hard safety boundaries.
 export const COLLAB_FACTOR=Object.freeze({
- maxAgentDepth:Object.freeze({default:3,min:0,max:12}),
- maxChildAgents:Object.freeze({default:3,min:0,max:64}),
- maxAgentsPerTree:Object.freeze({default:16,min:1,max:256}),
- maxConcurrentAgents:Object.freeze({default:4,min:1,max:16}),
+ maxSubagents:Object.freeze({default:8,min:1,max:128}),
+ maxAgentDepth:Object.freeze({default:3,min:0,max:12,deprecated:true}),
+ maxChildAgents:Object.freeze({default:3,min:0,max:64,deprecated:true}),
+ maxAgentsPerTree:Object.freeze({default:9,min:2,max:256}),
+ maxConcurrentAgents:Object.freeze({default:4,min:1,max:32}),
  treeTokenBudget:Object.freeze({default:200000,min:1,max:5000000}),
  heartbeatSeconds:Object.freeze({default:15,min:5,max:300}),
  leaseSeconds:Object.freeze({default:60,min:15,max:1800}),
 });
 
-// Profile preferences are not execution authority. INF uses a null preference
-// and resolves against hard/system/account bounds before a tree is created.
-const collabProfileKeys=['maxAgentDepth','maxChildAgents','maxAgentsPerTree','maxConcurrentAgents','treeTokenBudget'];
-const collabProfileRows=[[0,0,1,1,512],[1,1,2,1,16000],[2,2,8,2,80000],[3,3,16,4,200000],[4,5,32,6,400000],[5,8,64,8,800000],[8,16,128,12,2000000],[12,32,256,16,5000000],[null,null,null,null,null]];
+// Profile preferences are not execution authority. INF uses null ceilings and
+// resolves against hard/system/account bounds before a tree is created.
+const collabProfileKeys=['maxSubagents','maxAgentDepth','maxChildAgents','maxAgentsPerTree','maxConcurrentAgents','treeTokenBudget'];
+const collabProfileRows=[
+ [1,null,null,2,1,4096],
+ [2,null,null,3,2,16000],
+ [4,null,null,5,4,80000],
+ [8,null,null,9,4,200000],
+ [16,null,null,17,6,400000],
+ [32,null,null,33,8,800000],
+ [64,null,null,65,12,2000000],
+ [128,null,null,129,16,5000000],
+ [null,null,null,null,16,null],
+];
 export const COLLAB_PROFILE_FACTORS=Object.freeze(Object.fromEntries(PROFILE_LEVELS.map((level,i)=>[level,
  Object.freeze({...Object.fromEntries(collabProfileKeys.map((key,j)=>[key,collabProfileRows[i][j]])),heartbeatSeconds:15,leaseSeconds:60})])));
 

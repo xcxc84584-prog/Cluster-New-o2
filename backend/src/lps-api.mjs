@@ -8,22 +8,39 @@ import {systemEvent} from './log-contract.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 import {
  createDeviceDto,
+ createExecutionSignature,
  isUuid,
  negotiateProtocolVersion,
  redactSensitive,
+ summarizeOutputHashes,
  validateDurationMinutes,
  validateLocalPort,
  validateRootId,
 } from '../../modules/lps/contracts.mjs';
-import {parseLpsExecutionArgs,validateExecutable,validateWorkingDirectory} from '../../modules/lps/registry.mjs';
+import {parseLpsExecutionArgs,validateExecutable,validateExecutionKind,validateWorkingDirectory} from '../../modules/lps/registry.mjs';
 
 const MAX_BODY=1024*1024;
 const HEX64_RE=/^[a-f0-9]{64}$/i;
+const TERMINAL_STATES=new Set(['COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME']);
 const enc=new TextEncoder(),dec=new TextDecoder();
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
 const json=(body,status=200)=>Response.json(body,{status,headers});
 const err=(code,status=400,reason)=>json({status:'ERROR',error:{code,...(reason?{reason}:{})}},status);
 const ok=output=>json({status:'OK',output});
+const cryptKeyCache=new Map();
+
+function getLpsCryptKey(flowKey){
+ const cacheKey=String(flowKey||'');
+ let pending=cryptKeyCache.get(cacheKey);
+ if(!pending){
+  if(cryptKeyCache.size>=8)cryptKeyCache.delete(cryptKeyCache.keys().next().value);
+  pending=crypto.subtle.digest('SHA-256',enc.encode('cluster-o2-lps-v1:'+cacheKey))
+   .then(raw=>crypto.subtle.importKey('raw',raw,{name:'AES-GCM'},false,['encrypt','decrypt']))
+   .catch(e=>{cryptKeyCache.delete(cacheKey);throw e;});
+  cryptKeyCache.set(cacheKey,pending);
+ }
+ return pending;
+}
 
 async function readJson(request,max=MAX_BODY){
  if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Object.assign(Error('INVALID_CONTENT_TYPE'),{code:'INVALID_CONTENT_TYPE'});
@@ -52,7 +69,7 @@ function randomToken(prefix){
 }
 
 async function crypt(env,actorId,taskId,kind,value,decrypt=false){
- const key=await crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',enc.encode('cluster-o2-lps-v1:'+env.O2_FLOW_KEY)),{name:'AES-GCM'},false,['encrypt','decrypt']);
+ const key=await getLpsCryptKey(env.O2_FLOW_KEY);
  const aad=enc.encode(`${actorId}:${taskId}:${kind}`);
  if(decrypt){
   const bytes=Uint8Array.from(atob(value),c=>c.charCodeAt(0));
@@ -79,12 +96,122 @@ function validateArgv(raw){
  });
 }
 
+function parseIsoTimestamp(value){
+ if(typeof value!=='string'||!value.trim())return null;
+ const ms=Date.parse(value);
+ return Number.isFinite(ms)?new Date(ms).toISOString():null;
+}
+
+async function formatClaimedTask(env,task){
+ if(!task)return null;
+ const payload=await crypt(env,task.actor_id,task.task_id,'request',task.request_cipher,true);
+ return {
+  task_id:task.task_id,
+  operation_id:task.operation_id,
+  command_id:task.command_id,
+  command_revision:task.command_revision??1,
+  execution_kind:payload.execution_kind||task.execution_kind||'executable',
+  trace_id:task.trace_id||payload.trace_id||null,
+  agent_id:task.agent_id||payload.agent_id||null,
+  executable:payload.executable||null,
+  argv:Array.isArray(payload.argv)?payload.argv:[],
+  args:payload.args||{},
+  working_directory:payload.working_directory||null,
+  timeout_sec:Number.isInteger(payload.timeout_sec)?payload.timeout_sec:LPS_POLICY.defaultTaskTimeoutSec,
+  non_idempotent:task.non_idempotent,
+  expires_at:task.expires_at,
+ };
+}
+
+function normalizeIso(value){
+ if(!value)return null;
+ const ms=Date.parse(value);
+ return Number.isFinite(ms)?new Date(ms).toISOString():String(value);
+}
+
+function buildServerSignature(row,actorId,outputSummary=null){
+ const summary=outputSummary||row.output_summary||null;
+ return createExecutionSignature({
+  signature_id:row.signature_id||undefined,
+  task_id:row.task_id,
+  operation_id:row.operation_id||row.task_id,
+  trace_id:row.trace_id||null,
+  session_id:row.session_id||'',
+  device_id:row.device_id,
+  actor_id:actorId||row.actor_id||'',
+  agent_id:row.agent_id||null,
+  command:row.command_id||'',
+  command_revision:row.command_revision??1,
+  working_directory:null,
+  started_at:normalizeIso(row.started_at||row.created_at)||new Date().toISOString(),
+  finished_at:normalizeIso(row.finished_at),
+  status:row.state,
+  exit_code:Number.isInteger(row.exit_code)?row.exit_code:null,
+  error_code:row.error_code||null,
+  stdout_sha256:summary?.stdout_sha256??null,
+  stderr_sha256:summary?.stderr_sha256??null,
+ });
+}
+
+async function formatTaskResponse(env,actorId,task){
+ let result={stdout:'',stderr:'',exit_code:task.exit_code,duration_ms:task.duration_ms??null,signature:null,output_summary:task.output_summary||null};
+ if(task.result_cipher){
+  try{result=await crypt(env,actorId,task.task_id,'result',task.result_cipher,true);}catch{}
+ }
+ const outputSummary=task.output_summary||result.output_summary||null;
+ const signature=(TERMINAL_STATES.has(task.state)&&task.signature_id)
+  ?buildServerSignature(task,actorId,outputSummary)
+  :(result.signature||null);
+ return {
+  task_id:task.task_id,
+  device_id:task.device_id,
+  operation_id:task.operation_id,
+  trace_id:task.trace_id||signature?.trace_id||null,
+  agent_id:task.agent_id||signature?.agent_id||null,
+  command_id:task.command_id,
+  command_revision:task.command_revision??1,
+  execution_kind:task.execution_kind||'executable',
+  state:task.state,
+  session_id:task.session_id,
+  signature_id:task.signature_id,
+  signature_digest:task.signature_digest||signature?.digest||null,
+  signature,
+  output_summary:outputSummary,
+  exit_code:result.exit_code??task.exit_code,
+  duration_ms:Number.isFinite(task.duration_ms)?task.duration_ms:(Number.isFinite(result.duration_ms)?result.duration_ms:null),
+  error_code:task.error_code,
+  stdout:redactSensitive(result.stdout||''),
+  stderr:redactSensitive(result.stderr||''),
+  authoritative:true,
+  started_at:task.started_at||null,
+  created_at:task.created_at,
+  expires_at:task.expires_at,
+  finished_at:task.finished_at,
+ };
+}
+
 async function auditSafe(db,actorId,eventType,status,extra={}){
  try{
   if(typeof db?.recordSystemEvent==='function'){
    await systemEvent(db,actorId,eventType,status,{category:'SECURITY',source:'backend/src/lps-api.mjs',...extra});
   }
  }catch{}
+}
+
+function classifyTerminalReplay(existing,incoming){
+ if(!TERMINAL_STATES.has(incoming.state))return {kind:'closed'};
+ if(incoming.terminalEventId&&existing.terminal_event_id&&incoming.terminalEventId===existing.terminal_event_id){
+  return {kind:'dedup'};
+ }
+ if(
+  existing.state===incoming.state&&
+  (existing.exit_code??null)===(incoming.exitCode??null)&&
+  (existing.error_code||null)===(incoming.errorCode||null)&&
+  (existing.session_id||null)===(incoming.sessionId||null)
+ ){
+  return {kind:'dedup'};
+ }
+ return {kind:'conflict'};
 }
 
 export async function lpsRoute(request,env,db){
@@ -157,7 +284,11 @@ export async function lpsRoute(request,env,db){
    if(path==='/api/v1/lps/device/heartbeat'){
     const activeSessions=Number.isInteger(input.active_sessions)&&input.active_sessions>=0?input.active_sessions:0;
     const activeTaskIds=Array.isArray(input.active_task_ids)?input.active_task_ids.filter(isUuid).slice(0,32):[];
-    const updated=await db.lps.heartbeat({deviceId:device.device_id,activeSessions,activeTaskIds});
+    const includeTask=Boolean(input.include_task);
+    const updated=await db.lps.heartbeat({deviceId:device.device_id,activeSessions,activeTaskIds,includeTask});
+    if(updated&&includeTask){
+     updated.task=updated.task?await formatClaimedTask(env,updated.task):null;
+    }
     return ok(updated);
    }
    if(path==='/api/v1/lps/device/poll'){
@@ -166,47 +297,92 @@ export async function lpsRoute(request,env,db){
     if(!device.bound_at)return ok(null);
     const task=await db.lps.pollTaskForDevice(device.device_id);
     if(!task)return ok(null);
-    const payload=await crypt(env,task.actor_id,task.task_id,'request',task.request_cipher,true);
-    return ok({
-     task_id:task.task_id,
-     operation_id:task.operation_id,
-     command_id:task.command_id,
-     command_revision:task.command_revision??1,
-     executable:payload.executable||null,
-     argv:Array.isArray(payload.argv)?payload.argv:[],
-     args:payload.args||{},
-     working_directory:payload.working_directory||null,
-     timeout_sec:Number.isInteger(payload.timeout_sec)?payload.timeout_sec:LPS_POLICY.defaultTaskTimeoutSec,
-     non_idempotent:task.non_idempotent,
-     expires_at:task.expires_at,
-    });
+    return ok(await formatClaimedTask(env,task));
    }
    if(path==='/api/v1/lps/device/event'){
     if(!isUuid(input.task_id))return err('INVALID_TASK',400);
     const allowedStates=['RUNNING','STREAMING','COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME'];
     let state=allowedStates.includes(input.status)?input.status:'FAILED';
     const exitCode=Number.isInteger(input.exit_code)?input.exit_code:null;
-    let errorCode=typeof input.error_code==='string'?input.error_code.slice(0,64):null;
+    let errorCode=typeof input.error_code==='string'&&input.error_code.trim()?input.error_code.trim().slice(0,64):null;
     // Never allow non-zero exit code to be reported as COMPLETED.
     if(exitCode!==null&&exitCode!==0&&state==='COMPLETED'){
      state='FAILED';
      errorCode=errorCode||'LPS_NONZERO_EXIT';
     }
+    const sessionId=input.session_id?String(input.session_id).slice(0,96):null;
+    const terminalEventId=typeof input.terminal_event_id==='string'&&input.terminal_event_id.trim()?input.terminal_event_id.trim().slice(0,128):null;
+    const startedAt=parseIsoTimestamp(input.started_at);
     const durationMs=Number.isFinite(input.duration_ms)&&input.duration_ms>=0?Math.round(input.duration_ms):null;
     const stdout=redactSensitive(String(input.stdout||'')).slice(0,LPS_POLICY.maxOutputBytes);
     const stderr=redactSensitive(String(input.stderr||'')).slice(0,LPS_POLICY.maxOutputBytes);
-    const resultCipher=await crypt(env,device.actor_id,input.task_id,'result',{stdout,stderr,exit_code:exitCode,duration_ms:durationMs});
+    const isTerminal=TERMINAL_STATES.has(state);
+    const outputSummary=isTerminal?summarizeOutputHashes(stdout,stderr):null;
+    const sigId=isTerminal
+     ?(typeof input.signature_id==='string'&&input.signature_id.trim()?input.signature_id.trim().slice(0,96):'lps_sig_'+crypto.randomUUID().replaceAll('-',''))
+     :(typeof input.signature_id==='string'&&input.signature_id.trim()?input.signature_id.trim().slice(0,96):null);
+    const resultCipher=await crypt(env,device.actor_id,input.task_id,'result',{
+     stdout,
+     stderr,
+     exit_code:exitCode,
+     duration_ms:durationMs,
+     ...(outputSummary?{output_summary:outputSummary}:{}),
+    });
     const updated=await db.lps.updateTaskEvent({
-     deviceId:device.device_id,taskId:input.task_id,state,
-     sessionId:input.session_id?String(input.session_id).slice(0,96):null,
-     signatureId:input.signature_id?String(input.signature_id).slice(0,96):null,
+     deviceId:device.device_id,
+     taskId:input.task_id,
+     state,
+     sessionId,
+     signatureId:sigId,
+     signatureDigest:null,
+     terminalEventId:isTerminal?terminalEventId:null,
+     startedAt,
+     durationMs,
+     outputSummary,
      exitCode,
      errorCode,
      resultCipher,
     });
-    if(!updated)return err('TASK_CLOSED',409);
-    await auditSafe(db,device.actor_id,'LPS_TASK_EVENT',state==='COMPLETED'?'SUCCESS':'ERROR',{task:input.task_id});
-    return ok(updated);
+    if(!updated){
+     if(typeof db.lps.getTaskForDevice==='function'){
+      const existing=await db.lps.getTaskForDevice(device.device_id,input.task_id);
+      if(!existing)return err('TASK_NOT_FOUND',404);
+      if(TERMINAL_STATES.has(existing.state)){
+       const replay=classifyTerminalReplay(existing,{state,exitCode,errorCode,sessionId,terminalEventId});
+       if(replay.kind==='dedup'){
+        const sig=existing.signature_id?buildServerSignature(existing,device.actor_id,existing.output_summary||null):null;
+        return ok({
+         task_id:existing.task_id,
+         device_id:existing.device_id,
+         operation_id:existing.operation_id,
+         command_id:existing.command_id,
+         command_revision:existing.command_revision??1,
+         state:existing.state,
+         session_id:existing.session_id,
+         signature_id:existing.signature_id,
+         signature_digest:sig?.digest||existing.signature_digest||null,
+         signature:sig,
+         terminal_event_id:existing.terminal_event_id||null,
+         output_summary:existing.output_summary||null,
+         exit_code:existing.exit_code,
+         error_code:existing.error_code,
+         started_at:existing.started_at||null,
+         duration_ms:existing.duration_ms??null,
+         finished_at:existing.finished_at,
+         deduplicated:true,
+        });
+       }
+       if(replay.kind==='conflict'){
+        await auditSafe(db,device.actor_id,'LPS_TERMINAL_CONFLICT','ERROR',{task:input.task_id,error_code:'LPS_TERMINAL_CONFLICT'});
+        return err('LPS_TERMINAL_CONFLICT',409,'Conflicting terminal event for finalized task');
+       }
+      }
+     }
+     return err('TASK_CLOSED',409);
+    }
+    const signature=isTerminal?buildServerSignature(updated,device.actor_id,outputSummary):null;
+    await auditSafe(db,device.actor_id,'LPS_TASK_EVENT',state==='COMPLETED'?'SUCCESS':'ERROR',{task:input.task_id,trace_id:updated.trace_id||null});
+    return ok({...updated,...(signature?{signature,signature_digest:signature.digest}:{}),deduplicated:false});
    }
    return err('ROUTE_NOT_FOUND',404);
   }catch(e){
@@ -291,24 +467,49 @@ export async function lpsRoute(request,env,db){
    if(!isUuid(input.device_id))return err('LPS_DEVICE_NOT_FOUND',400);
    const cmdId=validateRootId(input.command_id);
    const commandRevision=Number.isInteger(input.command_revision)&&input.command_revision>=1?input.command_revision:1;
+   const executionKind=validateExecutionKind(input.execution_kind??'executable');
    const executable=validateExecutable(input.executable??null);
    const argv=validateArgv(input.argv);
    const args=parseLpsExecutionArgs(input.args);
    const workingDirectory=validateWorkingDirectory(input.working_directory);
    const timeoutSec=Number.isInteger(input.timeout_sec)&&input.timeout_sec>=1&&input.timeout_sec<=LPS_POLICY.maxTaskTimeoutSec?input.timeout_sec:LPS_POLICY.defaultTaskTimeoutSec;
+   const traceId=typeof input.trace_id==='string'&&input.trace_id.trim()?input.trace_id.trim().slice(0,128):null;
+   const agentId=typeof input.agent_id==='string'&&input.agent_id.trim()?input.agent_id.trim().slice(0,128):null;
+   const taskId=crypto.randomUUID();
+   const operationId=String(input.operation_id||taskId).slice(0,96);
+   const requestCipher=await crypt(env,account.id,taskId,'request',{
+    executable,argv,args,working_directory:workingDirectory,timeout_sec:timeoutSec,execution_kind:executionKind,trace_id:traceId,agent_id:agentId,
+   });
+   if(typeof db.lps.enqueueTaskChecked==='function'){
+    const res=await db.lps.enqueueTaskChecked({
+     id:taskId,actorId:account.id,deviceId:input.device_id,operationId,
+     commandId:cmdId,commandRevision,requestCipher,nonIdempotent:Boolean(input.non_idempotent),
+     timeoutSec,traceId,agentId,executionKind,
+    });
+    if(res.error){
+     const statusMap={
+      LPS_DEVICE_NOT_FOUND:404,
+      LPS_DEVICE_REVOKED:403,
+      LPS_DEVICE_NOT_BOUND:409,
+      LPS_DEVICE_EXPIRED:409,
+      LPS_DEVICE_OFFLINE:409,
+      LPS_DEVICE_CAPACITY_EXCEEDED:429,
+     };
+     return err(res.error,statusMap[res.error]||400);
+    }
+    return ok({...res.task,...(res.replayed?{replayed:true}:{})});
+   }
    const device=await db.lps.findDevice(account.id,input.device_id);
    if(!device)return err('LPS_DEVICE_NOT_FOUND',404);
    if(device.revoked_at||device.status==='UNBOUND')return err('LPS_DEVICE_REVOKED',403);
    if(device.status==='PENDING_BIND'||!device.bound_at)return err('LPS_DEVICE_NOT_BOUND',409);
    if(device.status==='EXPIRED'||Date.parse(device.expires_at)<=Date.now())return err('LPS_DEVICE_EXPIRED',409);
    if(device.status!=='ONLINE')return err('LPS_DEVICE_OFFLINE',409);
-   const taskId=crypto.randomUUID();
-   const requestCipher=await crypt(env,account.id,taskId,'request',{executable,argv,args,working_directory:workingDirectory,timeout_sec:timeoutSec});
    const expiresAt=new Date(Math.min(Date.parse(device.expires_at),Date.now()+timeoutSec*1000)).toISOString();
    const task=await db.lps.enqueueTask({
-    id:taskId,actorId:account.id,deviceId:device.device_id,
-    operationId:String(input.operation_id||taskId).slice(0,96),
+    id:taskId,actorId:account.id,deviceId:device.device_id,operationId,
     commandId:cmdId,commandRevision,requestCipher,nonIdempotent:Boolean(input.non_idempotent),expiresAt,
+    traceId,agentId,executionKind,
    });
    if(!task)return err('LPS_DEVICE_CAPACITY_EXCEEDED',429);
    return ok(task);
@@ -317,17 +518,17 @@ export async function lpsRoute(request,env,db){
    if(!isUuid(input.task_id))return err('INVALID_TASK',400);
    const task=await db.lps.getTask(account.id,input.task_id);
    if(!task)return err('TASK_NOT_FOUND',404);
-   let result={stdout:'',stderr:'',exit_code:task.exit_code,duration_ms:null};
-   if(task.result_cipher){
-    try{result=await crypt(env,account.id,task.task_id,'result',task.result_cipher,true);}catch{}
-   }
-   return ok({
-    task_id:task.task_id,device_id:task.device_id,operation_id:task.operation_id,command_id:task.command_id,command_revision:task.command_revision??1,
-    state:task.state,session_id:task.session_id,signature_id:task.signature_id,exit_code:result.exit_code??task.exit_code,
-    duration_ms:Number.isFinite(result.duration_ms)?result.duration_ms:null,
-    error_code:task.error_code,stdout:redactSensitive(result.stdout||''),stderr:redactSensitive(result.stderr||''),
-    created_at:task.created_at,expires_at:task.expires_at,finished_at:task.finished_at,
-   });
+   return ok(await formatTaskResponse(env,account.id,task));
+  }
+  if(op==='task.by_operation'){
+   const operationId=typeof input.operation_id==='string'?input.operation_id.trim().slice(0,96):'';
+   if(!operationId)return err('LPS_INVALID_ARGUMENTS',400,'operation_id is required');
+   const deviceId=input.device_id?String(input.device_id).trim():null;
+   if(deviceId&&!isUuid(deviceId))return err('LPS_DEVICE_NOT_FOUND',400);
+   if(typeof db.lps.getTaskByOperation!=='function')return err('LPS_UNAVAILABLE',503);
+   const task=await db.lps.getTaskByOperation(account.id,deviceId,operationId);
+   if(!task)return err('TASK_NOT_FOUND',404);
+   return ok(await formatTaskResponse(env,account.id,task));
   }
   if(op==='task.cancel'){
    if(!isUuid(input.task_id))return err('INVALID_TASK',400);

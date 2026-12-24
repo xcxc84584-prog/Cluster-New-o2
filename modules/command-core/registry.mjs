@@ -62,15 +62,15 @@ const factorCommands=Object.entries({
  description:Object.freeze(['Collab factors','協作參數','Paramètres de collaboration','協調パラメータ','Parámetros de colaboración','सहयोग पैरामीटर'].map(x=>x+' · '+name))
 }));
 const runtimeCommands=Object.entries({
- status:[[],[]],create:[['prompt','budget'],['profile']],inspect:[['tree-id'],[]],
+ status:[[],[]],create:[['prompt','budget'],['profile','mode','capabilities']],inspect:[['tree-id'],[]],
  run:[['tree-id'],['drain']],stop:[['tree-id'],[]]
 }).map(([name,[required,optional]])=>Object.freeze({
  id:'wps collab runtime '+name,action:'runtime.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
  requiresConsent:['create','run','stop'].includes(name),
  required:Object.freeze(required),optional:Object.freeze(optional),
- description:Object.freeze(['Read-only collaboration','唯讀協作','Collaboration en lecture seule','読み取り専用協調','Colaboración de solo lectura','केवल-पठन सहयोग'].map(x=>x+' · '+name))
+ description:Object.freeze(['Collaboration runtime','協作執行環境','Exécution collaborative','協調ランタイム','Runtime de colaboración','सहयोग रनटाइम'].map(x=>x+' · '+name))
 }));
-// All mounted merge operations are owner-only, including staging and recovery.
+// Owner-local and fenced browser Agent merge share the staged stream engine.
 const mergeSpecs={prepare:[['base','base-sha256','data'],[]],...Object.fromEntries(Object.entries(streamSpecs).filter(([name])=>name!=='read').map(([name,fields])=>[name,[name==='commit'?[...fields,'if-version','sha256']:fields,[]]])),reconcile:[['session'],[]]};
 const mergeCommands=Object.entries(mergeSpecs).map(([name,[required,optional]])=>Object.freeze({
  id:'wps collab merge '+name,action:'merge.'+name,operation:'RW',engine:'WPS',mode:'COLLAB',version:VERSION,
@@ -93,6 +93,11 @@ const remoteCrudCommands=['create','delete'].flatMap(kind=>Object.entries({
  requiresConsent:true,required:Object.freeze(['resource','path',...fields]),optional:Object.freeze([]),
  description:Object.freeze(['MCP staged '+kind,'MCP 交易式'+(kind==='create'?'建立':'刪除'),'MCP '+kind+' transactionnel','MCP トランザクション '+kind,'MCP '+kind+' transaccional','MCP लेनदेन '+kind].map(x=>x+' · '+phase))
 })));
+// Same transaction phases, separate policy leaves for verified browser agents.
+const agentCrudCommands=remoteCrudCommands.map(c=>Object.freeze({...c,
+ id:c.id.replace(' remote-',' agent-'),
+ description:Object.freeze(['Agent staged CRUD','Agent 交易式建立／刪除','CRUD transactionnel agent','エージェント取引操作','CRUD transaccional del agente','एजेंट लेनदेन संचालन'].map(x=>x+' · '+c.action.slice(6)))
+}));
 const remoteArtifactCommands=Object.entries({room:[[],[]],run:[['room','command'],['content-base64']],reference:[['room','command'],[]],'template-read':[['room','command'],[]]}).map(([phase,[required,optional]])=>Object.freeze({
  id:'wps collab remote-artifact '+phase,action:'remoteArtifact.'+phase,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,requiresConsent:true,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(['MCP scoped chat artifact','MCP 聊天室文件','Artefact de chat MCP','MCP チャット資料','Artefacto de chat MCP','MCP चैट आर्टिफैक्ट'].map(x=>x+' · '+phase))
@@ -120,13 +125,28 @@ export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,
  requiresConsent:path.startsWith('permission ')&&path!=='permission get',
  description:Object.freeze(mapDescriptions[path]||['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
 })));
+const agentCommands=Object.entries({
+ spawn:[['tree-id','prompt','budget'],['parent','capabilities','depends','priority','context','auto-terminate','operation-id']],
+ dispatch:[['tree-id','agent-id','prompt'],['parent','depends','priority','context','operation-id']],
+ await:[['tree-id','task-ids'],['timeout-ms']],
+ collect:[['tree-id','task-ids'],[]],
+ status:[['tree-id'],[]],
+ cancel:[['tree-id','task-id'],['reason']],
+ terminate:[['tree-id','agent-id'],[]],
+ list:[['tree-id'],[]],
+}).map(([name,[required,optional]])=>Object.freeze({
+ id:'wps collab agent '+name,action:'agent.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
+ requiresConsent:false,
+ required:Object.freeze(required),optional:Object.freeze(optional),
+ description:Object.freeze(['Autonomous subagent','自主子代理','Sous-agent autonome','自律サブエージェント','Subagente autónomo','स्वायत्त सब-एजेंट'].map(x=>x+' · '+name))
+}));
 const lpsSystemSpecs={
- register:[['id'],['name','description','source','executable','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
+ register:[['id'],['name','description','source','executable','kind','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
  unregister:[['id'],[],null],
  list:[[],['filter','query'],null],
  inspect:[['id'],[],null],
  status:[[],['device'],null],
- execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision'],'X'],
+ execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision','trace-id','agent-id'],'X'],
 };
 const lpsSystemDescriptions={
  register:['Register an LPS ROOT command with a one-time permission snapshot','註冊 LPS ROOT 命令（一次性複製權限快照）','Enregistrer une commande ROOT LPS (instantané unique des droits)','LPS ROOT コマンドを登録（登録時に権限スナップショットを複製）','Registrar comando ROOT LPS (instantánea única de permisos)','LPS ROOT कमांड पंजीकृत करें (एक बार अनुमति स्नैपशॉट)'],
@@ -144,7 +164,7 @@ const lpsSystemCommands=Object.entries(lpsSystemSpecs).map(([name,[required,opti
 export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,optional])=>Object.freeze({
  id:'wps direct '+action.replace('.',' '),action,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
  required:Object.freeze(required),optional:Object.freeze(optional),description:Object.freeze(descriptions[action])
-})).concat(streamCommands,factorCommands,runtimeCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,remoteArtifactCommands,lpsSystemCommands));
+})).concat(streamCommands,factorCommands,runtimeCommands,agentCommands,mergeCommands,remoteMergeCommands,remoteCrudCommands,agentCrudCommands,remoteArtifactCommands,lpsSystemCommands));
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
@@ -193,7 +213,7 @@ const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDesc
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
- if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+(?:merge|remote-merge|remote-create)\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
+ if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+(?:merge|remote-merge|remote-create|agent-create)\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
  for(let i=0;i<text.length;i++){
   const ch=text[i];
@@ -212,7 +232,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(mindmap)words[0]='MindMap';
  if(!mindmap&&words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
  const mode=mindmap?'mindmap':Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'&&(!['factor','runtime','merge','remote-merge','remote-create','remote-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(!['factor','runtime','agent','merge','remote-merge','remote-create','remote-delete','agent-create','agent-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
  if(!mindmap){if(!mode)words.splice(1,0,'direct');else words[1]=mode;}
  const depth=mindmap?(['list','info'].includes(words[1])?2:3):mode==='stream'?3:(words[2]==='system'&&words[3]==='lps')?5:4;
  const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');

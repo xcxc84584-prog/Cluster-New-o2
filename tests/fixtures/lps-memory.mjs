@@ -90,7 +90,7 @@ export function memoryLps(){
   async listDevices(actorId){
    return [...devices.values()].filter(d=>d.actor_id===actorId).map(deviceView);
   },
-  async heartbeat({deviceId,activeSessions,activeTaskIds=[]}){
+  async heartbeat({deviceId,activeSessions,activeTaskIds=[],includeTask=false}){
    const d=devices.get(deviceId);
    if(!d)return null;
    const now=Date.now();
@@ -109,7 +109,7 @@ export function memoryLps(){
      return t&&t.device_id===deviceId&&cancelledStates.has(t.state);
     })
     :[];
-   return {
+   const out={
     device_id:d.id,
     status:d.revoked_at?'UNBOUND':d.status,
     bound:Boolean(d.bound_at)&&!d.revoked_at,
@@ -118,6 +118,20 @@ export function memoryLps(){
     revoked:Boolean(d.revoked_at),
     cancelled_task_ids,
    };
+   if(includeTask){
+    if(out.status==='ONLINE'&&out.bound&&!out.revoked){
+     const row=[...tasks.values()].find(t=>t.device_id===deviceId&&t.state==='QUEUED'&&Date.parse(t.expires_at)>now);
+     if(row){
+      row.state='CLAIMED';
+      out.task={task_id:row.id,actor_id:row.actor_id,device_id:row.device_id,operation_id:row.operation_id,command_id:row.command_id,command_revision:row.command_revision,request_cipher:row.request_cipher,non_idempotent:row.non_idempotent,trace_id:row.trace_id,agent_id:row.agent_id,execution_kind:row.execution_kind,created_at:row.created_at,expires_at:row.expires_at};
+     }else{
+      out.task=null;
+     }
+    }else{
+     out.task=null;
+    }
+   }
+   return out;
   },
   async stopDevice(actorId,deviceId){
    const d=devices.get(deviceId);
@@ -128,7 +142,7 @@ export function memoryLps(){
    }
    return deviceView(d);
   },
-  async reconnectDevice(actorId,deviceId,startedAt,expiresAt){
+  reconnectDevice(actorId,deviceId,startedAt,expiresAt){
    const d=devices.get(deviceId);
    if(!d||d.actor_id!==actorId||d.revoked_at||!d.bound_at)return null;
    d.started_at=startedAt;d.expires_at=expiresAt;
@@ -144,16 +158,44 @@ export function memoryLps(){
    }
    return {device_id:d.id,status:'UNBOUND',revoked_at:d.revoked_at};
   },
-  async enqueueTask({id,actorId,deviceId,operationId,commandId,commandRevision=1,requestCipher,nonIdempotent,expiresAt}){
+  async enqueueTask({id,actorId,deviceId,operationId,commandId,commandRevision=1,requestCipher,nonIdempotent,expiresAt,traceId=null,agentId=null,executionKind='executable'}){
    const d=devices.get(deviceId);
    const view=deviceView(d);
    if(!d||d.actor_id!==actorId||!d.bound_at||view.status!=='ONLINE')return null;
    const active=[...tasks.values()].filter(t=>t.device_id===deviceId&&activeStates.has(t.state)&&Date.parse(t.expires_at)>Date.now()).length;
    if(active>=d.max_sessions)return null;
-   const row={id,actor_id:actorId,device_id:deviceId,operation_id:operationId,command_id:commandId,command_revision:commandRevision,request_cipher:requestCipher,result_cipher:null,state:'QUEUED',non_idempotent:Boolean(nonIdempotent),session_id:null,signature_id:null,exit_code:null,error_code:null,created_at:nowIso(),expires_at:expiresAt,finished_at:null};
+   const row={id,actor_id:actorId,device_id:deviceId,operation_id:operationId,command_id:commandId,command_revision:commandRevision,request_cipher:requestCipher,result_cipher:null,state:'QUEUED',non_idempotent:Boolean(nonIdempotent),session_id:null,signature_id:null,signature_digest:null,terminal_event_id:null,trace_id:traceId,agent_id:agentId,execution_kind:executionKind,exit_code:null,error_code:null,started_at:null,duration_ms:null,output_summary:null,created_at:nowIso(),expires_at:expiresAt,finished_at:null};
    tasks.set(id,row);
    d.active_sessions=active+1;
-   return {task_id:row.id,device_id:deviceId,operation_id:operationId,command_id:commandId,command_revision:commandRevision,state:row.state,non_idempotent:row.non_idempotent,created_at:row.created_at,expires_at:expiresAt};
+   return {task_id:row.id,device_id:deviceId,operation_id:operationId,command_id:commandId,command_revision:commandRevision,state:row.state,non_idempotent:row.non_idempotent,trace_id:row.trace_id,agent_id:row.agent_id,execution_kind:row.execution_kind,created_at:row.created_at,expires_at:expiresAt};
+  },
+  async enqueueTaskChecked({id,actorId,deviceId,operationId,commandId,commandRevision=1,requestCipher,nonIdempotent,timeoutSec=300,traceId=null,agentId=null,executionKind='executable'}){
+   const existing=[...tasks.values()].reverse().find(t=>t.actor_id===actorId&&t.device_id===deviceId&&t.operation_id===operationId);
+   if(existing){
+    return {
+     task:{task_id:existing.id,device_id:existing.device_id,operation_id:existing.operation_id,command_id:existing.command_id,command_revision:existing.command_revision,state:existing.state,non_idempotent:existing.non_idempotent,trace_id:existing.trace_id,agent_id:existing.agent_id,execution_kind:existing.execution_kind,created_at:existing.created_at,expires_at:existing.expires_at,replayed:true},
+     replayed:true,
+     error:null,
+    };
+   }
+   const d=devices.get(deviceId);
+   if(!d||d.actor_id!==actorId)return {task:null,replayed:false,error:'LPS_DEVICE_NOT_FOUND'};
+   const view=deviceView(d);
+   if(d.revoked_at||view.status==='UNBOUND')return {task:null,replayed:false,error:'LPS_DEVICE_REVOKED'};
+   if(view.status==='PENDING_BIND'||!d.bound_at)return {task:null,replayed:false,error:'LPS_DEVICE_NOT_BOUND'};
+   if(view.status==='EXPIRED'||Date.parse(d.expires_at)<=Date.now())return {task:null,replayed:false,error:'LPS_DEVICE_EXPIRED'};
+   if(view.status!=='ONLINE')return {task:null,replayed:false,error:'LPS_DEVICE_OFFLINE'};
+   const active=[...tasks.values()].filter(t=>t.device_id===deviceId&&activeStates.has(t.state)&&Date.parse(t.expires_at)>Date.now()).length;
+   if(active>=d.max_sessions)return {task:null,replayed:false,error:'LPS_DEVICE_CAPACITY_EXCEEDED'};
+   const expiresAt=new Date(Math.min(Date.parse(d.expires_at),Date.now()+timeoutSec*1000)).toISOString();
+   const row={id,actor_id:actorId,device_id:deviceId,operation_id:operationId,command_id:commandId,command_revision:commandRevision,request_cipher:requestCipher,result_cipher:null,state:'QUEUED',non_idempotent:Boolean(nonIdempotent),session_id:null,signature_id:null,signature_digest:null,terminal_event_id:null,trace_id:traceId,agent_id:agentId,execution_kind:executionKind,exit_code:null,error_code:null,started_at:null,duration_ms:null,output_summary:null,created_at:nowIso(),expires_at:expiresAt,finished_at:null};
+   tasks.set(id,row);
+   d.active_sessions=active+1;
+   return {
+    task:{task_id:row.id,device_id:deviceId,operation_id:operationId,command_id:commandId,command_revision:commandRevision,state:row.state,non_idempotent:row.non_idempotent,trace_id:row.trace_id,agent_id:row.agent_id,execution_kind:row.execution_kind,created_at:row.created_at,expires_at:expiresAt,replayed:false},
+    replayed:false,
+    error:null,
+   };
   },
   async pollTaskForDevice(deviceId){
    const d=devices.get(deviceId);
@@ -161,22 +203,37 @@ export function memoryLps(){
    const row=[...tasks.values()].find(t=>t.device_id===deviceId&&t.state==='QUEUED'&&Date.parse(t.expires_at)>Date.now());
    if(!row)return null;
    row.state='CLAIMED';
-   return {task_id:row.id,actor_id:row.actor_id,device_id:row.device_id,operation_id:row.operation_id,command_id:row.command_id,command_revision:row.command_revision,request_cipher:row.request_cipher,non_idempotent:row.non_idempotent,created_at:row.created_at,expires_at:row.expires_at};
+   return {task_id:row.id,actor_id:row.actor_id,device_id:row.device_id,operation_id:row.operation_id,command_id:row.command_id,command_revision:row.command_revision,request_cipher:row.request_cipher,non_idempotent:row.non_idempotent,trace_id:row.trace_id,agent_id:row.agent_id,execution_kind:row.execution_kind,created_at:row.created_at,expires_at:row.expires_at};
   },
   async getTask(actorId,taskId){
    const t=tasks.get(taskId);
    if(!t||t.actor_id!==actorId)return null;
-   return {task_id:t.id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,result_cipher:t.result_cipher,state:t.state,non_idempotent:t.non_idempotent,session_id:t.session_id,signature_id:t.signature_id,exit_code:t.exit_code,error_code:t.error_code,created_at:t.created_at,expires_at:t.expires_at,finished_at:t.finished_at};
+   return {task_id:t.id,actor_id:t.actor_id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,result_cipher:t.result_cipher,state:t.state,non_idempotent:t.non_idempotent,session_id:t.session_id,signature_id:t.signature_id,signature_digest:t.signature_digest,terminal_event_id:t.terminal_event_id,trace_id:t.trace_id,agent_id:t.agent_id,execution_kind:t.execution_kind,exit_code:t.exit_code,error_code:t.error_code,started_at:t.started_at,duration_ms:t.duration_ms,output_summary:t.output_summary,created_at:t.created_at,expires_at:t.expires_at,finished_at:t.finished_at};
+  },
+  async getTaskForDevice(deviceId,taskId){
+   const t=tasks.get(taskId);
+   if(!t||t.device_id!==deviceId)return null;
+   return {task_id:t.id,actor_id:t.actor_id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,result_cipher:t.result_cipher,state:t.state,non_idempotent:t.non_idempotent,session_id:t.session_id,signature_id:t.signature_id,signature_digest:t.signature_digest,terminal_event_id:t.terminal_event_id,trace_id:t.trace_id,agent_id:t.agent_id,execution_kind:t.execution_kind,exit_code:t.exit_code,error_code:t.error_code,started_at:t.started_at,duration_ms:t.duration_ms,output_summary:t.output_summary,created_at:t.created_at,expires_at:t.expires_at,finished_at:t.finished_at};
+  },
+  async getTaskByOperation(actorId,deviceId,operationId){
+   const t=[...tasks.values()].reverse().find(x=>x.actor_id===actorId&&(!deviceId||x.device_id===deviceId)&&x.operation_id===operationId);
+   if(!t)return null;
+   return {task_id:t.id,actor_id:t.actor_id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,result_cipher:t.result_cipher,state:t.state,non_idempotent:t.non_idempotent,session_id:t.session_id,signature_id:t.signature_id,signature_digest:t.signature_digest,terminal_event_id:t.terminal_event_id,trace_id:t.trace_id,agent_id:t.agent_id,execution_kind:t.execution_kind,exit_code:t.exit_code,error_code:t.error_code,started_at:t.started_at,duration_ms:t.duration_ms,output_summary:t.output_summary,created_at:t.created_at,expires_at:t.expires_at,finished_at:t.finished_at};
   },
   async listTasks(actorId,limit=100){
-   return [...tasks.values()].filter(t=>t.actor_id===actorId).slice(-limit).reverse().map(t=>({task_id:t.id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,state:t.state,non_idempotent:t.non_idempotent,session_id:t.session_id,signature_id:t.signature_id,exit_code:t.exit_code,error_code:t.error_code,created_at:t.created_at,expires_at:t.expires_at,finished_at:t.finished_at}));
+   return [...tasks.values()].filter(t=>t.actor_id===actorId).slice(-limit).reverse().map(t=>({task_id:t.id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,state:t.state,non_idempotent:t.non_idempotent,session_id:t.session_id,signature_id:t.signature_id,signature_digest:t.signature_digest,trace_id:t.trace_id,agent_id:t.agent_id,execution_kind:t.execution_kind,exit_code:t.exit_code,error_code:t.error_code,started_at:t.started_at,duration_ms:t.duration_ms,output_summary:t.output_summary,created_at:t.created_at,expires_at:t.expires_at,finished_at:t.finished_at}));
   },
-  async updateTaskEvent({deviceId,taskId,state,sessionId=null,signatureId=null,exitCode=null,errorCode=null,resultCipher=null}){
+  async updateTaskEvent({deviceId,taskId,state,sessionId=null,signatureId=null,signatureDigest=null,terminalEventId=null,startedAt=null,durationMs=null,outputSummary=null,exitCode=null,errorCode=null,resultCipher=null}){
    const t=tasks.get(taskId);
    if(!t||t.device_id!==deviceId||!activeStates.has(t.state))return null;
    t.state=state;
    if(sessionId)t.session_id=sessionId;
    if(signatureId)t.signature_id=signatureId;
+   if(signatureDigest)t.signature_digest=signatureDigest;
+   if(terminalEventId)t.terminal_event_id=terminalEventId;
+   if(startedAt&&!t.started_at)t.started_at=startedAt;
+   if(Number.isFinite(durationMs))t.duration_ms=durationMs;
+   if(outputSummary)t.output_summary=outputSummary;
    if(exitCode!==null)t.exit_code=exitCode;
    if(errorCode)t.error_code=errorCode;
    if(resultCipher)t.result_cipher=resultCipher;
@@ -185,7 +242,7 @@ export function memoryLps(){
     const d=devices.get(deviceId);
     if(d)d.active_sessions=Math.max(0,[...tasks.values()].filter(x=>x.device_id===deviceId&&activeStates.has(x.state)).length);
    }
-   return {task_id:t.id,state:t.state,session_id:t.session_id,signature_id:t.signature_id,exit_code:t.exit_code,error_code:t.error_code,finished_at:t.finished_at};
+   return {task_id:t.id,device_id:t.device_id,operation_id:t.operation_id,command_id:t.command_id,command_revision:t.command_revision,state:t.state,session_id:t.session_id,signature_id:t.signature_id,signature_digest:t.signature_digest,terminal_event_id:t.terminal_event_id,trace_id:t.trace_id,agent_id:t.agent_id,execution_kind:t.execution_kind,exit_code:t.exit_code,error_code:t.error_code,started_at:t.started_at,duration_ms:t.duration_ms,output_summary:t.output_summary,created_at:t.created_at,finished_at:t.finished_at};
   },
   async cancelTask(actorId,taskId){
    const t=tasks.get(taskId);

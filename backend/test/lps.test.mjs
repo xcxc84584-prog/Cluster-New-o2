@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {withAuditFixtureLock} from './audit-fixture.mjs';
 import {LPS_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {
  createDeviceDto,
@@ -455,16 +456,30 @@ test('LPS gateway resolves executable plan, integrates with command-core, isolat
  }
 });
 
-test('db/019_lps.sql + lpsStore match memory fixture parity on real PostgreSQL when O2_TEST_PG_URL is configured',async t=>{
+test('db/019_lps.sql + db/020_collab_lps_vnext.sql + lpsStore match memory fixture parity on real PostgreSQL when O2_TEST_PG_URL is configured',async t=>{
  const pgUrl=process.env.O2_TEST_PG_URL;
  if(!pgUrl){t.skip('O2_TEST_PG_URL not set');return;}
  const {default:pg}=await import('pg');
- const sql=fs.readFileSync(path.join(rootDir,'db/019_lps.sql'),'utf8');
- const pool=new pg.Pool({connectionString:pgUrl});
+ const admin=new pg.Client({connectionString:pgUrl});
+ const fixture='lps_ci_'+crypto.randomUUID().replaceAll('-','');
+ await admin.connect();
+ let pool=null,created=false;
  try{
-  // Apply twice to verify full idempotency including ALTER TABLE and CHECK constraint replacement.
-  await pool.query(sql);
-  await pool.query(sql);
+  await admin.query('CREATE DATABASE '+fixture);
+  created=true;
+  const conn=new URL(pgUrl);
+  conn.pathname='/'+fixture;
+  pool=new pg.Pool({connectionString:conn.href});
+  await withAuditFixtureLock(sql=>admin.query(sql),async()=>{
+   const sql001=fs.readFileSync(path.join(rootDir,'db/001_google.sql'),'utf8');
+   try{await pool.query(sql001);await pool.query(sql001);}catch(e){throw e;}
+  });
+  for(const f of ['016_collab_runtime.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql']){
+   const sql=fs.readFileSync(path.join(rootDir,'db',f),'utf8');
+   // Apply twice to verify full idempotency including ALTER TABLE and CHECK constraint replacement.
+   await pool.query(sql);
+   await pool.query(sql);
+  }
   const {rows}=await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema='cluster_o2_lps' ORDER BY table_name");
   assert.deepEqual(rows.map(r=>r.table_name),['devices','pairings','tasks']);
 
@@ -491,17 +506,47 @@ test('db/019_lps.sql + lpsStore match memory fixture parity on real PostgreSQL w
   assert.equal(okBind.output.status,'ONLINE');
   assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindTok,local_port:8765},{cookie:cookieA}),env,db)).status,409);
 
-  const enq=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
+  // Single-SQL idempotent enqueueTaskChecked + combined heartbeat claim + trace/signature/dedup/conflict.
+  const enq=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,operation_id:'pg-op-1',trace_id:'pg-trace-1',agent_id:'pg-agent-1',command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
   assert.equal(enq.status,'OK');
   assert.equal(enq.output.command_revision,2);
-  await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.cancel',task_id:enq.output.task_id},{cookie:cookieA}),env,db);
-  const hb=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0,active_task_ids:[enq.output.task_id]},{origin:null,bearer:reg.output.device_token}),env,db)).json();
-  assert.deepEqual(hb.output.cancelled_task_ids,[enq.output.task_id]);
+  const replay=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,operation_id:'pg-op-1',command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
+  assert.equal(replay.output.task_id,enq.output.task_id);
+  assert.equal(replay.output.replayed,true);
+
+  const hbClaim=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0,active_task_ids:[],include_task:true},{origin:null,bearer:reg.output.device_token}),env,db)).json();
+  assert.equal(hbClaim.output.task?.task_id,enq.output.task_id);
+  assert.equal(hbClaim.output.task?.trace_id,'pg-trace-1');
+  assert.equal(hbClaim.output.task?.agent_id,'pg-agent-1');
+
+  const doneEvt=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/event`,{task_id:enq.output.task_id,session_id:'pg-s1',terminal_event_id:'pg-term-1',status:'COMPLETED',exit_code:0,duration_ms:11,stdout:'pg-ok',stderr:''},{origin:null,bearer:reg.output.device_token}),env,db)).json();
+  assert.equal(doneEvt.status,'OK');
+  assert.equal(doneEvt.output.deduplicated,false);
+  assert.equal(verifyExecutionSignature(doneEvt.output.signature),true);
+
+  const dupEvt=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/event`,{task_id:enq.output.task_id,session_id:'pg-s1',terminal_event_id:'pg-term-1',status:'COMPLETED',exit_code:0,duration_ms:11,stdout:'pg-ok',stderr:''},{origin:null,bearer:reg.output.device_token}),env,db)).json();
+  assert.equal(dupEvt.status,'OK');
+  assert.equal(dupEvt.output.deduplicated,true);
+  assert.equal(dupEvt.output.signature.digest,doneEvt.output.signature.digest);
+
+  const conflictRes=await lpsRoute(await postJson(`${base}/api/v1/lps/device/event`,{task_id:enq.output.task_id,session_id:'pg-s1',status:'FAILED',exit_code:2,error_code:'BAD'},{origin:null,bearer:reg.output.device_token}),env,db);
+  assert.equal(conflictRes.status,409);
+  assert.equal((await conflictRes.json()).error.code,'LPS_TERMINAL_CONFLICT');
+
+  const byOp=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.by_operation',device_id:reg.output.device_id,operation_id:'pg-op-1'},{cookie:cookieA}),env,db)).json();
+  assert.equal(byOp.status,'OK');
+  assert.equal(byOp.output.signature.digest,doneEvt.output.signature.digest);
+  assert.equal(verifyExecutionSignature(byOp.output.signature),true);
+
+  const enq2=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,command_id:'pg_cancel',executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
+  await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.cancel',task_id:enq2.output.task_id},{cookie:cookieA}),env,db);
+  const hb=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0,active_task_ids:[enq2.output.task_id]},{origin:null,bearer:reg.output.device_token}),env,db)).json();
+  assert.deepEqual(hb.output.cancelled_task_ids,[enq2.output.task_id]);
 
   await store.sweep();
-  await pool.query('DELETE FROM cluster_o2_lps.devices WHERE actor_id IN ($1,$2)',[actorA,actorB]);
-  await pool.query('DELETE FROM cluster_o2_lps.pairings WHERE actor_id IN ($1,$2)',[actorA,actorB]);
  }finally{
-  await pool.end();
+  if(pool)await pool.end();
+  if(created)await admin.query('DROP DATABASE IF EXISTS '+fixture).catch(()=>{});
+  await admin.end();
  }
 });

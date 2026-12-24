@@ -17,7 +17,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
  async function change(fn){
   for(let i=0;i<16;i++){
    const state=await store.read();if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
-   if(state.mode!=='READ_ONLY'||state.actorId!==actorId||state.id!==treeId)throw fail('COLLAB_AUTHORITY_REQUIRED');
+   if(!['READ_ONLY','AUTONOMOUS'].includes(state.mode)||state.actorId!==actorId||state.id!==treeId)throw fail('COLLAB_AUTHORITY_REQUIRED');
    const now=clock(),next=fn(state,now);
    const status=await store.commit(state.revision,next.state,next.event);
    if(status==='COMMITTED')return next;
@@ -25,20 +25,22 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }
   throw fail('COLLAB_STATE_CONFLICT');
  }
- async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId}){
-  if(!PROFILE_LEVELS.includes(profileLevel))throw fail('COLLAB_INVALID_TASK');
+ async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId,mode='READ_ONLY',capabilities=[],originRoomId=null}){
+  if(!PROFILE_LEVELS.includes(profileLevel)||!['READ_ONLY','AUTONOMOUS'].includes(mode))throw fail('COLLAB_INVALID_TASK');
   let limits;
   try{
    const requested=factorCeilings===undefined?{}:validateFactors(factorCeilings);
    const ceilings={...requested};
-   for(const [key,value] of Object.entries(READ_ONLY_CEILINGS))ceilings[key]=Math.min(ceilings[key]??value,value);
+   if(mode==='READ_ONLY'){
+    for(const [key,value] of Object.entries(READ_ONLY_CEILINGS))ceilings[key]=Math.min(ceilings[key]??value,value);
+   }
    limits=resolveProfileFactors(profileLevel,ceilings);
   }catch{throw fail('COLLAB_INVALID_TASK')}
-  if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||budget>limits.treeTokenBudget)throw fail('COLLAB_INVALID_TASK');
+  if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||(limits.treeTokenBudget!==null&&budget>limits.treeTokenBudget))throw fail('COLLAB_INVALID_TASK');
   const now=clock(),rootId=crypto.randomUUID(),taskId=crypto.randomUUID();
-  const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:[],deadline:now+14*60*1000,now});
+  const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:mode==='AUTONOMOUS'?capabilities:[],deadline:now+14*60*1000,now});
   const next=tree.createTask(s,{expected:0,agentId:rootId,taskId,now}).state;
-  next.mode='READ_ONLY';next.profileLevel=profileLevel;if(remoteSessionId!==undefined)next.remoteSessionId=remoteSessionId;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
+  next.mode=mode;next.profileLevel=profileLevel;if(originRoomId!==null)next.originRoomId=originRoomId;if(remoteSessionId!==undefined)next.remoteSessionId=remoteSessionId;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
   const status=await store.commit(-1,next,{type:'TREE_CREATED'});
   if(status!=='COMMITTED')throw fail(status);
   return next;
@@ -50,13 +52,23 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   const budget=agent.budget-agent.used-state.agents.filter(a=>a.parent===agent.id).reduce((n,a)=>n+a.budget,0);
   const controller=new AbortController(),modelSignal=signal?AbortSignal.any([signal,controller.signal]):controller.signal;
   let pending=false;
-  const renew=async()=>{if(pending||modelSignal.aborted)return;pending=true;try{await change((s,now)=>tree.heartbeat(s,{expected:s.revision,taskId:task.id,fence:task.fence,now}))}catch{controller.abort()}finally{pending=false}};
+  const renew=async()=>{
+   if(pending||modelSignal.aborted)return;pending=true;
+   try{
+    if(typeof store.renew==='function')await store.renew({taskId:task.id,agentId:agent.id,fence:task.fence,generation:agent.generation});
+    else await change((s,now)=>tree.heartbeat(s,{expected:s.revision,taskId:task.id,fence:task.fence,now}));
+   }catch{controller.abort()}finally{pending=false}
+  };
   const timer=setInterval(()=>void renew(),state.limits.heartbeatSeconds*1000);
   try{
    const previous=task.attempt>1?{result:excerpt(task.result),children:(task.terminalChildDependencies??[]).map(id=>{
     const child=state.tasks.find(t=>t.id===id);return {taskId:id,status:child.state,result:excerpt(child.result)};
    })}:undefined;
-   const maxChildren=task.attempt<MAX_RESUME_ROUNDS&&agent.depth<state.limits.maxAgentDepth?Math.max(0,Math.min(state.limits.maxChildAgents-state.agents.filter(a=>a.parent===agent.id).length,state.limits.maxAgentsPerTree-state.agents.length,16-state.tasks.length)):0;
+   const maxSub=tree.maxSubagentsOf(state);
+   const liveSub=tree.countLiveSubagents(state);
+   const taskHeadroom=state.mode==='AUTONOMOUS'?256-state.tasks.length:16-state.tasks.length;
+   const subHeadroom=maxSub===null?Math.max(0,taskHeadroom):Math.max(0,maxSub-liveSub);
+   const maxChildren=task.attempt<MAX_RESUME_ROUNDS?Math.max(0,Math.min(subHeadroom,taskHeadroom)):0;
    const response=await model({prompt:task.prompt,budget,scope:{treeId,taskId:task.id,agentId:agent.id,fence:task.fence,round:task.attempt,profileLevel:state.profileLevel??DEFAULT_PROFILE},signal:modelSignal,maxChildren,previous});
    modelSignal.throwIfAborted();
    if(!Number.isSafeInteger(response?.usedTokens)||response.usedTokens<0||response.usedTokens>budget)throw fail('COLLAB_USAGE_UNKNOWN');
@@ -70,21 +82,26 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
     // Child reservations, measured usage and parent suspension share one CAS.
     // Reserve a continuation budget before accepting wait-and-resume proposals.
     const wantsWait=response.waitForChildren===true&&task.attempt<MAX_RESUME_ROUNDS&&!response.failed;
-    let next={state:s},remaining=current.budget-current.used-response.usedTokens-s.agents.filter(a=>a.parent===current.id).reduce((n,a)=>n+a.budget,0);
+    const cap=tree.maxSubagentsOf(s);
+    const maxTasksLimit=s.mode==='AUTONOMOUS'?256:16;
+    let remaining=current.budget-current.used-response.usedTokens-s.agents.filter(a=>a.parent===current.id).reduce((n,a)=>n+a.budget,0);
     const waitFor=[];let rejected=0;
-    for(const [i,child] of proposed.entries()){
-     if(response.failed||current.depth>=s.limits.maxAgentDepth||next.state.agents.length>=s.limits.maxAgentsPerTree||next.state.tasks.length>=16||!promptValid(child?.prompt)||!Number.isSafeInteger(child.budget)||child.budget<256||child.budget>remaining-(wantsWait?MIN_RESUME_BUDGET:0)){rejected++;continue}
-     const [childId,childTaskId]=ids[i];
-     next=tree.delegate(next.state,{expected:next.state.revision,parentId:current.id,childId,capabilities:[],budget:child.budget,now});
-     next=tree.createTask(next.state,{expected:next.state.revision,agentId:childId,taskId:childTaskId,now});
-     next.state.tasks.find(t=>t.id===childTaskId).prompt=child.prompt;remaining-=child.budget;waitFor.push(childTaskId);
-    }
-    const outcome=response.failed?'FAILED':wantsWait&&waitFor.length?'WAITING':'SUCCEEDED';
-    next=tree.releaseAttempt(next.state,{expected:next.state.revision,taskId:task.id,fence:task.fence,now,outcome,usedTokens:response.usedTokens,...(outcome==='WAITING'?{waitFor,waitForTerminalChildren:true}:{})});
-    const completed=next.state.tasks.find(t=>t.id===task.id);
-    completed.result=result;completed.usedTokens=(completed.usedTokens??0)+response.usedTokens;completed.rejectedDelegations=(completed.rejectedDelegations??0)+rejected;
-    next.state.revision=s.revision+1;
-    return {state:next.state,event:{type:'TASK_'+outcome}};
+    const next=tree.mutateBatch(s,s.revision,draft=>{
+     for(const [i,child] of proposed.entries()){
+      if(response.failed||(cap!==null&&tree.countLiveSubagents(draft)>=cap)||draft.tasks.length>=maxTasksLimit||!promptValid(child?.prompt)||!Number.isSafeInteger(child.budget)||child.budget<256||child.budget>remaining-(wantsWait?MIN_RESUME_BUDGET:0)){rejected++;continue}
+      const [childId,childTaskId]=ids[i];
+      const childCaps=draft.mode==='AUTONOMOUS'&&Array.isArray(child.capabilities)?child.capabilities.filter(c=>current.capabilities.includes(c)):[];
+      tree.delegateInPlace(draft,{parentId:current.id,childId,capabilities:childCaps,budget:child.budget,now});
+      tree.createTaskInPlace(draft,{agentId:childId,taskId:childTaskId,now,prompt:child.prompt,parentTaskId:task.id});
+      remaining-=child.budget;waitFor.push(childTaskId);
+     }
+     const outcome=response.failed?'FAILED':wantsWait&&waitFor.length?'WAITING':'SUCCEEDED';
+     tree.releaseAttemptInPlace(draft,{taskId:task.id,fence:task.fence,now,outcome,usedTokens:response.usedTokens,...(outcome==='WAITING'?{waitFor,waitForTerminalChildren:true}:{})});
+     const completed=draft.tasks.find(t=>t.id===task.id);
+     completed.result=result;completed.usedTokens=(completed.usedTokens??0)+response.usedTokens;completed.rejectedDelegations=(completed.rejectedDelegations??0)+rejected;
+     return {event:{type:'TASK_'+outcome}};
+    });
+    return next;
    });
   }finally{clearInterval(timer);controller.abort()}
  }
@@ -96,9 +113,9 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
    signal?.throwIfAborted();
    const state=await store.read();
    if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
-   if(state.actorId!==actorId||state.id!==treeId||state.mode!=='READ_ONLY')throw fail('COLLAB_AUTHORITY_REQUIRED');
+   if(state.actorId!==actorId||state.id!==treeId||!['READ_ONLY','AUTONOMOUS'].includes(state.mode))throw fail('COLLAB_AUTHORITY_REQUIRED');
    if(state.stopped||clock()>=state.deadline)break;
-   const parallel=Math.min(READ_ONLY_CEILINGS.maxConcurrentAgents,state.limits.maxConcurrentAgents);
+   const parallel=state.mode==='AUTONOMOUS'?Math.max(1,state.limits.maxConcurrentAgents):Math.min(READ_ONLY_CEILINGS.maxConcurrentAgents,state.limits.maxConcurrentAgents);
    const batch=await Promise.allSettled(Array.from({length:parallel},()=>runOne({signal})));
    outcomes.push(...batch);
    if(!batch.some(x=>x.status==='fulfilled')||batch.some(x=>x.status==='rejected'&&!['COLLAB_NO_READY_TASK','COLLAB_SLOT_LIMIT'].includes(x.reason?.code)))break;

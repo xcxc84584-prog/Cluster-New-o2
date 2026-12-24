@@ -84,8 +84,21 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
       audit:event=>collector.addEvent(event),
       onChange:kind=>{if(kind==='commands')lps?.refreshCommands();else if(kind==='logs')lps?.refreshLogs();},
      });
+     const collabAgentApi=async(op,args,{signal,chatAgent,chatRuntime}={})=>{
+      const body={op,actorId:account.id,treeId:args['tree-id'],...(chatAgent?.roomId?{originRoomId:chatAgent.roomId}:{}),...(chatAgent?.lease?{scope:chatAgent.lease}:{})};
+      if(op==='spawn'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:chatAgent?undefined:args.parent||undefined;body.prompt=args.prompt;body.budget=Number(args.budget);if(args.capabilities)body.capabilities=JSON.parse(args.capabilities);if(args.depends)body.depends=JSON.parse(args.depends);if(args.priority!==undefined)body.priority=Number(args.priority);if(args.context)body.context=JSON.parse(args.context);if(args['auto-terminate']==='yes'||args['auto-terminate']==='true')body.autoTerminate=true;if(args['operation-id'])body.operationId=args['operation-id'];}
+      else if(op==='dispatch'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:chatAgent?undefined:args.parent||undefined;body.targetAgentId=args['agent-id'];body.prompt=args.prompt;if(args.depends)body.depends=JSON.parse(args.depends);if(args.priority!==undefined)body.priority=Number(args.priority);if(args.context)body.context=JSON.parse(args.context);if(args['operation-id'])body.operationId=args['operation-id'];}
+      else if(op==='collect'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:null;body.taskIds=String(args['task-ids']||'').split(',').map(x=>x.trim()).filter(Boolean);}
+      else if(op==='cancel'){body.taskId=args['task-id'];if(args.reason)body.reason=args.reason;}
+      else if(op==='terminate'){body.agentId=args['agent-id'];}
+      else if(op==='status'||op==='list'){body.op='inspect';}
+      else if(op==='await'){body.op='collect';body.taskIds=String(args['task-ids']||'').split(',').map(x=>x.trim()).filter(Boolean);if(!body.taskIds.length)throw Object.assign(Error('COLLAB_INVALID_TASK'),{code:'COLLAB_INVALID_TASK'});if(!chatAgent?.lease&&chatRuntime?.run)await chatRuntime.run(body.treeId,{signal});}
+      const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)});
+      const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
+      return op==='await'&&chatAgent?.lease&&!data.allDone?{...data,collabWait:true,waitFor:body.taskIds}:data;
+     };
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
-       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),verifyPluginSession,mindMapApi:createMindMapApi({actorId,registry}),lpsApi:lpsGateway,
+       approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),verifyPluginSession,mindMapApi:createMindMapApi({actorId,registry}),lpsApi:lpsGateway,collabAgentApi,
        artifactApi:async(op,args,{content,signal,verify,guard,sessionId,taskId})=>{
         if(typeof executeArtifact!=='function')throw denied();
         await verify();
@@ -100,11 +113,16 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
         try{return await executeArtifact({command:args.command,content,signal:combined,remote:{sessionId,taskId,roomId:args.room,catalog}});}
         finally{clearInterval(heartbeat);remoteArtifacts.delete(taskId);controller.abort();}
        },
-       collabApi:async(op,args,{signal,factorCeilings,remote}={})=>{
-        const body={op,actorId:account.id,...(remote?{remote}:{})};
-        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget);if(args.profile!==undefined)body.profileLevel=args.profile;if(factorCeilings!==undefined)body.factorCeilings=factorCeilings}
+       collabApi:async(op,args,{signal,factorCeilings,remote,chatRuntime,chatAgent}={})=>{
+        const body={op,actorId:account.id,...(remote?{remote}:{}),...(chatAgent?.roomId?{originRoomId:chatAgent.roomId}:{})};
+        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget);if(args.profile!==undefined)body.profileLevel=args.profile;if(factorCeilings!==undefined)body.factorCeilings=factorCeilings;if(args.mode!==undefined){body.mode=args.mode.toUpperCase();if(body.mode==='AUTONOMOUS'){if(!chatRuntime?.run||!chatAgent?.roomId)throw Object.assign(Error('COLLAB_BYOK_REQUIRED'),{code:'COLLAB_BYOK_REQUIRED'});body.originRoomId=chatAgent.roomId;}}if(args.capabilities!==undefined)body.capabilities=JSON.parse(args.capabilities)}
         else if(op!=='status'){body.treeId=args['tree-id'];if(op==='run'&&args.drain!==undefined){if(!['yes','no'].includes(args.drain))throw Object.assign(Error('INVALID_REQUEST'),{code:'INVALID_REQUEST'});body.drain=args.drain==='yes'}}
-        const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(op==='run'?360000:10000)]):AbortSignal.timeout(op==='run'?360000:10000)});
+        if(op==='run'&&!remote&&chatRuntime?.run){
+          const inspected=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'inspect',actorId:account.id,treeId:body.treeId,originRoomId:chatAgent?.roomId}),signal});
+          const data=await inspected.json();if(!inspected.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
+          if(data.tree?.mode==='AUTONOMOUS')return chatRuntime.run(body.treeId,{signal});
+         }
+         const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(op==='run'?360000:10000)]):AbortSignal.timeout(op==='run'?360000:10000)});
         const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
         return data;
        }});
@@ -120,7 +138,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
     if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId||lease.catalog!==(context.mcpCatalog??null))throw denied();
     const live=()=>{if(remoteArtifacts.get(context.taskId)!==lease||lease.signal.aborted)throw denied();lease.guard();};
     const combinedVerify=async()=>{live();await lease.verify();await verify();live();};
-    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000});},setLanguage(i){mountEditorLang=i;mountEditor?.setLanguage(i);panel.setLanguage(i);wps?.setLanguage(i);lps?.setLanguage(i);},refreshWps(){wps?.refresh();},refreshLps(){lps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress,extra={}){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000,userSignal:extra.signal,...(extra?.chatAgent?{chatAgent:extra.chatAgent}:{}),...(extra?.chatRuntime?{chatRuntime:extra.chatRuntime}:{})});},setLanguage(i){mountEditorLang=i;mountEditor?.setLanguage(i);panel.setLanguage(i);wps?.setLanguage(i);lps?.setLanguage(i);},refreshWps(){wps?.refresh();},refreshLps(){lps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 
