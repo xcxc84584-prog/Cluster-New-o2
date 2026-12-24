@@ -7,6 +7,8 @@
 // - totalSpawnedSubagents tracks cumulative created Subagents monotonically.
 // - Neither recursion depth nor direct child count restricts agent creation.
 import {validateFactors} from '../collab/factor.mjs';
+import {COLLAB_LIFECYCLE_POLICY,IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
+import {resolveProfile} from '../core/ai-profile.mjs';
 const fail=code=>{throw Object.assign(Error(code),{code})};
 const token=v=>Number.isSafeInteger(v)&&v>=0;
 const id=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
@@ -61,6 +63,22 @@ export function mutateBatch(state,expected,fn){
  return finish(s,result.event);
 }
 
+// A fresh bounded window follows verified progress. It is never a maximum
+// total tree lifetime. Time, event and task are supplied only by authority.
+const progressiveEvents=new Set(['TASK_CLAIMED','COLLAB_MODEL_SUBMITTED','COLLAB_MODEL_SETTLED','COLLAB_IMAGE_SUBMITTED','COLLAB_IMAGE_SETTLED','TASK_SUCCEEDED','TASK_WAITING']);
+export function collabWorkWindowMs(profileLevel,limits){
+ const policy=COLLAB_LIFECYCLE_POLICY;
+ return Math.min(policy.maxWindowMs,Math.max(policy.minIdleWindowMs,resolveProfile(profileLevel).limits.modelMs,IMAGINE_WEB_POLICY.imagineTimeoutMs)+(limits.leaseSeconds*1000*policy.leaseSafetyMultiplier));
+}
+export function advanceWorkHorizonInPlace(s,event,now){
+ if(s.mode!=='AUTONOMOUS'||s.renewableTime!==true||!progressiveEvents.has(event?.type))return event;
+ if(s.stopped||!Number.isFinite(now)||now>=s.deadline)fail('COLLAB_TASK_EXPIRED');
+ const previous=s.deadline;
+ const deadline=Math.max(previous,now+collabWorkWindowMs(s.profileLevel,s.limits));
+ s.deadline=deadline;
+ s.timeProgress={seq:(s.timeProgress?.seq??0)+1,at:now,event:event.type,taskId:event.taskId};
+ return {...event,oldDeadline:previous,newDeadline:deadline,progressSequence:s.timeProgress.seq};
+}
 export function newTree({treeId,rootId,actorId,values,tokenBudget,capabilities,deadline,now,traceId=null}){
  const limits=validateFactors(values);
  if(!id(treeId)||!id(rootId)||typeof actorId!=='string'||!actorId||

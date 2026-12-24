@@ -2203,7 +2203,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   return runPlugins??=createRoomPlugins(id,needsRoom,persist,flush,config);
  };
  const collabRunner=typeof host.collabRequest==='function'&&isByok(config.model)&&config.key?createBrowserCollabRunner({
-  actorId:host.actor,roomId:id,config,api:host.collabRequest,tool:async(...args)=>{needsRoom();return host.tool(...args);},
+  actorId:host.actor,roomId:id,config,api:host.collabRequest,lifecycleSignal:execution.signal,tool:async(...args)=>{needsRoom();return host.tool(...args);},
   artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),
   audit:host.audit,profileSnapshot,guard:needsRoom,onEvent:event=>{
    if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
@@ -2262,6 +2262,10 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
 
  },publish:async()=>{
   if(disposed||!execution.current())return;
+  // A non-blocking launch receipt is not task completion. Keep the
+  // originating execution alive until its started collaborations settle.
+  const started=await collabRunner?.joinStarted?.()??[];
+  if(started.some(x=>x.error||['WAITING','RECONCILIATION_REQUIRED'].includes(x.value?.executionStatus)))throw Object.assign(Error('COLLAB_RECONCILIATION_REQUIRED'),{code:'COLLAB_RECONCILIATION_REQUIRED'});
   execution.signal.throwIfAborted();addAnswer();run.state=1;run.outcome='COMPLETE';
   const trigger=taskMessages().find(m=>m.role==='user'&&m.modelTaskId===runId);
   if(trigger?.modelAttachments)trigger.modelAttachmentDelivered=true;

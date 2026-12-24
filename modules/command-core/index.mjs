@@ -29,7 +29,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
  const policyLock=fn=>{if(!active)throw fail('SESSION_CLOSED');if(!locks?.request)throw fail('NOT_SUPPORTED');return locks.request('cluster-o2:wps-policy:'+actorId,{},()=>{if(!active)throw fail('SESSION_CLOSED');return fn();});};
  function safeAudit(fields){if(audit(fields)===false)throw fail('AUDIT_UNAVAILABLE');}
  async function execute(text,{agentSession=null,remoteTask=null,verifyRemote=null,remoteTiming=null,remoteBudgetMs=null,onPhase=null,onProgress=null,owner=false,payload=null,chatAgent=null,chatRuntime=null,userSignal=null}={}){
-  const id=crypto.randomUUID(),started=clock(),taskKey=chatAgent?.agentId?('agent:'+chatAgent.agentId+':'+id):(agentSession||(!remoteTask&&owner&&/^wps\s+(?:collab|c)\s+runtime\s+(?:status|inspect|stop)(?:\s|$)/.test(text)?'local-collab-control':'local'));let request,deadline=Infinity,mutating=false,permissionMs=0;
+  const id=crypto.randomUUID(),started=clock(),taskKey=chatAgent?.agentId?('agent:'+chatAgent.agentId+':'+id):(agentSession||(!remoteTask&&owner&&/^wps\s+(?:collab|c)\s+runtime\s+(?:status|inspect|stop)(?:\s|$)/.test(text)?'local-collab-control':'local'));let request,deadline=Infinity,mutating=false,permissionMs=0,hostManagedCollab=false;
   const remoteDeadline=remoteBudgetMs==null?Infinity:started+Math.max(0,remoteBudgetMs);
   const wallDeadline=remoteBudgetMs==null?Infinity:Date.now()+Math.max(0,remoteBudgetMs);
   const timing=()=>({permission_wait_ms:Math.round(permissionMs),execution_ms:Math.max(0,Math.round(clock()-started-permissionMs))});
@@ -87,7 +87,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    const run=async()=>{
     let snapshot=policy.read();const revision=snapshot.revision;
     deadline=clock()+settings.timeoutSec*1000;
-    const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(task.cancelled)throw fail('CANCELLED');if(clock()>=remoteDeadline||Date.now()>=wallDeadline)throw fail('TASK_EXPIRED');if(clock()>=deadline)throw fail('TIMEOUT');};
+    const check=()=>{if(!active)throw fail('SESSION_CLOSED');if(task.cancelled)throw fail('CANCELLED');if(!hostManagedCollab&&(clock()>=remoteDeadline||Date.now()>=wallDeadline))throw fail('TASK_EXPIRED');if(!hostManagedCollab&&clock()>=deadline)throw fail('TIMEOUT');};
     check();if(verifyRemote)await verifyRemote();check();
     const dependent=merge||request.mode==='STREAM'||request.action.startsWith('document.')||['file.append','file.inspect'].includes(request.action);
     if(dependent){
@@ -167,8 +167,9 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     if(collabAgent){
      if(typeof collabAgentApi!=='function')throw fail('COLLAB_RUNTIME_UNAVAILABLE');
      const op=request.action.slice(6);
+     hostManagedCollab=op==='await'&&trustedCollabAgent&&!scopedAgent&&!agentSession&&!remoteTask&&typeof chatRuntime?.run==='function';
      const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
-     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+     const signal=hostManagedCollab?task.controller.signal:AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
      const result=await collabAgentApi(op,request.args,{signal,owner,actorId,chatAgent,taskId:id,guard,chatRuntime});
      guard();
      return result;
@@ -178,8 +179,11 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      // Local owner Factor preferences may only narrow the server's current profile.
      const settings=request.action==='runtime.create'?factors.read():null;
      const factorCeilings=settings?.revision>0?settings.values:undefined;
+     // Local autonomous execution is fenced by the Worker, not the CLI
+     // request timer. READ_ONLY/MCP and all other commands keep their limits.
+     hostManagedCollab=request.action==='runtime.run'&&trustedCollabAgent&&!scopedAgent&&!agentSession&&!remoteTask&&typeof chatRuntime?.run==='function';
      const budget=Math.max(1,Math.ceil(Math.min(deadline,remoteDeadline)-clock()));
-     const signal=AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
+     const signal=hostManagedCollab?task.controller.signal:AbortSignal.any([task.controller.signal,AbortSignal.timeout(budget)]);
      if(remoteRuntime){await verifyRemote();await onPhase?.('RUNNING');guard();}
      const result=await collabApi(request.action.slice(8),request.args,{signal,factorCeilings,chatRuntime,chatAgent,...(remoteRuntime?{remote:{sessionId:agentSession,taskId:remoteTask}}:{})});
      if(remoteRuntime)await verifyRemote();
@@ -242,7 +246,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    safeAudit(event('SUCCESS',null,{bytes:result?.bytes??null}));
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
-   const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:'IO_ERROR';
+   const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:error.name==='TimeoutError'?'TIMEOUT':error.name==='AbortError'?'CANCELLED':'IO_ERROR';
    const uncertain=mutating||code==='UNKNOWN_OUTCOME';
    const status=uncertain?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
    try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs'}));}catch{/* no false success */}

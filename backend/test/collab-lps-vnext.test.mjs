@@ -545,6 +545,34 @@ test('S6: PostgreSQL 16 migration 020 idempotency, AUTONOMOUS >16 agents, renew_
   assert.equal(await rtStore.renew({taskId:'t-root',agentId:'main',fence:readBack.tasks[0].fence,generation:1},opRenew),'REPLAYED');
   await assert.rejects(()=>rtStore.renew({taskId:'t-root',agentId:'main',fence:readBack.tasks[0].fence+1,generation:1},opRenew),{code:'IDEMPOTENCY_CONFLICT'});
   await assert.rejects(()=>rtStore.renew({taskId:'t-root',agentId:'main',fence:readBack.tasks[0].fence+1,generation:1}),{code:'STALE_FENCING_TOKEN'});
+  // DB021 is additive and idempotent; existing DB020 trees remain fixed.
+  for(const name of ['008_chat_quota.sql','009_ai_profile.sql','021_collab_renewable_time.sql']){
+   const sql=fs.readFileSync(path.join(rootDir,'db',name),'utf8');await a.query(sql);await a.query(sql);
+  }
+  assert.equal((await b.query('SELECT cluster_o2_collab_runtime.renewable_time_version() AS v')).rows[0].v,1);
+  const {createReadOnlyRuntime}=await import('../src/collab-readonly.mjs');
+  const {createBrowserRuntime}=await import('../src/collab-browser-runtime.mjs');
+  const rid=crypto.randomUUID(),room=crypto.randomUUID();
+  const rs=createSessionRuntimeStore({query:(sql,args)=>b.query(sql,args).then(r=>r.rows),sessionHash:sessHash,verifiedActorId:actorId,treeId:rid,encryptionKey:'e'.repeat(64)});
+  let tick=Date.now();const clock=()=>tick;
+  await createReadOnlyRuntime({store:rs,actorId,treeId:rid,clock,model:async()=>assert.fail('unexpected')}).create({prompt:'renewable',budget:10000,profileLevel:'INF',mode:'AUTONOMOUS',originRoomId:room,renewableTime:true});
+  const first=await rs.read(),rt=createBrowserRuntime({store:rs,actorId,treeId:rid,clock});
+  tick+=1000;const {scope}=await rt.claim();
+  const second=await rs.read();assert.ok(second.deadline>first.deadline);assert.equal(second.timeProgress.seq,1);
+  let forged=structuredClone(second);forged.revision++;forged.deadline+=1000;
+  assert.equal(await rs.commit(second.revision,forged,{type:'TASK_LEASE_RENEWED'}),'COLLAB_INVALID_RUNTIME');
+  const one={requestId:crypto.randomUUID(),taskId:scope.modelRunId,roomId:rid,profileLevel:'INF',round:1};
+  await rt.beginModel(scope,one);await rt.markModelSubmitted(scope,one);await rt.finishModel(scope,one,'READY',{total_tokens:40,input_tokens:20,output_tokens:20});
+  await a.query("INSERT INTO cluster_o2_chat.ai_tasks(actor,id,room,snapshot,expires_at,state,rounds) VALUES($1,$2,$3,'{}',now()-interval '1 second','READY',1)",[actorId,scope.modelRunId,rid]);
+  const two={...one,round:2,requestId:crypto.randomUUID()};await rt.beginModel(scope,two);
+  const renew="SELECT cluster_o2_collab_runtime.renew_session_chat_work($1,$2,$3,$4,$5,$6,$7,$8,$9) AS ok";
+  const args=[sessHash,rid,scope.taskId,scope.agentId,scope.fence,scope.generation,scope.modelRunId,two.requestId,2];
+  const wrong=[...args];wrong[4]++;
+  assert.equal((await b.query(renew,wrong)).rows[0].ok,false);
+  assert.equal((await b.query(renew,args)).rows[0].ok,true);
+  assert.ok((await a.query("SELECT expires_at>now() AS live FROM cluster_o2_chat.ai_tasks WHERE actor=$1 AND id=$2",[actorId,scope.modelRunId])).rows[0].live);
+  await assert.rejects(b.query('SELECT * FROM cluster_o2_chat.ai_tasks'),/permission denied/);
+
  }finally{
   await Promise.allSettled([a?.end(),b?.end()]);
   if(created)await admin.query('DROP DATABASE IF EXISTS '+fixture).catch(()=>{});

@@ -42,6 +42,15 @@ export function makeStore(sql,runtimeKey) {
       const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.renew_session_tree(text,text,text,text,bigint,bigint,uuid,text)'),'EXECUTE'),false) AS ready");
       return r?.ready===true;
     },
+    async collabRenewableReady(){
+      const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.renewable_time_version()'),'EXECUTE'),false) AS ready");
+      return r?.ready===true;
+    },
+    async renewCollabChatWork({sessionHash,treeId,scope,body}){
+      const [r]=await query('SELECT cluster_o2_collab_runtime.renew_session_chat_work($1,$2,$3,$4,$5::bigint,$6::bigint,$7::uuid,$8::uuid,$9::integer) AS renewed',
+        [sessionHash,treeId,scope.taskId,scope.agentId,String(scope.fence),String(scope.generation),body.taskId,body.requestId,body.round]);
+      return r?.renewed===true;
+    },
     collabRuntime:spec=>createSessionRuntimeStore({query,...spec,encryptionKey:runtimeKey}),
     admin:databaseAdminStore(query),
     agent:agentStore(query,recordSystemEvents),

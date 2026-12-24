@@ -138,3 +138,32 @@ test('two delegated image tasks use the scoped Worker route, keep image receipts
  assert.equal(logs.length,2);assert.ok(logs.every(e=>e.attributes.tree_id===tree.id&&e.attributes.agent_id&&e.chain_run_id));
  assert.equal(JSON.stringify(done.tree).includes('fixture-key'),false);
 });
+
+test('runtime launch returns before model completion, observes settlement and deduplicates active tree',async()=>{
+ const stores=new Map();const db={session:async()=>actor,collabReady:async()=>true,collabAutonomousReady:async()=>true,collabRenewableReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  chatUsage:async()=>assert.fail('BYOK must not use shared quota'),
+  beginChatRound:async x=>({decision:'OK',snapshot:x.snapshot,remainingMs:90000}),finishChatRound:async()=>true};
+ let release,entered;const gate=new Promise(r=>{release=r}),provider=new Promise(r=>{entered=r});let calls=0;
+ const fetcher=async(url)=>{
+  if(url.endsWith('/input_tokens'))return Response.json({input_tokens:20});
+  calls++;entered();await gate;
+  return sse([{type:'response.output_text.delta',delta:'done'},{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{total_tokens:40,input_tokens:20,output_tokens:20}}}]);
+ };
+ const api=async(body,signal,stream=false)=>{
+  const response=await collabRoute(req(body),env,db,{fetcher});
+  if(stream)return response;
+  const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error),{code:data.error});return data;
+ };
+ const created=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:4000,profileLevel:'L3'});
+ const id=created.tree.id,lifecycle=new AbortController();
+ const runner=createBrowserCollabRunner({actorId:actor.id,roomId,config:{model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'L3'},profileSnapshot,api,lifecycleSignal:lifecycle.signal,tool:async()=>assert.fail('unexpected tool')});
+ try{
+  const receipt=await runner.start(id);assert.equal(receipt.executionStatus,'RUNNING');assert.equal(receipt.renewableTime,true);
+  await provider;
+  assert.equal((await runner.start(id)).accepted,true);assert.equal(calls,1);
+  assert.equal((await api({op:'inspect',treeId:id,originRoomId:roomId})).tree.tasks[0].state,'RUNNING');
+  release();
+  const [joined]=await runner.joinStarted();assert.equal(joined.value.executionStatus,'SUCCEEDED');assert.equal(calls,1);
+ }finally{release();lifecycle.abort()}
+});

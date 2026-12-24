@@ -121,7 +121,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
         if(op==='run'&&!remote&&chatRuntime?.run){
           const inspected=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'inspect',actorId:account.id,treeId:body.treeId,originRoomId:chatAgent?.roomId}),signal});
           const data=await inspected.json();if(!inspected.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
-          if(data.tree?.mode==='AUTONOMOUS')return chatRuntime.run(body.treeId,{signal});
+          if(data.tree?.mode==='AUTONOMOUS')return typeof chatRuntime.start==='function'?chatRuntime.start(body.treeId,{signal,inspected:data.tree}):chatRuntime.run(body.treeId,{signal,inspected:data.tree});
          }
          const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(op==='run'?360000:10000)]):AbortSignal.timeout(op==='run'?360000:10000)});
         let data;try{data=await response.json()}catch{throw Object.assign(Error('COLLAB_RESPONSE_INVALID'),{code:'COLLAB_RESPONSE_INVALID'})}if(!response.ok){const code=typeof data.error==='string'?data.error:data.error?.code||'COLLAB_RUNTIME_UNAVAILABLE';throw Object.assign(Error(code),{code})}

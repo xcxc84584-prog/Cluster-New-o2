@@ -4,6 +4,7 @@
 // checkpointing. Only identity (scope), parent/child lineage, and isolated
 // task context differ. All permissions remain strictly enforced by the caller.
 import {isByok} from '../core/ai-profile.mjs';
+import {COLLAB_LIFECYCLE_POLICY} from '../core/ai-main-core.mjs';
 import {parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {parseArtifactCommand} from '../artifact/cli.mjs';
 import {createChatLinker} from '../chat/linker.mjs';
@@ -143,6 +144,7 @@ export function createUnifiedAgentExecutor({
     messages:seededMessages,
     config,
     signal:combinedSignal,
+    renewableScope:scope?.renewableTime===true,
     runId,
     snapshot,
     resume,
@@ -216,14 +218,15 @@ export function createUnifiedAgentExecutor({
 // The browser is the only holder of the bound BYOK configuration and local
 // mounts. The server claims/fences tasks and settles provider usage; no browser
 // supplied model usage or arbitrary tree snapshot is accepted.
-export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifact,plugin,audit,onEvent,profileSnapshot,guard=()=>{}}){
+export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifact,plugin,audit,onEvent,profileSnapshot,lifecycleSignal=null,guard=()=>{}}){
  const fail=code=>Object.assign(Error(code),{code});
- const active=new Map();
- async function run(treeId,{signal=null}={}){
+ const active=new Map(),background=new Map();
+ async function run(treeId,{signal=null,inspected=null}={}){
   if(active.has(treeId))return active.get(treeId);
+  signal=linkAbortSignals(signal,lifecycleSignal);
   if(!config?.key||!isByok(config.model))throw fail('COLLAB_BYOK_REQUIRED');
   const promise=(async()=>{
-   const initial=(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
+   const initial=inspected??(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
    if(initial?.mode!=='AUTONOMOUS'||initial.originRoomId!==roomId)throw fail('COLLAB_AUTHORITY_REQUIRED');
    const outcomes=[];
    async function execute(claim){
@@ -257,7 +260,8 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
    // Parallel slots are claimed atomically on the server. No whole-tree
    // snapshot is submitted by the browser; the parent WAITING lease is freed.
    let schedulingError=null;
-   for(let wave=0;wave<64;wave++){
+   for(let wave=0;;wave++){
+    if(wave>0&&wave%COLLAB_LIFECYCLE_POLICY.schedulerYieldEvery===0)await new Promise(resolve=>setTimeout(resolve,0));
     guard();signal?.throwIfAborted();
     const batch=[];
     for(let i=0;i<Math.max(1,initial.limits.maxConcurrentAgents);i++){
@@ -286,5 +290,23 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
   active.set(treeId,promise);
   try{return await promise}finally{active.delete(treeId)}
  }
- return Object.freeze({run});
+ // A control command may launch the browser runner without waiting for all
+ // child tasks. Its lifetime is the originating execution, not that command.
+ async function start(treeId,{signal=null,inspected=null}={}){
+  guard();signal?.throwIfAborted();lifecycleSignal?.throwIfAborted();
+  if(!config?.key||!isByok(config.model))throw fail('COLLAB_BYOK_REQUIRED');
+  if(active.has(treeId))return {runtimeEnabled:true,treeId,executionStatus:'RUNNING',accepted:true};
+  const initial=inspected??(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
+  if(initial?.mode!=='AUTONOMOUS'||initial.originRoomId!==roomId||initial.id!==treeId)throw fail('COLLAB_AUTHORITY_REQUIRED');
+  const work=run(treeId,{signal:lifecycleSignal??signal,inspected:initial});
+  const observed=work.then(value=>({value}),error=>({error}));
+  background.set(treeId,observed);
+  return {runtimeEnabled:true,treeId,executionStatus:'RUNNING',accepted:true,renewableTime:initial.renewableTime===true,workDeadline:initial.deadline};
+ }
+ async function joinStarted(){
+  const current=[...background.entries()];const results=await Promise.all(current.map(async ([treeId,work])=>({treeId,...await work})));
+  for(const [treeId,work] of current)if(background.get(treeId)===work)background.delete(treeId);
+  return results;
+ }
+ return Object.freeze({run,start,joinStarted});
 }

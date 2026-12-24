@@ -108,6 +108,12 @@ const collabProfileRows=[
 export const COLLAB_PROFILE_FACTORS=Object.freeze(Object.fromEntries(PROFILE_LEVELS.map((level,i)=>[level,
  Object.freeze({...Object.fromEntries(collabProfileKeys.map((key,j)=>[key,collabProfileRows[i][j]])),heartbeatSeconds:15,leaseSeconds:60})])));
 
+// Renewable collaboration work horizons are a sliding inactivity window,
+ // not a total runtime cap. Actual provider/request/lease bounds still apply.
+export const COLLAB_LIFECYCLE_POLICY=Object.freeze({
+ version:1,minIdleWindowMs:2*minute,leaseSafetyMultiplier:2,maxWindowMs:24*60*minute,
+ schedulerYieldEvery:64,
+});
 // Static rendering limits are intentionally finite even at INF profile.
 export const DIAGRAM_POLICY=Object.freeze({sourceChars:20000,svgChars:700000,maxQueue:24,timeoutMs:15000,cacheBytes:2*MiB,cacheEntries:16,svgSourceChars:256000,svgNodes:1600,svgDepth:32,svgIntrinsicSide:4096});
 
@@ -183,7 +189,10 @@ export const IMAGINE_WEB_POLICY=Object.freeze({
  imagineTimeoutMs:60*second,
  imagineModelDefault:'gpt-image-2.6-flare',
  imagineModels:Object.freeze(['gpt-image-2.6-flare','gpt-image-2.6-sunburst','gpt-image-2.5-flare','gpt-image-2.5-sunburst','gpt-image-2.5-flare-2026-09-08','gpt-image-2.5-sunburst-2026-09-08','gpt-image-2','gpt-image-2-2026-04-21']),
- imagineWorkerResponseBytes:8*MiB,
+ imagineWorkerResponseBytes:8*MiB, // legacy JSON envelope only
+ imagineStreamBatchBytes:STORAGE_POLICY.attachmentPendingBytes,
+ imagineStreamMetadataBytes:256*KiB,
+ imagineStreamChunkBytes:TRANSFER_POLICY.chunkBytes,
  imagineWorkerConcurrent:2,
  imaginePromptMaxChars:1024,
  imagineReceiptLimit:256,
