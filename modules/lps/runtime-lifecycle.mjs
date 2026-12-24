@@ -13,6 +13,7 @@ export function selectLpsDevice(devices,{deviceId=null,capability=null,nowMs=Dat
   const d=list.find(x=>x.device_id===deviceId||x.id===deviceId);
   if(!d)throw lpsError('LPS_DEVICE_NOT_FOUND',`Device "${deviceId}" is not bound`);
   if(d.revoked||d.status==='UNBOUND')throw lpsError('LPS_DEVICE_REVOKED',`Device "${d.device_id}" has been unbound`);
+  if(d.status==='PENDING_BIND')throw lpsError('LPS_DEVICE_NOT_BOUND',`Device "${d.device_id}" is awaiting manual pairing confirmation`);
   if(isDeviceExpired(d,nowMs))throw lpsError('LPS_DEVICE_EXPIRED',`Device "${d.device_id}" runtime expired`);
   if(!isDeviceOnline(d,nowMs))throw lpsError('LPS_DEVICE_OFFLINE',`Device "${d.device_id}" is offline`);
   if(capability&&Array.isArray(d.capabilities)&&!d.capabilities.includes(capability)){
@@ -25,13 +26,15 @@ export function selectLpsDevice(devices,{deviceId=null,capability=null,nowMs=Dat
   return d;
  }
  const candidates=list.filter(d=>{
-  if(d.revoked||d.status==='UNBOUND'||isDeviceExpired(d,nowMs)||!isDeviceOnline(d,nowMs))return false;
+  if(d.revoked||d.status==='UNBOUND'||d.status==='PENDING_BIND'||isDeviceExpired(d,nowMs)||!isDeviceOnline(d,nowMs))return false;
   if(capability&&Array.isArray(d.capabilities)&&!d.capabilities.includes(capability))return false;
   return true;
  });
  if(!candidates.length){
   const anyRevoked=list.some(d=>d.revoked||d.status==='UNBOUND');
+  const anyPending=list.some(d=>!d.revoked&&d.status==='PENDING_BIND'&&!isDeviceExpired(d,nowMs));
   const anyExpired=list.some(d=>!d.revoked&&isDeviceExpired(d,nowMs));
+  if(anyPending)throw lpsError('LPS_DEVICE_NOT_BOUND','Bound device confirmation is pending');
   if(anyExpired)throw lpsError('LPS_DEVICE_EXPIRED','All bound devices have expired');
   if(anyRevoked&&list.length===1)throw lpsError('LPS_DEVICE_REVOKED','Bound device has been unbound');
   throw lpsError('LPS_DEVICE_OFFLINE','No online bound LPS device available');

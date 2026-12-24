@@ -121,12 +121,12 @@ export const MINDMAP_COMMANDS=Object.freeze(Object.entries(mapSpecs).map(([path,
  description:Object.freeze(mapDescriptions[path]||['MindMap local graph','本機心智圖','Carte mentale locale','ローカルマップ','Mapa mental local','स्थानीय माइंडमैप'].map(x=>x+' · '+path))
 })));
 const lpsSystemSpecs={
- register:[['id'],['name','description','source'],null],
+ register:[['id'],['name','description','source','executable','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
  unregister:[['id'],[],null],
  list:[[],['filter','query'],null],
  inspect:[['id'],[],null],
  status:[[],['device'],null],
- execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id'],'X'],
+ execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision'],'X'],
 };
 const lpsSystemDescriptions={
  register:['Register an LPS ROOT command with a one-time permission snapshot','註冊 LPS ROOT 命令（一次性複製權限快照）','Enregistrer une commande ROOT LPS (instantané unique des droits)','LPS ROOT コマンドを登録（登録時に権限スナップショットを複製）','Registrar comando ROOT LPS (instantánea única de permisos)','LPS ROOT कमांड पंजीकृत करें (एक बार अनुमति स्नैपशॉट)'],

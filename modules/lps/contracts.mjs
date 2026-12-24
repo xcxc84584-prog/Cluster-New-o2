@@ -4,6 +4,7 @@ import {sha256} from '../stream/vendor/sha256.mjs';
 
 export const LPS_PROTOCOL_VERSION=LPS_POLICY.protocolVersion;
 export const LPS_MODES=Object.freeze(['AUTO','QUERY','DENY']);
+export const LPS_DEVICE_STATES=Object.freeze(['PENDING_BIND','ONLINE','OFFLINE','STOPPED','EXPIRED','UNBOUND']);
 export const LPS_TASK_STATES=Object.freeze(['QUEUED','CLAIMED','RUNNING','STREAMING','COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME']);
 const ROOT_ID_RE=/^[a-z][a-z0-9_-]{0,63}$/;
 const UUID_RE=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -23,6 +24,9 @@ export function validateLocalPort(value){
  const n=typeof value==='number'?value:typeof value==='string'&&/^\d+$/.test(value.trim())?Number(value.trim()):NaN;
  if(!Number.isInteger(n)||n<LPS_POLICY.localPortMin||n>LPS_POLICY.localPortMax){
   throw lpsError('LPS_INVALID_PORT',`Port must be an integer between ${LPS_POLICY.localPortMin} and ${LPS_POLICY.localPortMax}`);
+ }
+ if(Array.isArray(LPS_POLICY.blockedPorts)&&LPS_POLICY.blockedPorts.includes(n)){
+  throw lpsError('LPS_BLOCKED_PORT',`Port ${n} is restricted by browser security policy`);
  }
  return n;
 }
@@ -52,7 +56,7 @@ export function redactSensitive(value,depth=0){
  if(typeof value==='string'){
   return value
    .replace(/Bearer\s+[A-Za-z0-9._~+/=-]{8,}/gi,'Bearer [REDACTED]')
-   .replace(/(?:lps_pair_|lps_dev_|sk-)[A-Za-z0-9._-]{6,}/gi,'[REDACTED]')
+   .replace(/(?:lps_pair_|lps_boot_|lps_bind_|lps_dev_|sk-)[A-Za-z0-9._-]{6,}/gi,'[REDACTED]')
    .replace(/([?&](?:token|secret|key|auth|signature)=)[^&\s]+/gi,'$1[REDACTED]');
  }
  if(Array.isArray(value))return value.slice(0,200).map(v=>redactSensitive(v,depth+1));
@@ -74,19 +78,23 @@ export function isDeviceExpired(device,nowMs=Date.now()){
 }
 
 export function isDeviceOnline(device,nowMs=Date.now()){
- if(!device||device.revoked||device.status==='STOPPED'||device.status==='UNBOUND'||isDeviceExpired(device,nowMs))return false;
+ if(!device||device.revoked||device.status==='PENDING_BIND'||device.status==='STOPPED'||device.status==='UNBOUND'||isDeviceExpired(device,nowMs))return false;
  if(!device.last_seen_at)return Boolean(device.online);
  const seen=Date.parse(device.last_seen_at);
  return Number.isFinite(seen)&&(nowMs-seen)<=LPS_POLICY.heartbeatStaleSec*1000;
 }
 
 export function createDeviceDto(raw={},nowMs=Date.now()){
- const revoked=Boolean(raw.revoked||raw.status==='UNBOUND');
- const expired=!revoked&&isDeviceExpired(raw,nowMs);
- const online=!revoked&&!expired&&isDeviceOnline(raw,nowMs);
+ const revoked=Boolean(raw.revoked||raw.revoked_at||raw.status==='UNBOUND');
+ const pending=raw.status==='PENDING_BIND';
+ const bindExpRaw=raw.bind_expires_at||raw.expires_at;
+ const bindExpired=pending&&(!bindExpRaw||!Number.isFinite(Date.parse(bindExpRaw))||Date.parse(bindExpRaw)<=nowMs);
+ const expired=!revoked&&(pending?bindExpired:isDeviceExpired(raw,nowMs));
+ const online=!revoked&&!pending&&!expired&&isDeviceOnline(raw,nowMs);
  const maxSessions=Number.isInteger(raw.max_sessions)&&raw.max_sessions>=1?Math.min(raw.max_sessions,LPS_POLICY.maxConcurrentSessionsPerDevice):LPS_POLICY.maxConcurrentSessionsPerDevice;
  const activeSessions=Number.isInteger(raw.active_sessions)&&raw.active_sessions>=0?raw.active_sessions:0;
- const status=revoked?'UNBOUND':raw.status==='STOPPED'?'STOPPED':expired?'EXPIRED':online?'ONLINE':'OFFLINE';
+ const status=revoked?'UNBOUND':raw.status==='STOPPED'?'STOPPED':expired?'EXPIRED':pending?'PENDING_BIND':online?'ONLINE':'OFFLINE';
+ const bound=!revoked&&(Boolean(raw.bound_at)||['ONLINE','OFFLINE','STOPPED'].includes(status));
  return Object.freeze({
   device_id:String(raw.device_id||raw.id||''),
   actor_id:String(raw.actor_id||''),
@@ -94,9 +102,13 @@ export function createDeviceDto(raw={},nowMs=Date.now()){
   protocol_version:negotiateProtocolVersion(raw.protocol_version||LPS_PROTOCOL_VERSION),
   local_port:Number.isInteger(raw.local_port)?raw.local_port:LPS_POLICY.defaultLocalPort,
   status,
+  bound,
   online,
   expired,
   revoked,
+  pairing_id:raw.pairing_id||null,
+  bind_expires_at:raw.bind_expires_at||null,
+  bound_at:raw.bound_at||null,
   active_sessions:activeSessions,
   max_sessions:maxSessions,
   capabilities:Object.freeze(Array.isArray(raw.capabilities)?raw.capabilities.filter(c=>typeof c==='string').slice(0,32):['powershell']),

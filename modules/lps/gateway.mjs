@@ -10,7 +10,7 @@ import {
  validateLocalPort,
  validateRootId,
 } from './contracts.mjs';
-import {parseLpsExecutionArgs,validateWorkingDirectory} from './registry.mjs';
+import {parseLpsExecutionArgs,resolveLpsExecutionPlan,validateWorkingDirectory} from './registry.mjs';
 import {selectLpsDevice} from './runtime-lifecycle.mjs';
 
 export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
@@ -36,14 +36,25 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
   listDevices:({signal}={})=>call('device.list',{},signal),
   startPairing:({durationMinutes=LPS_POLICY.defaultDurationMinutes,localPort=LPS_POLICY.defaultLocalPort,name='Windows Device',signal}={})=>
    call('pairing.issue',{duration_minutes:validateDurationMinutes(durationMinutes),local_port:validateLocalPort(localPort),name},signal),
-  completePairing:({pairingId,pairingToken,localPort,name,signal}={})=>
-   call('pairing.complete',{pairing_id:pairingId,pairing_token:pairingToken,local_port:validateLocalPort(localPort),...(name?{name}:{})},signal),
+  completePairing:({pairingId=null,pairingToken,localPort,name,signal}={})=>
+   call('pairing.complete',{...(pairingId?{pairing_id:pairingId}:{}),pairing_token:pairingToken,local_port:validateLocalPort(localPort),...(name?{name}:{})},signal),
   stopDevice:({deviceId,signal}={})=>call('device.stop',{device_id:deviceId},signal),
   reconnectDevice:({deviceId,durationMinutes=LPS_POLICY.defaultDurationMinutes,signal}={})=>
    call('device.reconnect',{device_id:deviceId,duration_minutes:validateDurationMinutes(durationMinutes)},signal),
   unbindDevice:({deviceId,signal}={})=>call('device.unbind',{device_id:deviceId},signal),
-  enqueueTask:({deviceId,commandId,args,workingDirectory,operationId,nonIdempotent,signal}={})=>
-   call('task.enqueue',{device_id:deviceId,command_id:commandId,args:args||{},working_directory:workingDirectory||null,operation_id:operationId||null,non_idempotent:Boolean(nonIdempotent)},signal),
+  enqueueTask:({deviceId,commandId,commandRevision=1,executable=null,argv=[],args,workingDirectory,timeoutSec=null,operationId,nonIdempotent,signal}={})=>
+   call('task.enqueue',{
+    device_id:deviceId,
+    command_id:commandId,
+    command_revision:commandRevision,
+    ...(executable?{executable}:{}),
+    argv:Array.isArray(argv)?argv:[],
+    args:args||{},
+    working_directory:workingDirectory||null,
+    ...(timeoutSec?{timeout_sec:timeoutSec}:{}),
+    operation_id:operationId||null,
+    non_idempotent:Boolean(nonIdempotent),
+   },signal),
   pollTask:({taskId,signal}={})=>call('task.poll',{task_id:taskId},signal),
   cancelTask:({taskId,signal}={})=>call('task.cancel',{task_id:taskId},signal),
   listTasks:({signal}={})=>call('task.list',{},signal),
@@ -67,6 +78,12 @@ export function createLpsGateway({
  onChange=()=>{},
 }){
  if(!store)throw new TypeError('LPS_GATEWAY_STORE_REQUIRED');
+
+ function parseOptionalJson(raw,code='LPS_INVALID_COMMAND'){
+  if(raw===undefined||raw===null||raw==='')return null;
+  if(typeof raw!=='string')return raw;
+  try{return JSON.parse(raw);}catch{throw lpsError(code,'Invalid JSON parameter');}
+ }
 
  function emitAudit({operationId,taskId,commandId,status,errorCode=null,durationMs=0,attributes={}}){
   try{
@@ -105,8 +122,11 @@ export function createLpsGateway({
    emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
    throw lpsError('COMMAND_DENIED',`LPS command "${cmdId}" is blocked`);
   }
-  const execArgs=parseLpsExecutionArgs(args.args);
-  const workingDir=validateWorkingDirectory(args['working-dir']);
+  const plan=resolveLpsExecutionPlan(spec,args.args,{
+   workingDirectory:args['working-dir'],
+   expectedRevision:args['command-revision']??null,
+  });
+  const workingDir=plan.working_directory;
   const gitRepo=validateWorkingDirectory(args['git-repo']);
   const nonIdempotent=args['non-idempotent']==='yes'||args['non-idempotent']==='true';
   const reqId=args['operation-id']||opId;
@@ -117,7 +137,7 @@ export function createLpsGateway({
    const decision=await (ctx.approve||approve)({
     kind:'lps-command',
     onceOnly:true,
-    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,device:args.device??null,working_directory:workingDir}},
+    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,device:args.device??null,working_directory:workingDir}},
     id:opId,
     actorId,
     agentSession:ctx.agentSession||null,
@@ -150,21 +170,26 @@ export function createLpsGateway({
    if(conflictGuard&&gitRepo){
     worktreePlan=conflictGuard.prepareGitWorktreePlan({deviceId:selected.device_id,sessionId:sessionLeaseId,repoPath:gitRepo,branch:args.branch||'HEAD'});
    }
-   emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status:'STARTED',attributes:{device_id:selected.device_id,working_directory:worktreePlan?.worktreeDir||workingDir}});
+   const effectiveWorkDir=worktreePlan?.worktreeDir||workingDir;
+   emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,status:'STARTED',attributes:{device_id:selected.device_id,executable:plan.executable,working_directory:effectiveWorkDir}});
 
    await ctx.onPhase?.('LPS_EXECUTING');
    await ctx.onProgress?.({phase:'LPS_EXECUTING',tool:'lps',action:cmdId,state:'running'});
    const enqueued=await client.enqueueTask({
     deviceId:selected.device_id,
-    commandId:cmdId,
-    args:execArgs,
-    workingDirectory:worktreePlan?.worktreeDir||workingDir,
+    commandId:plan.command_id,
+    commandRevision:plan.command_revision,
+    executable:plan.executable,
+    argv:[...plan.argv],
+    args:plan.args,
+    workingDirectory:effectiveWorkDir,
+    timeoutSec:plan.timeout_sec,
     operationId:reqId,
     nonIdempotent,
     signal:ctx.signal,
    });
    const remoteTaskId=enqueued.task_id;
-   const pollDeadline=now()+LPS_POLICY.defaultTaskTimeoutSec*1000;
+   const pollDeadline=now()+plan.timeout_sec*1000;
    let task=enqueued;
    while(!['COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME'].includes(task.state)){
     if(ctx.signal?.aborted){
@@ -196,13 +221,13 @@ export function createLpsGateway({
     actor_id:actorId||'',
     agent_id:ctx.agentSession||null,
     command:cmdId,
-    working_directory:worktreePlan?.worktreeDir||workingDir,
+    working_directory:effectiveWorkDir,
     started_at:new Date(started).toISOString(),
     finished_at:finishedAt,
     status:task.state,
     exit_code:task.exit_code??null,
    });
-   const durationMs=now()-started;
+   const durationMs=Number.isFinite(task.duration_ms)?task.duration_ms:(now()-started);
    const auditStatus=task.state==='COMPLETED'?'SUCCESS':task.state==='CANCELLED'?'CANCELLED':task.state==='UNKNOWN_OUTCOME'?'UNKNOWN_OUTCOME':'ERROR';
    emitAudit({
     operationId:opId,
@@ -216,8 +241,10 @@ export function createLpsGateway({
      session_id:task.session_id||null,
      signature_id:signature.signature_id,
      signature_digest:signature.digest,
+     command_revision:plan.command_revision,
+     executable:plan.executable,
      exit_code:task.exit_code??null,
-     working_directory:worktreePlan?.worktreeDir||workingDir,
+     working_directory:effectiveWorkDir,
      stdout:redactSensitive(String(task.stdout||'')).slice(0,4096),
      stderr:redactSensitive(String(task.stderr||'')).slice(0,4096),
     },
@@ -233,8 +260,10 @@ export function createLpsGateway({
     device_id:selected.device_id,
     session_id:task.session_id||null,
     command:cmdId,
+    command_revision:plan.command_revision,
     state:task.state,
     exit_code:task.exit_code??0,
+    duration_ms:durationMs,
     stdout:redactSensitive(String(task.stdout||'')),
     stderr:redactSensitive(String(task.stderr||'')),
     signature,
@@ -261,6 +290,12 @@ export function createLpsGateway({
     name:args.name,
     description:args.description,
     sourceCommand:args.source||null,
+    executable:args.executable??null,
+    fixedArgs:parseOptionalJson(args['fixed-args']),
+    argSchema:parseOptionalJson(args['arg-schema']),
+    defaultWorkingDirectory:args['working-dir']??null,
+    allowedWorkingDirectories:parseOptionalJson(args['allowed-dirs'],'LPS_INVALID_PATH'),
+    timeoutSec:args['timeout-sec']??null,
     resolveSourcePermission:ctx.resolveWpsPermission||null,
     registeredBy:ctx.agentSession||actorId||'owner',
    });

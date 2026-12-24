@@ -253,10 +253,12 @@ export const LPS_POLICY=Object.freeze({
  maxCommandsPerActor:256,
  maxOutputBytes:MiB,
  pairingTokenTtlSec:600,
+ bindTokenTtlSec:600,
  heartbeatStaleSec:45,
  defaultTaskTimeoutSec:300,
  maxTaskTimeoutSec:1800,
  localPortMin:1024,
  localPortMax:65535,
  defaultLocalPort:8765,
+ blockedPorts:Object.freeze([1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080]),
 });

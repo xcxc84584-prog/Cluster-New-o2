@@ -30,6 +30,12 @@ export function migrateLpsStore(raw){
     description:spec.description,
     permission:mode,
     inherited_from:spec.source_command,
+    executable:spec.executable,
+    fixed_args:[...spec.fixed_args],
+    arg_schema:{...spec.arg_schema},
+    default_working_directory:spec.default_working_directory,
+    allowed_working_directories:[...spec.allowed_working_directories],
+    timeout_sec:spec.timeout_sec,
     registered_at:item.registered_at||new Date(0).toISOString(),
     registered_by:item.registered_by||'legacy',
     revision:Number.isInteger(item.revision)&&item.revision>=1?item.revision:1,
@@ -43,16 +49,36 @@ export function migrateLpsStore(raw){
  return {
   schema:1,
   revision:parsed.revision,
-  commands:parsed.commands.map(c=>({
-   id:validateRootId(c.id),
-   name:String(c.name||c.id),
-   description:String(c.description||''),
-   permission:VALID_MODE.has(c.permission)?c.permission:'QUERY',
-   inherited_from:c.inherited_from??null,
-   registered_at:c.registered_at||new Date(0).toISOString(),
-   registered_by:c.registered_by||null,
-   revision:Number.isInteger(c.revision)&&c.revision>=1?c.revision:1,
-  })),
+  commands:parsed.commands.map(c=>{
+   const spec=validateLpsRootSpec({
+    id:c.id,
+    name:c.name||c.id,
+    description:c.description||'',
+    source_command:c.inherited_from??c.source_command??null,
+    executable:c.executable??null,
+    fixed_args:c.fixed_args??null,
+    arg_schema:c.arg_schema??null,
+    default_working_directory:c.default_working_directory??null,
+    allowed_working_directories:c.allowed_working_directories??null,
+    timeout_sec:c.timeout_sec??null,
+   });
+   return {
+    id:spec.id,
+    name:spec.name,
+    description:spec.description,
+    permission:VALID_MODE.has(c.permission)?c.permission:'QUERY',
+    inherited_from:spec.source_command,
+    executable:spec.executable,
+    fixed_args:[...spec.fixed_args],
+    arg_schema:{...spec.arg_schema},
+    default_working_directory:spec.default_working_directory,
+    allowed_working_directories:[...spec.allowed_working_directories],
+    timeout_sec:spec.timeout_sec,
+    registered_at:c.registered_at||new Date(0).toISOString(),
+    registered_by:c.registered_by||null,
+    revision:Number.isInteger(c.revision)&&c.revision>=1?c.revision:1,
+   };
+  }),
  };
 }
 
@@ -79,8 +105,33 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
   }
  }
 
- function register({id,name,description='',sourceCommand=null,resolveSourcePermission=null,registeredBy=null,expectedRevision=null}={}){
-  const spec=validateLpsRootSpec({id,name,description,source_command:sourceCommand});
+ function register({
+  id,
+  name,
+  description='',
+  sourceCommand=null,
+  executable=null,
+  fixedArgs=null,
+  argSchema=null,
+  defaultWorkingDirectory=null,
+  allowedWorkingDirectories=null,
+  timeoutSec=null,
+  resolveSourcePermission=null,
+  registeredBy=null,
+  expectedRevision=null,
+ }={}){
+  const spec=validateLpsRootSpec({
+   id,
+   name,
+   description,
+   source_command:sourceCommand,
+   executable,
+   fixed_args:fixedArgs,
+   arg_schema:argSchema,
+   default_working_directory:defaultWorkingDirectory,
+   allowed_working_directories:allowedWorkingDirectories,
+   timeout_sec:timeoutSec,
+  });
   const doc=read();
   checkRevision(doc,expectedRevision);
   // Idempotent duplicate protection: NEVER overwrite existing permission or metadata.
@@ -106,6 +157,12 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
    description:spec.description,
    permission:snapshotMode,
    inherited_from:spec.source_command,
+   executable:spec.executable,
+   fixed_args:[...spec.fixed_args],
+   arg_schema:{...spec.arg_schema},
+   default_working_directory:spec.default_working_directory,
+   allowed_working_directories:[...spec.allowed_working_directories],
+   timeout_sec:spec.timeout_sec,
    registered_at:new Date(now()).toISOString(),
    registered_by:registeredBy?String(registeredBy):null,
    revision:1,
