@@ -136,3 +136,19 @@ jobs:
           node-version: '22'
       - run: python3 scripts/build.py --worker-only
       - run: node scripts/code-editor-large-benchmark.mjs
+  windows-lps:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python scripts/build.py --worker-only
+      - run: node tests/lps_windows_e2e.mjs
+

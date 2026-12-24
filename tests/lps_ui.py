@@ -169,21 +169,24 @@ def main():
                 remaining_wps = page.evaluate("""id => globalThis.createUserLog(id).read().filter(e=>e.plugin_id==='command-core').length""", actor_id)
                 assert remaining_wps == 1
 
-                # Settings tab: MCP URL + independent scroll frame + Bind Device modal.
+                # Settings tab: MCP URL + no MCP scroll + single-row device head + two-step manual pairing.
                 page.locator('#lpsHost .wps-tabs button[data-tab="settings"]').click()
                 expect(page.locator('#lpsHost [data-id="mcpurl"]')).to_have_value(origin + "/mcp")
                 assert page.locator('#lpsHost [data-id="deviceList"]').evaluate("e=>getComputedStyle(e).overflowY") == "auto"
-                mcp_top = page.locator('#lpsHost .lps-card-mcp').bounding_box()["y"]
+                mcp_card = page.locator('#lpsHost .lps-card-mcp')
+                assert mcp_card.evaluate("e=>getComputedStyle(e).overflowY!=='auto'&&e.scrollHeight<=e.clientHeight+1")
+                mcp_top = mcp_card.bounding_box()["y"]
+
                 page.locator('#lpsHost [data-id="bindDevice"]').click()
                 pair_dlg = page.locator('#lpsHost [data-id="pairDialog"]')
                 expect(pair_dlg).to_be_visible()
                 expect(pair_dlg.locator('#lps-duration')).to_have_value("60")
-                # Reject invalid custom duration (0 and 1441).
+                # Reject invalid custom duration (1441).
                 pair_dlg.locator('#lps-duration').select_option("custom")
                 pair_dlg.locator('#lps-custom-duration').fill("1441")
                 pair_dlg.locator('[data-id="downloadCmd"]').click()
                 expect(pair_dlg.locator('[data-id="pairStatus"]')).to_contain_text("LPS_INVALID_DURATION")
-                # Valid custom duration 30 -> downloads verified CMD with SHA-256.
+                # Valid custom duration 30 -> downloads verified CMD with bootstrap token only (NO bind token!).
                 pair_dlg.locator('#lps-custom-duration').fill("30")
                 with page.expect_download() as cmd_dl_info:
                     pair_dlg.locator('[data-id="downloadCmd"]').click()
@@ -192,25 +195,92 @@ def main():
                 cmd_text = Path(cmd_dl.path()).read_text(encoding="utf-8")
                 manifest = context.request.get(origin + "/assets/lps/runtime-manifest.json").json()
                 assert manifest["sha256"] in cmd_text
-                # Extract pairing token from downloaded CMD (simulates user reading CMD output).
-                token_line = [ln for ln in cmd_text.splitlines() if ln.startswith("echo Pairing Token: ")][0]
-                pairing_token = token_line.split("echo Pairing Token: ", 1)[1].strip()
-                pair_dlg.locator('#lps-pair-port').fill("8765")
-                pair_dlg.locator('#lps-pair-token').fill(pairing_token)
-                pair_dlg.locator('[data-id="submitPair"]').click()
-                expect(pair_dlg).to_be_hidden()
+                assert "lps_bind_" not in cmd_text
+                boot_line = [ln for ln in cmd_text.splitlines() if 'set "LPS_BOOTSTRAP_TOKEN=' in ln][0]
+                bootstrap_token = boot_line.split('set "LPS_BOOTSTRAP_TOKEN=', 1)[1].rstrip('"')
+                pid_line = [ln for ln in cmd_text.splitlines() if 'set "LPS_PAIRING_ID=' in ln][0]
+                pairing_id = pid_line.split('set "LPS_PAIRING_ID=', 1)[1].rstrip('"')
+
+                # Simulate Windows runtime registering via outbound HTTPS -> must appear as PENDING_BIND (NOT bound/online!).
+                bind_token = "lps_bind_" + "a" * 48
+                reg_resp = page.evaluate("""async ([pid, btok, bindTok]) => {
+                    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bindTok));
+                    const hex = [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+                    const r = await fetch('/api/v1/lps/device/register', {
+                        method: 'POST', headers: {'Content-Type':'application/json'},
+                        body: JSON.stringify({pairing_id:pid, bootstrap_token:btok, bind_token_digest:hex, local_port:8765, name:'UI Test PC'}),
+                    });
+                    return {status:r.status, json:await r.json()};
+                }""", [pairing_id, bootstrap_token, bind_token])
+                assert reg_resp["status"] == 200 and reg_resp["json"]["output"]["status"] == "PENDING_BIND", reg_resp
+                page.locator('#lpsHost [data-id="pairClose"]').click()
+                page.locator('#lpsHost [data-id="refreshDevices"]').click()
                 device_row = page.locator('#lpsHost .lps-device-row').first
                 expect(device_row).to_be_visible()
+                expect(device_row.locator(".lps-device-badge")).to_have_text("待綁定")
+
+                # Open Complete Bind -> wrong port & wrong token fail clearly; valid pair binds to ONLINE.
+                device_row.get_by_role("button", name="完成綁定").click()
+                expect(pair_dlg).to_be_visible()
+                pair_dlg.locator('#lps-pair-port').fill("8799")
+                pair_dlg.locator('#lps-pair-token').fill(bind_token)
+                pair_dlg.locator('[data-id="submitPair"]').click()
+                expect(pair_dlg.locator('[data-id="pairStatus"]')).to_contain_text("LPS_PORT_MISMATCH")
+                pair_dlg.locator('#lps-pair-port').fill("8765")
+                pair_dlg.locator('#lps-pair-token').fill("lps_bind_" + "0" * 48)
+                pair_dlg.locator('[data-id="submitPair"]').click()
+                expect(pair_dlg.locator('[data-id="pairStatus"]')).to_contain_text("LPS_PAIRING_INVALID")
+                pair_dlg.locator('#lps-pair-token').fill(bind_token)
+                pair_dlg.locator('[data-id="submitPair"]').click()
+                expect(pair_dlg).to_be_hidden()
                 expect(device_row.locator(".lps-device-badge")).to_have_text("在線")
-                assert abs(page.locator('#lpsHost .lps-card-mcp').bounding_box()["y"] - mcp_top) <= 1
-                # Stop -> Reconnect -> Unbind.
-                device_row.get_by_role("button", name="停止").click()
-                expect(device_row.locator(".lps-device-badge")).to_have_text("已停止")
-                device_row.get_by_role("button", name="重連").click()
-                expect(device_row.locator(".lps-device-badge")).to_have_text("在線")
-                device_row.get_by_role("button", name="解除綁定").click()
+                assert abs(mcp_card.bounding_box()["y"] - mcp_top) <= 1
+
+                # V10 layout check (PRD-41) across 375px, 768px, 1280px with 6 devices scrolling independently.
+                for idx in range(5):
+                    iss = page.evaluate("""async i => (await (await fetch('/api/v1/lps',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'pairing.issue',duration_minutes:60,local_port:8800+i,name:'Scroll PC '+i})})).json()).output""", idx)
+                    btok = "lps_bind_" + str(idx + 1) * 48
+                    page.evaluate("""async ([iss, bt, i]) => {
+                        const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(bt));
+                        const hex = [...new Uint8Array(buf)].map(b=>b.toString(16).padStart(2,'0')).join('');
+                        await fetch('/api/v1/lps/device/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairing_id:iss.pairing_id,bootstrap_token:iss.bootstrap_token,bind_token_digest:hex,local_port:8800+i,name:'Scroll PC '+i})});
+                    }""", [iss, btok, idx])
+                page.locator('#lpsHost [data-id="refreshDevices"]').click()
+                expect(page.locator('#lpsHost .lps-device-row')).to_have_count(6)
+                for vp in ({"width": 375, "height": 760}, {"width": 768, "height": 1024}, {"width": 1280, "height": 800}):
+                    page.set_viewport_size(vp)
+                    head_ok = page.locator('#lpsHost .lps-device-head').evaluate("""e=>{
+                        const h = e.querySelector('h3').getBoundingClientRect();
+                        const btns = [...e.querySelectorAll('button')].map(b=>b.getBoundingClientRect());
+                        const hr = e.getBoundingClientRect();
+                        return btns.every(b=>Math.abs((b.top+b.height/2)-(h.top+h.height/2))<=4)
+                            && btns[btns.length-1].right <= hr.right + 2
+                            && btns[0].left >= h.right - 2;
+                    }""")
+                    assert head_ok, f"Device head wrapping/overlap at {vp}"
+                page.set_viewport_size({"width": 1280, "height": 640})
+                mcp_before = mcp_card.bounding_box()["y"]
+                head_before = page.locator('#lpsHost .lps-device-head').bounding_box()["y"]
+                dev_scroll = page.locator('#lpsHost [data-id="deviceList"]').evaluate("""e=>{
+                    const max = e.scrollHeight - e.clientHeight;
+                    e.scrollTop = Math.min(200, max);
+                    return {max, top:e.scrollTop};
+                }""")
+                assert dev_scroll["max"] > 0 and dev_scroll["top"] > 0, dev_scroll
+                assert abs(mcp_card.bounding_box()["y"] - mcp_before) <= 1
+                assert abs(page.locator('#lpsHost .lps-device-head').bounding_box()["y"] - head_before) <= 1
+                page.set_viewport_size({"width": 1280, "height": 800})
+
+                # Stop -> Reconnect -> Unbind on the bound device.
+                bound_row = page.locator('#lpsHost .lps-device-row[data-status="ONLINE"]').first
+                bound_row.get_by_role("button", name="停止").click()
+                stopped_row = page.locator('#lpsHost .lps-device-row[data-status="STOPPED"]').first
+                expect(stopped_row.locator(".lps-device-badge")).to_have_text("已停止")
+                stopped_row.get_by_role("button", name="重連").click()
+                expect(page.locator('#lpsHost .lps-device-row[data-status="ONLINE"]').first.locator(".lps-device-badge")).to_have_text("在線")
+                page.locator('#lpsHost .lps-device-row[data-status="ONLINE"]').first.get_by_role("button", name="解除綁定").click()
                 page.locator('#lpsHost [data-id="unbindConfirmBtn"]').click()
-                expect(page.locator('#lpsHost .lps-device-row')).to_have_count(0)
+                expect(page.locator('#lpsHost .lps-device-row')).to_have_count(5)
 
                 # Switch to WPS and verify WPS independent scroll container keeps tabs fixed.
                 toggle.click()
