@@ -3,26 +3,69 @@ import {createAgentBridge} from './agent-bridge.mjs';
 import {createPermissionRegistry} from './permission-registry/index.mjs';
 import {openPermissionStorage} from './permission-registry/storage.mjs';
 import {createMountRegistry} from './permission-registry/mounts.mjs';
+import {resourceParts} from './permission-registry/resource-id.mjs';
 import {openMountStorage} from './permission-registry/mount-storage.mjs';
 import {mountPermissionPanel} from './permission-registry/panel.mjs';
 import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {parseArtifactCommand} from './artifact/cli.mjs';
+import {isValidTextAttachment} from './artifact/text-engine.mjs';
 import {createMindMapApi} from './mind-map-note/cli.mjs';
 import {createWps} from './wps/index.mjs';
 import {mountWpsPanel} from './wps/panel.mjs';
 export async function attachPermissionWorkspace(host,{account,language,wpsHost,collector,executeArtifact,verifyPluginSession,onProgress=()=>{},onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
- let store,memory,registry,mounts,bridge,panel,wps,core,agent;
+ let store,memory,registry,mounts,bridge,panel,wps,core,agent,mountEditor=null,mountEditorPromise=null,mountEditorLang=language;
  const remoteArtifacts=new Map();
  const denied=()=>Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
- const dispose=()=>{agent?.dispose();core?.dispose();wps?.dispose();panel?.dispose();bridge?.dispose();mounts?.dispose();registry?.dispose();memory?.close();store?.close();};
+ const dispose=()=>{mountEditor?.dispose();mountEditor=null;mountEditorPromise=null;agent?.dispose();core?.dispose();wps?.dispose();panel?.dispose();bridge?.dispose();mounts?.dispose();registry?.dispose();memory?.close();store?.close();};
+ async function getMountEditor(){
+  if(mountEditor)return mountEditor;
+  if(!mountEditorPromise){
+   mountEditorPromise=(async()=>{
+    if(!document.querySelector('link[href="/assets/chat/code-editor.css"]')){
+     const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chat/code-editor.css';document.head.append(link);
+    }
+    const [{createCodeEditor},{createMountedFileIoAdapter}]=await Promise.all([
+     import('/assets/chat/code-editor.mjs'),
+     import('/assets/code-editor/session.mjs'),
+    ]);
+    mountEditor=createCodeEditor({
+     language:mountEditorLang,
+     actorId,
+     source:'mount',
+     audit:event=>collector?.addEvent(event),
+    });
+    mountEditor._createIo=createMountedFileIoAdapter;
+    return mountEditor;
+   })().catch(err=>{mountEditorPromise=null;throw err;});
+  }
+  return mountEditorPromise;
+ }
+ async function openMountedFile(item){
+  if(!item||item.kind!=='file'||item.state!=='granted')return;
+  const parts=resourceParts(item.id);
+  const editor=await getMountEditor();
+  const io=editor._createIo({
+   mountRootId:parts.root,
+   relativePath:parts.path,
+   resourceId:item.id,
+   mounts,
+   permissions:registry,
+   approve:detail=>wps?wps.authorization(detail):Promise.resolve(false),
+  });
+  await editor.open({
+   file:{name:item.name,size:0,type:''},
+   io,
+   editable:true,
+  });
+ }
  try{
    store=await openPermissionStorage();memory=await openMountStorage();onProgress();
    registry=createPermissionRegistry({store,actorId});mounts=createMountRegistry({store:memory,actorId});
    bridge=createPermissionBridge(registry);
-   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId,audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})});onProgress();
+   panel=await mountPermissionPanel(host,{registry,mounts,language,viewKey:'cluster-o2:permission-view:'+actorId,canOpenFile:r=>r.kind==='file'&&isValidTextAttachment({name:r.name,size:0}),openFile:r=>void openMountedFile(r),audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})});onProgress();
    if(wpsHost&&collector){
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),verifyPluginSession,mindMapApi:createMindMapApi({actorId,registry}),
@@ -57,7 +100,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,c
     if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId||lease.catalog!==(context.mcpCatalog??null))throw denied();
     const live=()=>{if(remoteArtifacts.get(context.taskId)!==lease||lease.signal.aborted)throw denied();lease.guard();};
     const combinedVerify=async()=>{live();await lease.verify();await verify();live();};
-    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000});},setLanguage(i){panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000});},setLanguage(i){mountEditorLang=i;mountEditor?.setLanguage(i);panel.setLanguage(i);wps?.setLanguage(i);},refreshWps(){wps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 
