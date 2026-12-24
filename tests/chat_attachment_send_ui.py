@@ -56,6 +56,11 @@ def main():
             files=[{'name':'code.cpp','mimeType':'text/plain','buffer':b'int main() { return 0; }'},
                    {'name':'sky.png','mimeType':'image/png','buffer':PNG}]
             def select(values):
+                # The native file picker is user-accessible only after the room
+                # transition/previous run has finished. set_input_files bypasses
+                # that UI gate, so wait for the same observable readiness first.
+                expect(f.locator('#send')).to_have_attribute('data-mode','send')
+                expect(f.locator('#send')).to_be_enabled()
                 f.locator('#attachInput').set_input_files(values)
                 expect(f.locator('#send')).to_be_enabled()
                 expect(f.locator('#pending')).not_to_be_empty()
@@ -174,8 +179,12 @@ def main():
             # Re-open original Luna room: global preference is Sol, but this
             # room's own committed model and credential remain authoritative.
             page.locator('#workspaceHistory').click()
-            f.locator('.history-row').filter(has_text='code.cpp').click() if f.locator('.history-row').filter(has_text='code.cpp').count() else f.locator('.history-row').last.click()
-            expect(f.locator('.msgrow.self')).not_to_have_count(0)
+            f.locator(f'.history-row[data-room="{personal_room}"]').click()
+            # The old room already contains messages; a nonempty message list
+            # does not prove switchChat has completed. History closes only
+            # after awaiting the requested room's lease and restoration.
+            expect(f.locator('#chatHistory')).not_to_be_visible()
+            expect(f.locator('.msgrow.self')).to_have_count(10)
             reopened=send_files([image]);assert requests[-1]['roomId']==personal_room and requests[-1]['model']=='luna' and requests[-1]['key']=='fixture-attachment-personal-key'
             # Simulate local encrypted credential loss after a room was opened
             # (fixture only: do not touch any real user database). Current BYOK
