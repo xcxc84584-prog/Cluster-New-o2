@@ -106,6 +106,8 @@ function safePluginError(error){
   provider:raw.provider==='openai'?'openai':null,
   model:IMAGINE_WEB_POLICY.imagineModels.includes(raw.model)?raw.model:null,
   retryable:false,
+  ...(typeof raw.reason_code==='string'&&/^[A-Z_]{1,64}$/.test(raw.reason_code)?{reason_code:raw.reason_code}:{}),
+  ...(typeof raw.provider_request_submitted==='boolean'?{provider_request_submitted:raw.provider_request_submitted}:{}),
   ...(Number.isInteger(raw.http_status)&&raw.http_status>=100&&raw.http_status<=599?{http_status:raw.http_status}:{}),
  }:{};
  const imageHints={
@@ -194,6 +196,9 @@ export function createPluginGateway({
    const operationId='op_'+crypto.randomUUID().replaceAll('-','');
    const taskId=typeof input?.taskId==='string'&&IDENT.test(input.taskId)?input.taskId:'task_'+crypto.randomUUID().replaceAll('-','');
    const trace=['entry'];
+   const scope=input?.collabScope;
+   const scopeFields=scope?{chain_id:'CHAT_V2',chain_run_id:taskId,trace_id:scope.treeId,parent_span_id:scope.modelRunId}: {chain_id:input?.source==='chat'?'CHAT_V2':null,chain_run_id:taskId};
+   const scopeAttrs=scope?{tree_id:scope.treeId,agent_id:scope.agentId,parent_agent_id:scope.parentAgentId,collab_task_id:scope.taskId}:{};
    let spec=null,params=null,quotaReservedKey=null,quotaReservation=null;
    try{
     if(!input||!SOURCES.has(input.source)||typeof input.actorId!=='string'||!input.actorId){
@@ -225,7 +230,7 @@ export function createPluginGateway({
      session_id:input.agentSession??null,
      status:'STARTED',
      message:`Dispatch ${spec.path} (${input.source})`,
-     attributes:{source:input.source,room_id:input.roomId??null,rwxd:spec.rwxd},
+     ...scopeFields,attributes:{source:input.source,room_id:input.roomId??null,rwxd:spec.rwxd,...scopeAttrs},
     });
 
     // Fail closed if no explicit authorize hook is configured (PRD-03).
@@ -252,7 +257,7 @@ export function createPluginGateway({
      resourceKey,
      idempotencyKey:input.idempotencyKey??null,
      signal:input.signal??null,
-     params,
+     params,collabScope:input.collabScope??null,
     });
 
     // Reuse authorization snapshot strictly within the same task + actor + permissionVersion
@@ -305,7 +310,7 @@ export function createPluginGateway({
      try{input.onProgress?.({task_id:taskId,operation_id:operationId,plugin:spec.plugin,action:spec.action,started_at:started,...evt});}catch{}
     };
 
-    guard();trace.push('provider');
+    await input.verifyExecution?.();guard();trace.push('provider');
     const output=await handler({
      spec,
      params,
@@ -316,7 +321,7 @@ export function createPluginGateway({
      limits:IMAGINE_WEB_POLICY,
     });
 
-    guard();
+    await input.verifyExecution?.();guard();
     if(output?.result_ref)trace.push(`result_ref:${output.result_ref}`);
 
     // Idempotent settlement: never double-bill a retried idempotencyKey.
@@ -363,7 +368,7 @@ export function createPluginGateway({
      status:normalized.status,
      duration_ms:Math.max(0,now()-started),
      error_code:normalized.error_code,
-     message:`Completed ${spec.path}`,
+     message:`Completed ${spec.path}`,...scopeFields,attributes:scopeAttrs,
     });
     return normalized;
    }catch(err){
@@ -383,7 +388,7 @@ export function createPluginGateway({
      operation_id:operationId,
      actor_id:input?.actorId??null,
      status:cancelled?'CANCELLED':'ERROR',
-     duration_ms:Math.max(0,now()-started),
+     duration_ms:Math.max(0,now()-started),...scopeFields,attributes:{...scopeAttrs,...(diagnostic.reason_code?{reason_code:diagnostic.reason_code}:{})},
     });
     return normalizePluginResult({
      taskId,

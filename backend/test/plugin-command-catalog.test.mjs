@@ -72,3 +72,16 @@ test('MCP must be claimed, cannot obtain implicit room references; live policy g
  await assert.rejects(f.core.authorizePlugin({...ctx,roomId:null},{verify:()=>true}),{code:'PLUGIN_PERMISSION_DENIED'});
  f.core.dispose();
 });
+
+test('catalog filters and pagination reuse existing registered commands; full export unchanged',async()=>{
+ const f=fixture();
+ const first=await f.run('wps direct command list --root imagine --limit 3 --offset 0');
+ assert.equal(first.status,'SUCCESS');assert.equal(first.result.total,7);assert.equal(first.result.commands.length,3);assert.equal(first.result.nextOffset,3);
+ const next=await f.run('wps direct command list --root imagine --limit 3 --offset 3');
+ assert.equal(next.status,'SUCCESS');assert.ok(next.result.commands.every(c=>c.command.startsWith('imagine ')));
+ assert.equal(new Set([...first.result.commands,...next.result.commands].map(c=>c.command)).size,6);
+ const found=await f.run('wps direct command list --root web --query "Model Server"');
+ assert.equal(found.status,'SUCCESS');assert.ok(found.result.commands.length>0);assert.ok(found.result.commands.every(c=>c.command.startsWith('web ')));
+ assert.equal((await f.run('wps direct command list --limit 101')).error,'INVALID_ARGUMENT');
+ f.core.dispose();
+});

@@ -24,7 +24,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
   const imageAction=d=>d?.plugin==='imagine'&&d.action==='generate';
   const catalogAction=d=>!d?.plugin&&d?.target==='wps direct command list';
   let catalogSeen=false;
-  const rememberImageFault=(d,r)=>{if(imageAction(d)&&imageBlockedCodes.has(r?.error?.code||r?.error_code))imageTaskFaults.set('generate',r);};
+  const rememberImageFault=(d,r)=>{if(imageAction(d)&&(imageBlockedCodes.has(r?.error?.code||r?.error_code)||r?.error?.code==='IMAGINE_INVALID_RESPONSE'&&r.error.provider_request_submitted===true))imageTaskFaults.set('generate',r);};
   let reviewImage=null;
   const pendingToolRound=resume?.status==='TOOL_READY';
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
@@ -168,7 +168,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
         else if(result.status!=='SUCCESS'){
          const errCode=result.error?.code||result.error_code||(typeof result.error==='string'?result.error:'PLUGIN_EXECUTION_FAILED');
          const error=toolFailure({
-          code:errCode,...(pluginName==='imagine'?{stage:result.error?.stage,location:result.error?.location,provider:result.error?.provider,model:result.error?.model}:{}),
+          code:errCode,...(pluginName==='imagine'?{stage:result.error?.stage,location:result.error?.location,provider:result.error?.provider,model:result.error?.model,reason_code:result.error?.reason_code,provider_request_submitted:result.error?.provider_request_submitted}:{}),
           ...(Array.isArray(result.error?.missing)?{missing:result.error.missing}:{}),
          },d);
          const safeHint=typeof (result.error?.hint||result.error?.repair_hint)==='string'?String(result.error.hint||result.error.repair_hint).slice(0,200):null;

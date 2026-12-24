@@ -1,4 +1,5 @@
 import {createAgentBridge} from './agent-bridge.mjs';
+import {resolveCollabRoomProfile} from './core/ai-profile.mjs';
 // Composition boundary: only the UI gets mutation APIs; other modules get the bridge.
 import {createPermissionRegistry} from './permission-registry/index.mjs';
 import {openPermissionStorage} from './permission-registry/storage.mjs';
@@ -94,7 +95,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
       else if(op==='status'||op==='list'){body.op='inspect';}
       else if(op==='await'){body.op='collect';body.taskIds=String(args['task-ids']||'').split(',').map(x=>x.trim()).filter(Boolean);if(!body.taskIds.length)throw Object.assign(Error('COLLAB_INVALID_TASK'),{code:'COLLAB_INVALID_TASK'});if(!chatAgent?.lease&&chatRuntime?.run)await chatRuntime.run(body.treeId,{signal});}
       const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(30000)]):AbortSignal.timeout(30000)});
-      const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
+      let data;try{data=await response.json()}catch{throw Object.assign(Error('COLLAB_RESPONSE_INVALID'),{code:'COLLAB_RESPONSE_INVALID'})}if(!response.ok){const code=typeof data.error==='string'?data.error:data.error?.code||'COLLAB_RUNTIME_UNAVAILABLE';throw Object.assign(Error(code),{code})}
       return op==='await'&&chatAgent?.lease&&!data.allDone?{...data,collabWait:true,waitFor:body.taskIds}:data;
      };
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
@@ -115,7 +116,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
        },
        collabApi:async(op,args,{signal,factorCeilings,remote,chatRuntime,chatAgent}={})=>{
         const body={op,actorId:account.id,...(remote?{remote}:{}),...(chatAgent?.roomId?{originRoomId:chatAgent.roomId}:{})};
-        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget);if(args.profile!==undefined)body.profileLevel=args.profile;if(factorCeilings!==undefined)body.factorCeilings=factorCeilings;if(args.mode!==undefined){body.mode=args.mode.toUpperCase();if(body.mode==='AUTONOMOUS'){if(!chatRuntime?.run||!chatAgent?.roomId)throw Object.assign(Error('COLLAB_BYOK_REQUIRED'),{code:'COLLAB_BYOK_REQUIRED'});body.originRoomId=chatAgent.roomId;}}if(args.capabilities!==undefined)body.capabilities=JSON.parse(args.capabilities)}
+        if(op==='create'){body.prompt=args.prompt;body.budget=Number(args.budget);if(args.profile!==undefined)body.profileLevel=args.profile;if(factorCeilings!==undefined)body.factorCeilings=factorCeilings;if(args.mode!==undefined){body.mode=args.mode.toUpperCase();if(body.mode==='AUTONOMOUS'){if(!chatRuntime?.run||!chatAgent?.roomId)throw Object.assign(Error('COLLAB_BYOK_REQUIRED'),{code:'COLLAB_BYOK_REQUIRED'});body.originRoomId=chatAgent.roomId;body.profileLevel=resolveCollabRoomProfile(chatAgent.profileLevel,args.profile);}}if(args.capabilities!==undefined)body.capabilities=JSON.parse(args.capabilities)}
         else if(op!=='status'){body.treeId=args['tree-id'];if(op==='run'&&args.drain!==undefined){if(!['yes','no'].includes(args.drain))throw Object.assign(Error('INVALID_REQUEST'),{code:'INVALID_REQUEST'});body.drain=args.drain==='yes'}}
         if(op==='run'&&!remote&&chatRuntime?.run){
           const inspected=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'inspect',actorId:account.id,treeId:body.treeId,originRoomId:chatAgent?.roomId}),signal});
@@ -123,7 +124,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
           if(data.tree?.mode==='AUTONOMOUS')return chatRuntime.run(body.treeId,{signal});
          }
          const response=await fetch('/api/v1/collab',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,AbortSignal.timeout(op==='run'?360000:10000)]):AbortSignal.timeout(op==='run'?360000:10000)});
-        const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error||'COLLAB_RUNTIME_UNAVAILABLE'),{code:data.error||'COLLAB_RUNTIME_UNAVAILABLE'});
+        let data;try{data=await response.json()}catch{throw Object.assign(Error('COLLAB_RESPONSE_INVALID'),{code:'COLLAB_RESPONSE_INVALID'})}if(!response.ok){const code=typeof data.error==='string'?data.error:data.error?.code||'COLLAB_RUNTIME_UNAVAILABLE';throw Object.assign(Error(code),{code})}
         return data;
        }});
      agent=createAgentBridge(account,core,onEvent);

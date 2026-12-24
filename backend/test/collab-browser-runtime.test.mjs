@@ -76,3 +76,65 @@ test('browser leases reject stale fence, forged completion and duplicate claims;
  assert.equal((await call({op:'complete',treeId,scope,outcome:'FAILED',result:'failed'}))[1].state,'FAILED');
  assert.equal((await call({op:'verify',treeId,scope}))[1].error,'STALE_FENCING_TOKEN');
 });
+
+test('production regression: insufficient budget fails all three admitted agents without a stuck pending model',async()=>{
+ const stores=new Map();let countCalls=0,modelCalls=0,admissions=0;
+ const db={session:async()=>actor,collabReady:async()=>true,collabAutonomousReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  beginChatRound:async()=>{admissions++;throw Error('must not admit over-budget round')}};
+ const fetcher=async(url)=>{if(url.endsWith('/input_tokens')){countCalls++;return Response.json({input_tokens:6500})}modelCalls++;throw Error('must not generate')};
+ const api=async(body,signal,stream=false)=>{
+  const response=await collabRoute(req(body),env,db,{fetcher});
+  if(stream)return response;
+  const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error),{code:data.error});return data;
+ };
+ const {tree}=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:9000,profileLevel:'INF'});
+ const treeId=tree.id;
+ const a=await api({op:'spawn',treeId,prompt:'one',budget:3000});
+ const b=await api({op:'spawn',treeId,prompt:'two',budget:3000});
+ const runner=createBrowserCollabRunner({actorId:actor.id,roomId,config:{model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'INF'},profileSnapshot,api,tool:async()=>assert.fail('no authorized tool round')});
+ const result=await runner.run(treeId);
+ assert.equal(countCalls,3);assert.equal(modelCalls,0);assert.equal(admissions,0);
+ assert.equal(result.tree.profileLevel,'INF');
+ assert.equal(result.tree.tasks.length,3);
+ for(const t of result.tree.tasks){assert.equal(t.state,'FAILED');assert.equal(t.errorCode,'COLLAB_BUDGET_EXCEEDED');assert.equal(t.pendingModel,undefined);assert.equal(t.lastModelReceipt.outcome,'REJECTED_BEFORE_SUBMIT')}
+ const collected=await api({op:'collect',treeId,taskIds:[a.taskId,b.taskId]});
+ assert.equal(collected.allDone,true);assert.equal(Object.values(collected.tasks).every(t=>t.state==='FAILED'),true);
+});
+
+test('two delegated image tasks use the scoped Worker route, keep image receipts, and publish only authorized attachments',async()=>{
+ const {createChatPlugins,createWorkerImagineProvider}=await import('../../modules/chat/plugin-host.mjs');
+ const stores=new Map(),published=[],audit=[],providerCalls=[];
+ const db={session:async()=>actor,collabReady:async()=>true,collabAutonomousReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  beginChatRound:async x=>({decision:'OK',snapshot:x.snapshot,remainingMs:90000}),finishChatRound:async()=>true,recordSystemEvent:async()=>{}};
+ const png='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/aMkAAAAASUVORK5CYII=';
+ const fetcher=async(url,options)=>{
+  assert.equal(options.headers.Authorization,'Bearer fixture-key');
+  const body=JSON.parse(options.body);
+  if(url.endsWith('/input_tokens'))return Response.json({input_tokens:20});
+  if(url.endsWith('/images/generations')){providerCalls.push(body.prompt);return Response.json({data:[{b64_json:png}],usage:{total_tokens:123}})}
+  const text=JSON.stringify(body.input);
+  const prompt=text.includes('star-fixture')?'star-fixture':text.includes('aurora-fixture')?'aurora-fixture':text.includes('denied-fixture')?'denied-fixture':null;
+  const call=prompt&&!text.includes('function_call_output')?{type:'function_call',id:'fc_'+crypto.randomUUID(),call_id:'call_'+crypto.randomUUID(),name:'imagine_cli',arguments:JSON.stringify({command:'imagine generate --prompt '+prompt,payload:null}),status:'completed'}:null;
+  return sse([...(call?[]:[{type:'response.output_text.delta',delta:'done'}]),{type:'response.completed',response:{status:'completed',model:'fixture-model',output:call?[call]:[],usage:{total_tokens:40,input_tokens:20,output_tokens:20}}}]);
+ };
+ const api=async(body,signal,stream=false)=>{
+  const response=await collabRoute(req(body),env,db,{fetcher});if(stream)return response;
+  const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error),{code:data.error});return data;
+ };
+ const config={model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'INF'};
+ const worker=createWorkerImagineProvider({getModelConfig:()=>config,request:()=>assert.fail('scoped image must not bypass Collab'),collabRequest:api});
+ const host=createChatPlugins({actorId:actor.id,roomId,providers:{imagine:worker},authorize:()=>()=>true,audit:e=>{audit.push(e);return true},publishBatch:async(_target,files,guard)=>{guard();published.push(...files)}});
+ const {tree}=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:30000,profileLevel:'INF'});
+ for(const [prompt,capabilities] of [['star-fixture',['write']],['aurora-fixture',['write']],['denied-fixture',['read']]])await api({op:'spawn',treeId:tree.id,prompt,budget:5000,capabilities});
+ const runner=createBrowserCollabRunner({actorId:actor.id,roomId,config,api,profileSnapshot,tool:()=>assert.fail('unexpected wps'),plugin:options=>host.run(options,{id:'msg'}),audit:e=>{audit.push(e);return true}});
+ const done=await runner.run(tree.id);
+ assert.deepEqual(providerCalls.sort(),['aurora-fixture','star-fixture']);assert.equal(published.length,2);
+ const confirmed=done.tree.tasks.filter(t=>t.imageReceipts?.length);
+ assert.equal(confirmed.length,2);for(const t of confirmed){assert.equal(t.imageReceipts[0].phase,'SETTLED');assert.equal(t.imageReceipts[0].reportedTokens,123)}
+ assert.equal(done.tree.tasks.find(t=>t.prompt==='denied-fixture').imageReceipts,undefined);
+ const logs=audit.filter(e=>e.plugin_id==='imagine'&&e.event_type==='TASK_END'&&e.status==='SUCCESS');
+ assert.equal(logs.length,2);assert.ok(logs.every(e=>e.attributes.tree_id===tree.id&&e.attributes.agent_id&&e.chain_run_id));
+ assert.equal(JSON.stringify(done.tree).includes('fixture-key'),false);
+});

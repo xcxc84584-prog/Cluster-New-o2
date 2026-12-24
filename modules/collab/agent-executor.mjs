@@ -4,9 +4,23 @@
 // checkpointing. Only identity (scope), parent/child lineage, and isolated
 // task context differ. All permissions remain strictly enforced by the caller.
 import {isByok} from '../core/ai-profile.mjs';
+import {parsePluginCommand} from '../plugin-core/gateway.mjs';
+import {parseArtifactCommand} from '../artifact/cli.mjs';
 import {createChatLinker} from '../chat/linker.mjs';
 import {childTraceContext,linkAbortSignals} from '../core/execution-contract.mjs';
 
+export function assertScopedPluginOperation(scope,command,kind='plugin'){
+ const capabilities=scope?.capabilities;
+ if(!Array.isArray(capabilities))throw Object.assign(Error('COLLAB_DELEGATION_DENIED'),{code:'COLLAB_DELEGATION_DENIED'});
+ let op;
+ if(kind==='plugin')op=parsePluginCommand(command).spec.rwxd;
+ else{
+  const {command:spec}=parseArtifactCommand(command);
+  op=['read','read-range','inspect','list','use','read-file','check','stream-read','review-page'].includes(spec.action)?'R':'W';
+ }
+ if(op.includes('R')&&!capabilities.includes('read')||/[WD]/.test(op)&&!capabilities.includes('write')||op.includes('X')&&!capabilities.includes('execute'))
+  throw Object.assign(Error('COLLAB_DELEGATION_DENIED'),{code:'COLLAB_DELEGATION_DENIED'});
+}
 export function createUnifiedAgentExecutor({
  request,
  tool,
@@ -48,8 +62,7 @@ export function createUnifiedAgentExecutor({
   const lpsReceipts=[];
   let outputText='';
   let reportedUsage=null;
-  const events=[];
-  const combinedSignal=linkAbortSignals(signal)||new AbortController().signal;
+    const combinedSignal=linkAbortSignals(signal)||new AbortController().signal;
 
   const seededMessages=Array.isArray(messages)?messages.map(m=>({...m})):[];
   if(!seededMessages.length&&typeof scope?.prompt==='string'){
@@ -144,7 +157,6 @@ export function createUnifiedAgentExecutor({
       const total=Number.isSafeInteger(event.usage.total)?event.usage.total:(Number.isSafeInteger(event.usage.input)&&Number.isSafeInteger(event.usage.output)?event.usage.input+event.usage.output:null);
       if(total!==null)reportedUsage=(reportedUsage??0)+total;
      }
-     events.push(event);
      onEvent(event);
     },
     publish:async()=>{},
@@ -165,7 +177,7 @@ export function createUnifiedAgentExecutor({
    return Object.freeze({
     outcome:outcome?.paused?'WAITING':'SUCCEEDED',
     result:outputText,
-    usedTokens:reportedUsage??0,
+    usedTokens:reportedUsage,
     context:seededMessages.concat(outputText?[{role:'assistant',text:outputText}]:[]),
     lpsReceipts:Object.freeze(lpsReceipts),
     trace,
@@ -189,7 +201,7 @@ export function createUnifiedAgentExecutor({
     outcome:combinedSignal.aborted?'CANCELLED':'FAILED',
     result:outputText||null,
     errorCode:code,
-    usedTokens:reportedUsage??0,
+    usedTokens:reportedUsage,
     context:seededMessages,
     lpsReceipts:Object.freeze(lpsReceipts),
     trace,
@@ -219,6 +231,7 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
     if(scope.treeId!==treeId)throw fail('COLLAB_AUTHORITY_REQUIRED');
     const controller=new AbortController(),combined=linkAbortSignals(signal,controller.signal);
     const lease={taskId:scope.taskId,agentId:scope.agentId,fence:scope.fence,generation:scope.generation};
+    const scopeMeta=Object.freeze({treeId,agentId:scope.agentId,parentAgentId:scope.parentAgentId,taskId:scope.taskId,modelRunId:scope.modelRunId,profileLevel:scope.profileLevel,lease:Object.freeze(lease)});
     const verify=async()=>{guard();combined.throwIfAborted();await api({op:'verify',treeId,scope:lease},combined);combined.throwIfAborted();guard();};
     let renewing=false;
     const timer=setInterval(async()=>{
@@ -231,8 +244,8 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
      const executor=createUnifiedAgentExecutor({
       request:async(body,sig)=>{await verify();return api({op:'model',treeId,scope:lease,body},sig,true)},
       tool:async(command,sig,progress,extra)=>{await verify();return tool(command,sig,progress,{...extra,chatAgent:{...extra.chatAgent,actorId,treeId,lease,verify},chatRuntime:null})},
-      artifact:artifact?async options=>{await verify();return artifact(options)}:null,
-      plugin:plugin?async options=>{await verify();return plugin(options)}:null,audit,
+      artifact:artifact?async options=>{await verify();assertScopedPluginOperation(scope,options.command,'artifact');return artifact({...options,verifyScope:verify,collabScope:scopeMeta})}:null,
+      plugin:plugin?async options=>{await verify();assertScopedPluginOperation(scope,options.command);return plugin({...options,verifyScope:verify,collabScope:scopeMeta})}:null,audit,
      });
      const turn=await executor.executeAgentTurn({scope,config:turnConfig,snapshot,previous,params:context?{delegatedContext:context}:null,signal:combined,onEvent});
      if(combined.aborted||turn.errorCode?.includes('UNKNOWN_OUTCOME')||turn.errorCode==='STALE_FENCING_TOKEN')throw fail('COLLAB_RECONCILIATION_REQUIRED');
@@ -243,18 +256,32 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
    }
    // Parallel slots are claimed atomically on the server. No whole-tree
    // snapshot is submitted by the browser; the parent WAITING lease is freed.
+   let schedulingError=null;
    for(let wave=0;wave<64;wave++){
     guard();signal?.throwIfAborted();
     const batch=[];
     for(let i=0;i<Math.max(1,initial.limits.maxConcurrentAgents);i++){
-     try{batch.push(await api({op:'claim',treeId,originRoomId:roomId},signal))}
-     catch(e){if(!['COLLAB_NO_READY_TASK','COLLAB_SLOT_LIMIT'].includes(e.code))throw e;break}
+     try{
+      const claimed=await api({op:'claim',treeId,originRoomId:roomId},signal);
+      // Start renewal/execution immediately; later claim failures cannot strand
+      // previously claimed tasks. allSettled always observes all launched work.
+      batch.push({taskId:claimed.scope.taskId,work:execute(claimed).then(value=>({value}),error=>({error}))});
+     }catch(e){if(!['COLLAB_NO_READY_TASK','COLLAB_SLOT_LIMIT'].includes(e.code))schedulingError=e.code||'COLLAB_STORAGE_UNAVAILABLE';break}
     }
     if(!batch.length)break;
-    const completed=await Promise.allSettled(batch.map(execute));
-    for(const entry of completed){if(entry.status==='rejected')throw entry.reason;outcomes.push(entry.value)}
+    const completed=await Promise.all(batch.map(async x=>({taskId:x.taskId,...await x.work})));
+    for(const entry of completed){
+     if(entry.error){schedulingError=entry.error.code||'COLLAB_RECONCILIATION_REQUIRED';outcomes.push({taskId:entry.taskId,state:'UNCONFIRMED',errorCode:schedulingError});}
+     else outcomes.push(entry.value);
+    }
+    if(schedulingError)break;
    }
-   return {runtimeEnabled:true,tree:(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree,outcomes};
+   const tree=(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
+   const counts=Object.create(null);
+   for(const task of tree.tasks)counts[task.state]=(counts[task.state]||0)+1;
+   const terminal=(counts.SUCCEEDED||0)+(counts.FAILED||0)+(counts.CANCELLED||0);
+   const executionStatus=schedulingError?'RECONCILIATION_REQUIRED':terminal!==tree.tasks.length?'WAITING':counts.SUCCEEDED===tree.tasks.length?'SUCCEEDED':counts.SUCCEEDED?'PARTIAL_SUCCESS':'FAILED';
+   return {runtimeEnabled:true,tree,outcomes,executionStatus,counts,errorCode:schedulingError};
   })();
   active.set(treeId,promise);
   try{return await promise}finally{active.delete(treeId)}

@@ -249,10 +249,10 @@ export function createAutonomousCollabCoordinator({
   const state=await store.read();
   if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
   const out=Object.create(null);
-  let allDone=true;
+  let allDone=true;const counts=Object.create(null),missingTaskIds=[];
   for(const tid of taskIds){
    const t=state.tasks.find(x=>x.id===tid);
-   if(!t){allDone=false;continue;}
+   if(!t){allDone=false;missingTaskIds.push(tid);continue;}
    const agent=state.agents.find(a=>a.id===t.agentId);
    if(callerAgentId&&agent&&agent.id!==callerAgentId&&agent.parent!==callerAgentId)throw fail('COLLAB_DELEGATION_DENIED');
    out[tid]=Object.freeze({
@@ -263,11 +263,14 @@ export function createAutonomousCollabCoordinator({
     errorCode:t.errorCode??null,
     usedTokens:t.usedTokens??0,
     lpsReceipts:t.lpsReceipts??[],
+    imageReceipts:(t.imageReceipts??[]).map(r=>({operationId:r.requestId,count:r.count,state:r.phase,reportedTokens:r.reportedTokens})),
     finishedAt:t.finishedAt??null,
    });
+   counts[t.state]=(counts[t.state]||0)+1;
    if(!TERMINAL.has(t.state))allDone=false;
   }
-  return Object.freeze({allDone,tasks:out,liveSubagents:tree.countLiveSubagents(state),totalSpawnedSubagents:state.totalSpawnedSubagents||0});
+  const executionStatus=!taskIds.length?'EMPTY':!allDone?'WAITING':counts.SUCCEEDED===taskIds.length?'SUCCEEDED':counts.SUCCEEDED?'PARTIAL_SUCCESS':'FAILED';
+  return Object.freeze({allDone,executionStatus,counts,missingTaskIds,tasks:out,liveSubagents:tree.countLiveSubagents(state),totalSpawnedSubagents:state.totalSpawnedSubagents||0});
  }
 
  async function runOneTask({signal=null}={}){

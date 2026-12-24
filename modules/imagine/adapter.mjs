@@ -463,11 +463,11 @@ const IMAGINE_HINTS=Object.freeze({
  IMAGINE_PROVIDER_REJECTED:'The provider rejected the image generation request.',
  PLUGIN_CANCELLED:'Image generation was cancelled; a submitted provider request may still be billed.',
 });
-export function imagineFailure(code,stage,location,{model=null,provider='openai',httpStatus=null}={}){
+export function imagineFailure(code,stage,location,{model=null,provider='openai',httpStatus=null,reasonCode=null,providerSubmitted=null,module='modules/imagine/adapter.mjs'}={}){
  const hint=IMAGINE_HINTS[code]||code;
- return createLocatedError(code,'modules/imagine/adapter.mjs:'+location,code,hint,{
-  diagnostic:{code,error_code:code,stage,module:'modules/imagine/adapter.mjs',location:'modules/imagine/adapter.mjs:'+location,
-   provider,model,retryable:false,repair_hint:hint,...(httpStatus!==null?{http_status:httpStatus}:{})}
+ return createLocatedError(code,module+':'+location,code,hint,{
+  diagnostic:{code,error_code:code,stage,module,location:module+':'+location,
+   provider,model,retryable:false,repair_hint:hint,...(httpStatus!==null?{http_status:httpStatus}:{}),...(typeof reasonCode==='string'&&/^[A-Z_]{1,64}$/.test(reasonCode)?{reason_code:reasonCode}:{}),...(typeof providerSubmitted==='boolean'?{provider_request_submitted:providerSubmitted}:{})}
  });
 }
 export function preflightModelServerImage({agentMode,key,provider='openai',model=IMAGINE_WEB_POLICY.imagineModelDefault,prompt,size='1024x1024',format='png',quality='auto',count=1,seed}={}){
@@ -507,11 +507,13 @@ function decodeStrictBase64(value){
 }
 export function decodeModelServerImageBase64(value,{computeDigest=true}={}){
  if(typeof value!=='string'||!value.length||value.length>IMAGINE_WEB_POLICY.imagineWorkerResponseBytes||value.length%4!==0)
-  throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64');
- try{
-  const bytes=typeof Uint8Array.fromBase64==='function'
+  throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64',{reasonCode:typeof value==='string'&&value.length>IMAGINE_WEB_POLICY.imagineWorkerResponseBytes?'RESPONSE_SIZE_LIMIT':'INVALID_BASE64'});
+ let bytes;try{
+  bytes=typeof Uint8Array.fromBase64==='function'
    ?Uint8Array.fromBase64(value,{lastChunkHandling:'strict'})
    :decodeStrictBase64(value);
+ }catch{throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64',{reasonCode:'INVALID_BASE64'})}
+ try{
   // Same header/size/dimension validation. The Worker uses WebCrypto SHA-256
   // below instead of the synchronous JS hash to reduce paid-path CPU.
   const meta=computeDigest?validateImageBytes(bytes):validateImageMetadata(bytes);
@@ -521,25 +523,25 @@ export function decodeModelServerImageBase64(value,{computeDigest=true}={}){
    meta.format==='webp'&&(new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength).getUint32(4,true)+8!==end))
     throw Error('incomplete image framing');
   return {bytes,meta};
- }catch{throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64');}
+ }catch{throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','decodeModelServerImageBase64',{reasonCode:'INVALID_IMAGE_BYTES'});}
 }
 async function boundedImagineJson(response,signal,maxBytes){
  const reader=response.body?.getReader();
- if(!reader)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson');
+ if(!reader)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson',{reasonCode:'RESPONSE_BODY_MISSING',providerSubmitted:true});
  const decoder=new TextDecoder('utf-8',{fatal:true}),parts=[];
  let size=0;
  try{
-  if(Number(response.headers.get('content-length'))>maxBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson');
+  if(Number(response.headers.get('content-length'))>maxBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson',{reasonCode:'RESPONSE_SIZE_LIMIT',providerSubmitted:true});
   while(true){
    signal.throwIfAborted();
    const {value,done}=await reader.read();
    if(done)break;
    size+=value.byteLength;
-   if(size>maxBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson');
+   if(size>maxBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson',{reasonCode:'RESPONSE_SIZE_LIMIT',providerSubmitted:true});
    parts.push(decoder.decode(value,{stream:true}));
   }
   parts.push(decoder.decode());
-  return JSON.parse(parts.join(''));
+  try{return JSON.parse(parts.join(''))}catch{throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','boundedImagineJson',{reasonCode:'INVALID_JSON',providerSubmitted:true})}
  }finally{
   try{await reader.cancel();}catch{}
   reader.releaseLock();
@@ -570,12 +572,13 @@ export function createRemoteImagineProvider({
   const timeoutCtrl=new AbortController();
   const timerId=setTimeout(()=>timeoutCtrl.abort(),timeoutMs);
   const combined=signal?AbortSignal.any([signal,timeoutCtrl.signal]):timeoutCtrl.signal;
-  const started=now(),model=body.model||null;
+  const started=now(),model=body.model||null;let submitted=false;
   const fail=(code,stage='PROVIDER_REQUEST',httpStatus=null)=>{
-   throw imagineFailure(code,stage,'createRemoteImagineProvider',{model,httpStatus});
+   throw imagineFailure(code,stage,'createRemoteImagineProvider',{model,httpStatus,providerSubmitted:submitted});
   };
   try{
    combined.throwIfAborted();
+   submitted=true;
    const res=await fetcher(`${String(endpoint).replace(/\/+$/,'')}${path}`,{
     method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${apiKey}`},
     body:JSON.stringify(body),signal:combined,redirect:'manual',
@@ -594,7 +597,7 @@ export function createRemoteImagineProvider({
    }
    let data;
    try{data=await boundedImagineJson(res,combined,IMAGINE_WEB_POLICY.imagineWorkerResponseBytes);}
-   catch(e){if(combined.aborted)throw e;fail('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE');}
+   catch(e){if(combined.aborted||e?.diagnostic)throw e;throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createRemoteImagineProvider',{model,reasonCode:'RESPONSE_BODY_INTERRUPTED',providerSubmitted:true});}
    return {data,provider_ms:Math.max(0,Math.round((now()-started)*1000)/1000)};
   }catch(e){
    if(signal?.aborted)fail('PLUGIN_CANCELLED');
@@ -636,11 +639,11 @@ export function createRemoteImagineProvider({
    },signal);
    if(protocol==='openai_images'){
     const started=now();
-    if(!Array.isArray(data?.data)||data.data.length!==count)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model});
+    if(!Array.isArray(data?.data)||data.data.length!==count)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:'IMAGE_COUNT_MISMATCH',providerSubmitted:true});
     const images=[];
     for(const item of data.data){
-     const {bytes,meta}=decodeModelServerImageBase64(item?.b64_json,{computeDigest:false});
-     if(format&&meta.format!==format)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model});
+     let bytes,meta;try{({bytes,meta}=decodeModelServerImageBase64(item?.b64_json,{computeDigest:false}))}catch(e){throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:e?.diagnostic?.reason_code||'INVALID_IMAGE_BYTES',providerSubmitted:true})}
+     if(format&&meta.format!==format)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:'FORMAT_MISMATCH',providerSubmitted:true});
      const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
      const sha256=Array.from(hash,b=>b.toString(16).padStart(2,'0')).join('');
      signal?.throwIfAborted();

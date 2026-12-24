@@ -99,6 +99,7 @@ export function createChatPlugins({
 
   return scheduler.run({key:schedule.key,serialize:schedule.serialize},async()=>{
    if(options?.callId&&receiptId&&effectiveLedger.get(receiptId))throw createLocatedError('DUPLICATE_TOOL_CALL','modules/chat/plugin-host.mjs:run');
+   await options?.verifyScope?.();
    const tracked=effectiveLedger.begin({
     taskId:receiptId,
     actorId:actorId||'local',
@@ -146,6 +147,7 @@ export function createChatPlugins({
      signal:options?.signal??null,
      onProgress:options?.onProgress,
      onAuthorized:guard=>{permissionGuard=guard;},
+     verifyExecution:options?.verifyScope,collabScope:options?.collabScope,
     });
 
     if(result.status==='SUCCESS'&&result.plugin==='imagine'&&IMAGE_OUTPUT_ACTIONS.has(result.action)&&target&&(typeof publishBatch==='function'||typeof publish==='function')){
@@ -168,7 +170,7 @@ export function createChatPlugins({
       }
       const publishedRefs=[];
       try{
-       guard();
+       await options?.verifyScope?.();guard();
        if(typeof publishBatch==='function'){
         await publishBatch(target,staged.map(s=>s.attachment),guard);
         for(const s of staged)publishedRefs.push(s.id);
@@ -190,6 +192,8 @@ export function createChatPlugins({
        try{options.onProgress({task_id:activeTaskId,plugin:'imagine',action:result.action,phase:'PUBLISHING_TO_CHAT',state:'running',done:publishedRefs.length,total:staged.length,unit:'image'});}catch{}
       }
       effectiveLedger.update(tracked.task_id,{state:'DONE',stage:'DONE',result_ref:result.result_ref??null,published_refs:publishedRefs,error_code:null});
+      const scope=options?.collabScope;
+      try{await audit({plugin_id:'imagine',event_type:'IMAGINE_ATTACHMENT_PUBLISHED',task_id:activeTaskId,chain_id:'CHAT_V2',chain_run_id:activeTaskId,trace_id:scope?.treeId||activeTaskId,operation_id:result.operation_id,status:'SUCCESS',category:'EC',attributes:{room_id:roomId,tree_id:scope?.treeId??null,agent_id:scope?.agentId??null,collab_task_id:scope?.taskId??null,published_refs:publishedRefs,count:publishedRefs.length}})}catch{/* Existing artifact receipt is authoritative. */}
       return result;
      }
     }
@@ -229,7 +233,7 @@ export function createChatPlugins({
  * is the originating room's existing bound ModelServer config; never read keys
  * from the model's command/payload. No key is persisted by the image adapter.
  */
-export function createWorkerImagineProvider({request,getModelConfig=()=>({model:'none'})}={}){
+export function createWorkerImagineProvider({request,collabRequest,getModelConfig=()=>({model:'none'})}={}){
  return Object.freeze({
   async generate({prompt,provider,model,size,format,quality,count,seed,signal,context}={}){
    signal?.throwIfAborted();
@@ -237,28 +241,34 @@ export function createWorkerImagineProvider({request,getModelConfig=()=>({model:
    const config=preflightModelServerImage({agentMode:mc.model,key:mc.key,provider,model,prompt,size,format,quality,count,seed});
    if(typeof request!=='function'||context?.source!=='chat'||!context.taskId||!context.operationId)
     throw imagineFailure('IMAGINE_PROVIDER_NOT_CONFIGURED','PROVIDER_RESOLUTION','createWorkerImagineProvider');
+   const responseFailure=(code,reasonCode,extra={})=>imagineFailure(code,'PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model,module:'modules/chat/plugin-host.mjs',reasonCode,...extra});
    let res,data;
+   const scope=context.collabScope;
+   if(scope&&typeof collabRequest!=='function')throw responseFailure('IMAGINE_PROVIDER_UNAVAILABLE','COLLAB_IMAGE_ROUTE_UNAVAILABLE',{providerSubmitted:false});
+   const invoke=scope?(body,sig)=>collabRequest({op:'image',treeId:scope.treeId,scope:scope.lease,body},sig,true):request;
    try{
-    res=await request({op:'image_generate',model:mc.model,...(mc.modelId?{modelId:mc.modelId}:{}),key:mc.key,
+    res=await invoke({op:'image_generate',model:mc.model,...(mc.modelId?{modelId:mc.modelId}:{}),key:mc.key,
      provider:config.provider,imageModel:config.model,prompt:config.prompt,size:config.size,format:config.format,quality:config.quality,count:config.count,
-     taskId:context.taskId,roomId:context.roomId,callId:context.callId||context.operationId,requestId:context.operationId,profileLevel:mc.profileLevel||DEFAULT_PROFILE,profileVersion:PROFILE_VERSION},signal);
+     taskId:context.taskId,roomId:context.roomId,callId:context.callId||context.operationId,requestId:context.operationId,profileLevel:scope?.profileLevel||mc.profileLevel||DEFAULT_PROFILE,profileVersion:PROFILE_VERSION},signal);
     data=await res.json();
    }catch(e){
     if(signal?.aborted)throw imagineFailure('PLUGIN_CANCELLED','PROVIDER_RESPONSE','createWorkerImagineProvider');
     throw imagineFailure('IMAGINE_PROVIDER_UNAVAILABLE','PROVIDER_RESPONSE','createWorkerImagineProvider');
    }
    if(!res.ok){
-    const code=data?.error?.code==='PLUGIN_CANCELLED'?'PLUGIN_CANCELLED':/^IMAGINE_[A-Z_]+$/.test(data?.error?.code||'')?data.error.code:'IMAGINE_PROVIDER_UNAVAILABLE';
-    const err=imagineFailure(code,data?.error?.diagnostic?.stage||'PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model});
+    const raw=typeof data?.error==='string'?data.error:data?.error?.code;
+     const code=raw==='PLUGIN_CANCELLED'?'PLUGIN_CANCELLED':/^(IMAGINE|COLLAB)_[A-Z_]+$/.test(raw||'')?raw:'IMAGINE_PROVIDER_UNAVAILABLE';
+    const d=data?.error?.diagnostic;
+     const err=imagineFailure(code,d?.stage||'PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model,module:'modules/chat/plugin-host.mjs',reasonCode:d?.reason_code,providerSubmitted:d?.provider_request_submitted,httpStatus:res.status});
     throw err;
    }
    signal?.throwIfAborted();
    if(!Array.isArray(data?.output?.images)||data.output.images.length!==config.count)
-    throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model});
+    throw responseFailure('IMAGINE_INVALID_RESPONSE','IMAGE_COUNT_MISMATCH',{providerSubmitted:true});
    let total=0;
    const images=data.output.images.map(i=>{
     total+=typeof i?.base64==='string'?i.base64.length:0;
-    if(total>IMAGINE_WEB_POLICY.imagineWorkerResponseBytes)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createWorkerImagineProvider');
+    if(total>IMAGINE_WEB_POLICY.imagineWorkerResponseBytes)throw responseFailure('IMAGINE_INVALID_RESPONSE','RESPONSE_SIZE_LIMIT',{providerSubmitted:true});
     const item=decodeModelServerImageBase64(i?.base64);
     if(item.meta.mime!==i.mime||item.meta.format!==config.format||item.meta.sha256!==i.sha256)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createWorkerImagineProvider');
     return item;

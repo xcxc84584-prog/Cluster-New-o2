@@ -50,7 +50,7 @@ const definitions=[
  ['fold.list','R',['resource'],['path']],
  ['fold.create','W',['resource','path'],[]],
  ['permission.get',null,['resource'],['path']],
- ['mount.list',null,[],[]],['system.status',null,[],[]],['command.list',null,[],[]]
+ ['mount.list',null,[],[]],['system.status',null,[],[]],['command.list',null,[],['root','query','offset','limit']]
 ];
 const factorCommands=Object.entries({
  list:[[],[]],get:[['name'],[]],inspect:[[],[]],
