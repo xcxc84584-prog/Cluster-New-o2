@@ -902,8 +902,30 @@ export async function openChatStore(actor) {
   const modelPreferenceId = actor + ':model-preference', preferenceCredentialId=actor+':model-preference-credential';
   const initialCredentials = new Map();
   const readCredentials = async () => new Map(await unseal(credentialId, await get('actors', credentialId)) || []);
+  // Read the two encrypted preference records within one IDB snapshot. A
+  // concurrent binding in another room must not pair the previous Web mode
+  // with a newly committed personal key (or vice versa). An explicit sealed
+  // null is a revocation, not a reason to fall back to legacy credentials.
+  async function readModelPreference(){
+   const tx=db.transaction('actors','readonly'),a=tx.objectStore('actors');
+   const [meta,secret]=await Promise.all([request(a.get(modelPreferenceId)),request(a.get(preferenceCredentialId))]);
+   const preference=await unseal(modelPreferenceId,meta);
+   const credential=secret?await unseal(preferenceCredentialId,secret):preference?.credential;
+   return {preference,credential};
+  }
+  async function readRoomBinding(id){
+   const lease=claims.get(id);if(!lease||closed)throw fault('CHAT_ROOM_NOT_OWNED');
+   const tx=db.transaction(['rooms','actors'],'readonly');
+   const [roomRecord,secretRecord]=await Promise.all([request(tx.objectStore('rooms').get(roomKey(id))),request(tx.objectStore('actors').get(credentialId))]);
+   const [room,entries]=await Promise.all([unseal(context('room',id),roomRecord),unseal(credentialId,secretRecord)]);
+   if(closed||claims.get(id)!==lease)throw fault('CHAT_ROOM_NOT_OWNED');
+   if(!room)throw fault('CHAT_ROOM_NOT_FOUND');
+   const credential=new Map(entries||[]).get(id);
+   return {bound:normalizeConfig(room.bound||{}),credential:typeof credential==='string'&&credential.trim()?credential:null,explicit:!!room.bound?.model};
+  }
+
   return {
-   active, read, summaries, close,
+   active, read, summaries, close, readRoomBinding,
    // Independent Note attachments use the existing non-exportable actor key,
    // with a distinct authenticated namespace. No room or message is created.
    mindMapFileCodec(note,node,version=1,member=null){
@@ -1036,8 +1058,7 @@ export async function openChatStore(actor) {
      create=create||Boolean(allowMapCreate&&header===null);
      const room = create ? header : await migrateRoom(id,header);
      if (closed || (create ? room !== null : room === null)) { release(); return null; }
-     const preference = create ? await unseal(modelPreferenceId, await get('actors', modelPreferenceId)) : null;
-     const credential = create ? ((await unseal(preferenceCredentialId,await get('actors',preferenceCredentialId)))??preference?.credential) : (await readCredentials()).get(id);
+     const {preference,credential}=create?await readModelPreference():{preference:null,credential:(await readCredentials()).get(id)};
      if (closed) { release(); return null; }
      claims.set(id, release);
      if (create && typeof credential === 'string' && credential) initialCredentials.set(id, credential);
