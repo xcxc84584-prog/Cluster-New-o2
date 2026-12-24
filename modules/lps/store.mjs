@@ -20,6 +20,7 @@ export function migrateLpsStore(raw){
     name:item.name||item.id,
     description:item.description||item.desc||'',
     source_command:item.source_command||null,
+    execution_kind:item.execution_kind??'executable',
    });
    if(seen.has(spec.id))continue;
    seen.add(spec.id);
@@ -31,6 +32,7 @@ export function migrateLpsStore(raw){
     permission:mode,
     inherited_from:spec.source_command,
     executable:spec.executable,
+    execution_kind:spec.execution_kind,
     fixed_args:[...spec.fixed_args],
     arg_schema:{...spec.arg_schema},
     default_working_directory:spec.default_working_directory,
@@ -56,6 +58,7 @@ export function migrateLpsStore(raw){
     description:c.description||'',
     source_command:c.inherited_from??c.source_command??null,
     executable:c.executable??null,
+    execution_kind:c.execution_kind??'executable',
     fixed_args:c.fixed_args??null,
     arg_schema:c.arg_schema??null,
     default_working_directory:c.default_working_directory??null,
@@ -69,6 +72,7 @@ export function migrateLpsStore(raw){
     permission:VALID_MODE.has(c.permission)?c.permission:'QUERY',
     inherited_from:spec.source_command,
     executable:spec.executable,
+    execution_kind:spec.execution_kind,
     fixed_args:[...spec.fixed_args],
     arg_schema:{...spec.arg_schema},
     default_working_directory:spec.default_working_directory,
@@ -87,15 +91,44 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
   throw new TypeError('LPS_STORE_STORAGE_REQUIRED');
  }
  const storageKey='cluster-o2:lps-commands:'+String(actorId||'anonymous');
+ let cachedRaw=undefined;
+ let cachedDoc=null;
+ let cachedById=null;
+
+ function buildIndex(doc){
+  const map=new Map();
+  for(const c of doc.commands)map.set(c.id,c);
+  return map;
+ }
 
  function read(){
   let raw;
   try{raw=storage.getItem(storageKey);}catch{throw lpsError('LPS_STORE_UNAVAILABLE');}
-  try{return migrateLpsStore(raw);}catch(err){throw err?.code?err:lpsError('LPS_STORE_CORRUPTED');}
+  if(raw===cachedRaw&&cachedDoc)return {doc:cachedDoc,byId:cachedById};
+  try{
+   const doc=migrateLpsStore(raw);
+   cachedRaw=raw;
+   cachedDoc=doc;
+   cachedById=buildIndex(doc);
+   return {doc,byId:cachedById};
+  }catch(err){throw err?.code?err:lpsError('LPS_STORE_CORRUPTED');}
+ }
+
+ function readMutable(){
+  const {doc}=read();
+  return {
+   schema:doc.schema,
+   revision:doc.revision,
+   commands:doc.commands.map(c=>({...c,fixed_args:[...c.fixed_args],arg_schema:{...c.arg_schema},allowed_working_directories:[...c.allowed_working_directories]})),
+  };
  }
 
  function write(next){
-  try{storage.setItem(storageKey,JSON.stringify(next));}catch{throw lpsError('LPS_STORE_UNAVAILABLE');}
+  const serialized=JSON.stringify(next);
+  try{storage.setItem(storageKey,serialized);}catch{cachedRaw=undefined;cachedDoc=null;cachedById=null;throw lpsError('LPS_STORE_UNAVAILABLE');}
+  cachedRaw=serialized;
+  cachedDoc=next;
+  cachedById=buildIndex(next);
   return next;
  }
 
@@ -111,6 +144,7 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
   description='',
   sourceCommand=null,
   executable=null,
+  executionKind='executable',
   fixedArgs=null,
   argSchema=null,
   defaultWorkingDirectory=null,
@@ -126,13 +160,14 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
    description,
    source_command:sourceCommand,
    executable,
+   execution_kind:executionKind,
    fixed_args:fixedArgs,
    arg_schema:argSchema,
    default_working_directory:defaultWorkingDirectory,
    allowed_working_directories:allowedWorkingDirectories,
    timeout_sec:timeoutSec,
   });
-  const doc=read();
+  const doc=readMutable();
   checkRevision(doc,expectedRevision);
   // Idempotent duplicate protection: NEVER overwrite existing permission or metadata.
   if(doc.commands.some(c=>c.id===spec.id)){
@@ -158,6 +193,7 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
    permission:snapshotMode,
    inherited_from:spec.source_command,
    executable:spec.executable,
+   execution_kind:spec.execution_kind,
    fixed_args:[...spec.fixed_args],
    arg_schema:{...spec.arg_schema},
    default_working_directory:spec.default_working_directory,
@@ -175,7 +211,7 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
 
  function unregister(id,{expectedRevision=null}={}){
   const cleanId=validateRootId(id);
-  const doc=read();
+  const doc=readMutable();
   checkRevision(doc,expectedRevision);
   const idx=doc.commands.findIndex(c=>c.id===cleanId);
   if(idx<0)throw lpsError('LPS_COMMAND_NOT_FOUND',`ROOT command "${cleanId}" not found`);
@@ -186,9 +222,9 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
  }
 
  function bulkDelete(ids,{expectedRevision=null}={}){
-  if(!Array.isArray(ids)||!ids.length)return Object.freeze({deleted:[],store_revision:read().revision});
+  if(!Array.isArray(ids)||!ids.length)return Object.freeze({deleted:[],store_revision:read().doc.revision});
   const targets=new Set(ids.map(validateRootId));
-  const doc=read();
+  const doc=readMutable();
   checkRevision(doc,expectedRevision);
   const deleted=[];
   doc.commands=doc.commands.filter(c=>{
@@ -205,7 +241,7 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
  function setPermission(id,mode,expectedRevision=null){
   const cleanId=validateRootId(id);
   if(!VALID_MODE.has(mode))throw lpsError('LPS_INVALID_PERMISSION',`Invalid mode: ${mode}`);
-  const doc=read();
+  const doc=readMutable();
   checkRevision(doc,expectedRevision);
   const item=doc.commands.find(c=>c.id===cleanId);
   if(!item)throw lpsError('LPS_COMMAND_NOT_FOUND',`ROOT command "${cleanId}" not found`);
@@ -218,7 +254,7 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
 
  function setAllPermissions(mode,expectedRevision=null){
   if(!VALID_MODE.has(mode))throw lpsError('LPS_INVALID_PERMISSION',`Invalid mode: ${mode}`);
-  const doc=read();
+  const doc=readMutable();
   checkRevision(doc,expectedRevision);
   for(const item of doc.commands){
    item.permission=mode;
@@ -230,7 +266,7 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
  }
 
  function list({query='',filter=''}={}){
-  const doc=read();
+  const {doc}=read();
   const q=String(query||'').trim().toLocaleLowerCase();
   const f=String(filter||'').trim().toUpperCase();
   return doc.commands
@@ -240,12 +276,12 @@ export function createLpsCommandStore({storage,actorId,now=Date.now}){
 
  function inspect(id){
   const cleanId=validateRootId(id);
-  const found=read().commands.find(c=>c.id===cleanId);
+  const found=read().byId.get(cleanId);
   return found?Object.freeze({...found}):null;
  }
 
  function state(){
-  const doc=read();
+  const {doc}=read();
   return Object.freeze({
    schema:doc.schema,
    revision:doc.revision,

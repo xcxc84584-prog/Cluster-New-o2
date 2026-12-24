@@ -5,12 +5,24 @@ import {lpsError,validateRootId} from './contracts.mjs';
 
 const SHELL_META_RE=/[;&|`$<>\r\n]/;
 const EXE_META_RE=/[;&|`$<>"\r\n\0]/;
+const PS_TARGET_RE=/^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
+const PS_ARG_META_RE=/[;&|`$(){}<>\r\n\0]/;
 const ARG_KEY_RE=/^[a-zA-Z0-9_.-]{1,64}$/;
 const FLAG_RE=/^-{1,2}[a-zA-Z0-9][a-zA-Z0-9_-]{0,47}$/;
 const MAX_ARGS_BYTES=65536;
 const MAX_FIXED_ARGS=32;
 const MAX_SCHEMA_KEYS=32;
 const MAX_ALLOWED_DIRS=16;
+export const LPS_EXECUTION_KINDS=Object.freeze(['executable','powershell_cmdlet','powershell_alias']);
+
+export function validateExecutionKind(kind){
+ if(kind===null||kind===undefined||kind==='')return 'executable';
+ const s=String(kind).trim().toLowerCase();
+ if(!LPS_EXECUTION_KINDS.includes(s)){
+  throw lpsError('LPS_INVALID_COMMAND',`Unsupported execution_kind: ${s}`);
+ }
+ return s;
+}
 
 export function validateExecutable(exe){
  if(exe===null||exe===undefined||exe==='')return null;
@@ -108,6 +120,7 @@ export function validateLpsRootSpec({
  description='',
  source_command=null,
  executable=null,
+ execution_kind='executable',
  fixed_args=null,
  arg_schema=null,
  default_working_directory=null,
@@ -133,13 +146,23 @@ export function validateLpsRootSpec({
    throw lpsError('LPS_INVALID_COMMAND','Invalid source_command reference');
   }
  }
+ const cleanExecKind=validateExecutionKind(execution_kind);
+ const cleanExecutable=validateExecutable(executable);
+ if(cleanExecKind!=='executable'&&cleanExecutable&&!PS_TARGET_RE.test(cleanExecutable)){
+  throw lpsError('LPS_INVALID_EXECUTABLE','PowerShell cmdlet/alias target must match /^[A-Za-z][A-Za-z0-9_-]{0,63}$/');
+ }
+ const cleanFixedArgs=validateFixedArgs(fixed_args);
+ if(cleanExecKind!=='executable'&&cleanFixedArgs.some(a=>PS_ARG_META_RE.test(a))){
+  throw lpsError('LPS_SHELL_INJECTION_REJECTED','PowerShell metacharacters are forbidden in fixed_args');
+ }
  return Object.freeze({
   id:cleanId,
   name:cleanName,
   description:cleanDesc,
   source_command:cleanSource,
-  executable:validateExecutable(executable),
-  fixed_args:validateFixedArgs(fixed_args),
+  executable:cleanExecutable,
+  execution_kind:cleanExecKind,
+  fixed_args:cleanFixedArgs,
   arg_schema:validateArgSchema(arg_schema),
   default_working_directory:validateWorkingDirectory(default_working_directory),
   allowed_working_directories:validateAllowedDirs(allowed_working_directories),
@@ -208,9 +231,13 @@ export function resolveLpsExecutionPlan(spec,rawArgs,{workingDirectory=null,expe
  if(expectedRevision!==null&&expectedRevision!==undefined&&expectedRevision!==''&&Number(expectedRevision)!==Number(spec.revision)){
   throw lpsError('LPS_COMMAND_VERSION_MISMATCH',`Expected revision ${expectedRevision}, got ${spec.revision}`);
  }
- const executable=validateExecutable(spec.executable);
- if(!executable){
+ const executionKind=validateExecutionKind(spec.execution_kind??'executable');
+ const rawExecutable=validateExecutable(spec.executable);
+ if(!rawExecutable){
   throw lpsError('LPS_COMMAND_NOT_EXECUTABLE',`ROOT command "${spec.id}" has no registered executable`);
+ }
+ if(executionKind!=='executable'&&!PS_TARGET_RE.test(rawExecutable)){
+  throw lpsError('LPS_INVALID_EXECUTABLE','PowerShell cmdlet/alias target must match /^[A-Za-z][A-Za-z0-9_-]{0,63}$/');
  }
  const parsedArgs=parseLpsExecutionArgs(rawArgs);
  const schema=spec.arg_schema&&typeof spec.arg_schema==='object'?spec.arg_schema:{};
@@ -247,6 +274,13 @@ export function resolveLpsExecutionPlan(spec,rawArgs,{workingDirectory=null,expe
    else if(rule.positional)argv.push(String(val));
   }
  }
+ if(executionKind!=='executable'){
+  for(const item of argv){
+   if(PS_ARG_META_RE.test(item)){
+    throw lpsError('LPS_SHELL_INJECTION_REJECTED','PowerShell metacharacters are forbidden in command arguments');
+   }
+  }
+ }
  const effectiveDir=validateWorkingDirectory(workingDirectory??spec.default_working_directory??null);
  const allowedDirs=Array.isArray(spec.allowed_working_directories)?spec.allowed_working_directories:[];
  if(allowedDirs.length){
@@ -259,11 +293,15 @@ export function resolveLpsExecutionPlan(spec,rawArgs,{workingDirectory=null,expe
   if(!ok)throw lpsError('LPS_WORKING_DIR_DENIED',`Working directory "${effectiveDir}" is outside allowed roots`);
  }
  const timeoutSec=validateTimeoutSec(spec.timeout_sec);
+ const compiledExecutable=executionKind==='executable'?rawExecutable:'powershell.exe';
+ const compiledArgv=executionKind==='executable'?argv:['-NoProfile','-NonInteractive','-Command',rawExecutable,...argv];
  return Object.freeze({
   command_id:spec.id,
   command_revision:Number.isInteger(spec.revision)?spec.revision:1,
-  executable,
-  argv:Object.freeze(argv),
+  execution_kind:executionKind,
+  original_target:rawExecutable,
+  executable:compiledExecutable,
+  argv:Object.freeze(compiledArgv),
   args:parsedArgs,
   working_directory:effectiveDir,
   timeout_sec:timeoutSec,
@@ -283,6 +321,7 @@ export function exportLpsCommandCatalog(commands,locale='zh'){
    permission:c.permission,
    inherited_from:c.inherited_from??null,
    executable:c.executable??null,
+   execution_kind:c.execution_kind??'executable',
    fixed_args:Array.isArray(c.fixed_args)?c.fixed_args:[],
    arg_schema:c.arg_schema??{},
    default_working_directory:c.default_working_directory??null,
