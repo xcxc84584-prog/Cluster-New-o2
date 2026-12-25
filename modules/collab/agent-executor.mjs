@@ -4,7 +4,7 @@
 // checkpointing. Only identity (scope), parent/child lineage, and isolated
 // task context differ. All permissions remain strictly enforced by the caller.
 import {isByok} from '../core/ai-profile.mjs';
-import {COLLAB_LIFECYCLE_POLICY} from '../core/ai-main-core.mjs';
+import {CHAT_POLICY,COLLAB_ADMISSION_POLICY,COLLAB_LIFECYCLE_POLICY} from '../core/ai-main-core.mjs';
 import {parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {parseArtifactCommand} from '../artifact/cli.mjs';
 import {createChatLinker} from '../chat/linker.mjs';
@@ -218,77 +218,212 @@ export function createUnifiedAgentExecutor({
 // The browser is the only holder of the bound BYOK configuration and local
 // mounts. The server claims/fences tasks and settles provider usage; no browser
 // supplied model usage or arbitrary tree snapshot is accepted.
+const actorSchedulers=new Map();
+function getActorScheduler(actorId,limit=Math.max(1,CHAT_POLICY.taskActivePerActor-COLLAB_ADMISSION_POLICY.outerChatReserve)){
+ let s=actorSchedulers.get(actorId);
+ if(!s){
+  s={active:0,limit,waiters:new Set(),notify(){for(const wake of [...this.waiters]){this.waiters.delete(wake);wake();}}};
+  actorSchedulers.set(actorId,s);
+ }
+ s.limit=Math.max(1,limit);
+ return s;
+}
+const waitMs=(ms,signal,scheduler=null)=>new Promise((resolve,reject)=>{
+ if(signal?.aborted)return reject(signal.reason||Object.assign(Error('CANCELLED'),{code:'CANCELLED'}));
+ let done=false;
+ const finish=err=>{
+  if(done)return;done=true;clearTimeout(timer);
+  signal?.removeEventListener('abort',onAbort);
+  scheduler?.waiters.delete(onWake);
+  if(err)reject(err);else resolve();
+ };
+ const onAbort=()=>finish(signal.reason||Object.assign(Error('CANCELLED'),{code:'CANCELLED'}));
+ const onWake=()=>finish(null);
+ const timer=setTimeout(()=>finish(null),Math.max(10,ms));
+ signal?.addEventListener('abort',onAbort,{once:true});
+ scheduler?.waiters.add(onWake);
+});
+const DEFERRABLE_ADMISSION=new Set(['AI_TASK_BUSY','AI_REQUEST_BUSY','PARENT_PENDING_MODEL']);
+
 export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifact,plugin,audit,onEvent,profileSnapshot,lifecycleSignal=null,guard=()=>{}}){
  const fail=code=>Object.assign(Error(code),{code});
- const active=new Map(),background=new Map();
+ const active=new Map(),background=new Map(),statuses=new Map(),taskControllers=new Map();
+ const scheduler=getActorScheduler(actorId||'default');
+ const recordStatus=(treeId,patch)=>{
+  const prev=statuses.get(treeId)||{treeId,executionStatus:'IDLE',errorCode:null,waitingResource:0,cancelRequested:false,updatedAt:Date.now()};
+  statuses.set(treeId,{...prev,...patch,updatedAt:Date.now()});
+ };
+ function signalCancel(treeId,{taskId=null,agentId=null}={}){
+  const entries=taskControllers.get(treeId);
+  if(!entries)return 0;
+  let aborted=0;
+  for(const [tid,info] of entries){
+   if((!taskId||tid===taskId)&&(!agentId||info.agentId===agentId)){
+    info.cancelRequested=true;info.controller.abort(fail('COLLAB_CANCEL_REQUESTED'));aborted++;
+   }
+  }
+  if(!taskId&&!agentId)recordStatus(treeId,{cancelRequested:true});
+  scheduler.notify();
+  return aborted;
+ }
+ function getStatus(treeId){return statuses.get(treeId)||null;}
+
  async function run(treeId,{signal=null,inspected=null}={}){
   if(active.has(treeId))return active.get(treeId);
   signal=linkAbortSignals(signal,lifecycleSignal);
   if(!config?.key||!isByok(config.model))throw fail('COLLAB_BYOK_REQUIRED');
   const promise=(async()=>{
+   recordStatus(treeId,{executionStatus:'RUNNING',errorCode:null,cancelRequested:false});
    const initial=inspected??(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
    if(initial?.mode!=='AUTONOMOUS'||initial.originRoomId!==roomId)throw fail('COLLAB_AUTHORITY_REQUIRED');
    const outcomes=[];
+   const treeControllers=new Map();
+   taskControllers.set(treeId,treeControllers);
    async function execute(claim){
     const {scope,previous,context,heartbeatSeconds}=claim;
     if(scope.treeId!==treeId)throw fail('COLLAB_AUTHORITY_REQUIRED');
     const controller=new AbortController(),combined=linkAbortSignals(signal,controller.signal);
+    const taskEntry={controller,agentId:scope.agentId,cancelRequested:false};
+    treeControllers.set(scope.taskId,taskEntry);
     const lease={taskId:scope.taskId,agentId:scope.agentId,fence:scope.fence,generation:scope.generation};
     const scopeMeta=Object.freeze({treeId,agentId:scope.agentId,parentAgentId:scope.parentAgentId,taskId:scope.taskId,modelRunId:scope.modelRunId,profileLevel:scope.profileLevel,lease:Object.freeze(lease)});
     const verify=async()=>{guard();combined.throwIfAborted();await api({op:'verify',treeId,scope:lease},combined);combined.throwIfAborted();guard();};
-    let renewing=false;
+    let renewing=false,heartbeats=0,maybeSubmitted=false;
     const timer=setInterval(async()=>{
      if(renewing||combined.aborted)return;renewing=true;
-     try{await api({op:'renew',treeId,scope:lease},combined)}catch{controller.abort()}finally{renewing=false}
+     try{
+      await api({op:'renew',treeId,scope:lease},combined);
+      heartbeats++;
+      if(heartbeats===1||heartbeats%5===0)audit?.({plugin_id:'collab',event_type:'COLLAB_LEASE_RENEWED',category:'EC',status:'SUCCESS',message:'Lease renewed.',attributes:{tree_id:treeId,agent_id:scope.agentId,task_id:scope.taskId,count:heartbeats}});
+     }catch(e){
+      audit?.({plugin_id:'collab',event_type:'COLLAB_LEASE_RENEW_FAILED',category:'EC',status:'ERROR',error_code:e?.code||'LEASE_RENEW_FAILED',message:'Lease renewal stopped.',attributes:{tree_id:treeId,agent_id:scope.agentId,task_id:scope.taskId}});
+      controller.abort(e);
+     }finally{renewing=false}
     },Math.max(1000,heartbeatSeconds*1000));
+    const requestModelWithQueue=async(body,sig)=>{
+     const startedWait=Date.now();
+     for(let attempt=0;;attempt++){
+      await verify();
+      while(scheduler.active>=scheduler.limit){
+       recordStatus(treeId,{waitingResource:(statuses.get(treeId)?.waitingResource||0)+1});
+       onEvent?.({type:'resourceWait',treeId,taskId:scope.taskId,agentId:scope.agentId,code:'LOCAL_ACTOR_CAPACITY',attempt});
+       if(Date.now()-startedWait>=COLLAB_ADMISSION_POLICY.maxWaitMs||attempt>=COLLAB_ADMISSION_POLICY.maxWaitAttempts)throw fail('AI_TASK_BUSY');
+       await waitMs(Math.min(COLLAB_ADMISSION_POLICY.queueMaxMs,COLLAB_ADMISSION_POLICY.queueBaseMs*Math.pow(1.4,Math.min(attempt,6))+Math.random()*COLLAB_ADMISSION_POLICY.queueJitterMs),sig,scheduler);
+       await verify();
+      }
+      scheduler.active++;
+      let deferredRetryMs=null;
+      try{
+       maybeSubmitted=true;
+       const res=await api({op:'model',treeId,scope:lease,body},sig,true);
+       if(!res.ok&&res.status===429){
+        let parsed=null;
+        try{parsed=await res.clone().json();}catch{}
+        const errCode=parsed?.error?.code;
+        if(DEFERRABLE_ADMISSION.has(errCode)){
+         maybeSubmitted=false;
+         if(Date.now()-startedWait>=COLLAB_ADMISSION_POLICY.maxWaitMs||attempt>=COLLAB_ADMISSION_POLICY.maxWaitAttempts)return res;
+         const base=Number.isSafeInteger(parsed?.error?.diagnostic?.retry_after_ms)?parsed.error.diagnostic.retry_after_ms:COLLAB_ADMISSION_POLICY.queueBaseMs;
+         deferredRetryMs=Math.min(COLLAB_ADMISSION_POLICY.queueMaxMs,base*Math.pow(1.5,Math.min(attempt,6))+Math.random()*COLLAB_ADMISSION_POLICY.queueJitterMs);
+         onEvent?.({type:'resourceWait',treeId,taskId:scope.taskId,agentId:scope.agentId,code:errCode,attempt:attempt+1,retryAfterMs:Math.round(deferredRetryMs)});
+         recordStatus(treeId,{executionStatus:'WAITING_RESOURCE',waitingResource:(statuses.get(treeId)?.waitingResource||0)+1});
+        }else{
+         maybeSubmitted=false;
+         return res;
+        }
+       }else{
+        if(!res.ok)maybeSubmitted=false;
+        return res;
+       }
+      }finally{
+       scheduler.active=Math.max(0,scheduler.active-1);
+       scheduler.notify();
+      }
+      if(deferredRetryMs!==null){
+       await waitMs(deferredRetryMs,sig,scheduler);
+       continue;
+      }
+     }
+    };
     try{
      const turnConfig={...config,profileLevel:scope.profileLevel};
      const snapshot=profileSnapshot({taskId:scope.modelRunId,roomId:treeId,actorId,modelId:config.modelId,modelMode:config.model,profileLevel:scope.profileLevel});
      const executor=createUnifiedAgentExecutor({
-      request:async(body,sig)=>{await verify();return api({op:'model',treeId,scope:lease,body},sig,true)},
+      request:requestModelWithQueue,
       tool:async(command,sig,progress,extra)=>{await verify();return tool(command,sig,progress,{...extra,chatAgent:{...extra.chatAgent,actorId,treeId,lease,verify},chatRuntime:null})},
       artifact:artifact?async options=>{await verify();assertScopedPluginOperation(scope,options.command,'artifact');return artifact({...options,verifyScope:verify,collabScope:scopeMeta})}:null,
       plugin:plugin?async options=>{await verify();assertScopedPluginOperation(scope,options.command);return plugin({...options,verifyScope:verify,collabScope:scopeMeta})}:null,audit,
      });
      const turn=await executor.executeAgentTurn({scope,config:turnConfig,snapshot,previous,params:context?{delegatedContext:context}:null,signal:combined,onEvent});
-     if(combined.aborted||turn.errorCode?.includes('UNKNOWN_OUTCOME')||turn.errorCode==='STALE_FENCING_TOKEN')throw fail('COLLAB_RECONCILIATION_REQUIRED');
+     const cancelSignal=turn.errorCode==='COLLAB_CANCEL_REQUESTED'||taskEntry.cancelRequested||combined.aborted;
+     if(cancelSignal){
+      const cleanupSig=AbortSignal.timeout(10000);
+      try{
+       if(turn.errorCode?.includes('UNKNOWN_OUTCOME')||maybeSubmitted&&!turn.errorCode)throw fail('COLLAB_RECONCILIATION_REQUIRED');
+       return await api({op:'complete',treeId,scope:lease,outcome:'CANCELLED',result:turn.result||'',errorCode:'CANCELLED',lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},cleanupSig);
+      }catch(ce){
+       if(ce?.code==='COLLAB_RECONCILIATION_REQUIRED'){
+        return await api({op:'reconcile',treeId,taskId:scope.taskId,confirmedStopped:true},cleanupSig).catch(()=>{throw ce;});
+       }
+       throw ce;
+      }
+     }
+     if(turn.errorCode?.includes('UNKNOWN_OUTCOME')||turn.errorCode==='STALE_FENCING_TOKEN')throw fail('COLLAB_RECONCILIATION_REQUIRED');
      await verify();
      const outcome=turn.outcome==='WAITING'&&turn.waitFor?.length?'WAITING':turn.outcome==='SUCCEEDED'?'SUCCEEDED':'FAILED';
      return api({op:'complete',treeId,scope:lease,outcome,result:new TextEncoder().encode(JSON.stringify(turn.result||'')).length<=16384?(turn.result||''):'[Result exceeds bounded collaboration result storage]',waitFor:turn.waitFor||[],errorCode:turn.errorCode||null,lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},combined);
-    }finally{clearInterval(timer);controller.abort()}
+    }finally{
+     clearInterval(timer);controller.abort();treeControllers.delete(scope.taskId);scheduler.notify();
+    }
    }
    // Parallel slots are claimed atomically on the server. No whole-tree
    // snapshot is submitted by the browser; the parent WAITING lease is freed.
    let schedulingError=null;
-   for(let wave=0;;wave++){
-    if(wave>0&&wave%COLLAB_LIFECYCLE_POLICY.schedulerYieldEvery===0)await new Promise(resolve=>setTimeout(resolve,0));
-    guard();signal?.throwIfAborted();
-    const batch=[];
-    for(let i=0;i<Math.max(1,initial.limits.maxConcurrentAgents);i++){
-     try{
-      const claimed=await api({op:'claim',treeId,originRoomId:roomId},signal);
-      // Start renewal/execution immediately; later claim failures cannot strand
-      // previously claimed tasks. allSettled always observes all launched work.
-      batch.push({taskId:claimed.scope.taskId,work:execute(claimed).then(value=>({value}),error=>({error}))});
-     }catch(e){if(!['COLLAB_NO_READY_TASK','COLLAB_SLOT_LIMIT'].includes(e.code))schedulingError=e.code||'COLLAB_STORAGE_UNAVAILABLE';break}
+   try{
+    for(let wave=0;;wave++){
+     if(wave>0&&wave%COLLAB_LIFECYCLE_POLICY.schedulerYieldEvery===0)await new Promise(resolve=>setTimeout(resolve,0));
+     guard();signal?.throwIfAborted();
+     const batch=[];let waitingRetryMs=null;
+     for(let i=0;i<Math.max(1,initial.limits.maxConcurrentAgents);i++){
+      try{
+       const claimed=await api({op:'claim',treeId,originRoomId:roomId},signal);
+       // Start renewal/execution immediately; later claim failures cannot strand
+       // previously claimed tasks. Promise.all always observes all launched work.
+       batch.push({taskId:claimed.scope.taskId,work:execute(claimed).then(value=>({value}),error=>({error}))});
+      }catch(e){
+       if(e.code==='COLLAB_WAITING_RESOURCE'){waitingRetryMs=e.retryAfterMs??COLLAB_ADMISSION_POLICY.queueBaseMs;break;}
+       if(e.code==='COLLAB_CANCEL_REQUESTED'){schedulingError=null;break;}
+       if(!['COLLAB_NO_READY_TASK','COLLAB_SLOT_LIMIT'].includes(e.code))schedulingError=e.code||'COLLAB_STORAGE_UNAVAILABLE';
+       break;
+      }
+     }
+     if(!batch.length){
+      if(waitingRetryMs!==null){await waitMs(waitingRetryMs,signal,scheduler);continue;}
+      break;
+     }
+     const completed=await Promise.all(batch.map(async x=>({taskId:x.taskId,...await x.work})));
+     for(const entry of completed){
+      if(entry.error){
+       if(entry.error.code==='COLLAB_CANCEL_REQUESTED')outcomes.push({taskId:entry.taskId,state:'CANCELLED',errorCode:'COLLAB_CANCEL_REQUESTED'});
+       else{schedulingError=entry.error.code||'COLLAB_RECONCILIATION_REQUIRED';outcomes.push({taskId:entry.taskId,state:'UNCONFIRMED',errorCode:schedulingError});}
+      }else outcomes.push(entry.value);
+     }
+     if(schedulingError)break;
     }
-    if(!batch.length)break;
-    const completed=await Promise.all(batch.map(async x=>({taskId:x.taskId,...await x.work})));
-    for(const entry of completed){
-     if(entry.error){schedulingError=entry.error.code||'COLLAB_RECONCILIATION_REQUIRED';outcomes.push({taskId:entry.taskId,state:'UNCONFIRMED',errorCode:schedulingError});}
-     else outcomes.push(entry.value);
-    }
-    if(schedulingError)break;
+   }finally{
+    taskControllers.delete(treeId);
    }
-   const tree=(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
+   const treeData=(await api({op:'inspect',treeId,originRoomId:roomId},signal?.aborted?AbortSignal.timeout(5000):signal)).tree;
    const counts=Object.create(null);
-   for(const task of tree.tasks)counts[task.state]=(counts[task.state]||0)+1;
+   for(const task of treeData.tasks)counts[task.state]=(counts[task.state]||0)+1;
    const terminal=(counts.SUCCEEDED||0)+(counts.FAILED||0)+(counts.CANCELLED||0);
-   const executionStatus=schedulingError?'RECONCILIATION_REQUIRED':terminal!==tree.tasks.length?'WAITING':counts.SUCCEEDED===tree.tasks.length?'SUCCEEDED':counts.SUCCEEDED?'PARTIAL_SUCCESS':'FAILED';
-   return {runtimeEnabled:true,tree,outcomes,executionStatus,counts,errorCode:schedulingError};
+   const unconfirmed=(treeData.tasks||[]).some(t=>t.reconciliationRequired===true||t.errorCode==='UNKNOWN_OUTCOME');
+   const executionStatus=unconfirmed||schedulingError?'RECONCILIATION_REQUIRED':terminal!==treeData.tasks.length?'WAITING':counts.SUCCEEDED===treeData.tasks.length?'SUCCEEDED':counts.CANCELLED===treeData.tasks.length?'CANCELLED':counts.SUCCEEDED?'PARTIAL_SUCCESS':'FAILED';
+   recordStatus(treeId,{executionStatus,counts,errorCode:schedulingError});
+   return {runtimeEnabled:true,tree:treeData,outcomes,executionStatus,counts,errorCode:schedulingError};
   })();
   active.set(treeId,promise);
-  try{return await promise}finally{active.delete(treeId)}
+  try{return await promise}catch(e){recordStatus(treeId,{executionStatus:'FAILED',errorCode:e?.code||'COLLAB_FAILED'});throw e;}finally{active.delete(treeId)}
  }
  // A control command may launch the browser runner without waiting for all
  // child tasks. Its lifetime is the originating execution, not that command.
@@ -308,5 +443,5 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
   for(const [treeId,work] of current)if(background.get(treeId)===work)background.delete(treeId);
   return results;
  }
- return Object.freeze({run,start,joinStarted});
+ return Object.freeze({run,start,joinStarted,signalCancel,getStatus});
 }

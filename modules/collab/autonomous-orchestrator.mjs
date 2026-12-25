@@ -249,16 +249,23 @@ export function createAutonomousCollabCoordinator({
   const state=await store.read();
   if(!state)throw fail('COLLAB_TREE_NOT_FOUND');
   const out=Object.create(null);
-  let allDone=true;const counts=Object.create(null),missingTaskIds=[];
+  let allDone=true,waitingResourceCount=0;const counts=Object.create(null),missingTaskIds=[],remainingTaskIds=[],unconfirmedTaskIds=[];
   for(const tid of taskIds){
    const t=state.tasks.find(x=>x.id===tid);
    if(!t){allDone=false;missingTaskIds.push(tid);continue;}
    const agent=state.agents.find(a=>a.id===t.agentId);
    if(callerAgentId&&agent&&agent.id!==callerAgentId&&agent.parent!==callerAgentId)throw fail('COLLAB_DELEGATION_DENIED');
+   const unconfirmed=t.reconciliationRequired===true||t.errorCode==='UNKNOWN_OUTCOME'||t.modelOutcome==='UNKNOWN_OUTCOME'||(Array.isArray(t.imageReceipts)&&t.imageReceipts.some(r=>r.phase==='SUBMITTED'));
+   if(unconfirmed)unconfirmedTaskIds.push(tid);
+   if(t.resourceWait)waitingResourceCount++;
    out[tid]=Object.freeze({
     taskId:t.id,
     agentId:t.agentId,
     state:t.state,
+    cancelRequested:Boolean(t.cancelRequested),
+    reconciliationRequired:Boolean(t.reconciliationRequired),
+    reconciliationStatus:t.reconciliationStatus??null,
+    resourceWait:t.resourceWait??null,
     result:t.result??null,
     errorCode:t.errorCode??null,
     usedTokens:t.usedTokens??0,
@@ -267,10 +274,11 @@ export function createAutonomousCollabCoordinator({
     finishedAt:t.finishedAt??null,
    });
    counts[t.state]=(counts[t.state]||0)+1;
-   if(!TERMINAL.has(t.state))allDone=false;
+   if(!TERMINAL.has(t.state)){allDone=false;remainingTaskIds.push(tid);}
   }
-  const executionStatus=!taskIds.length?'EMPTY':!allDone?'WAITING':counts.SUCCEEDED===taskIds.length?'SUCCEEDED':counts.SUCCEEDED?'PARTIAL_SUCCESS':'FAILED';
-  return Object.freeze({allDone,executionStatus,counts,missingTaskIds,tasks:out,liveSubagents:tree.countLiveSubagents(state),totalSpawnedSubagents:state.totalSpawnedSubagents||0});
+  const treeState=state.stopped?'STOPPED':state.cancelRequested?'CANCEL_REQUESTED':unconfirmedTaskIds.length?'RECONCILIATION_REQUIRED':'ACTIVE';
+  const executionStatus=!taskIds.length?'EMPTY':unconfirmedTaskIds.length?'RECONCILIATION_REQUIRED':!allDone?(waitingResourceCount?'WAITING_RESOURCE':'WAITING'):counts.SUCCEEDED===taskIds.length?'SUCCEEDED':counts.SUCCEEDED?'PARTIAL_SUCCESS':'FAILED';
+  return Object.freeze({allDone,collabCompleted:allDone&&!unconfirmedTaskIds.length,treeState,executionStatus,counts,missingTaskIds,remainingTaskIds,unconfirmedTaskIds,waitingResourceCount,tasks:out,liveSubagents:tree.countLiveSubagents(state),totalSpawnedSubagents:state.totalSpawnedSubagents||0});
  }
 
  async function runOneTask({signal=null}={}){

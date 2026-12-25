@@ -25,7 +25,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }
   throw fail('COLLAB_STATE_CONFLICT');
  }
- async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId,mode='READ_ONLY',capabilities=[],originRoomId=null,renewableTime=false}){
+ async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId,mode='READ_ONLY',capabilities=[],originRoomId=null,renewableTime=false,operationId=undefined,createFingerprint=null,onReplay=null}){
   if(!PROFILE_LEVELS.includes(profileLevel)||!['READ_ONLY','AUTONOMOUS'].includes(mode))throw fail('COLLAB_INVALID_TASK');
   let limits;
   try{
@@ -42,7 +42,14 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:mode==='AUTONOMOUS'?capabilities:[],deadline:now+(renewable?tree.collabWorkWindowMs(profileLevel,limits):14*60*1000),now});
   const next=tree.createTask(s,{expected:0,agentId:rootId,taskId,now}).state;
   next.mode=mode;next.profileLevel=profileLevel;if(renewable){next.renewableTime=true;next.timeProgress={seq:0,at:now,event:'TREE_CREATED',taskId}};if(originRoomId!==null)next.originRoomId=originRoomId;if(remoteSessionId!==undefined)next.remoteSessionId=remoteSessionId;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
-  const status=await store.commit(-1,next,{type:'TREE_CREATED'});
+  const status=createFingerprint!==null
+   ?await store.commit(-1,next,{type:'TREE_CREATED'},operationId,createFingerprint)
+   :operationId!==undefined?await store.commit(-1,next,{type:'TREE_CREATED'},operationId):await store.commit(-1,next,{type:'TREE_CREATED'});
+  if(status==='REPLAYED'||(typeof status==='string'&&status.startsWith('REPLAYED:'))){
+   const existingTreeId=status==='REPLAYED'?treeId:status.slice(9);
+   if(typeof onReplay==='function')return onReplay(existingTreeId);
+   return {replayed:true,treeId:existingTreeId};
+  }
   if(status!=='COMMITTED')throw fail(status);
   return next;
  }

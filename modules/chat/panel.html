@@ -1933,18 +1933,21 @@ let activityFrame=null;
 const dirtyActivity=new Set();
 const toolWaitWords={zh:'已暫停，等待在原聊天室繼續',en:'Paused until resumed in the original chat',fr:'En pause jusqu’à la reprise dans le chat d’origine',ja:'一時停止中：元のチャットで再開',es:'En pausa hasta reanudar en el chat original',hi:'रुका है: मूल चैट में फिर से शुरू करें'};
 const waitingForTool=run=>run?.state===2&&(run?.checkpoint?.status==='TOOL_READY'||run?.waitingForTool===true);
-const runStatusExtra={zh:['失敗','結果未知','未知','可重試','不可重試','階段'],en:['Failed','Unknown outcome','Unknown','Retryable','Not retryable','Stage'],fr:['Échec','Résultat inconnu','Inconnu','Réessayable','Non réessayable','Étape'],ja:['失敗','結果不明','不明','再試行可','再試行不可','段階'],es:['Fallido','Resultado desconocido','Desconocido','Reintentable','No reintentable','Etapa'],hi:['विफल','अज्ञात परिणाम','अज्ञात','पुनः प्रयास योग्य','पुनः प्रयास नहीं','चरण']};
+const runStatusExtra={zh:['失敗','結果未知','未知','可重試','不可重試','階段','部分失敗'],en:['Failed','Unknown outcome','Unknown','Retryable','Not retryable','Stage','Completed with errors'],fr:['Échec','Résultat inconnu','Inconnu','Réessayable','Non réessayable','Étape','Terminé avec erreurs'],ja:['失敗','結果不明','不明','再試行可','再試行不可','段階','一部エラーあり'],es:['Fallido','Resultado desconocido','Desconocido','Reintentable','No reintentable','Etapa','Completado con errores'],hi:['विफल','अज्ञात परिणाम','अज्ञात','पुनः प्रयास योग्य','पुनः प्रयास नहीं','चरण','आंशिक त्रुटि के साथ पूर्ण']};
 const runExtraWords=()=>runStatusExtra[lang]||runStatusExtra.en;
 function runStateLabel(run){
  if(run.state===0)return runWords()[0];
- if(run.state===1)return runWords()[1];
+ if(run.state===1)return run.outcome==='PARTIAL_FAILURE'?runExtraWords()[6]:runWords()[1];
  if(run.checkpoint?.status==='CANCELLED'||run.stopReason==='CANCELLED'||run.errorCode==='DAILY_QUOTA_EXCEEDED')return runWords()[2];
  if(run.checkpoint?.status==='UNKNOWN_OUTCOME'||run.outcome==='UNKNOWN_OUTCOME')return runExtraWords()[1];
  if(run.errorCode)return runExtraWords()[0];
  return runWords()[2];
 }
 function runTokenLabel(run){
- if(run.tokens!==null)return Number(run.tokens).toLocaleString()+' TOKEN';
+ if(run.tokens!==null){
+  const suffix=run.checkpoint?.meter?.hasUnknownUsage?'+ TOKEN ('+runExtraWords()[2]+')':' TOKEN';
+  return Number(run.tokens).toLocaleString()+suffix;
+ }
  return (run.state===0?'…':runExtraWords()[2])+' TOKEN';
 }
 function drawRun(){
@@ -2212,7 +2215,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
  }):null;
  const linker=createChatLinker({
   request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;anyModelRequest=true;if(triggerFiles.length&&!attachmentRequestDispatched){attachmentRequestDispatched=true;attachmentAudit('HTTP_DISPATCH',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:true,agent:true});}return host.request(...args);},
-  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,collabRunner?{chatAgent:{actorId:host.actor,agentId:runId,roomId:id,profileLevel:snapshot?.profileLevel||config.profileLevel},chatRuntime:collabRunner}:{});},audit:host.audit,
+  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,{chatAgent:{actorId:host.actor,agentId:runId,roomId:id,profileLevel:snapshot?.profileLevel||config.profileLevel},...(collabRunner?{chatRuntime:collabRunner}:{})});},audit:host.audit,
  });
  if(existing)renderMessages();
  const taskMessages=()=>entry.detached?.data.messages||messages;
@@ -2266,7 +2269,9 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   // originating execution alive until its started collaborations settle.
   const started=await collabRunner?.joinStarted?.()??[];
   if(started.some(x=>x.error||['WAITING','RECONCILIATION_REQUIRED'].includes(x.value?.executionStatus)))throw Object.assign(Error('COLLAB_RECONCILIATION_REQUIRED'),{code:'COLLAB_RECONCILIATION_REQUIRED'});
-  execution.signal.throwIfAborted();addAnswer();run.state=1;run.outcome='COMPLETE';
+  const failedRows=run.rows.filter(r=>r.state==='error'||['ERROR','DENIED','UNKNOWN_OUTCOME'].includes(r.status)).length;
+  const partialCollab=started.some(x=>['PARTIAL_SUCCESS','FAILED','CANCELLED'].includes(x.value?.executionStatus));
+  execution.signal.throwIfAborted();addAnswer();run.state=1;run.failedToolsCount=failedRows;run.outcome=(failedRows>0||partialCollab)?'PARTIAL_FAILURE':'COMPLETE';
   const trigger=taskMessages().find(m=>m.role==='user'&&m.modelTaskId===runId);
   if(trigger?.modelAttachments)trigger.modelAttachmentDelivered=true;
   if(foreground())collapsed=true;await persist();await flush();

@@ -68,12 +68,19 @@ export function authEvents(flow, outcome, stage, reason) {
 }
 
 // Server-side only: callers supply verified actor IDs and fixed operation labels.
-export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=null,plugin='agent',category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs',attachment=null}={}){
+export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=null,plugin='agent',category='SECURITY',error=null,route=null,method=null,httpStatus=null,source='backend/src/agent.mjs',attachment=null,attributes=null}={}){
   const eventId=crypto.randomUUID();
   // Explicit server-only fields, no arbitrary request metadata or attachment content.
   const info=attachment&&Number.isSafeInteger(attachment.count)&&attachment.count>0?{attachment_count:attachment.count,attachment_types:['image','file'].filter(x=>attachment.types?.includes(x)).join(','),model_mode:['luna','sol','custom'].includes(attachment.mode)?attachment.mode:null,provider:'OpenAI',provider_request_dispatched:attachment.dispatched===true,room_id:/^[0-9a-f-]{36}$/i.test(attachment.room||'')?attachment.room:null}:{};
+  const diag={};
+  if(attributes&&typeof attributes==='object'&&!Array.isArray(attributes)){
+    for(const k of ['reason_code','phase'])if(typeof attributes[k]==='string'&&/^[A-Z0-9_]{1,64}$/.test(attributes[k]))diag[k]=attributes[k];
+    if(typeof attributes.media_type==='string'&&/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(attributes.media_type))diag.media_type=attributes.media_type.slice(0,64);
+    for(const k of ['bytes_read','meta_bytes','image_fields','declared_manifest_bytes'])if(Number.isSafeInteger(attributes[k])&&attributes[k]>=0)diag[k]=attributes[k];
+    if(typeof attributes.provider_request_submitted==='boolean')diag.provider_request_submitted=attributes.provider_request_submitted;
+  }
   return {schema_version:1,project_id:PROJECT,plugin_id:plugin,task_id:event,event_id:eventId,timestamp_utc:new Date().toISOString(),actor_id:actor,
-    event_type:event,operation_id:trace?eventId:task,chain_id:trace?chainId:null,chain_run_id:trace||task,trace_id:trace,span_id:trace?eventId:null,parent_span_id:trace,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} ),...info}};
+    event_type:event,operation_id:trace?eventId:task,chain_id:trace?chainId:null,chain_run_id:trace||task,trace_id:trace,span_id:trace?eventId:null,parent_span_id:trace,category,severity:status==='ERROR'?'ERROR':status==='DENIED'?'WARN':'INFO',status,error_code:error,message:event,attributes:{source,...(route?{route,method,status_code:httpStatus}:{} ),...info,...diag}};
 }
 export async function systemEvent(db,actor,event,status,detail={}){
   if(!db?.recordSystemEvent||!actor)return;

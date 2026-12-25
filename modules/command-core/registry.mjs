@@ -62,7 +62,7 @@ const factorCommands=Object.entries({
  description:Object.freeze(['Collab factors','協作參數','Paramètres de collaboration','協調パラメータ','Parámetros de colaboración','सहयोग पैरामीटर'].map(x=>x+' · '+name))
 }));
 const runtimeCommands=Object.entries({
- status:[[],[]],create:[['prompt','budget'],['profile','mode','capabilities']],inspect:[['tree-id'],[]],
+ status:[[],[]],create:[['prompt','budget'],['profile','mode','capabilities','operation-id']],inspect:[['tree-id'],[]],
  run:[['tree-id'],['drain']],stop:[['tree-id'],[]]
 }).map(([name,[required,optional]])=>Object.freeze({
  id:'wps collab runtime '+name,action:'runtime.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
@@ -198,7 +198,7 @@ export const registeredCommandFor=id=>policyCommands.find(c=>c.id===canonical(id
 export const nodes=Object.freeze([...new Set([...policyCommands.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
 const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
-export const fail=code=>Object.assign(new Error(code),{code});
+export const fail=(code,diagnostic=null)=>Object.assign(new Error(code),{code,...(diagnostic?{diagnostic}:{})});
 export function usage(c){return c.usage||[c.id,...c.required.map(p=>'--'+p+' '+({confirm:'yes',executor:'sha256'}[p]||'<'+p+'>')),...c.optional.map(p=>'[--'+p+' <'+p+'>]')].join(' ');}
 const directNotes=Object.freeze(['Modes: direct (d), stream (s), collab (c, factors and authenticated owner/claimed-MCP read-only runtime). Owner-local merge and separately authorized MCP remote-merge use the verified Stream writer; staging is isolated by OAuth session. Legacy wps FATHER CHILD syntax maps only to Direct.', 'Only registered commands are executable. Mounted md/pdf aliases are also accepted by authenticated claimed MCP tasks and share their WPS policy. Artifact room commands are not mounted aliases. Resource RWXD and browser permissions remain mandatory.', '', '## Remote queue control (MCP only)', '`wps direct task cancel --task-id UUID --force`', 'Cancel only the submitting Agent Session’s QUEUED task. CLAIMED / WAITING_FOR_PERMISSION / RUNNING cannot be cancelled. The control command is not executed by the local browser CLI.']);
 export const internalCommandLabel=(locale='en')=>['Internal only','僅供內部使用','Interne uniquement','内部専用','Solo uso interno','केवल आंतरिक'][LOCALES.indexOf(locale)]||'Internal only';
@@ -212,6 +212,8 @@ export const pluginScopeLabel=(c,locale='en')=>{
 const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
+const safeWord=w=>String(w||'').replace(/[^A-Za-z0-9_.-]/g,'').slice(0,32);
+const safeCmdPath=arr=>arr.slice(0,4).map(safeWord).filter(Boolean).join(' ');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+(?:merge|remote-merge|remote-create|agent-create)\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
@@ -225,32 +227,33 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
  const md=internal&&words[0]==='md',pdf=internal&&words[0]==='pdf';
  if(md||pdf){
-  if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND');
+  if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND',{command_path:safeCmdPath(words),schema_version:VERSION,reason_code:'UNKNOWN_COMMAND'});
   words.splice(0,1,'wps','direct');
  }
  const mindmap=words[0]?.toLowerCase()==='mindmap';
  if(mindmap)words[0]='MindMap';
- if(!mindmap&&words[0]!=='wps')throw fail('UNKNOWN_COMMAND');
+ if(!mindmap&&words[0]!=='wps')throw fail('UNKNOWN_COMMAND',{command_path:safeCmdPath(words),schema_version:VERSION,reason_code:'UNKNOWN_COMMAND'});
  const mode=mindmap?'mindmap':Object.hasOwn(MODES,words[1])?MODES[words[1]]:null;
- if(mode==='collab'&&(!['factor','runtime','agent','merge','remote-merge','remote-create','remote-delete','agent-create','agent-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED');
+ if(mode==='collab'&&(!['factor','runtime','agent','merge','remote-merge','remote-create','remote-delete','agent-create','agent-delete','remote-artifact'].includes(words[2])||!commandFor(['wps','collab',...words.slice(2,4)].join(' ')))||mode==='stream'&&!Object.hasOwn(streamSpecs,words[2]))throw fail('MODE_NOT_IMPLEMENTED',{command_path:safeCmdPath(words),schema_version:VERSION,requested_mode:mode,expected_modes:mode==='collab'?['direct','stream']:['direct','collab'],reason_code:'UNSUPPORTED_MODE_COMMAND'});
  if(!mindmap){if(!mode)words.splice(1,0,'direct');else words[1]=mode;}
  const depth=mindmap?(['list','info'].includes(words[1])?2:3):mode==='stream'?3:(words[2]==='system'&&words[3]==='lps')?5:4;
- const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND');
+ const c=commandFor(words.slice(0,depth).join(' '));if(!c)throw fail('UNKNOWN_COMMAND',{command_path:safeCmdPath(words.slice(0,depth)),schema_version:VERSION,reason_code:'UNKNOWN_COMMAND'});
  // Positionals in schema order (resource, data/executor where applicable), or named flags.
  const args=Object.create(null),keys=[...c.required,...c.optional];
  let position=0;
  for(let i=depth;i<words.length;i++){
   let k,v;
-  if(words[i].startsWith('--')){k=words[i].slice(2);if(++i>=words.length)throw fail('INVALID_ARGUMENT');v=words[i];}
+  if(words[i].startsWith('--')){k=words[i].slice(2);if(++i>=words.length)throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:[safeWord(k)],missing:[],reason_code:'MISSING_FLAG_VALUE'});v=words[i];}
   else {while(Object.hasOwn(args,keys[position]))position++;k=keys[position++];v=words[i];}
-  if(!keys.includes(k)||Object.hasOwn(args,k))throw fail('INVALID_ARGUMENT');args[k]=v;
+  if(!keys.includes(k)||Object.hasOwn(args,k))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:[safeWord(k||'positional')],missing:[],reason_code:Object.hasOwn(args,k)?'DUPLICATE_FLAG':'INVALID_FLAG'});args[k]=v;
  }
- if(c.required.some(k=>!Object.hasOwn(args,k)))throw fail('INVALID_ARGUMENT');
- if(mindmap){if(text.length>128*1024||args.note!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.note)||args.id!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.id))throw fail('INVALID_ARGUMENT');return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});}
- if(args.resource!==undefined&&(!args.resource||args.resource.length>512||args.resource.startsWith('child:')))throw fail('INVALID_ARGUMENT');
+ const missing=c.required.filter(k=>!Object.hasOwn(args,k));
+ if(missing.length)throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,missing,invalid_fields:[],reason_code:'MISSING_REQUIRED_FLAGS'});
+ if(mindmap){if(text.length>128*1024||args.note!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.note)||args.id!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.id))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['note/id'],missing:[],reason_code:'INVALID_FLAG'});return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});}
+ if(args.resource!==undefined&&(!args.resource||args.resource.length>512||args.resource.startsWith('child:')))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['resource'],missing:[],reason_code:'INVALID_FLAG'});
  if(args.path!==undefined&&(args.path.length>4096||args.path.split('/').some(p=>!p||p==='.'||p==='..'||/[\\\x00-\x1f\x7f]/.test(p))||args.path.split('/').length>128))throw fail('INVALID_PATH');
  if(args.encoding!==undefined&&!['utf8','base64'].includes(args.encoding))throw fail('UNSUPPORTED_ENCODING');
- if(args.encoding==='base64'&&args.data!==undefined&&(args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT');
+ if(args.encoding==='base64'&&args.data!==undefined&&(args.data.length%4!==0||!/^[A-Za-z0-9+/]*={0,2}$/.test(args.data)))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['data'],missing:[],reason_code:'INVALID_FLAG'});
  if(args.executor!==undefined&&args.executor!=='sha256')throw fail('NOT_SUPPORTED');
  if(args.confirm!==undefined&&args.confirm!=='yes')throw fail('CONFIRMATION_REQUIRED');
  if(mode!=='stream'&&!['merge.write','merge.create.write'].includes(c.action)&&args.data!==undefined&&new TextEncoder().encode(args.data).byteLength>maxMiB*1048576)throw fail('DIRECT_LIMIT_EXCEEDED');
@@ -258,7 +261,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(c.action==='merge.commit'&&(!/^[a-f0-9]{64}$/.test(args.sha256)||!/^[a-f0-9]{64}$/.test(args['if-version'])))throw fail('VERSION_REQUIRED');
  if(c.action.startsWith('document.')&&!/\.(md|markdown)$/i.test(args.path||''))throw fail('INVALID_PATH');
  if(md){
-  if(!MD_ACTIONS.includes(c.action))throw fail('UNKNOWN_COMMAND');
+  if(!MD_ACTIONS.includes(c.action))throw fail('UNKNOWN_COMMAND',{command_path:safeCmdPath(words.slice(0,depth)),schema_version:VERSION,reason_code:'UNKNOWN_COMMAND'});
   if(c.action.startsWith('file.')&&(!/\.(md|markdown)$/i.test(args.path||'')||args.encoding==='base64'))throw fail('INVALID_PATH');
   if(MD_VERSION_REQUIRED.includes(c.action)&&!args['if-version'])throw fail('VERSION_REQUIRED');
  }

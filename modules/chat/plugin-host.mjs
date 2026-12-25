@@ -10,7 +10,7 @@ import {createModelServerStore} from '../web/providers.mjs';
 import {createWebHandler} from '../web/engine.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
 import {IMAGINE_WEB_POLICY,PROFILE_VERSION,DEFAULT_PROFILE} from '../core/ai-main-core.mjs';
-import {IMAGINE_STREAM_TYPE,readImagineBinaryResponse} from '../imagine/image-stream.mjs';
+import {IMAGINE_STREAM_TYPE,readImagineBinaryResponse,sanitizeStreamDiagnostic} from '../imagine/image-stream.mjs';
 
 const IMAGE_OUTPUT_ACTIONS=new Set(['generate','edit','convert','resize','crop']);
 const SERIALIZED_WEB_ACTIONS=new Set(['http.post','model_server.set','model_server.reset','model_server.import','model_server.calibrate']);
@@ -184,10 +184,13 @@ export function createChatPlugins({
        }
       }catch(pubErr){
        // Roll back unreferenced generated blobs for this failed publish (PRD-07).
+       const stagedReceipts=staged.map(s=>({ref_id:s.id,mime:s.attachment?.type||null,size:s.attachment?.size??null,sha256:s.attachment?.sha256||null}));
        for(const s of staged)if(!publishedRefs.includes(s.id))refStore.delete(s.id);
        const errCode=pubErr?.code||'IMAGINE_PUBLISH_FAILED';
        effectiveLedger.update(tracked.task_id,{state:'FAILED',stage:'PUBLISHING_FAILED',published_refs:publishedRefs,error_code:errCode});
-       throw createLocatedError(errCode,'modules/chat/plugin-host.mjs:publish',pubErr?.message||'Atomic image publish failed');
+       throw createLocatedError(errCode,'modules/chat/plugin-host.mjs:publish',pubErr?.message||'Atomic image publish failed',null,{
+        diagnostic:{code:errCode,error_code:errCode,stage:'PUBLISH',module:'modules/chat/plugin-host.mjs',provider_request_submitted:true,retryable:false,persistent_staging:false,images:stagedReceipts},
+       });
       }
       if(typeof options?.onProgress==='function'){
        try{options.onProgress({task_id:activeTaskId,plugin:'imagine',action:result.action,phase:'PUBLISHING_TO_CHAT',state:'running',done:publishedRefs.length,total:staged.length,unit:'image'});}catch{}
@@ -262,9 +265,11 @@ export function createWorkerImagineProvider({request,collabRequest,getModelConfi
    }
    if(!res.ok){
     const raw=typeof data?.error==='string'?data.error:data?.error?.code;
-     const code=raw==='PLUGIN_CANCELLED'?'PLUGIN_CANCELLED':/^(IMAGINE|COLLAB)_[A-Z_]+$/.test(raw||'')?raw:'IMAGINE_PROVIDER_UNAVAILABLE';
+    const code=raw==='PLUGIN_CANCELLED'?'PLUGIN_CANCELLED':/^(IMAGINE|COLLAB)_[A-Z_]+$/.test(raw||'')?raw:'IMAGINE_PROVIDER_UNAVAILABLE';
     const d=data?.error?.diagnostic;
-     const err=imagineFailure(code,d?.stage||'PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model,module:'modules/chat/plugin-host.mjs',reasonCode:d?.reason_code,providerSubmitted:d?.provider_request_submitted,httpStatus:res.status});
+    const err=imagineFailure(code,d?.stage||'PROVIDER_RESPONSE','createWorkerImagineProvider',{model:config.model,module:'modules/chat/plugin-host.mjs',reasonCode:d?.reason_code,providerSubmitted:d?.provider_request_submitted,httpStatus:res.status});
+    const safeStream=sanitizeStreamDiagnostic(d);
+    if(safeStream)Object.assign(err.diagnostic,safeStream);
     throw err;
    }
    signal?.throwIfAborted();

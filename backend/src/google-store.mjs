@@ -46,10 +46,25 @@ export function makeStore(sql,runtimeKey) {
       const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.renewable_time_version()'),'EXECUTE'),false) AS ready");
       return r?.ready===true;
     },
+    async collabRepairReady(){
+      const [r]=await query("SELECT COALESCE(has_function_privilege(current_user,to_regprocedure('cluster_o2_collab_runtime.repair_version()'),'EXECUTE'),false) AS ready");
+      return r?.ready===true;
+    },
     async renewCollabChatWork({sessionHash,treeId,scope,body}){
       const [r]=await query('SELECT cluster_o2_collab_runtime.renew_session_chat_work($1,$2,$3,$4,$5::bigint,$6::bigint,$7::uuid,$8::uuid,$9::integer) AS renewed',
         [sessionHash,treeId,scope.taskId,scope.agentId,String(scope.fence),String(scope.generation),body.taskId,body.requestId,body.round]);
       return r?.renewed===true;
+    },
+    async settleCollabReadyChatWork({sessionHash,treeId,scope,modelRunId,expectedRound,targetState}){
+      try{
+        const [r]=await query('SELECT cluster_o2_collab_runtime.settle_ready_chat_work($1,$2,$3,$4,$5::bigint,$6::bigint,$7::uuid,$8::integer,$9) AS settled',
+          [sessionHash,treeId,scope.taskId,scope.agentId,String(scope.fence),String(scope.generation),modelRunId,expectedRound,targetState]);
+        return r?.settled===true;
+      }catch(err){
+        // Graceful fallback before DB022 is applied; never call unguarded cancel_ai_task.
+        if(err?.code==='42883'||/settle_ready_chat_work/i.test(String(err?.message||'')))return false;
+        throw err;
+      }
     },
     collabRuntime:spec=>createSessionRuntimeStore({query,...spec,encryptionKey:runtimeKey}),
     admin:databaseAdminStore(query),
@@ -58,8 +73,9 @@ export function makeStore(sql,runtimeKey) {
     recordSystemEvent,recordSystemEvents,
     async reserveChat(actor,id,reserved,limit){return (await query("SELECT cluster_o2_chat.reserve($1,$2,$3,$4) AS decision",[actor,id,reserved,limit]))[0]?.decision},
     async settleChat(actor,id,actual){await query("SELECT cluster_o2_chat.settle($1,$2,$3)",[actor,id,actual])},
-    async beginChatRound({actor,task,room,request,round,snapshot,prior,usedTools,bytes,reserved,quota}){
-      return (await query("SELECT cluster_o2_chat.begin_ai_round($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12) AS result",[actor,task,room,request,round,JSON.stringify(snapshot),prior,usedTools,bytes,reserved,quota,CHAT_POLICY.taskActivePerActor]))[0]?.result;
+    async beginChatRound({actor,task,room,request,round,snapshot,prior,usedTools,bytes,reserved,quota,maxActive=CHAT_POLICY.taskActivePerActor}){
+      const cap=Number.isSafeInteger(maxActive)?Math.max(1,Math.min(CHAT_POLICY.taskActivePerActor,maxActive)):CHAT_POLICY.taskActivePerActor;
+      return (await query("SELECT cluster_o2_chat.begin_ai_round($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12) AS result",[actor,task,room,request,round,JSON.stringify(snapshot),prior,usedTools,bytes,reserved,quota,cap]))[0]?.result;
     },
     async finishChatRound({actor,task,request,round,outcome,calls=0,next=null,usage=null,actual=null}){
       return (await query("SELECT cluster_o2_chat.finish_ai_round($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9) AS done",[actor,task,request,round,outcome,calls,next,JSON.stringify(usage),actual]))[0]?.done===true;
