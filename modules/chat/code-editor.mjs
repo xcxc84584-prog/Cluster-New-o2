@@ -157,6 +157,9 @@ export function createCodeEditor({
  let largeWindowStartLine=1;
  let largeSyntaxMode='FULL';
  let largeMatches=[];
+ let largeSearchRun=null;
+ let largeSearchTask=null;
+ let searchInterruptedBySave=false;
  let largeDirty=false;
  let largeEditChain=Promise.resolve();
  let suppressLargeChange=false;
@@ -393,6 +396,7 @@ export function createCodeEditor({
  function renderSearchCount(){
   const q=searchInput.value;
   if(!q){matchCountEl.textContent='';matchCountEl.title='';return;}
+  if(mode==='WINDOWED'&&searchInterruptedBySave){matchCountEl.textContent='—';matchCountEl.title=t('searching');return;}
   const count=mode==='WINDOWED'?largeMatches.length:searchMatches.length;
   if(!count){matchCountEl.textContent=t('noMatch');matchCountEl.title=t('noMatch');return;}
   const prefix=searchIndex>=0?(searchIndex+1)+'/':'';
@@ -510,8 +514,11 @@ export function createCodeEditor({
 
  async function runSearch({reset=true}={}){
   if(!view)return;
+  if(saving){if(mode==='WINDOWED')searchInterruptedBySave=true;return;}
   const query=searchInput.value;
   if(!query){
+   largeSearchRun=null;
+   searchInterruptedBySave=false;
    largeCtrl?.cancelSearch();
    searchMatches=[];
    largeMatches=[];
@@ -527,31 +534,42 @@ export function createCodeEditor({
    searchTruncated=false;
    searchIndex=-1;
    const runEpoch=openingEpoch;
-   await largeEditChain;
-   if(disposed||runEpoch!==openingEpoch||!largeCtrl)return;
-   showProgress(`${t('searching')} 0%`,()=>largeCtrl?.cancelSearch());
+   const run={};
+   largeSearchRun=run;
+   searchInterruptedBySave=false;
+   const current=()=>!disposed&&runEpoch===openingEpoch&&largeSearchRun===run&&!saving;
+   let task=null;
    try{
-    const res=await largeCtrl.searchStream(query,{
+    await largeEditChain;
+    if(!current()||!largeCtrl)return;
+    showProgress(`${t('searching')} 0%`,()=>largeCtrl?.cancelSearch());
+    task=largeCtrl.searchStream(query,{
      onBatch:batch=>{
-      if(disposed||runEpoch!==openingEpoch)return;
+      if(!current())return;
       largeMatches.push(...batch);
       if(searchIndex<0&&largeMatches.length)searchIndex=0;
       renderControls();
      },
      onProgress:({scannedBytes,totalBytes,matches})=>{
-      if(disposed||runEpoch!==openingEpoch)return;
+      if(!current())return;
       const pct=totalBytes>0?Math.min(100,Math.floor(scannedBytes/totalBytes*100)):100;
       showProgress(`${t('searching')} ${pct}% (${matches})`,()=>largeCtrl?.cancelSearch());
      },
     });
-    if(disposed||runEpoch!==openingEpoch)return;
-    searchTruncated=res.truncated;
+    largeSearchTask=task;
+    const res=await task;
+    if(!current())return;
+    searchTruncated=res.truncated||res.cancelled;
     if(searchIndex<0&&largeMatches.length)searchIndex=0;
     searchMatches=searchDocumentText(view.state.doc.toString(),query,{maxMatches:CODE_EDITOR_POLICY.maxSearchMatches}).matches;
     dispatchSearchHighlight();
     renderControls();
    }finally{
-    if(runEpoch===openingEpoch)hideProgress();
+    if(largeSearchTask===task)largeSearchTask=null;
+    if(largeSearchRun===run){
+     largeSearchRun=null;
+     if(runEpoch===openingEpoch&&!saving)hideProgress();
+    }
    }
    return;
   }
@@ -569,7 +587,7 @@ export function createCodeEditor({
 
  function scheduleSearch(reset=true){
   clearTimeout(searchTimer);
-  searchTimer=setTimeout(()=>void runSearch({reset}),CODE_EDITOR_POLICY.searchDebounceMs);
+  searchTimer=setTimeout(()=>{searchTimer=null;void runSearch({reset});},CODE_EDITOR_POLICY.searchDebounceMs);
  }
 
  async function stepSearch(delta){
@@ -603,7 +621,7 @@ export function createCodeEditor({
   renderControls();
  }
 
- async function jumpToLine(lineNumber,{updateInput=false}={}){
+ async function jumpToLine(lineNumber,{updateInput=false,focusEditor=false}={}){
   if(!view||!cm)return;
   const n=Number(lineNumber);
   if(!Number.isInteger(n)||n<1)return;
@@ -627,6 +645,9 @@ export function createCodeEditor({
      selection:{anchor:line.from},
      effects:[cm.EditorView.scrollIntoView(line.from,{y:'center'}),setJumpLineEffect.of(line.from)],
     });
+    // Use CodeMirror's focus API: it synchronizes the native selection with the
+    // newly installed window, unlike focusing the contenteditable element directly.
+    if(focusEditor)view.focus();
     jumpTimer=setTimeout(()=>{if(view&&setJumpLineEffect)view.dispatch({effects:setJumpLineEffect.of(null)});},850);
     renderControls();
    }catch(err){
@@ -644,6 +665,7 @@ export function createCodeEditor({
    selection:{anchor:line.from},
    effects:[cm.EditorView.scrollIntoView(line.from,{y:'center'}),setJumpLineEffect.of(line.from)],
   });
+  if(focusEditor)view.focus();
   jumpTimer=setTimeout(()=>{if(view&&setJumpLineEffect)view.dispatch({effects:setJumpLineEffect.of(null)});},850);
  }
 
@@ -787,12 +809,27 @@ export function createCodeEditor({
   if(!view||saving)return;
   if(mode==='WINDOWED'&&largeCtrl){
    await largeEditChain;
-   if(isReadonly()||!isDirty())return;
+   if(saving||isReadonly()||!isDirty())return;
    saving=true;
+   // Streaming search/index readers use the old file snapshot. Stop them before
+   // OPFS finalizes the new version, and do not let stale progress replace save.
+   const searchPending=Boolean(searchTimer||largeSearchRun);
+   clearTimeout(searchTimer);searchTimer=null;
+   if(searchPending){
+    searchInterruptedBySave=true;
+    largeSearchRun=null;
+    largeMatches=[];searchMatches=[];searchIndex=-1;searchTruncated=false;
+    dispatchSearchHighlight();
+   }
+   largeCtrl.cancelSearch();
+   const searchSettled=largeSearchTask;
+   const indexSettled=largeCtrl.cancelIndex();
    const abortCtrl=new AbortController();
    showProgress(t('saving'),()=>abortCtrl.abort());
    renderControls();
    try{
+    // Cancellation may leave one awaited OPFS read in progress. Drain it before replacing the file.
+    await Promise.allSettled([searchSettled,indexSettled]);
     const res=await largeCtrl.save({
      signal:abortCtrl.signal,
      onProgress:({phase,bytesWritten,totalBytes})=>{
@@ -817,6 +854,9 @@ export function createCodeEditor({
    }finally{
     saving=false;
     hideProgress();
+    if(searchInterruptedBySave&&dialog.open&&view&&searchInput.value){
+     scheduleSearch(true);
+    }else searchInterruptedBySave=false;
     renderControls();
    }
    return;
@@ -918,6 +958,13 @@ export function createCodeEditor({
   if(!raw||!/^\d+$/.test(raw))return;
   void jumpToLine(Number(raw),{updateInput:false});
  });
+ gotoInput.addEventListener('keydown',e=>{
+  if(e.key!=='Enter'||e.isComposing)return;
+  const raw=String(e.target.value||'').trim();
+  if(!/^\d+$/.test(raw)||Number(raw)<1)return;
+  e.preventDefault();
+  void jumpToLine(Number(raw),{updateInput:true,focusEditor:true});
+ });
  searchInput.addEventListener('input',()=>scheduleSearch(true));
  searchInput.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&!e.isComposing){
@@ -959,7 +1006,8 @@ export function createCodeEditor({
 
  function resetViewState(){
   viewport.detach();
-  clearTimeout(searchTimer);
+  clearTimeout(searchTimer);searchTimer=null;
+  largeSearchRun=null;largeSearchTask=null;searchInterruptedBySave=false;
   clearTimeout(outlineTimer);
   clearTimeout(statusTimer);
   clearTimeout(jumpTimer);
