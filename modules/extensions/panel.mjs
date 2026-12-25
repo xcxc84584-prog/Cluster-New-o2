@@ -139,8 +139,6 @@ export async function mountExtensionPanel(host,{
     <span class="ext-count" id="extPageCount">0</span>
    </div>
    <div class="ext-head-actions">
-    <button type="button" class="ext-btn" id="extBackupBtn" hidden></button>
-    <button type="button" class="ext-btn" id="extRestoreBtn" hidden></button>
     <button type="button" class="ext-btn ext-btn-primary" id="extMountBtn" hidden></button>
    </div>
   </div>
@@ -156,6 +154,8 @@ export async function mountExtensionPanel(host,{
   <section class="ext-panel" id="extModPanel" hidden>
    <div class="ext-toolbar">
     <input class="ext-search" id="extModSearch" type="search">
+    <button type="button" class="ext-btn" id="extBackupBtn"></button>
+    <button type="button" class="ext-btn" id="extRestoreBtn"></button>
    </div>
    <div class="ext-scroll" id="extModList" tabindex="0"></div>
   </section>
@@ -273,8 +273,6 @@ export async function mountExtensionPanel(host,{
   q('extApiPanel').hidden=!isApi;
   q('extModPanel').hidden=isApi;
   q('extMountBtn').hidden=isApi;
-  q('extBackupBtn').hidden=isApi;
-  q('extRestoreBtn').hidden=isApi;
 
   q('extApiSearch').placeholder=tr('apiSearch');
   q('extApiSearch').setAttribute('aria-label',tr('apiSearch'));
@@ -286,6 +284,10 @@ export async function mountExtensionPanel(host,{
   q('extMountBtn').replaceChildren(svg('plus'),el('span','',tr('mount')));
   q('extBackupBtn').replaceChildren(svg('download'),el('span','',tr('backup')));
   q('extRestoreBtn').replaceChildren(svg('upload'),el('span','',tr('restore')));
+  // Compact layouts can hide labels without hiding their accessible names.
+  for(const [id,key] of [['extApiBatch','batchPerm'],['extApiDownload','download'],['extMountBtn','mount'],['extBackupBtn','backup'],['extRestoreBtn','restore']]){
+   const button=q(id);button.title=tr(key);button.setAttribute('aria-label',tr(key));
+  }
 
   q('extPermClose').replaceChildren(svg('close'));
   q('extPermClose').setAttribute('aria-label',tr('close'));
@@ -338,7 +340,7 @@ export async function mountExtensionPanel(host,{
    const ico=el('div','ext-ico');ico.append(svg(compIcon(item.component)));
    const main=el('div','ext-row-main');
    const nameLine=el('div','ext-row-name');
-   nameLine.append(el('span','',item.id));
+   const apiName=el('span','ext-api-name',item.id);apiName.title=item.id;nameLine.append(apiName);
    if(item.reserved)nameLine.append(el('span','ext-pill',tr('reserved')));
    main.append(nameLine,el('div','ext-row-meta',`${item.component} · v${item.version} · ${item.descriptionText}`));
 
