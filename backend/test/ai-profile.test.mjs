@@ -309,3 +309,22 @@ test('room-detached BYOK pauses before tool admission and resumes from the saved
  await assert.rejects(linker.run({...args,resume:toolPending,publish:()=>assert.fail()}));
  assert.deepEqual(rounds,[1,2]);assert.equal(tools.length,1);
 });
+
+test('provider stream downstream cancellation releases admitted work as unknown without refunding or inventing usage',async()=>{
+ const f=fixture(),body={...base('L3'),model:'luna',key:'fixture-key'};
+ let cancelled=0,finishes=[];
+ const orig=f.db.finishChatRound;
+ f.db.finishChatRound=async x=>{finishes.push(x);return orig(x)};
+ const response=await chatRoute(req(body),env,f.db,{fetcher:async()=>new Response(new ReadableStream({
+  start(c){c.enqueue(new TextEncoder().encode('data: {"type":"response.output_text.delta","delta":"partial"}\n\n'));},
+  cancel(){cancelled++;}
+ }),{headers:{'Content-Type':'text/event-stream'}})});
+ assert.equal(response.status,200);
+ const reader=response.body.getReader();
+ await reader.read();
+ assert.equal(f.tasks.get(body.taskId).state,'IN_FLIGHT');
+ await reader.cancel();
+ assert.equal(f.tasks.get(body.taskId).state,'UNKNOWN_OUTCOME');
+ assert.equal(finishes.length,1);assert.equal(finishes[0].actual,null);assert.equal(finishes[0].usage,null);
+ assert.equal(cancelled,1);
+});

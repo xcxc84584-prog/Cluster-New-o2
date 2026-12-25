@@ -309,7 +309,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
    ]);
    const cancelled=userSignal.aborted||code==='COLLAB_CANCEL_REQUESTED';
    const status=cancelled?'CANCELLED':KNOWN_MODEL_FAILURES.has(code)?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':'FAILED';
-   log('chain',cancelled?'CANCELLED':'ERROR',code,['COLLAB_BUDGET_EXCEEDED','PARENT_PENDING_MODEL'].includes(code)?error.diagnostic:null);
+   log('chain',cancelled?'CANCELLED':'ERROR',code,['COLLAB_BUDGET_EXCEEDED','PARENT_PENDING_MODEL','AI_TASK_BUSY','AI_REQUEST_BUSY'].includes(code)?error.diagnostic:null);
    try{emit({type:'error',code,status,diagnostic:error.diagnostic??null});}catch{}
    // The Worker explicitly rejected or settled a quota-limited / known-failed round.
    // There is no active provider call to recover or tool continuation to replay.

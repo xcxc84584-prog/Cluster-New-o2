@@ -765,9 +765,8 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCo
   if(admission?.decision==='OK')admittedTrace=body.taskId;
   if(admission?.decision!=='OK'){
    const code=admission?.decision==='QUOTA'?'DAILY_QUOTA_EXCEEDED':admission?.decision==='DUPLICATE'?'DUPLICATE_REQUEST':admission?.decision||'CHAT_STORAGE_UNAVAILABLE';
-   await audit('ERROR',code);
    const busy=code==='AI_TASK_BUSY'||code==='AI_REQUEST_BUSY';
-   return err(code,code==='DAILY_QUOTA_EXCEEDED'||busy||code===PROFILE_ERRORS.budget?429:409,busy?{
+   const diagnostic=busy?sanitizeCollabBudgetDiagnostic({
     stage:'ADMISSION',
     reason_code:code==='AI_REQUEST_BUSY'?'WORKER_BACKPRESSURE':'ACTOR_CONCURRENCY_LIMIT',
     resource_state:'WAITING_RESOURCE',
@@ -775,7 +774,12 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCo
     retry_after_ms:COLLAB_ADMISSION_POLICY.queueBaseMs,
     provider_request_submitted:false,
     capacity:{actor_limit:actorTotalCap,collab_limit:collabLimit,outer_reserve:outerReserve},
-   }:code==='DAILY_QUOTA_EXCEEDED'?{stage:'QUOTA',provider_request_submitted:false,retryable:false}:null);
+    admission_schema_version:admission?.admissionVersion??1,
+    active_rounds:admission?.activeRounds,ready_tasks:admission?.readyTasks,recovered_unknown:admission?.recoveredUnknown,
+   }):code==='DAILY_QUOTA_EXCEEDED'?{stage:'QUOTA',provider_request_submitted:false,retryable:false}:null;
+   const status=code==='DAILY_QUOTA_EXCEEDED'||busy||code===PROFILE_ERRORS.budget?429:409;
+   await audit('ERROR',code,status,diagnostic);
+   return err(code,status,diagnostic);
   }
  }catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  const authoritative=admission.snapshot;
@@ -935,8 +939,24 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCo
   const nativeWeb=normalizeOpenAiNativeOutput(r.output||[],{provider:'openai'});
   const hasNativeWeb=nativeWeb.web_search_calls>0||nativeWeb.citations.length>0||nativeWeb.sources.length>0;
   emit(controller,{model:r.model||model,choices:[{delta:tool_calls.length?{tool_calls}:{},finish_reason:tool_calls.length?'tool_calls':'stop'}],...(tool_calls.length?{providerItems:items}:{}),...(hasNativeWeb?{nativeWebSearch:{...nativeWeb,cost_estimate:null,billing_unit:'search_call'}}:{})});
-  await audit('SUCCESS',null,response.status);controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+  await audit('SUCCESS',null,response.status,admission.recoveredUnknown>0?{stage:'ADMISSION',admission_schema_version:admission.admissionVersion,recovered_unknown:admission.recoveredUnknown}:null);controller.enqueue(encoder.encode('data: [DONE]\n\n'));
  }});
- return new Response(response.body.pipeThrough(transform),{headers:{...headers,'Content-Type':'text/event-stream; charset=utf-8'}});
+ // A downstream disconnect does not guarantee TransformStream.flush runs.
+ // Close the admitted round as unknown rather than leaving an eight-hour
+ // IN_FLIGHT row. The shared settlement promise protects concurrent flush,
+ // cancellation and upstream failures; never refund unknown provider usage.
+ const output=response.body.pipeThrough(transform).getReader();
+ const observedStream=new ReadableStream({
+  async pull(controller){
+   try{const {done,value}=await output.read();if(done)controller.close();else controller.enqueue(value);}
+   catch(e){try{await finish('UNKNOWN_OUTCOME',{usage:null,actual:null})}catch{}controller.error(e);}
+  },
+  async cancel(reason){
+   const stopping=output.cancel(reason).catch(()=>{});
+   try{await finish('UNKNOWN_OUTCOME',{usage:null,actual:null})}catch{}
+   await stopping;
+  }
+ });
+ return new Response(observedStream,{headers:{...headers,'Content-Type':'text/event-stream; charset=utf-8'}});
 }
 

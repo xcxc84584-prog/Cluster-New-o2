@@ -8,7 +8,7 @@ import {CHAT_POLICY,COLLAB_ADMISSION_POLICY,COLLAB_LIFECYCLE_POLICY} from '../co
 import {parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {parseArtifactCommand} from '../artifact/cli.mjs';
 import {createChatLinker} from '../chat/linker.mjs';
-import {childTraceContext,linkAbortSignals} from '../core/execution-contract.mjs';
+import {childTraceContext,linkAbortSignals,sanitizeCollabBudgetDiagnostic} from '../core/execution-contract.mjs';
 
 export function assertScopedPluginOperation(scope,command,kind='plugin'){
  const capabilities=scope?.capabilities;
@@ -308,12 +308,16 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
       while(scheduler.active>=scheduler.limit){
        recordStatus(treeId,{waitingResource:(statuses.get(treeId)?.waitingResource||0)+1});
        onEvent?.({type:'resourceWait',treeId,taskId:scope.taskId,agentId:scope.agentId,code:'LOCAL_ACTOR_CAPACITY',attempt});
-       if(Date.now()-startedWait>=COLLAB_ADMISSION_POLICY.maxWaitMs||attempt>=COLLAB_ADMISSION_POLICY.maxWaitAttempts)throw fail('AI_TASK_BUSY');
-       await waitMs(Math.min(COLLAB_ADMISSION_POLICY.queueMaxMs,COLLAB_ADMISSION_POLICY.queueBaseMs*Math.pow(1.4,Math.min(attempt,6))+Math.random()*COLLAB_ADMISSION_POLICY.queueJitterMs),sig,scheduler);
-       await verify();
+       // The local slot can be occupied by a valid long-running stream.
+       // Wake on release (or a bounded fallback); the existing heartbeat and
+       // verified task horizon, not a fixed two-minute queue timer, govern it.
+       await waitMs(COLLAB_ADMISSION_POLICY.queueMaxMs,sig,scheduler);
+       guard();sig.throwIfAborted();
+       if(scheduler.active<scheduler.limit)await verify();
       }
       scheduler.active++;
-      let deferredRetryMs=null;
+      let deferredRetryMs=null,streamOwnsSlot=false,released=false;
+      const release=()=>{if(released)return;released=true;scheduler.active=Math.max(0,scheduler.active-1);scheduler.notify();};
       try{
        maybeSubmitted=true;
        const res=await api({op:'model',treeId,scope:lease,body},sig,true);
@@ -323,7 +327,19 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
         const errCode=parsed?.error?.code;
         if(DEFERRABLE_ADMISSION.has(errCode)){
          maybeSubmitted=false;
-         if(Date.now()-startedWait>=COLLAB_ADMISSION_POLICY.maxWaitMs||attempt>=COLLAB_ADMISSION_POLICY.maxWaitAttempts)return res;
+         // DB023 distinguishes active rounds from durable READY rows. When
+        // genuine execution capacity is occupied, continue while lease and
+        // renewable work horizon remain valid; legacy/unknown contention
+        // still has the existing bounded retry budget.
+        const confirmedCapacity=errCode==='AI_TASK_BUSY'&&parsed?.error?.diagnostic?.admission_schema_version===2&&Number.isSafeInteger(parsed.error.diagnostic.active_rounds)&&parsed.error.diagnostic.active_rounds>0;
+        if(!confirmedCapacity&&(Date.now()-startedWait>=COLLAB_ADMISSION_POLICY.maxWaitMs||attempt>=COLLAB_ADMISSION_POLICY.maxWaitAttempts)){
+         if(errCode==='AI_TASK_BUSY'||errCode==='AI_REQUEST_BUSY'){
+          const diagnostic=sanitizeCollabBudgetDiagnostic({...parsed?.error?.diagnostic,stage:'ADMISSION',queue_wait_ms:Date.now()-startedWait,attempts:attempt+1,provider_request_submitted:false});
+          await res.body?.cancel().catch(()=>{});
+          return Response.json({error:{code:errCode,diagnostic}},{status:429});
+         }
+         return res;
+        }
          const base=Number.isSafeInteger(parsed?.error?.diagnostic?.retry_after_ms)?parsed.error.diagnostic.retry_after_ms:COLLAB_ADMISSION_POLICY.queueBaseMs;
          deferredRetryMs=Math.min(COLLAB_ADMISSION_POLICY.queueMaxMs,base*Math.pow(1.5,Math.min(attempt,6))+Math.random()*COLLAB_ADMISSION_POLICY.queueJitterMs);
          onEvent?.({type:'resourceWait',treeId,taskId:scope.taskId,agentId:scope.agentId,code:errCode,attempt:attempt+1,retryAfterMs:Math.round(deferredRetryMs)});
@@ -334,11 +350,26 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
         }
        }else{
         if(!res.ok)maybeSubmitted=false;
+        // Headers arrive before model streaming completes. Keep the local
+        // admission slot until EOF/cancel/error; the backend remains the
+        // cross-tab authority. No buffering or replay of model bytes.
+        if(res.ok&&res.body){
+         const reader=res.body.getReader();
+         const stream=new ReadableStream({
+          async pull(c){
+           try{const {done,value}=await reader.read();if(done){release();c.close();}else c.enqueue(value);}
+           catch(e){release();c.error(e);}
+          },
+          async cancel(reason){try{await reader.cancel(reason);}finally{release();}}
+         });
+         const wrapped=new Response(stream,{status:res.status,statusText:res.statusText,headers:res.headers});
+         streamOwnsSlot=true;
+         return wrapped;
+        }
         return res;
        }
       }finally{
-       scheduler.active=Math.max(0,scheduler.active-1);
-       scheduler.notify();
+       if(!streamOwnsSlot)release();
       }
       if(deferredRetryMs!==null){
        await waitMs(deferredRetryMs,sig,scheduler);
