@@ -1,3 +1,4 @@
+import {sanitizeCollabBudgetDiagnostic} from '../../modules/core/execution-contract.mjs';
 // Browser executes the same Chat linker with the room's personal key. The
 // Worker retains the only authoritative tree, leases and measured token usage.
 // No client-provided state, receipt totals or API keys are persisted here.
@@ -178,13 +179,13 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    return {event:{type:'TASK_WAITING_RESOURCE',taskId:t.id,fence:t.fence,reasonCode}};
   },{allowCancelRequested:true});
  }
- async function rejectPreparedModel(scope,body,errorCode){
+ async function rejectPreparedModel(scope,body,errorCode,diagnostic=null){
   await change((s,now)=>{
    const {t}=current(s,scope,now,{allowCancelRequested:true});
    if(t.lastModelReceipt?.requestId===body.requestId&&t.lastModelReceipt.outcome==='REJECTED_BEFORE_SUBMIT')return {event:null};
    if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round||t.pendingModel.phase!=='PREPARED')throw fail('COLLAB_RECONCILIATION_REQUIRED');
    t.modelRound=body.round;t.modelOutcome='FAILED';
-   t.lastModelReceipt={requestId:body.requestId,round:body.round,outcome:'REJECTED_BEFORE_SUBMIT',errorCode};
+   t.lastModelReceipt={requestId:body.requestId,round:body.round,outcome:'REJECTED_BEFORE_SUBMIT',errorCode,...(errorCode==='COLLAB_BUDGET_EXCEEDED'?{budgetDiagnostic:sanitizeCollabBudgetDiagnostic(diagnostic)}:{})};
    delete t.pendingModel;
    return {event:{type:'COLLAB_MODEL_REJECTED_BEFORE_SUBMIT',taskId:t.id,fence:t.fence,errorCode}};
   },{allowCancelRequested:true});

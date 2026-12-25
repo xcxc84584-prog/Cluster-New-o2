@@ -1,7 +1,7 @@
 // Authenticated text-only collaboration. Reuse the tested tree transitions;
 // input, result, generation and metering commit in one CAS. No file/tool access.
 import * as tree from '../../modules/runtime/tree.mjs';
-import {DEFAULT_PROFILE,PROFILE_LEVELS} from '../../modules/core/ai-main-core.mjs';
+import {DEFAULT_PROFILE,PROFILE_LEVELS,COLLAB_FACTOR} from '../../modules/core/ai-main-core.mjs';
 import {resolveProfileFactors,validateFactors} from '../../modules/collab/factor.mjs';
 export const READ_ONLY_RUNTIME_ENABLED=true;
 export const READ_ONLY_CEILINGS=Object.freeze({maxAgentsPerTree:16,maxConcurrentAgents:4,treeTokenBudget:100000});
@@ -36,6 +36,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
    }
    limits=resolveProfileFactors(profileLevel,ceilings);
   }catch{throw fail('COLLAB_INVALID_TASK')}
+  if(budget==='auto'&&mode==='AUTONOMOUS')budget=Math.min(limits.treeTokenBudget,COLLAB_FACTOR.treeTokenBudget.default);
   if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||(limits.treeTokenBudget!==null&&budget>limits.treeTokenBudget))throw fail('COLLAB_INVALID_TASK');
   const now=clock(),rootId=crypto.randomUUID(),taskId=crypto.randomUUID();
   const renewable=mode==='AUTONOMOUS'&&renewableTime===true;

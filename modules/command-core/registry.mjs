@@ -68,7 +68,7 @@ const runtimeCommands=Object.entries({
  id:'wps collab runtime '+name,action:'runtime.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
  requiresConsent:['create','run','stop'].includes(name),
  required:Object.freeze(required),optional:Object.freeze(optional),
- description:Object.freeze(['Collaboration runtime','協作執行環境','Exécution collaborative','協調ランタイム','Runtime de colaboración','सहयोग रनटाइम'].map(x=>x+' · '+name))
+ description:Object.freeze(['Collaboration runtime','協作執行環境','Exécution collaborative','協調ランタイム','Runtime de colaboración','सहयोग रनटाइम'].map((x,i)=>x+' · '+name+(name==='create'?[' · budget auto (AUTONOMOUS)',' · 自動預算 auto（自主模式）',' · budget auto (autonome)',' · 自動予算 auto（自律）',' · presupuesto auto (autónomo)',' · स्वतः बजट auto (स्वायत्त)'][i]:'')))
 }));
 // Owner-local and fenced browser Agent merge share the staged stream engine.
 const mergeSpecs={prepare:[['base','base-sha256','data'],[]],...Object.fromEntries(Object.entries(streamSpecs).filter(([name])=>name!=='read').map(([name,fields])=>[name,[name==='commit'?[...fields,'if-version','sha256']:fields,[]]])),reconcile:[['session'],[]]};
@@ -138,7 +138,7 @@ const agentCommands=Object.entries({
  id:'wps collab agent '+name,action:'agent.'+name,operation:null,engine:'WPS',mode:'COLLAB',version:VERSION,
  requiresConsent:false,
  required:Object.freeze(required),optional:Object.freeze(optional),
- description:Object.freeze(['Autonomous subagent','自主子代理','Sous-agent autonome','自律サブエージェント','Subagente autónomo','स्वायत्त सब-एजेंट'].map(x=>x+' · '+name))
+ description:Object.freeze(['Autonomous subagent','自主子代理','Sous-agent autonome','自律サブエージェント','Subagente autónomo','स्वायत्त सब-एजेंट'].map((x,i)=>x+' · '+name+(name==='spawn'?[' · budget auto',' · 自動預算 auto',' · budget auto',' · 自動予算 auto',' · presupuesto auto',' · स्वतः बजट auto'][i]:name==='await'?[' · await actual results',' · 等待實際結果',' · attendre les résultats',' · 実際の結果を待つ',' · esperar resultados',' · परिणामों की प्रतीक्षा'][i]:'')))
 }));
 const lpsSystemSpecs={
  register:[['id'],['name','description','source','executable','kind','fixed-args','arg-schema','working-dir','allowed-dirs','timeout-sec'],null],
@@ -250,6 +250,8 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  const missing=c.required.filter(k=>!Object.hasOwn(args,k));
  if(missing.length)throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,missing,invalid_fields:[],reason_code:'MISSING_REQUIRED_FLAGS'});
  if(mindmap){if(text.length>128*1024||args.note!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.note)||args.id!==undefined&&!/^[a-zA-Z0-9_-]{1,128}$/.test(args.id))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['note/id'],missing:[],reason_code:'INVALID_FLAG'});return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});}
+ if(['runtime.create','agent.spawn'].includes(c.action)&&args.budget!=='auto'&&(!/^\d+$/.test(args.budget||'')||!Number.isSafeInteger(Number(args.budget))))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['budget'],reason_code:'INVALID_BUDGET'});
+ if(c.action==='agent.await'&&args['timeout-ms']!==undefined&&(!/^\d+$/.test(args['timeout-ms'])||!Number.isSafeInteger(Number(args['timeout-ms']))||Number(args['timeout-ms'])<=0))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['timeout-ms'],reason_code:'INVALID_TIMEOUT'});
  if(args.resource!==undefined&&(!args.resource||args.resource.length>512||args.resource.startsWith('child:')))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:['resource'],missing:[],reason_code:'INVALID_FLAG'});
  if(args.path!==undefined&&(args.path.length>4096||args.path.split('/').some(p=>!p||p==='.'||p==='..'||/[\\\x00-\x1f\x7f]/.test(p))||args.path.split('/').length>128))throw fail('INVALID_PATH');
  if(args.encoding!==undefined&&!['utf8','base64'].includes(args.encoding))throw fail('UNSUPPORTED_ENCODING');

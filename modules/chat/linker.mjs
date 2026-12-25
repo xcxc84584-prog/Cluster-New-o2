@@ -7,6 +7,7 @@ import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailure} from './wps-linker.mjs';
 import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
 import {sanitizeStreamDiagnostic} from '../imagine/stream-diagnostic.mjs';
+import {sanitizeCollabBudgetDiagnostic} from '../core/execution-contract.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
  return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null,renewableScope=false}){
   const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),failedTools=new Map(),imageTaskFaults=new Map(),activityThrottle=createActivityThrottle();
@@ -27,7 +28,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
    'MODEL_TOKEN_COUNT_UNSUPPORTED','MODEL_TOKEN_COUNT_INVALID_REQUEST','MODEL_TOKEN_COUNT_INVALID_RESPONSE',
    'MODEL_TOKEN_COUNT_INVALID_COUNT','MODEL_TOKEN_COUNT_UNAVAILABLE','API_KEY_INVALID','MODEL_ACCESS_DENIED',
    'MODEL_REDIRECT_BLOCKED','INVALID_MODEL_CAP','INVALID_MESSAGES','INVALID_REQUEST','INVALID_RESPONSE_ITEMS',
-   'COLLAB_CHAT_RENEWAL_DENIED','COLLAB_MODEL_SEQUENCE_INVALID','COLLAB_CANCEL_REQUESTED',
+   'COLLAB_CHAT_RENEWAL_DENIED','COLLAB_MODEL_SEQUENCE_INVALID','COLLAB_CANCEL_REQUESTED','CHAT_FOREGROUND_REQUIRED',
    'CHAT_ATTACHMENT_FORMAT_UNSUPPORTED','CHAT_ATTACHMENT_BYTES_INVALID','CHAT_ATTACHMENT_LIMIT',
    'CHAT_ATTACHMENT_BYOK_REQUIRED','CHAT_MODEL_ATTACHMENT_UNSUPPORTED','CHAT_MODEL_ATTACHMENT_REJECTED',
    'CHAT_ATTACHMENT_MISSING','CHAT_ATTACHMENT_NO_MODEL_INPUT','AI_PROFILE_UPGRADE_REQUIRED',
@@ -81,7 +82,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
     meter.inputTokens=null;meter.outputTokens=null;meter.totalTokens=null;
    }
   };
-  const log=(task,status,error=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter}},duration_ms:Math.round(performance.now()-started)});
+  const log=(task,status,error=null,diagnostic=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter},...(diagnostic?{budget_diagnostic:sanitizeCollabBudgetDiagnostic(diagnostic)}:{})},duration_ms:Math.round(performance.now()-started)});
   try{
    if(resume&&(!snapshot||!['ROUND_READY','TOOL_READY'].includes(resume.status)||!Array.isArray(resume.history)||!Array.isArray(resume.contexts)||resume.contexts.length!==meter.rounds||meter.rounds>=limits.rounds||remainingMs(snapshot)<=0))throw fault(PROFILE_ERRORS.snapshot);
    const contexts=resume?structuredClone(resume.contexts):[];
@@ -250,7 +251,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
       meter.suppressedCatalogReads=(meter.suppressedCatalogReads||0)+1;
       result={status:'SUCCESS',unchanged:true,catalogRevision:rev,hint:'Catalog slice already present in task context; query specific --root/--query/--offset if needed.'};
       emit({type:'tool',id:call.id,op:route.descriptor.op,target:route.descriptor.target,data:{state:'done',status:'SUCCESS',intermediate:false}});
-     }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal,{...route,cached});
+     }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op,...(route.descriptor?{command:route.descriptor.target}:{}),...(route.error?.diagnostic?.reason_code?{reason_code:route.error.diagnostic.reason_code}:{})}})},signal,{...route,cached});
      if(catalogAction(route.descriptor)&&result?.status==='SUCCESS'){
       catalogSeen=true;
       const rev=result?.result?.catalogRevision??result?.catalogRevision??'default';
@@ -308,7 +309,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
    ]);
    const cancelled=userSignal.aborted||code==='COLLAB_CANCEL_REQUESTED';
    const status=cancelled?'CANCELLED':KNOWN_MODEL_FAILURES.has(code)?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':'FAILED';
-   log('chain',cancelled?'CANCELLED':'ERROR',code);
+   log('chain',cancelled?'CANCELLED':'ERROR',code,['COLLAB_BUDGET_EXCEEDED','PARENT_PENDING_MODEL'].includes(code)?error.diagnostic:null);
    try{emit({type:'error',code,status,diagnostic:error.diagnostic??null});}catch{}
    // The Worker explicitly rejected or settled a quota-limited / known-failed round.
    // There is no active provider call to recover or tool continuation to replay.

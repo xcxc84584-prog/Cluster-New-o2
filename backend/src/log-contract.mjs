@@ -1,4 +1,5 @@
 /* Versioned event contract and Google auth transmitter. No arbitrary payloads. */
+import {sanitizeCollabBudgetDiagnostic} from '../../modules/core/execution-contract.mjs';
 import {sanitizeStreamDiagnostic} from '../../modules/imagine/stream-diagnostic.mjs';
 const PROJECT = 'cluster-new-o2';
 const CHAIN = 'AUTH_GOOGLE_SIGN_IN';
@@ -76,7 +77,7 @@ export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=
   const diag={};
   if(attributes&&typeof attributes==='object'&&!Array.isArray(attributes)){
     if(typeof attributes.reason_code==='string'&&/^[A-Z0-9_]{1,64}$/.test(attributes.reason_code))diag.reason_code=attributes.reason_code;
-    Object.assign(diag,sanitizeStreamDiagnostic(attributes)||{});
+    Object.assign(diag,sanitizeStreamDiagnostic(attributes)||{},sanitizeCollabBudgetDiagnostic(attributes));
     if(typeof attributes.provider_request_submitted==='boolean')diag.provider_request_submitted=attributes.provider_request_submitted;
   }
   return {schema_version:1,project_id:PROJECT,plugin_id:plugin,task_id:event,event_id:eventId,timestamp_utc:new Date().toISOString(),actor_id:actor,

@@ -107,13 +107,14 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
        if(isCreate){err.unknownOutcome=true;err.operationId=body.operationId||null;err.diagnostic={code:'COLLAB_RESPONSE_INVALID',phase:'RESPONSE_JSON',http_status:response.status,operation_id:body.operationId||null,retry_with_same_operation_id:true};}
        throw err;
       }
-      if(!response.ok){const code=typeof data.error==='string'?data.error:data.error?.code||'COLLAB_RUNTIME_UNAVAILABLE';throw Object.assign(Error(code),{code,httpStatus:response.status});}
+      if(!response.ok){const code=typeof data.error==='string'?data.error:data.error?.code||'COLLAB_RUNTIME_UNAVAILABLE';throw Object.assign(Error(code),{code,httpStatus:response.status,...(data.diagnostic?{diagnostic:data.diagnostic}:{})});}
       return data;
      };
-     const collabAgentApi=async(op,args,{signal,chatAgent,chatRuntime}={})=>{
+     const collabAgentApi=async(op,args,{signal,chatAgent,chatRuntime,guard}={})=>{
+       const parseField=key=>{try{return JSON.parse(args[key])}catch{throw Object.assign(Error('COLLAB_INVALID_TASK'),{code:'COLLAB_INVALID_TASK',diagnostic:{reason_code:'INVALID_JSON_ARGUMENT',invalid_fields:[key]}})}};
       const body={op,actorId:account.id,treeId:args['tree-id'],...(chatAgent?.roomId?{originRoomId:chatAgent.roomId}:{}),...(chatAgent?.lease?{scope:chatAgent.lease}:{})};
-      if(op==='spawn'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:chatAgent?undefined:args.parent||undefined;body.prompt=args.prompt;body.budget=Number(args.budget);if(args.capabilities)body.capabilities=JSON.parse(args.capabilities);if(args.depends)body.depends=JSON.parse(args.depends);if(args.priority!==undefined)body.priority=Number(args.priority);if(args.context)body.context=JSON.parse(args.context);if(args['auto-terminate']==='yes'||args['auto-terminate']==='true')body.autoTerminate=true;if(args['operation-id'])body.operationId=args['operation-id'];}
-      else if(op==='dispatch'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:chatAgent?undefined:args.parent||undefined;body.targetAgentId=args['agent-id'];body.prompt=args.prompt;if(args.depends)body.depends=JSON.parse(args.depends);if(args.priority!==undefined)body.priority=Number(args.priority);if(args.context)body.context=JSON.parse(args.context);if(args['operation-id'])body.operationId=args['operation-id'];}
+      if(op==='spawn'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:chatAgent?undefined:args.parent||undefined;body.prompt=args.prompt;body.budget=args.budget==='auto'?'auto':Number(args.budget);if(args.capabilities)body.capabilities=parseField('capabilities');if(args.depends)body.depends=parseField('depends');if(args.priority!==undefined)body.priority=Number(args.priority);if(args.context)body.context=parseField('context');if(args['auto-terminate']==='yes'||args['auto-terminate']==='true')body.autoTerminate=true;if(args['operation-id'])body.operationId=args['operation-id'];}
+      else if(op==='dispatch'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:chatAgent?undefined:args.parent||undefined;body.targetAgentId=args['agent-id'];body.prompt=args.prompt;if(args.depends)body.depends=parseField('depends');if(args.priority!==undefined)body.priority=Number(args.priority);if(args.context)body.context=parseField('context');if(args['operation-id'])body.operationId=args['operation-id'];}
       else if(op==='collect'){body.callerAgentId=chatAgent?.lease?chatAgent.agentId:null;body.taskIds=String(args['task-ids']||'').split(',').map(x=>x.trim()).filter(Boolean);}
       else if(op==='cancel'){body.taskId=args['task-id'];if(args.reason)body.reason=args.reason;}
       else if(op==='terminate'){body.agentId=args['agent-id'];}
@@ -121,7 +122,12 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
       else if(op==='await'){
        body.op='collect';body.taskIds=String(args['task-ids']||'').split(',').map(x=>x.trim()).filter(Boolean);
        if(!body.taskIds.length)throw Object.assign(Error('COLLAB_INVALID_TASK'),{code:'COLLAB_INVALID_TASK'});
-       if(!chatAgent?.lease&&typeof chatRuntime?.start==='function')await chatRuntime.start(body.treeId,{signal});
+       if(!chatAgent?.lease&&typeof chatRuntime?.awaitTasks==='function'){
+         const timeoutMs=args['timeout-ms']===undefined?null:Number(args['timeout-ms']);
+         return chatRuntime.awaitTasks(body.treeId,{taskIds:body.taskIds,signal,timeoutMs,commandGuard:guard,
+          collect:waitSignal=>postCollab(body,{signal:waitSignal,timeoutMs:30000})});
+        }
+        if(!chatAgent?.lease&&typeof chatRuntime?.start==='function')await chatRuntime.start(body.treeId,{signal});
        else if(!chatAgent?.lease&&chatRuntime?.run)await chatRuntime.run(body.treeId,{signal});
       }
       const data=await postCollab(body,{signal,timeoutMs:30000});
@@ -132,6 +138,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
        if(chatAgent?.lease&&!data.allDone)return {...data,collabWait:true,waitFor:body.taskIds,runnerStatus};
        return {...data,runnerStatus};
       }
+      if(op==='collect'&&!chatAgent?.lease&&data.allDone===false)return {...data,hint:'Use agent await for these task IDs instead of polling collect.'};
       return data;
      };
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
@@ -154,7 +161,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
         const body={op,actorId:account.id,...(remote?{remote}:{}),...(chatAgent?.roomId?{originRoomId:chatAgent.roomId}:{})};
         if(op==='create'){
          body.operationId=args['operation-id']||crypto.randomUUID();
-         body.prompt=args.prompt;body.budget=Number(args.budget);
+         body.prompt=args.prompt;body.budget=args.budget==='auto'?'auto':Number(args.budget);
          if(args.profile!==undefined)body.profileLevel=args.profile;
          if(factorCeilings!==undefined)body.factorCeilings=factorCeilings;
          if(args.mode!==undefined){body.mode=args.mode.toUpperCase();if(body.mode==='AUTONOMOUS'){if(!chatRuntime?.run||!chatAgent?.roomId)throw Object.assign(Error('COLLAB_BYOK_REQUIRED'),{code:'COLLAB_BYOK_REQUIRED'});body.originRoomId=chatAgent.roomId;body.profileLevel=resolveCollabRoomProfile(chatAgent.profileLevel,args.profile);}}

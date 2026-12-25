@@ -2309,6 +2309,14 @@ async function executeRun({id,config,runId,snapshot,source,resume=null}){
   }
  }
  finally{
+  // Outer linker failures (e.g. AI_TOOL_LOOP) skip publish. Drain only
+  // already-started collaborations before invalidating the origin guard.
+  // Explicit cancellation, permission revocation and disposal still apply.
+  const settledCollab=await collabRunner?.joinStarted?.()??[];
+  if(settledCollab.length){
+   run.collabSettlements=settledCollab.map(x=>({treeId:x.treeId,executionStatus:x.value?.executionStatus??'RECONCILIATION_REQUIRED',errorCode:x.error?.code??x.value?.errorCode??null}));
+   try{host.audit?.({plugin_id:'collab',task_id:'outer.settlement',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:'COLLAB_OUTER_SETTLED',status:run.collabSettlements.some(x=>x.executionStatus!=='SUCCEEDED')?'ERROR':'SUCCESS',message:'Started collaborations settled before origin cleanup.',attributes:{source:'modules/chat/panel.html',settlements:run.collabSettlements}})}catch{}
+  }
   entry.closing=true;
   if(triggerFiles.length)attachmentAudit('RUN_RESULT',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:attachmentRequestDispatched,agent:true,code:run.errorCode,status:run.state===1?'SUCCESS':paused?'SUCCESS':execution.signal.aborted?'CANCELLED':'ERROR'});
   if(run.state!==1&&!paused&&!disposed&&anyModelRequest)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});

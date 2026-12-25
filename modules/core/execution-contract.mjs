@@ -70,6 +70,20 @@ export const DETERMINISTIC_COLLAB_ERRORS=Object.freeze([
  'RWXD_DENIED',
 ]);
 
+// Only bounded scalar counts and known codes, never prompts, API keys or raw
+// provider replies. Use across server receipts, client audit, and task results.
+export function sanitizeCollabBudgetDiagnostic(value){
+ if(!value||typeof value!=='object')return {};
+ const out={};
+ for(const k of ['tree_total','agent_allocated','confirmed_used','reserved_children','reclaimed_from_children','unallocated_parent','measured_input','allowed_output','requested_extra','granted_extra','shortfall','parent_reserve','remaining_tokens','input_tokens','min_output_tokens','round']){
+  if(Number.isSafeInteger(value[k])&&value[k]>=0)out[k]=value[k];
+ }
+ for(const k of ['denied_reason','defer_reason'])if(['UNCONFIRMED_CHILD_RESERVE','TREE_BUDGET_EXHAUSTED','PARENT_UNAVAILABLE','PARENT_RESERVE_PROTECTED','PARENT_PENDING_MODEL'].includes(value[k]))out[k]=value[k];
+ if(value.stage==='BUDGET')out.stage='BUDGET';
+ if(typeof value.provider_request_submitted==='boolean')out.provider_request_submitted=value.provider_request_submitted;
+ return out;
+}
+
 const LPS_DET_SET=new Set(DETERMINISTIC_LPS_ERRORS);
 const COLLAB_DET_SET=new Set(DETERMINISTIC_COLLAB_ERRORS);
 const CODE_RE=/^[A-Z][A-Z0-9_]{0,63}$/;
