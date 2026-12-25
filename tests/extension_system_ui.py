@@ -148,13 +148,30 @@ document.getElementById('btnDomProbe').onclick = () => {
                 assert not any("/assets/extensions/panel.mjs" in u for u in loaded_urls), loaded_urls
                 assert not any("/assets/extensions/runtime.mjs" in u for u in loaded_urls), loaded_urls
 
-                # Open Explorer and check exact sidebar ordering and NO extra heading/divider.
+                # Open Explorer and check exact sidebar ordering, default collapsed state and row separators.
                 page.locator("#explorerToggle").click()
                 nav_ids = page.locator("#sidebar nav .navitem").evaluate_all("es=>es.map(e=>e.id)")
                 assert nav_ids == ["chatNav", "notesNav", "logNav", "permissionNav", "wpsNav", "lpsNav"], nav_ids
                 group = page.locator("#extensionNavGroup")
                 expect(group).to_be_visible()
                 expect(group.locator("#extensionToggle")).to_contain_text("擴充模組")
+                expect(group.locator("#extensionToggle")).to_have_attribute("aria-expanded", "false")
+                expect(group.locator("#extensionItems")).to_be_hidden()
+                assert group.locator("#extensionToggle").evaluate("e=>getComputedStyle(e).borderBottomWidth") == "1px"
+                # Align the extension trigger's icon and label with the ordinary Explorer row.
+                chat_icon = page.locator("#chatNav svg").bounding_box()
+                ext_icon = group.locator("#extensionToggle > svg").first.bounding_box()
+                chat_text = page.locator("#chatNav span").first.bounding_box()
+                ext_text = group.locator("#extensionToggle > span").bounding_box()
+                assert abs(chat_icon["x"]-ext_icon["x"]) <= 1, (chat_icon, ext_icon)
+                assert abs(chat_text["x"]-ext_text["x"]) <= 1, (chat_text, ext_text)
+                group.locator("#extensionToggle").click()
+                expect(group.locator("#extensionToggle")).to_have_attribute("aria-expanded", "true")
+                expect(group.locator("#extensionItems")).to_be_visible()
+                assert group.locator("#extApiNav").evaluate("e=>getComputedStyle(e).borderBottomWidth") == "1px"
+                group.locator("#extensionToggle").click()
+                expect(group.locator("#extensionItems")).to_be_hidden()
+                group.locator("#extensionToggle").click()
                 expect(group.locator("#extApiNav")).to_contain_text("可用 API 清單")
                 expect(group.locator("#extModulesNav")).to_contain_text("已掛載模組")
                 assert "模組介面" not in group.inner_text()
@@ -274,6 +291,8 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page_b.goto(origin + "/cloud/workspace")
                 page_b.wait_for_url(origin + "/cloud/workspace", timeout=8000)
                 page_b.locator("#explorerToggle").click()
+                expect(page_b.locator("#extensionItems")).to_be_hidden()
+                page_b.locator("#extensionToggle").click()
                 page_b.locator("#extApiNav").click()
                 page_b.locator("#extApiSearch").fill("storage.local.write")
                 expect(page_b.locator("#extApiList .ext-entry")).to_have_count(1)
@@ -295,6 +314,8 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page.reload()
                 page.wait_for_url(origin + "/cloud/workspace", timeout=8000)
                 page.locator("#explorerToggle").click()
+                expect(page.locator("#extensionItems")).to_be_hidden()
+                page.locator("#extensionToggle").click()
                 expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_be_visible()
                 page.locator("#wpsNav").click()
                 wps_ext_btn = page.locator("#wpsHost button", has_text="ext").first
@@ -370,14 +391,69 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page.locator("#b").dispatch_event("change")
                 page.locator("#palClose").click()
 
-                # Verify mobile 375px layout has no horizontal overflow.
-                page.set_viewport_size({"width": 375, "height": 740})
-                if page.locator("#explorerToggle").get_attribute("aria-expanded") != "true":
-                    page.locator("#explorerToggle").click()
-                page.locator("#extApiNav").click()
-                expect(page.locator("#extApiPanel")).to_be_visible()
-                overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
-                assert not overflow, "Horizontal overflow on 375px mobile viewport"
+                # Responsive layout: verify the actual content area, not just document width.
+                def open_extension(nav_id, panel_id):
+                    if page.locator("#explorerToggle").get_attribute("aria-expanded") != "true":
+                        page.locator("#explorerToggle").click()
+                    chat_icon = page.locator("#chatNav svg").bounding_box()
+                    ext_icon = page.locator("#extensionToggle > svg").first.bounding_box()
+                    chat_text = page.locator("#chatNav span").first.bounding_box()
+                    ext_text = page.locator("#extensionToggle > span").bounding_box()
+                    assert abs(chat_icon["x"]-ext_icon["x"]) <= 1, (chat_icon, ext_icon)
+                    assert abs(chat_text["x"]-ext_text["x"]) <= 1, (chat_text, ext_text)
+                    if page.locator("#extensionToggle").get_attribute("aria-expanded") != "true":
+                        page.locator("#extensionToggle").click()
+                    page.locator(nav_id).click()
+                    expect(page.locator(panel_id)).to_be_visible()
+                    # On narrow displays, dismiss the overlay before measuring the workspace.
+                    if page.locator("#explorerToggle").get_attribute("aria-expanded") == "true":
+                        page.locator("#explorerToggle").click()
+                    expect(page.locator("#explorerToggle")).to_have_attribute("aria-expanded", "false")
+
+                def assert_layout(panel_id, search_id, left_id, right_id):
+                    panel = page.locator(panel_id)
+                    # All controls must fit *within the toolbar*, on a single horizontal row.
+                    toolbar = panel.locator(".ext-toolbar")
+                    boxes = [page.locator(item).bounding_box() for item in (search_id, left_id, right_id)]
+                    tb = toolbar.bounding_box()
+                    assert all(b and b["width"] > 0 for b in boxes), boxes
+                    assert boxes[0]["width"] >= 60, boxes
+                    assert all(abs((b["y"]+b["height"]/2)-(boxes[0]["y"]+boxes[0]["height"]/2)) <= 2 for b in boxes), boxes
+                    assert boxes[0]["x"]+boxes[0]["width"] <= boxes[1]["x"]+1, boxes
+                    assert boxes[1]["x"]+boxes[1]["width"] <= boxes[2]["x"]+1, boxes
+                    assert boxes[2]["x"]+boxes[2]["width"] <= tb["x"]+tb["width"]+1, boxes
+                    assert toolbar.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+                    assert not page.evaluate("document.documentElement.scrollWidth > innerWidth + 1")
+                    pane = panel.bounding_box()
+                    host = page.locator("#extensionWorkspace").bounding_box()
+                    assert pane["width"] >= host["width"]-34, (pane, host)
+                    assert pane["y"]+pane["height"] >= host["y"]+host["height"]-18, (pane, host)
+                    assert panel.locator(".ext-scroll").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+
+                for width,height in ((320,640),(375,740),(768,900),(1280,800),(1920,1080)):
+                    page.set_viewport_size({"width":width,"height":height})
+                    for language in range(6):
+                        page.locator("#settingsToggle").click()
+                        page.locator("#languageOpen").click()
+                        page.locator(f"[data-lang-choice='{language}']").click()
+                        open_extension("#extApiNav", "#extApiPanel")
+                        assert_layout("#extApiPanel","#extApiSearch","#extApiBatch","#extApiDownload")
+                        assert page.locator("#extApiList .ext-row").first.evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+                        # The list stays scrollable independently and the toolbar stays fixed.
+                        open_extension("#extModulesNav", "#extModPanel")
+                        assert_layout("#extModPanel","#extModSearch","#extBackupBtn","#extRestoreBtn")
+                        expect(page.locator("#extMountBtn")).to_be_visible()
+                        if width in (768,1280,1920) and language == 2:
+                            # Container queries must adapt to available width while Explorer stays open.
+                            page.locator("#explorerToggle").click()
+                            expect(page.locator("#explorerToggle")).to_have_attribute("aria-expanded", "true")
+                            assert_layout("#extModPanel","#extModSearch","#extBackupBtn","#extRestoreBtn")
+                            page.locator("#extApiNav").click()
+                            expect(page.locator("#extApiPanel")).to_be_visible()
+                            assert_layout("#extApiPanel","#extApiSearch","#extApiBatch","#extApiDownload")
+                            if page.locator("#explorerToggle").get_attribute("aria-expanded") == "true":
+                                page.locator("#explorerToggle").click()
+                    print(f"extension responsive {width}×{height}: 6 languages PASS")
 
                 # Verify /database admin hides #extensionNavGroup.
                 page.goto(origin + "/database")

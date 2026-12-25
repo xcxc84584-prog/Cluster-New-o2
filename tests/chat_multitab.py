@@ -370,10 +370,21 @@ def workspace_ui(project):
             expect(fa.locator('#msg')).to_have_value('Different room draft')
             first.locator('#workspaceHistory').click()
             fa.locator('.history-row').filter(has_text='Synchronized room').click()
+            # restoreChat renders the transcript before switchChat finishes its
+            # encrypted writes and the history dialog closes. A visible message
+            # behind the still-modal history is not a usable composer.
+            expect(fa.locator('#chatHistory')).to_be_hidden()
+            expect(first.locator('#workspaceChatName')).to_have_value('Synchronized room')
+            expect(fa.locator('body')).not_to_have_attribute('data-room-observer','')
+            expect(fa.locator('#msg')).to_be_editable()
+            expect(fa.locator('#send')).to_be_enabled()
+            expect(fa.locator('#send')).to_have_attribute('data-mode','send')
             expect(fa.locator('.msgrow:not(.self) .markdown').last).to_contain_text('Completed tail')
             first.evaluate("Object.assign(streamFixture,{header:'Waiting for a tool',deltas:0,release:false,toolAfterRelease:true})")
             fa.locator('#msg').fill('Do not execute a tool from another room')
+            expect(fa.locator('#msg')).to_have_value('Do not execute a tool from another room')
             fa.locator('#send').click()
+            first.wait_for_function('()=>streamFixture.modelRequests===1',timeout=5000)
             expect(fb.locator('.replica-stream')).to_contain_text('Waiting for a tool')
             first.locator('#workspaceNewChat').click()
             expect(fa.locator('#detachedTask')).to_be_visible()

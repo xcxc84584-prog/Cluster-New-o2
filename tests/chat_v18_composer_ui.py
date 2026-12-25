@@ -338,6 +338,9 @@ def main():
             page.set_viewport_size({"width": 375, "height": 667})
             # Auto-grow and internal scroll after max height.
             f.locator("#msg").fill("\n".join(f"Line {i} sample text" for i in range(18)))
+            # The composer measures its auto-height on requestAnimationFrame.
+            # Wait for the actual overflow mode before sampling layout metrics.
+            expect(f.locator("#msg")).to_have_css("overflow-y", "auto")
             scroll_info = f.locator("#msg").evaluate("""el => {
               const card = document.getElementById('composerCard');
               const plus = document.getElementById('plus').getBoundingClientRect();
