@@ -89,6 +89,7 @@ export function toolSignature(call,descriptor=null,error=null){
  const canonical=value=>JSON.stringify(value,(_k,v)=>v&&typeof v==='object'&&!Array.isArray(v)?Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
  try{
   if(descriptor?.plugin)return canonical([descriptor.spec.id,descriptor.params,descriptor.payload]);
+  if(descriptor?.target&&descriptor.parsedArgs)return canonical([descriptor.target,descriptor.parsedArgs]);
   if(error?.plugin){const args=JSON.parse(call.function.arguments);return canonical(['plugin-invalid',args.command.trim(),args.payload??null]);}
  }catch{}
  return fallback;

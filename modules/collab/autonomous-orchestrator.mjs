@@ -3,7 +3,7 @@
 // over the atomic CAS tree state machine (PRD 01-10, 20, 26).
 import * as tree from '../runtime/tree.mjs';
 import {resolveProfileFactors} from './factor.mjs';
-import {createTraceContext,childTraceContext,linkAbortSignals} from '../core/execution-contract.mjs';
+import {createTraceContext,childTraceContext,linkAbortSignals,sanitizeCollabBudgetDiagnostic} from '../core/execution-contract.mjs';
 
 const fail=code=>Object.assign(Error(code),{code});
 const TERMINAL=new Set(['SUCCEEDED','FAILED','CANCELLED']);
@@ -181,6 +181,7 @@ export function createAutonomousCollabCoordinator({
    treeId:res.state.id,
    agentId:res.agentId??res.extra?.agentId??agentId,
    taskId:res.taskId??res.extra?.taskId??taskId,
+   allocatedBudget:res.state.agents.find(a=>a.id===(res.agentId??res.extra?.agentId??agentId))?.budget??null,
    liveSubagents:tree.countLiveSubagents(res.state),
    totalSpawnedSubagents:res.state.totalSpawnedSubagents||0,
    replayed:Boolean(res.replayed??res.extra?.replayed),
@@ -255,7 +256,7 @@ export function createAutonomousCollabCoordinator({
    if(!t){allDone=false;missingTaskIds.push(tid);continue;}
    const agent=state.agents.find(a=>a.id===t.agentId);
    if(callerAgentId&&agent&&agent.id!==callerAgentId&&agent.parent!==callerAgentId)throw fail('COLLAB_DELEGATION_DENIED');
-   const unconfirmed=t.reconciliationRequired===true||t.errorCode==='UNKNOWN_OUTCOME'||t.modelOutcome==='UNKNOWN_OUTCOME'||(Array.isArray(t.imageReceipts)&&t.imageReceipts.some(r=>r.phase==='SUBMITTED'));
+   const unconfirmed=t.reconciliationRequired===true||t.errorCode==='UNKNOWN_OUTCOME'||t.modelOutcome==='UNKNOWN_OUTCOME'||(Array.isArray(t.imageReceipts)&&(TERMINAL.has(t.state)||t.expiresAt<=clock())&&t.imageReceipts.some(r=>r.phase==='SUBMITTED'));
    if(unconfirmed)unconfirmedTaskIds.push(tid);
    if(t.resourceWait)waitingResourceCount++;
    out[tid]=Object.freeze({
@@ -268,6 +269,7 @@ export function createAutonomousCollabCoordinator({
     resourceWait:t.resourceWait??null,
     result:t.result??null,
     errorCode:t.errorCode??null,
+    ...(t.lastModelReceipt?.budgetDiagnostic?{budgetDiagnostic:sanitizeCollabBudgetDiagnostic(t.lastModelReceipt.budgetDiagnostic)}:{}),
     usedTokens:t.usedTokens??0,
     lpsReceipts:t.lpsReceipts??[],
     imageReceipts:(t.imageReceipts??[]).map(r=>({operationId:r.requestId,count:r.count,state:r.phase,reportedTokens:r.reportedTokens})),

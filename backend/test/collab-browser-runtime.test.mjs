@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {collabRoute} from '../src/plugins/collab-api.mjs';
+import {createChatLinker} from '../../modules/chat/linker.mjs';
+import {readFile} from 'node:fs/promises';
 import {createBrowserCollabRunner} from '../../modules/collab/agent-executor.mjs';
 import {profileSnapshot} from '../../modules/core/ai-profile.mjs';
+import {resolveProfileFactors} from '../../modules/collab/factor.mjs';
 import {createCommandCore} from '../../modules/command-core/index.mjs';
 import {parse} from '../../modules/command-core/registry.mjs';
 const actor={id:crypto.randomUUID()},env={},roomId=crypto.randomUUID();
@@ -97,7 +100,7 @@ test('production regression: insufficient budget fails all three admitted agents
  assert.equal(countCalls,3);assert.equal(modelCalls,0);assert.equal(admissions,0);
  assert.equal(result.tree.profileLevel,'INF');
  assert.equal(result.tree.tasks.length,3);
- for(const t of result.tree.tasks){assert.equal(t.state,'FAILED');assert.equal(t.errorCode,'COLLAB_BUDGET_EXCEEDED');assert.equal(t.pendingModel,undefined);assert.equal(t.lastModelReceipt.outcome,'REJECTED_BEFORE_SUBMIT')}
+ for(const t of result.tree.tasks){assert.equal(t.state,'FAILED');assert.equal(t.errorCode,'COLLAB_BUDGET_EXCEEDED');assert.equal(t.pendingModel,undefined);assert.equal(t.lastModelReceipt.outcome,'REJECTED_BEFORE_SUBMIT');assert.equal(t.lastModelReceipt.budgetDiagnostic.measured_input,6500);assert.equal(t.lastModelReceipt.budgetDiagnostic.tree_total,9000);assert.equal(t.lastModelReceipt.budgetDiagnostic.provider_request_submitted,false)}
  const collected=await api({op:'collect',treeId,taskIds:[a.taskId,b.taskId]});
  assert.equal(collected.allDone,true);assert.equal(Object.values(collected.tasks).every(t=>t.state==='FAILED'),true);
 });
@@ -166,4 +169,114 @@ test('runtime launch returns before model completion, observes settlement and de
   release();
   const [joined]=await runner.joinStarted();assert.equal(joined.value.executionStatus,'SUCCEEDED');assert.equal(calls,1);
  }finally{release();lifecycle.abort()}
+});
+
+test('auto budget is resolved by authority, stays within ceilings and preserves parent allocation; three real model rounds succeed',async()=>{
+ const stores=new Map();let calls=0,counters=0;
+ const db={session:async()=>actor,collabReady:async()=>true,collabAutonomousReady:async()=>true,collabRenewableReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  beginChatRound:async x=>({decision:'OK',snapshot:x.snapshot,remainingMs:90000}),finishChatRound:async()=>true};
+ const fetcher=async(url,opts)=>{
+  if(url.endsWith('/input_tokens')){counters++;return Response.json({input_tokens:6500})}
+  calls++;assert.ok(JSON.parse(opts.body).max_output_tokens>=16);
+  return sse([{type:'response.output_text.delta',delta:'done'},{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{total_tokens:6600,input_tokens:6500,output_tokens:100}}}]);
+ };
+ const api=async(body,signal,stream=false)=>{signal?.throwIfAborted();const r=await collabRoute(req(body),env,db,{fetcher});if(stream)return r;const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error),{code:data.error});return data;};
+ const {tree}=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:'auto',profileLevel:'INF'});
+ assert.equal(tree.tokenBudget,200000);
+ const a=await api({op:'spawn',treeId:tree.id,prompt:'one',budget:'auto',operationId:'auto-a'});
+ const replay=await api({op:'spawn',treeId:tree.id,prompt:'one',budget:'auto',operationId:'auto-a'});
+ assert.equal(replay.agentId,a.agentId);assert.equal(replay.taskId,a.taskId);assert.equal(replay.allocatedBudget,a.allocatedBudget);
+ const b=await api({op:'spawn',treeId:tree.id,prompt:'two',budget:'auto'});
+ assert.equal(a.allocatedBudget,100000);assert.equal(b.allocatedBudget,50000);
+ const runner=createBrowserCollabRunner({actorId:actor.id,roomId,config:{model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'INF'},profileSnapshot,api,tool:async()=>assert.fail('no tool')});
+ const result=await runner.run(tree.id);
+ assert.equal(result.executionStatus,'SUCCEEDED');assert.equal(calls,3);assert.equal(counters,3);
+ assert.equal(result.tree.agents.reduce((n,a)=>n+a.used,0),19800);
+ assert.equal(result.tree.tokenBudget,200000);
+ const narrow=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'narrow',budget:'auto',profileLevel:'L1',factorCeilings:{...resolveProfileFactors('L1'),treeTokenBudget:11000}});
+ assert.equal(narrow.tree.tokenBudget,11000);
+ await assert.rejects(api({op:'create',mode:'READ_ONLY',prompt:'read-only',budget:'auto',profileLevel:'L1'}));
+});
+
+test('outer agent await waits for real completion without a model polling loop; final request is not aborted before commit',async()=>{
+ const stores=new Map();let release,entered,completionCount=0,collectCount=0,modelCalls=0;
+ const gate=new Promise(r=>release=r),providerStarted=new Promise(r=>entered=r);
+ const db={session:async()=>actor,collabReady:async()=>true,collabAutonomousReady:async()=>true,collabRenewableReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  beginChatRound:async x=>({decision:'OK',snapshot:x.snapshot,remainingMs:90000}),finishChatRound:async()=>true};
+ const fetcher=async(url)=>{
+  if(url.endsWith('/input_tokens'))return Response.json({input_tokens:20});
+  modelCalls++;entered();await gate;
+  return sse([{type:'response.output_text.delta',delta:'done'},{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{total_tokens:40,input_tokens:20,output_tokens:20}}}]);
+ };
+ const api=async(body,signal,stream=false)=>{
+  signal?.throwIfAborted();
+  if(body.op==='complete'){await new Promise(r=>setTimeout(r,15));signal?.throwIfAborted();completionCount++;}
+  if(body.op==='collect')collectCount++;
+  const r=await collabRoute(req(body),env,db,{fetcher});
+  if(stream)return r;
+  const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error),{code:data.error});
+  signal?.throwIfAborted();return data;
+ };
+ const {tree}=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:4000,profileLevel:'L3'});
+ let originOpen=true;
+ const lifecycle=new AbortController();
+ const runner=createBrowserCollabRunner({actorId:actor.id,roomId,config:{model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'L3'},profileSnapshot,api,lifecycleSignal:lifecycle.signal,guard:()=>{if(!originOpen)throw Object.assign(Error('CHAT_FOREGROUND_REQUIRED'),{code:'CHAT_FOREGROUND_REQUIRED'})},tool:async()=>assert.fail('no tool')});
+ const taskIds=[tree.tasks[0].id];
+ try{
+  await runner.start(tree.id);await providerStarted;
+  const collect=signal=>api({op:'collect',treeId:tree.id,taskIds,originRoomId:roomId},signal);
+  let finished=false;const waiting=runner.awaitTasks(tree.id,{taskIds,collect}).then(r=>{finished=true;return r});
+  await new Promise(r=>setTimeout(r,20));assert.equal(finished,false);
+  assert.equal(modelCalls,1);assert.ok(collectCount<=2);
+  const short=await runner.awaitTasks(tree.id,{taskIds,collect,timeoutMs:10});
+  assert.equal(short.awaitTimedOut,true);assert.equal(short.allDone,false);
+  release();
+  const completed=await waiting;
+  assert.equal(completed.allDone,true);assert.equal(completed.executionStatus,'SUCCEEDED');
+  const [joined]=await runner.joinStarted();originOpen=false;
+  assert.equal(joined.value.executionStatus,'SUCCEEDED');
+  assert.equal(completionCount,1);assert.equal(modelCalls,1);
+ }finally{release();lifecycle.abort();}
+});
+
+test('outer AI_TOOL_LOOP does not orphan already-started agent; panel drains before closing its room guard',async()=>{
+ const panel=await readFile(new URL('../../modules/chat/panel.html',import.meta.url),'utf8');
+ const executeRun=panel.slice(panel.indexOf('async function executeRun('));
+ assert.ok(executeRun.indexOf('const settledCollab=await collabRunner?.joinStarted?.()')<executeRun.indexOf('entry.closing=true;'));
+ assert.ok(executeRun.indexOf('entry.closing=true;')<executeRun.indexOf('execution.finish('));
+ const stores=new Map();let release,entered;
+ const gate=new Promise(r=>release=r),providerStarted=new Promise(r=>entered=r);
+ const db={session:async()=>actor,collabReady:async()=>true,collabAutonomousReady:async()=>true,collabRenewableReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  beginChatRound:async x=>({decision:'OK',snapshot:x.snapshot,remainingMs:90000}),finishChatRound:async()=>true};
+ const fetcher=async(url)=>{
+  if(url.endsWith('/input_tokens'))return Response.json({input_tokens:20});
+  entered();await gate;
+  return sse([{type:'response.output_text.delta',delta:'done'},{type:'response.completed',response:{status:'completed',model:'fixture-model',output:[],usage:{total_tokens:40,input_tokens:20,output_tokens:20}}}]);
+ };
+ const api=async(body,signal,stream=false)=>{signal?.throwIfAborted();const r=await collabRoute(req(body),env,db,{fetcher});if(stream)return r;const data=await r.json();if(!r.ok)throw Object.assign(Error(data.error),{code:data.error});signal?.throwIfAborted();return data;};
+ const {tree}=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:4000,profileLevel:'L3'});
+ let originOpen=true,outerRounds=0,toolCalls=0;
+ const config={model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'INF'};
+ const lifecycle=new AbortController();
+ const runner=createBrowserCollabRunner({actorId:actor.id,roomId,config,profileSnapshot,api,lifecycleSignal:lifecycle.signal,guard:()=>{if(!originOpen)throw Object.assign(Error('CHAT_FOREGROUND_REQUIRED'),{code:'CHAT_FOREGROUND_REQUIRED'})},tool:async()=>assert.fail('no inner tool')});
+ const command='wps collab runtime run --tree-id '+tree.id;
+ const outer=createChatLinker({request:async()=>{
+  const i=++outerRounds;
+  const ev={choices:[{delta:{tool_calls:[{index:0,id:'launch-'+i,type:'function',function:{name:'wps',arguments:JSON.stringify({command})}}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:10,completion_tokens:5,total_tokens:15}};
+  return new Response('data: '+JSON.stringify(ev)+'\n\ndata: [DONE]\n\n',{headers:{'Content-Type':'text/event-stream'}});
+ },tool:async()=>{toolCalls++;return {status:'SUCCESS',result:await runner.start(tree.id)}},audit:()=>true});
+ try{
+  await assert.rejects(outer.run({messages:[{role:'user',text:'collaborate'}],config,signal:lifecycle.signal,runId:crypto.randomUUID(),emit:()=>{},getOutput:()=>'',publish:async()=>assert.fail('outer must fail')}),{code:'AI_TOOL_LOOP'});
+  await providerStarted;
+  assert.equal(toolCalls,3);assert.equal(outerRounds,4);
+  let cleaned=false;
+  const drain=runner.joinStarted().then(out=>{originOpen=false;cleaned=true;return out});
+  await new Promise(r=>setTimeout(r,15));assert.equal(cleaned,false);
+  release();const [result]=await drain;
+  assert.equal(result.value.executionStatus,'SUCCEEDED');
+  assert.equal(result.value.tree.tasks[0].result,'done');
+ }finally{release();lifecycle.abort();}
 });

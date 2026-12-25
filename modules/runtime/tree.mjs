@@ -7,9 +7,9 @@
 // - totalSpawnedSubagents tracks cumulative created Subagents monotonically.
 // - Neither recursion depth nor direct child count restricts agent creation.
 import {validateFactors} from '../collab/factor.mjs';
-import {COLLAB_LIFECYCLE_POLICY,IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
+import {COLLAB_LIFECYCLE_POLICY,IMAGINE_WEB_POLICY,CHAT_POLICY} from '../core/ai-main-core.mjs';
 import {resolveProfile} from '../core/ai-profile.mjs';
-const fail=code=>{throw Object.assign(Error(code),{code})};
+const fail=(code,diagnostic=null)=>{throw Object.assign(Error(code),{code,...(diagnostic?{diagnostic}:{})})};
 const token=v=>Number.isSafeInteger(v)&&v>=0;
 const id=v=>typeof v==='string'&&/^[a-zA-Z0-9_-]{1,128}$/.test(v);
 const terminal=new Set(['SUCCEEDED','FAILED','CANCELLED']);
@@ -115,7 +115,18 @@ function delegateInPlace(s,{parentId,childId,capabilities,budget,now,operationId
  // budget is reissued without a durable, separately audited reconciliation.
  let reserved=0;
  for(const a of s.agents)if(a.parent===p.id)reserved+=a.budget;
- if(!token(budget)||budget+p.used+reserved>p.budget)fail('COLLAB_BUDGET_EXCEEDED');
+ const free=p.budget-p.used-reserved;
+ const parentInput=Math.max(0,...s.tasks.filter(t=>t.agentId===p.id).map(t=>t.lastModelReceipt?.inputTokens??0));
+ const reserveFailure=reason=>fail('COLLAB_BUDGET_EXCEEDED',{stage:'BUDGET',tree_total:s.tokenBudget,agent_allocated:p.budget,confirmed_used:p.used,reserved_children:reserved,remaining_tokens:Math.max(0,free),parent_reserve:parentInput+CHAT_POLICY.minOutputTokens,denied_reason:reason,provider_request_submitted:false});
+ // Fingerprint the original 'auto' request before resolving its allocation,
+ // so an idempotent retry does not reallocate budget.
+ if(budget==='auto'&&s.mode==='AUTONOMOUS'){
+  const reserve=Math.max(Math.ceil(free/2),parentInput+CHAT_POLICY.minOutputTokens);
+  budget=Math.max(0,free-reserve);
+  if(budget<CHAT_POLICY.minOutputTokens)reserveFailure('PARENT_RESERVE_PROTECTED');
+ }
+ if(!token(budget)||budget>free)reserveFailure('TREE_BUDGET_EXHAUSTED');
+ if(s.mode==='AUTONOMOUS'&&parentInput>0&&free-budget<parentInput+CHAT_POLICY.minOutputTokens)reserveFailure('PARENT_RESERVE_PROTECTED');
  s.agents.push({
   id:childId,
   parent:p.id,

@@ -1,6 +1,7 @@
 import {verifyClaimedCollab} from '../agent.mjs';
 import {digest,sessionToken} from '../google-oauth.mjs';
 import {CHAT_POLICY,DEFAULT_PROFILE,PROFILE_VERSION} from '../../../modules/core/ai-main-core.mjs';
+import {sanitizeCollabBudgetDiagnostic} from '../../../modules/core/execution-contract.mjs';
 import {isByok,validModelId} from '../../../modules/core/ai-profile.mjs';
 import {chatRoute} from './chat-api.mjs';
 import {createReadOnlyRuntime,READ_ONLY_RUNTIME_ENABLED} from '../collab-readonly.mjs';
@@ -9,7 +10,7 @@ import * as tree from '../../../modules/runtime/tree.mjs';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail=code=>Object.assign(Error(code),{code});
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
-const bad=(error,status=400)=>json({error},status);
+const bad=(error,status=400,diagnostic=null)=>json({error,...(diagnostic?{diagnostic:sanitizeCollabBudgetDiagnostic(diagnostic)}:{})},status);
 async function boundedBody(request){
  const reader=request.body?.getReader();if(!reader)throw fail('INVALID_REQUEST');
  const decoder=new TextDecoder('utf-8',{fatal:true});let size=0,body='';
@@ -236,17 +237,17 @@ export async function collabRoute(request,env,db,options={}){
     // Only a Worker-confirmed pre-submission failure can clear/defer PREPARED.
     // Deferrable resource contention leaves prior READY row intact for retry;
     // deterministic preflight rejection recycles the READY admission slot.
-    let code='COLLAB_MODEL_PREFLIGHT_REJECTED',retryAfterMs=250;
+    let code='COLLAB_MODEL_PREFLIGHT_REJECTED',retryAfterMs=250,diagnostic=null;
     try{
      const parsed=await response.clone().json();
-     const reported=parsed?.error?.code;
+     const reported=parsed?.error?.code;diagnostic=parsed?.error?.diagnostic??null;
      if(typeof reported==='string'&&/^[A-Z_0-9]{1,64}$/.test(reported))code=reported;
      if(Number.isSafeInteger(parsed?.error?.diagnostic?.retry_after_ms)&&parsed.error.diagnostic.retry_after_ms>0)retryAfterMs=parsed.error.diagnostic.retry_after_ms;
     }catch{}
     if(['AI_TASK_BUSY','AI_REQUEST_BUSY','PARENT_PENDING_MODEL'].includes(code)){
      await browser.deferPreparedModel(scope,body,code,retryAfterMs);
     }else{
-     await browser.rejectPreparedModel(scope,body,code);
+     await browser.rejectPreparedModel(scope,body,code,diagnostic);
      if(body.round>1){
       await db.settleCollabReadyChatWork?.({sessionHash:hash,treeId,scope,modelRunId:body.taskId,expectedRound:body.round-1,targetState:'FAILED'}).catch(()=>{});
      }
@@ -291,6 +292,10 @@ export async function collabRoute(request,env,db,options={}){
     const childIds=new Set(state.agents.filter(a=>a.parent===caller).map(a=>a.id));
     if(input.op==='terminate'&&!childIds.has(input.agentId)||input.op==='cancel'&&!state.tasks.some(t=>t.id===input.taskId&&childIds.has(t.agentId)))return bad('COLLAB_DELEGATION_DENIED',403);
    }
+   if(['spawn','dispatch'].includes(input.op)){
+    if(input.depends!==undefined&&(!Array.isArray(input.depends)||input.depends.some(x=>!uuid.test(x||''))))return bad('COLLAB_INVALID_TASK',400);
+    if(input.op==='spawn'&&input.capabilities!==undefined&&(!Array.isArray(input.capabilities)||input.capabilities.some(x=>!['read','write','execute'].includes(x))))return bad('COLLAB_INVALID_TASK',400);
+   }
    if(input.op==='spawn')return json({runtimeEnabled:true,...await coord.spawn({callerAgentId:caller,callerTaskId:input.scope?.taskId,prompt:input.prompt,budget:input.budget,capabilities:input.capabilities,depends:input.depends,priority:input.priority,context:input.context,autoTerminate:Boolean(input.autoTerminate),operationId:input.operationId})},201);
    if(input.op==='dispatch')return json({runtimeEnabled:true,...await coord.dispatch({callerAgentId:caller,callerTaskId:input.scope?.taskId,targetAgentId:input.targetAgentId,prompt:input.prompt,depends:input.depends,priority:input.priority,context:input.context,operationId:input.operationId})},201);
    if(input.op==='collect'&&(!Array.isArray(input.taskIds)||input.taskIds.some(id=>!state.tasks.some(t=>t.id===id))))return bad('COLLAB_TASK_NOT_FOUND',404);
@@ -316,5 +321,5 @@ export async function collabRoute(request,env,db,options={}){
   const outcomes=await runtime.runBatch({signal,drain:input.drain===true});
   const finished=await runtime.read();if(!finished)return bad('COLLAB_TREE_NOT_FOUND',404);
   return json({runtimeEnabled:true,tree:finished,outcomes:outcomes.map(r=>r.status==='fulfilled'?{status:'COMPLETED'}:{status:'NOT_COMPLETED',code:r.reason?.code||'COLLAB_UNKNOWN_OUTCOME'})});
- }catch(e){const code=e?.code||'COLLAB_STORAGE_UNAVAILABLE';return bad(code,code==='COLLAB_REMOTE_DENIED'?403:code==='COLLAB_TREE_NOT_FOUND'?404:code==='COLLAB_INVALID_TASK'?400:code==='COLLAB_STORAGE_UNAVAILABLE'?503:409)}
+ }catch(e){const code=e?.code||'COLLAB_STORAGE_UNAVAILABLE';return bad(code,code==='COLLAB_REMOTE_DENIED'?403:code==='COLLAB_TREE_NOT_FOUND'?404:code==='COLLAB_INVALID_TASK'?400:code==='COLLAB_STORAGE_UNAVAILABLE'?503:409,code==='COLLAB_BUDGET_EXCEEDED'?e?.diagnostic:null)}
 }

@@ -68,7 +68,7 @@ export function createUnifiedAgentExecutor({
   const seededMessages=Array.isArray(messages)?messages.map(m=>({...m})):[];
   if(!seededMessages.length&&typeof scope?.prompt==='string'){
    const parts=[scope.prompt];
-   if(scope.modelRunId)parts.push('[Collab task identity] '+JSON.stringify({treeId:scope.treeId,agentId:scope.agentId,taskId:scope.taskId})+'\nUse wps collab agent spawn/dispatch/await/collect with this tree ID. Only use authorized tools; do not bypass the fenced transaction path.');
+   if(scope.modelRunId)parts.push('[Collab task identity] '+JSON.stringify({treeId:scope.treeId,agentId:scope.agentId,taskId:scope.taskId})+'\nUse wps collab agent spawn/dispatch/await/collect with this tree ID. Prefer --budget auto for delegation; use agent await once for requested child results rather than polling. Only use authorized tools; do not bypass the fenced transaction path.');
    if(resources&&Object.keys(resources).length)parts.push('[Task Resources] '+JSON.stringify(resources));
    if(params&&Object.keys(params).length)parts.push('[Task Params] '+JSON.stringify(params));
    if(previous)parts.push('[Previous Context / Child Results] '+JSON.stringify(previous));
@@ -247,7 +247,8 @@ const DEFERRABLE_ADMISSION=new Set(['AI_TASK_BUSY','AI_REQUEST_BUSY','PARENT_PEN
 
 export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifact,plugin,audit,onEvent,profileSnapshot,lifecycleSignal=null,guard=()=>{}}){
  const fail=code=>Object.assign(Error(code),{code});
- const active=new Map(),background=new Map(),statuses=new Map(),taskControllers=new Map();
+ const active=new Map(),background=new Map(),statuses=new Map(),taskControllers=new Map(),progressSignals=new Map();
+ const progressFor=treeId=>{let p=progressSignals.get(treeId);if(!p){p={revision:0,waiters:new Set(),notify(){this.revision++;for(const wake of [...this.waiters])wake();}};progressSignals.set(treeId,p);}return p;};
  const scheduler=getActorScheduler(actorId||'default');
  const recordStatus=(treeId,patch)=>{
   const prev=statuses.get(treeId)||{treeId,executionStatus:'IDLE',errorCode:null,waitingResource:0,cancelRequested:false,updatedAt:Date.now()};
@@ -371,9 +372,9 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
      if(turn.errorCode?.includes('UNKNOWN_OUTCOME')||turn.errorCode==='STALE_FENCING_TOKEN')throw fail('COLLAB_RECONCILIATION_REQUIRED');
      await verify();
      const outcome=turn.outcome==='WAITING'&&turn.waitFor?.length?'WAITING':turn.outcome==='SUCCEEDED'?'SUCCEEDED':'FAILED';
-     return api({op:'complete',treeId,scope:lease,outcome,result:new TextEncoder().encode(JSON.stringify(turn.result||'')).length<=16384?(turn.result||''):'[Result exceeds bounded collaboration result storage]',waitFor:turn.waitFor||[],errorCode:turn.errorCode||null,lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},combined);
+     return await api({op:'complete',treeId,scope:lease,outcome,result:new TextEncoder().encode(JSON.stringify(turn.result||'')).length<=16384?(turn.result||''):'[Result exceeds bounded collaboration result storage]',waitFor:turn.waitFor||[],errorCode:turn.errorCode||null,lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},combined);
     }finally{
-     clearInterval(timer);controller.abort();treeControllers.delete(scope.taskId);scheduler.notify();
+     clearInterval(timer);controller.abort();treeControllers.delete(scope.taskId);scheduler.notify();progressFor(treeId).notify();
     }
    }
    // Parallel slots are claimed atomically on the server. No whole-tree
@@ -423,7 +424,7 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
    return {runtimeEnabled:true,tree:treeData,outcomes,executionStatus,counts,errorCode:schedulingError};
   })();
   active.set(treeId,promise);
-  try{return await promise}catch(e){recordStatus(treeId,{executionStatus:'FAILED',errorCode:e?.code||'COLLAB_FAILED'});throw e;}finally{active.delete(treeId)}
+  try{return await promise}catch(e){recordStatus(treeId,{executionStatus:'FAILED',errorCode:e?.code||'COLLAB_FAILED'});throw e;}finally{active.delete(treeId);progressFor(treeId).notify()}
  }
  // A control command may launch the browser runner without waiting for all
  // child tasks. Its lifetime is the originating execution, not that command.
@@ -438,10 +439,44 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
   background.set(treeId,observed);
   return {runtimeEnabled:true,treeId,executionStatus:'RUNNING',accepted:true,renewableTime:initial.renewableTime===true,workDeadline:initial.deadline};
  }
+ // Browser-only outer control wait. Each requested task remains server-owned.
+ // No model rounds while waiting; use local settlement pulses and a slow
+ // fallback refresh for remote state changes. Respect caller cancellation and
+ // permission guards and never restart a stopped/indeterminate tree in a loop.
+ async function awaitTasks(treeId,{taskIds,signal=null,timeoutMs=null,collect,commandGuard=()=>{}}={}){
+  if(!Array.isArray(taskIds)||!taskIds.length||typeof collect!=='function'||
+     (timeoutMs!==null&&(!Number.isSafeInteger(timeoutMs)||timeoutMs<=0||timeoutMs>CHAT_POLICY.maxTaskMs)))throw fail('COLLAB_INVALID_TASK');
+  const combined=linkAbortSignals(signal,lifecycleSignal);
+  const deadline=timeoutMs===null?Infinity:Date.now()+timeoutMs;
+  const guardWait=()=>{combined?.throwIfAborted();guard();commandGuard();};
+  const pulse=progressFor(treeId);
+  guardWait();
+  let snap=await collect(combined);
+  guardWait();
+  if(snap.allDone||snap.executionStatus==='RECONCILIATION_REQUIRED'||snap.treeState==='STOPPED')return {...snap,runnerStatus:getStatus(treeId)};
+  await start(treeId,{signal:combined});
+  for(;;){
+   guardWait();
+   const revision=pulse.revision;
+   snap=await collect(combined);
+   guardWait();
+   if(snap.allDone||snap.executionStatus==='RECONCILIATION_REQUIRED'||snap.treeState==='STOPPED')
+    return {...snap,runnerStatus:getStatus(treeId)};
+   if(!active.has(treeId)){
+    const status=getStatus(treeId);
+    // Runner cannot confirm completion; never report success or poll a dead tree.
+    return {...snap,executionStatus:status?.executionStatus==='RECONCILIATION_REQUIRED'?'RECONCILIATION_REQUIRED':'WAITING',runnerStatus:status};
+   }
+   const remaining=deadline-Date.now();
+   if(remaining<=0)return {...snap,awaitTimedOut:true,runnerStatus:getStatus(treeId)};
+   if(pulse.revision!==revision)continue;
+   await waitMs(Math.min(remaining,COLLAB_LIFECYCLE_POLICY.awaitRefreshMs),combined,pulse);
+  }
+ }
  async function joinStarted(){
   const current=[...background.entries()];const results=await Promise.all(current.map(async ([treeId,work])=>({treeId,...await work})));
   for(const [treeId,work] of current)if(background.get(treeId)===work)background.delete(treeId);
   return results;
  }
- return Object.freeze({run,start,joinStarted,signalCancel,getStatus});
+ return Object.freeze({run,start,awaitTasks,joinStarted,signalCancel,getStatus});
 }

@@ -112,7 +112,7 @@ export const COLLAB_PROFILE_FACTORS=Object.freeze(Object.fromEntries(PROFILE_LEV
  // not a total runtime cap. Actual provider/request/lease bounds still apply.
 export const COLLAB_LIFECYCLE_POLICY=Object.freeze({
  version:1,minIdleWindowMs:2*minute,leaseSafetyMultiplier:2,maxWindowMs:24*60*minute,
- schedulerYieldEvery:64,
+ schedulerYieldEvery:64,awaitRefreshMs:10000,
 });
 // Unified actor admission policy: reserve outer Chat/control headroom out of
 // CHAT_POLICY.taskActivePerActor without loosening hard concurrency limits.
