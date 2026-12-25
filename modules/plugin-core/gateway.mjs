@@ -68,16 +68,17 @@ export function parsePluginCommand(input,registry=defaultPluginRegistry){
  for(let i=depth;i<tokens.length;i+=2){
   const flag=tokens[i],val=tokens[i+1];
   if(!flag||flag.quoted||!flag.value.startsWith('--')){
-   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Invalid flag token',null,{command:spec.path});
+   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Invalid flag token',null,{command:spec.path,diagnostic:{command:spec.path,schema_version:spec.version??1,reason_code:'INVALID_FLAG_TOKEN',invalid_fields:[],expected_types:{flag:'--name value'}}});
   }
-  const key=flag.value.slice(2);
+  const key=flag.value.slice(2).slice(0,48);
   if(!allowed.has(key)||!val||(!val.quoted&&val.value.startsWith('--'))||Object.hasOwn(params,key)){
-   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Invalid or duplicate flag',null,{command:spec.path,...(!val&&spec.required.includes(key)?{missing:[key]}:{})});
+   const reason=!allowed.has(key)?'UNKNOWN_FLAG':Object.hasOwn(params,key)?'DUPLICATE_FLAG':'MISSING_FLAG_VALUE';
+   throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Invalid or duplicate flag',null,{command:spec.path,...(!val&&spec.required.includes(key)?{missing:[key]}:{}),diagnostic:{command:spec.path,schema_version:spec.version??1,reason_code:reason,invalid_fields:[key],missing:!val&&spec.required.includes(key)?[key]:[],expected_types:Object.fromEntries([key].map(k=>[k,'string']))}});
   }
   params[key]=val.value;
  }
  const missing=spec.required.filter(req=>!Object.hasOwn(params,req)||params[req]==='');
- if(missing.length)throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Missing required flags',null,{command:spec.path,missing});
+ if(missing.length)throw createLocatedError('PLUGIN_INVALID_ARGUMENTS','modules/plugin-core/gateway.mjs:parsePluginCommand','Missing required flags',null,{command:spec.path,missing,diagnostic:{command:spec.path,schema_version:spec.version??1,reason_code:'MISSING_REQUIRED_FLAGS',missing,invalid_fields:[],expected_types:Object.fromEntries(missing.map(k=>[k,'non-empty string']))}});
 
  for(const [k,v] of Object.entries(params)){
   if(v.length>1024&&/^(?:data:image\/|[A-Za-z0-9+/]{1024,})/.test(v)){

@@ -5,6 +5,7 @@ import {isByok,validModelId} from '../../../modules/core/ai-profile.mjs';
 import {chatRoute} from './chat-api.mjs';
 import {createReadOnlyRuntime,READ_ONLY_RUNTIME_ENABLED} from '../collab-readonly.mjs';
 import {createBrowserRuntime} from '../collab-browser-runtime.mjs';
+import * as tree from '../../../modules/runtime/tree.mjs';
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const fail=code=>Object.assign(Error(code),{code});
 const json=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}});
@@ -66,10 +67,11 @@ export async function collabRoute(request,env,db,options={}){
  if(input.actorId!==actor.id)return bad('COLLAB_ACTOR_MISMATCH',403);
  const keys={
   status:['op'],
-  create:['op','prompt','budget','profileLevel','factorCeilings','mode','capabilities','originRoomId'],
+  create:['op','prompt','budget','profileLevel','factorCeilings','mode','capabilities','originRoomId','operationId'],
   inspect:['op','treeId','scope'],
   run:['op','treeId','drain'],
   stop:['op','treeId'],
+  reconcile:['op','treeId','taskId','confirmedStopped'],
   spawn:['op','treeId','scope','callerAgentId','prompt','budget','capabilities','depends','priority','context','autoTerminate','operationId'],
   dispatch:['op','treeId','scope','callerAgentId','targetAgentId','prompt','depends','priority','context','operationId'],
   collect:['op','treeId','scope','callerAgentId','taskIds'],
@@ -79,7 +81,7 @@ export async function collabRoute(request,env,db,options={}){
   model:['op','treeId','scope','body'],image:['op','treeId','scope','body'],complete:['op','treeId','scope','outcome','result','waitFor','errorCode','lpsTaskIds'],
  };
  if(!Object.hasOwn(keys,input.op)||Object.keys(input).some(k=>!['actorId','remote','originRoomId'].includes(k)&&!keys[input.op].includes(k)))return bad('INVALID_REQUEST');
- let remote=null,signal=request.signal;
+ let remote=null,signal=request.signal,repairReady=false;
  if(input.remote!==undefined){
   try{remote=await verifyClaimedCollab(env,db,actor.id,input,hash);signal=AbortSignal.any([signal,AbortSignal.timeout(Math.max(1,Math.ceil(remote.remaining)))])}
   catch{return bad('COLLAB_REMOTE_DENIED',403)}
@@ -88,7 +90,8 @@ export async function collabRoute(request,env,db,options={}){
  const readOnlyReady=ready&&providerConfigured(env);
  try{autonomousReady=ready&&await db.collabAutonomousReady?.()===true}catch{}
  if(autonomousReady&&!remote&&['status','create'].includes(input.op))try{renewableReady=await db.collabRenewableReady?.()===true}catch{}
- if(input.op==='status')return json({renewableTimeSupported:renewableReady,runtimeEnabled:readOnlyReady,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',autonomousSupported:autonomousReady&&!remote,autonomousExecution:'BROWSER_BYOK',mergeEnabled:false,mergeMode:'NO_SERVER_MOUNT_WRITER',agentMergeSupported:autonomousReady&&!remote,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:readOnlyReady});
+ if(autonomousReady&&!remote&&input.op==='status')try{repairReady=await db.collabRepairReady?.()===true}catch{}
+ if(input.op==='status')return json({renewableTimeSupported:renewableReady,repairReady,runtimeEnabled:readOnlyReady,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',autonomousSupported:autonomousReady&&!remote,autonomousExecution:'BROWSER_BYOK',mergeEnabled:false,mergeMode:'NO_SERVER_MOUNT_WRITER',agentMergeSupported:autonomousReady&&!remote,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:readOnlyReady});
  if(input.op==='run'&&input.drain!==undefined&&typeof input.drain!=='boolean')return bad('INVALID_REQUEST');
  if(!ready)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
  const treeId=input.op==='create'?(remote?.taskId??crypto.randomUUID()):input.treeId;
@@ -114,8 +117,60 @@ export async function collabRoute(request,env,db,options={}){
   if(input.op==='create'){
    if(reqMode==='AUTONOMOUS'&&!uuid.test(input.originRoomId||''))return bad('COLLAB_BYOK_ROOM_REQUIRED');
    if(reqMode==='AUTONOMOUS'&&input.capabilities!==undefined&&(!Array.isArray(input.capabilities)||input.capabilities.some(c=>!['read','write','execute'].includes(c))))return bad('COLLAB_INVALID_TASK');
+   if(input.operationId!==undefined&&!uuid.test(input.operationId||''))return bad('INVALID_REQUEST');
    if(remote){const existing=await store.read();if(existing)return json({runtimeEnabled:true,tree:existing});}
-   return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,remoteSessionId:remote?.sessionId,mode:reqMode,capabilities:reqMode==='AUTONOMOUS'?(input.capabilities??['read','write','execute']):[],originRoomId:reqMode==='AUTONOMOUS'?input.originRoomId:null,renewableTime:renewableReady})},201);
+   const operationId=input.operationId||crypto.randomUUID();
+   const normalizedCaps=reqMode==='AUTONOMOUS'?(input.capabilities??['read','write','execute']):[];
+   const createFingerprint=[actor.id,reqMode,reqMode==='AUTONOMOUS'?input.originRoomId:null,input.prompt,input.budget,input.profileLevel??DEFAULT_PROFILE,normalizedCaps,input.factorCeilings??null];
+   const created=await runtime.create({
+    prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,
+    remoteSessionId:remote?.sessionId,mode:reqMode,capabilities:normalizedCaps,
+    originRoomId:reqMode==='AUTONOMOUS'?input.originRoomId:null,renewableTime:renewableReady,
+    operationId,createFingerprint,
+    onReplay:async existingTreeId=>{
+     const existingStore=db.collabRuntime({sessionHash:hash,verifiedActorId:actor.id,treeId:existingTreeId});
+     const existingTree=await existingStore.read();
+     if(!existingTree||existingTree.actorId!==actor.id)throw fail('COLLAB_TREE_NOT_FOUND');
+     return {__replayed:true,tree:existingTree};
+    },
+   });
+   if(created?.__replayed)return json({runtimeEnabled:true,tree:created.tree,replayed:true,operationId},200);
+   return json({runtimeEnabled:true,tree:created,replayed:false,operationId},201);
+  }
+  const settleReadyIfNeeded=async(taskObj,agentObj,targetState)=>{
+   if(!taskObj||!agentObj||taskObj.modelOutcome!=='READY'||!taskObj.modelRunId||!(taskObj.modelRound>=1)||taskObj.pendingModel?.phase==='SUBMITTED')return;
+   await db.settleCollabReadyChatWork?.({
+    sessionHash:hash,treeId,
+    scope:{taskId:taskObj.id,agentId:agentObj.id,fence:taskObj.fence,generation:agentObj.generation},
+    modelRunId:taskObj.modelRunId,expectedRound:taskObj.modelRound,targetState,
+   }).catch(()=>{});
+  };
+  const mutateTree=async fn=>{
+   for(let i=0;i<16;i++){
+    const s=await store.read();
+    if(!s)throw fail('COLLAB_TREE_NOT_FOUND');
+    const r=fn(s,Date.now());
+    if(!r?.event)return r;
+    const status=await store.commit(s.revision,r.state,r.event);
+    if(status==='COMMITTED'||status==='REPLAYED')return r;
+    if(status!=='STATE_CONFLICT')throw fail(status);
+   }
+   throw fail('COLLAB_STATE_CONFLICT');
+  };
+  if(input.op==='reconcile'){
+   if(remote||reqMode!=='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
+   if(!input.taskId||typeof input.taskId!=='string')return bad('COLLAB_INVALID_TASK');
+   const browser=createBrowserRuntime({store,actorId:actor.id,treeId});
+   const pre=state.tasks.find(x=>x.id===input.taskId);
+   const result=await browser.reconcile(input.taskId,{confirmedStopped:input.confirmedStopped===true});
+   if(result.reconciliationStatus==='CONFIRMED_CANCELLED'&&pre?.modelOutcome==='READY'&&pre.modelRunId&&pre.modelRound>=1&&pre.pendingModel?.phase!=='SUBMITTED'&&result.agentId&&result.fence!==null&&result.generation!==null){
+    await db.settleCollabReadyChatWork?.({
+     sessionHash:hash,treeId,
+     scope:{taskId:pre.id,agentId:result.agentId,fence:result.fence,generation:result.generation},
+     modelRunId:pre.modelRunId,expectedRound:pre.modelRound,targetState:'CANCELLED',
+    }).catch(()=>{});
+   }
+   return json({runtimeEnabled:true,...result});
   }
   if(['claim','verify','renew','model','image','complete'].includes(input.op)){
    if(remote||reqMode!=='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
@@ -128,14 +183,21 @@ export async function collabRoute(request,env,db,options={}){
    if(input.op==='complete'){
     const ids=input.lpsTaskIds??[];
     if(!Array.isArray(ids)||ids.length>128||new Set(ids).size!==ids.length||ids.some(id=>!uuid.test(id)))return bad('COLLAB_INVALID_TASK');
-    await browser.verify(scope);
+    const sNow=await store.read();
+    if(!sNow)return bad('COLLAB_TREE_NOT_FOUND',404);
+    browser.validateScope(sNow,scope,Date.now(),{allowCancelRequested:input.outcome==='CANCELLED'||input.outcome==='FAILED'});
     const receipts=[];
     for(const id of ids){
      const row=await db.lps?.getTask(actor.id,id);
      if(!row||row.agent_id!==scope.agentId||row.trace_id!==treeId||!['COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME'].includes(row.state))return bad('COLLAB_DELEGATION_DENIED',403);
      receipts.push({task_id:row.task_id,operation_id:row.operation_id,agent_id:row.agent_id,state:row.state,exit_code:row.exit_code,error_code:row.error_code,signature_id:row.signature_id,signature_digest:row.signature_digest});
     }
-    return json(await browser.complete(scope,{...input,receipts}));
+    const done=await browser.complete(scope,{...input,receipts});
+    if(done.priorModelOutcome==='READY'&&done.modelRound>=1&&done.modelRunId&&['WAITING','FAILED','CANCELLED'].includes(input.outcome)){
+     const targetState=input.outcome==='WAITING'?'COMPLETE':input.outcome==='CANCELLED'?'CANCELLED':'FAILED';
+     await db.settleCollabReadyChatWork?.({sessionHash:hash,treeId,scope:{taskId:scope.taskId,agentId:scope.agentId,fence:done.fence,generation:done.generation},modelRunId:done.modelRunId,expectedRound:done.modelRound,targetState}).catch(()=>{});
+    }
+    return json(done);
    }
    const body=input.body;
    if(input.op==='image'){
@@ -156,7 +218,11 @@ export async function collabRoute(request,env,db,options={}){
    // Only an authenticated renewable tree can extend its own READY model row.
    if(state.renewableTime===true&&body.round>1){
     let renewed=false;try{renewed=await db.renewCollabChatWork?.({sessionHash:hash,treeId,scope,body})===true}catch{}
-    if(!renewed){await browser.rejectPreparedModel(scope,body,'COLLAB_CHAT_RENEWAL_DENIED');return bad('COLLAB_CHAT_RENEWAL_DENIED',409)}
+    if(!renewed){
+     await browser.rejectPreparedModel(scope,body,'COLLAB_CHAT_RENEWAL_DENIED');
+     await db.settleCollabReadyChatWork?.({sessionHash:hash,treeId,scope,modelRunId:body.taskId,expectedRound:body.round-1,targetState:'FAILED'}).catch(()=>{});
+     return bad('COLLAB_CHAT_RENEWAL_DENIED',409);
+    }
    }
    const headers=new Headers({'Content-Type':'application/json','Origin':new URL(request.url).origin,'Cookie':request.headers.get('Cookie')||''});
    let submitted=false;
@@ -167,36 +233,53 @@ export async function collabRoute(request,env,db,options={}){
     onCollabRoundSettled:(outcome,usage)=>browser.finishModel(scope,body,outcome,usage)
    });
    if(!submitted){
-    // Only a Worker-confirmed pre-submission failure can clear PREPARED.
-    // A lost mark/commit response is rejected by the durable phase check.
-    let code='COLLAB_MODEL_PREFLIGHT_REJECTED';
-    try{const reported=(await response.clone().json())?.error?.code;if(typeof reported==='string'&&/^[A-Z_0-9]{1,64}$/.test(reported))code=reported}catch{}
-    await browser.rejectPreparedModel(scope,body,code);
+    // Only a Worker-confirmed pre-submission failure can clear/defer PREPARED.
+    // Deferrable resource contention leaves prior READY row intact for retry;
+    // deterministic preflight rejection recycles the READY admission slot.
+    let code='COLLAB_MODEL_PREFLIGHT_REJECTED',retryAfterMs=250;
+    try{
+     const parsed=await response.clone().json();
+     const reported=parsed?.error?.code;
+     if(typeof reported==='string'&&/^[A-Z_0-9]{1,64}$/.test(reported))code=reported;
+     if(Number.isSafeInteger(parsed?.error?.diagnostic?.retry_after_ms)&&parsed.error.diagnostic.retry_after_ms>0)retryAfterMs=parsed.error.diagnostic.retry_after_ms;
+    }catch{}
+    if(['AI_TASK_BUSY','AI_REQUEST_BUSY','PARENT_PENDING_MODEL'].includes(code)){
+     await browser.deferPreparedModel(scope,body,code,retryAfterMs);
+    }else{
+     await browser.rejectPreparedModel(scope,body,code);
+     if(body.round>1){
+      await db.settleCollabReadyChatWork?.({sessionHash:hash,treeId,scope,modelRunId:body.taskId,expectedRound:body.round-1,targetState:'FAILED'}).catch(()=>{});
+     }
+    }
    }
    return response;
   }
   if(input.op==='inspect'){
-   const tree=await runtime.read();if(!tree)return bad('COLLAB_TREE_NOT_FOUND',404);
+   const treeData=await runtime.read();if(!treeData)return bad('COLLAB_TREE_NOT_FOUND',404);
    if(input.scope){
     await createBrowserRuntime({store,actorId:actor.id,treeId}).verify(input.scope);
-    const ids=new Set([input.scope.agentId,...tree.agents.filter(a=>a.parent===input.scope.agentId).map(a=>a.id)]);
-    return json({runtimeEnabled:true,tree:{id:tree.id,mode:tree.mode,agents:tree.agents.filter(a=>ids.has(a.id)),tasks:tree.tasks.filter(t=>ids.has(t.agentId))}});
+    const ids=new Set([input.scope.agentId,...treeData.agents.filter(a=>a.parent===input.scope.agentId).map(a=>a.id)]);
+    return json({runtimeEnabled:true,tree:{id:treeData.id,mode:treeData.mode,agents:treeData.agents.filter(a=>ids.has(a.id)),tasks:treeData.tasks.filter(t=>ids.has(t.agentId))}});
    }
-   return json({runtimeEnabled:true,tree});
+   return json({runtimeEnabled:true,tree:treeData});
   }
-  if(input.op==='stop'){if(reqMode==='AUTONOMOUS'&&state.tasks.some(t=>t.state==='RUNNING'))return bad('COLLAB_RECONCILIATION_REQUIRED',409);return json({runtimeEnabled:true,tree:(await runtime.stop()).state});}
+  if(input.op==='stop'){
+   if(reqMode==='AUTONOMOUS'){
+    const r=await mutateTree((s,now)=>tree.requestStopTree(s,{expected:s.revision,now,reason:'USER_STOPPED'}));
+    for(const tid of r.cancelled||[]){
+     const postTask=r.state.tasks.find(x=>x.id===tid),postAgent=postTask?r.state.agents.find(x=>x.id===postTask.agentId):null;
+     await settleReadyIfNeeded(postTask,postAgent,'CANCELLED');
+    }
+    return json({runtimeEnabled:true,tree:r.state,cancelRequested:true,stopped:r.stopped,runningTasks:r.runningTasks,cancelled:r.cancelled,reconciliationRequired:r.runningTasks.length>0});
+   }
+   return json({runtimeEnabled:true,tree:(await runtime.stop()).state});
+  }
   if(['spawn','dispatch','collect','cancel','terminate'].includes(input.op)){
    if(remote||reqMode!=='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
    const {createAutonomousCollabCoordinator}=await import('../../../modules/collab/autonomous-orchestrator.mjs');
    const scopedRuntime=createBrowserRuntime({store,actorId:actor.id,treeId});
    const coord=createAutonomousCollabCoordinator({store,executor:null,validateMutation:(s,now)=>{
     if(input.scope)scopedRuntime.validateScope(s,input.scope,now);
-    if(input.op==='cancel'&&s.tasks.some(t=>t.id===input.taskId&&t.state==='RUNNING'))throw fail('COLLAB_RECONCILIATION_REQUIRED');
-    if(input.op==='terminate'){
-     const ids=new Set([input.agentId]);let grew=true;
-     while(grew){grew=false;for(const a of s.agents)if(ids.has(a.parent)&&!ids.has(a.id)){ids.add(a.id);grew=true;}}
-     if(s.tasks.some(t=>ids.has(t.agentId)&&t.state==='RUNNING'))throw fail('COLLAB_RECONCILIATION_REQUIRED');
-    }
    }});
    // Control requests from an active subagent are bound to the current lease,
    // never to an agent ID chosen by the model. Same-account owner requests
@@ -212,8 +295,20 @@ export async function collabRoute(request,env,db,options={}){
    if(input.op==='dispatch')return json({runtimeEnabled:true,...await coord.dispatch({callerAgentId:caller,callerTaskId:input.scope?.taskId,targetAgentId:input.targetAgentId,prompt:input.prompt,depends:input.depends,priority:input.priority,context:input.context,operationId:input.operationId})},201);
    if(input.op==='collect'&&(!Array.isArray(input.taskIds)||input.taskIds.some(id=>!state.tasks.some(t=>t.id===id))))return bad('COLLAB_TASK_NOT_FOUND',404);
    if(input.op==='collect')return json({runtimeEnabled:true,...await coord.collect({callerAgentId:caller,taskIds:Array.isArray(input.taskIds)?input.taskIds:[]})});
-   if(input.op==='cancel')return json({runtimeEnabled:true,tree:(await coord.cancel({taskId:input.taskId,reason:input.reason})).state});
-   return json({runtimeEnabled:true,tree:(await coord.terminate({agentId:input.agentId})).state});
+   if(input.op==='cancel'){
+    const r=await mutateTree((s,now)=>{if(input.scope)scopedRuntime.validateScope(s,input.scope,now);return tree.requestCancelTask(s,{expected:s.revision,taskId:input.taskId,now,reason:input.reason||'CANCELLED'});});
+    for(const tid of r.cancelled||[]){
+     const postTask=r.state.tasks.find(x=>x.id===tid),postAgent=postTask?r.state.agents.find(x=>x.id===postTask.agentId):null;
+     await settleReadyIfNeeded(postTask,postAgent,'CANCELLED');
+    }
+    return json({runtimeEnabled:true,tree:r.state,cancelRequested:r.runningTasks.length>0,runningTasks:r.runningTasks,cancelled:r.cancelled,reconciliationRequired:r.runningTasks.length>0});
+   }
+   const r=await mutateTree((s,now)=>{if(input.scope)scopedRuntime.validateScope(s,input.scope,now);return tree.requestTerminateAgent(s,{expected:s.revision,agentId:input.agentId,now,reason:'AGENT_TERMINATED'});});
+   for(const tid of r.cancelled||[]){
+    const postTask=r.state.tasks.find(x=>x.id===tid),postAgent=postTask?r.state.agents.find(x=>x.id===postTask.agentId):null;
+    await settleReadyIfNeeded(postTask,postAgent,'CANCELLED');
+   }
+   return json({runtimeEnabled:true,tree:r.state,cancelRequested:r.runningTasks.length>0,terminated:r.terminated,runningTasks:r.runningTasks,cancelled:r.cancelled,reconciliationRequired:r.runningTasks.length>0});
   }
   // Explicit bounded drain can advance subsequent delegated tasks without
   // a separate click. The default remains one wave.

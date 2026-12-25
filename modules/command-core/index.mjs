@@ -213,7 +213,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(!mutating)guard();
      return result;
     }
-    const invoke=()=>linker.invoke(request,{actorId,catalogCompact:Boolean(chatAgent),progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
+    const invoke=()=>linker.invoke(request,{actorId,catalogCompact:Boolean(chatAgent||owner===false&&!agentSession&&!remoteTask),policyRevision:authorizedRevision,chatAgent,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
      guard();
      if(detail.kind!=='browser'){
       const choice=await approve({...detail,id,actorId,agentSession,request,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});guard();return choice==='once';
@@ -247,10 +247,11 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
    const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:error.name==='TimeoutError'?'TIMEOUT':error.name==='AbortError'?'CANCELLED':'IO_ERROR';
-   const uncertain=mutating||code==='UNKNOWN_OUTCOME';
+   const uncertain=mutating||error?.unknownOutcome===true||code==='UNKNOWN_OUTCOME';
    const status=uncertain?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
-   try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs'}));}catch{/* no false success */}
-   return {id,status,error:code,timing:timing(),...(error?.receipt?{receipt:error.receipt}:{}),...(uncertain?{recovery_required:true,recovery_action:'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
+   const safeDiag=error?.diagnostic&&typeof error.diagnostic==='object'?error.diagnostic:null;
+   try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs',...(error?.operationId?{operation_id:error.operationId}:{}),...(safeDiag?.reason_code?{reason_code:safeDiag.reason_code}:{})}));}catch{/* no false success */}
+   return {id,status,error:code,timing:timing(),...(safeDiag?{diagnostic:safeDiag}:{}),...(error?.operationId?{operationId:error.operationId}:{}),...(error?.receipt?{receipt:error.receipt}:{}),...(uncertain?{recovery_required:true,recovery_action:request?.action==='runtime.create'?'RETRY_WITH_SAME_OPERATION_ID':'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
   }finally{userSignal?.removeEventListener('abort',cancelFromUser);activeTasks.delete(taskKey);}
  }
  // The Artifact engine supplies a trusted, already-scoped invocation. No mount

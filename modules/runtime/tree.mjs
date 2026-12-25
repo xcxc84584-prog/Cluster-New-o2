@@ -72,7 +72,8 @@ export function collabWorkWindowMs(profileLevel,limits){
 }
 export function advanceWorkHorizonInPlace(s,event,now){
  if(s.mode!=='AUTONOMOUS'||s.renewableTime!==true||!progressiveEvents.has(event?.type))return event;
- if(s.stopped||!Number.isFinite(now)||now>=s.deadline)fail('COLLAB_TASK_EXPIRED');
+ if(s.stopped||s.cancelRequested)return event;
+ if(!Number.isFinite(now)||now>=s.deadline)fail('COLLAB_TASK_EXPIRED');
  const previous=s.deadline;
  const deadline=Math.max(previous,now+collabWorkWindowMs(s.profileLevel,s.limits));
  s.deadline=deadline;
@@ -178,6 +179,7 @@ export function addDependency(state,{expected,taskId,dependencyId}){
 // O(T + D) ready-task claim using Map lookups instead of nested linear scans (PRD 24).
 export function claimReady(state,{expected,now}){
  const s=checked(state,expected);
+ if(s.stopped||s.cancelRequested)fail('COLLAB_CANCEL_REQUESTED');
  if(now>=s.deadline)fail('COLLAB_TASK_EXPIRED');
  const agentMap=new Map(s.agents.map(a=>[a.id,a]));
  const taskMap=new Map(s.tasks.map(t=>[t.id,t]));
@@ -187,7 +189,7 @@ export function claimReady(state,{expected,now}){
   if(t.state==='RUNNING'){runningCount++;runningAgents.add(t.agentId);}
  }
  if(runningCount>=s.limits.maxConcurrentAgents)fail('COLLAB_SLOT_LIMIT');
- let best=null;
+ let best=null,deferredUntil=Infinity;
  for(const t of s.tasks){
   if(t.state!=='QUEUED'&&t.state!=='WAITING')continue;
   const a=agentMap.get(t.agentId);
@@ -201,11 +203,21 @@ export function claimReady(state,{expected,now}){
    if(!ok){ready=false;break;}
   }
   if(!ready)continue;
+  if(Number.isFinite(t.waitingResourceUntil)&&t.waitingResourceUntil>now){
+   deferredUntil=Math.min(deferredUntil,t.waitingResourceUntil);
+   continue;
+  }
   if(!best||t.priority>best.priority||(t.priority===best.priority&&(t.createdAt<best.createdAt||(t.createdAt===best.createdAt&&t.id.localeCompare(best.id)<0)))){
    best=t;
   }
  }
- if(!best)fail('COLLAB_NO_READY_TASK');
+ if(!best){
+  if(Number.isFinite(deferredUntil)){
+   throw Object.assign(Error('COLLAB_WAITING_RESOURCE'),{code:'COLLAB_WAITING_RESOURCE',retryAfterMs:Math.max(50,deferredUntil-now)});
+  }
+  fail('COLLAB_NO_READY_TASK');
+ }
+ delete best.waitingResourceUntil;
  best.state='RUNNING';best.attempt++;best.fence++;best.expiresAt=Math.min(s.deadline,now+s.limits.leaseSeconds*1000);
  return finish(s,{type:'TASK_CLAIMED',taskId:best.id,agentId:best.agentId,fence:best.fence,attempt:best.attempt});
 }
@@ -314,4 +326,178 @@ export function terminate(state,{expected,agentId,writerStopped,now=Date.now()})
  return finish(s,{type:'AGENT_TERMINATED',agentId,affected:[...ids]});
 }
 
-export {delegateInPlace,createTaskInPlace,releaseAttemptInPlace};
+export function requestStopTree(state,{expected,now,reason='USER_STOPPED'}){
+ const s=checked(state,expected);
+ const cancelled=[];
+ for(const t of s.tasks){
+  if(t.state==='QUEUED'||t.state==='WAITING'){
+   t.state='CANCELLED';t.fence++;t.expiresAt=0;t.errorCode=reason;t.finishedAt=now;cancelled.push(t.id);
+  }
+ }
+ const running=s.tasks.filter(t=>t.state==='RUNNING');
+ s.cancelRequested=true;s.cancelReason=reason;s.cancelRequestedAt=s.cancelRequestedAt??now;
+ if(running.length){
+  for(const t of running){t.cancelRequested=true;t.cancelReason=reason;t.cancelRequestedAt=t.cancelRequestedAt??now;}
+  return {...finish(s,{type:'TREE_CANCEL_REQUESTED',reason,running:running.map(t=>t.id),cancelled}),cancelled,runningTasks:running.map(t=>t.id),stopped:false};
+ }
+ s.stopped=true;s.stoppedAt=now;
+ for(const a of s.agents)if(active(a)){a.state='TERMINATED';a.generation++;a.terminatedAt=now;}
+ return {...finish(s,{type:'TREE_STOPPED',reason,cancelled}),cancelled,runningTasks:[],stopped:true};
+}
+
+export function requestCancelTask(state,{expected,taskId,now,reason='CANCELLED'}){
+ const s=checked(state,expected),t=task(s,taskId);
+ if(terminal.has(t.state))return {state:s,event:null,cancelled:[],runningTasks:[]};
+ if(t.state!=='RUNNING'){
+  const r=cancelTask(state,{expected,taskId,now,reason});
+  return {...r,runningTasks:[]};
+ }
+ t.cancelRequested=true;t.cancelRequestedAt=t.cancelRequestedAt??now;t.cancelReason=reason;
+ return {...finish(s,{type:'TASK_CANCEL_REQUESTED',taskId,reason}),cancelled:[],runningTasks:[taskId]};
+}
+
+export function requestTerminateAgent(state,{expected,agentId,now=Date.now(),reason='AGENT_TERMINATED'}){
+ const s=checked(state,expected);const target=agent(s,agentId);
+ const childrenByParent=new Map();
+ for(const a of s.agents){
+  if(a.parent===null)continue;
+  let list=childrenByParent.get(a.parent);
+  if(!list){list=[];childrenByParent.set(a.parent,list);}
+  list.push(a.id);
+ }
+ const ids=new Set([agentId]),queue=[agentId];
+ while(queue.length){
+  const cur=queue.shift();
+  for(const k of childrenByParent.get(cur)||[])if(!ids.has(k)){ids.add(k);queue.push(k);}
+ }
+ const running=s.tasks.filter(t=>ids.has(t.agentId)&&t.state==='RUNNING');
+ const cancelled=[];
+ for(const t of s.tasks){
+  if(ids.has(t.agentId)&&(t.state==='QUEUED'||t.state==='WAITING')){
+   t.state='CANCELLED';t.fence++;t.expiresAt=0;t.errorCode=reason;t.finishedAt=now;cancelled.push(t.id);
+  }
+ }
+ target.terminateRequested=true;
+ if(running.length){
+  for(const t of running){t.cancelRequested=true;t.cancelRequestedAt=t.cancelRequestedAt??now;t.cancelReason=reason;}
+  for(const a of s.agents)if(ids.has(a.id)&&active(a))a.terminateRequested=true;
+  return {...finish(s,{type:'TASK_CANCEL_REQUESTED',agentId,affected:[...ids],running:running.map(t=>t.id),cancelled}),cancelled,runningTasks:running.map(t=>t.id),terminated:false};
+ }
+ for(const a of s.agents)if(ids.has(a.id)&&active(a)){a.state='TERMINATED';a.generation++;a.terminatedAt=now;}
+ return {...finish(s,{type:'AGENT_TERMINATED',agentId,affected:[...ids]}),cancelled,runningTasks:[],terminated:true};
+}
+
+export function reconcileTask(state,{expected,taskId,now,confirmedStopped=false}){
+ const s=checked(state,expected),t=task(s,taskId);
+ if(t.state!=='RUNNING')return {state:s,event:null,reconciled:false,reconciliationStatus:t.reconciliationStatus??null};
+ if(!confirmedStopped&&now<t.expiresAt)fail('COLLAB_RECONCILIATION_REQUIRED');
+ const hasSubmittedModel=t.pendingModel?.phase==='SUBMITTED';
+ const hasSubmittedImage=Array.isArray(t.imageReceipts)&&t.imageReceipts.some(r=>r.phase==='SUBMITTED');
+ if(hasSubmittedModel||hasSubmittedImage){
+  // Preserve pendingModel / submitted imageReceipts so unknown charges are never replayed or reclaimed.
+  t.state='FAILED';t.errorCode='UNKNOWN_OUTCOME';t.reconciliationRequired=true;
+  t.reconciliationStatus='UNKNOWN_OUTCOME_ISOLATED';t.fence++;t.expiresAt=0;t.finishedAt=now;
+ }else{
+  delete t.pendingModel;
+  t.state='CANCELLED';t.errorCode=t.cancelReason||'CANCELLED';t.reconciliationRequired=false;
+  t.reconciliationStatus='CONFIRMED_CANCELLED';t.fence++;t.expiresAt=0;t.finishedAt=now;
+ }
+ const a=agent(s,t.agentId);
+ if(a.terminateRequested&&!s.tasks.some(x=>x.agentId===a.id&&!terminal.has(x.state))&&!s.agents.some(x=>x.parent===a.id&&active(x))){
+  a.state='TERMINATED';a.generation++;a.terminatedAt=now;
+ }
+ if(s.cancelRequested&&!s.tasks.some(x=>x.state==='RUNNING')){
+  s.stopped=true;s.stoppedAt=now;
+ }
+ return {...finish(s,{type:'TASK_RECONCILED',taskId,agentId:t.agentId,outcome:t.state,reconciliationStatus:t.reconciliationStatus}),reconciled:true,reconciliationStatus:t.reconciliationStatus,outcome:t.state};
+}
+
+function subtreeAgentIds(s,rootId){
+ const childrenByParent=new Map();
+ for(const a of s.agents){
+  if(a.parent===null)continue;
+  let list=childrenByParent.get(a.parent);
+  if(!list){list=[];childrenByParent.set(a.parent,list);}
+  list.push(a.id);
+ }
+ const ids=[],queue=[rootId],seen=new Set([rootId]);
+ while(queue.length){
+  const cur=queue.shift();ids.push(cur);
+  for(const k of childrenByParent.get(cur)||[])if(!seen.has(k)){seen.add(k);queue.push(k);}
+ }
+ return ids;
+}
+
+export function isAgentBudgetReclaimable(s,agentObj){
+ if(!agentObj||agentObj.parent===null)return false;
+ const ids=new Set(subtreeAgentIds(s,agentObj.id));
+ for(const t of s.tasks){
+  if(!ids.has(t.agentId))continue;
+  if(!terminal.has(t.state))return false;
+  if(t.pendingModel)return false;
+  if(t.reconciliationRequired===true)return false;
+  if(t.errorCode==='UNKNOWN_OUTCOME'||t.modelOutcome==='UNKNOWN_OUTCOME')return false;
+  if(Array.isArray(t.imageReceipts)&&t.imageReceipts.some(r=>r.phase==='PREPARED'||r.phase==='SUBMITTED'))return false;
+ }
+ return true;
+}
+
+function assertBudgetConservation(s){
+ const root=s.agents.find(a=>a.parent===null);
+ if(root&&root.budget!==s.tokenBudget)fail('COLLAB_BUDGET_INVARIANT_BROKEN');
+ for(const a of s.agents){
+  let reserved=0;
+  for(const c of s.agents)if(c.parent===a.id)reserved+=c.budget;
+  if(a.used+reserved>a.budget)fail('COLLAB_BUDGET_INVARIANT_BROKEN');
+ }
+}
+
+function reclaimUnusedBudgetInPlace(s,{childAgentId,operationId=null,now=Date.now()}){
+ const child=agent(s,childAgentId);
+ if(!isAgentBudgetReclaimable(s,child))return {event:null,replayed:false,reclaimed:0};
+ const digestKey=operationId?JSON.stringify([childAgentId]):null;
+ const replay=checkOpReplay(s,operationId,'COLLAB_BUDGET_RECLAIMED',digestKey);
+ if(replay)return {event:null,replayed:true,reclaimed:0};
+ // Reclaim settled descendants bottom-up first so nested unused budgets flow upward.
+ let totalReclaimed=0;
+ const order=subtreeAgentIds(s,childAgentId).reverse();
+ for(const aid of order){
+  const node=s.agents.find(a=>a.id===aid);
+  if(!node||node.parent===null)continue;
+  let reserved=0;
+  for(const c of s.agents)if(c.parent===node.id)reserved+=c.budget;
+  const unused=node.budget-node.used-reserved;
+  if(unused>0){
+   node.budget-=unused;
+   node.reclaimedBudget=(node.reclaimedBudget||0)+unused;
+   node.budgetReclaimedAt=now;
+   node.settlementReceipt={operationId:operationId||('reclaim:'+aid+':'+now),reclaimed:unused,settledUsed:node.used,settledAt:now};
+   totalReclaimed+=unused;
+  }
+ }
+ if(totalReclaimed<=0)return {event:null,replayed:false,reclaimed:0};
+ assertBudgetConservation(s);
+ recordOp(s,operationId,'COLLAB_BUDGET_RECLAIMED',digestKey,childAgentId);
+ return {event:{type:'COLLAB_BUDGET_RECLAIMED',agentId:childAgentId,parentId:child.parent,reclaimed:totalReclaimed},replayed:false,reclaimed:totalReclaimed};
+}
+
+export function reclaimSettledChildrenInPlace(s,parentId,now=Date.now(),opPrefix='reclaim'){
+ let totalReclaimed=0;const reclaimedAgents=[];
+ const directChildren=s.agents.filter(a=>a.parent===parentId);
+ for(const child of directChildren){
+  if(!isAgentBudgetReclaimable(s,child))continue;
+  const opId=opPrefix+':'+child.id;
+  const res=reclaimUnusedBudgetInPlace(s,{childAgentId:child.id,operationId:opId,now});
+  if(res.reclaimed>0){totalReclaimed+=res.reclaimed;reclaimedAgents.push(child.id);}
+ }
+ return {reclaimed:totalReclaimed,agents:reclaimedAgents};
+}
+
+export function reclaimUnusedBudget(state,{expected,childAgentId,operationId=null,now=Date.now()}){
+ const s=checked(state,expected);
+ const r=reclaimUnusedBudgetInPlace(s,{childAgentId,operationId,now});
+ if(!r.event)return {state:s,event:null,replayed:r.replayed,reclaimed:0};
+ return {...finish(s,r.event),replayed:false,reclaimed:r.reclaimed};
+}
+
+export {delegateInPlace,createTaskInPlace,releaseAttemptInPlace,reclaimUnusedBudgetInPlace};

@@ -114,6 +114,12 @@ export const COLLAB_LIFECYCLE_POLICY=Object.freeze({
  version:1,minIdleWindowMs:2*minute,leaseSafetyMultiplier:2,maxWindowMs:24*60*minute,
  schedulerYieldEvery:64,
 });
+// Unified actor admission policy: reserve outer Chat/control headroom out of
+// CHAT_POLICY.taskActivePerActor without loosening hard concurrency limits.
+export const COLLAB_ADMISSION_POLICY=Object.freeze({
+ version:1,outerChatReserve:1,queueBaseMs:250,queueMaxMs:4000,queueJitterMs:120,
+ maxWaitAttempts:64,maxWaitMs:2*minute,
+});
 // Static rendering limits are intentionally finite even at INF profile.
 export const DIAGRAM_POLICY=Object.freeze({sourceChars:20000,svgChars:700000,maxQueue:24,timeoutMs:15000,cacheBytes:2*MiB,cacheEntries:16,svgSourceChars:256000,svgNodes:1600,svgDepth:32,svgIntrinsicSide:4096});
 

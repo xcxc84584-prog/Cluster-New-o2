@@ -12,7 +12,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
   const timer=renewableScope?null:AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
   const signal=timer?AbortSignal.any([userSignal,timer]):userSignal;
-  const meter={rounds:0,tools:0,toolRetries:0,suppressedToolRetries:0,toolErrors:{},artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
+  const meter={rounds:0,confirmedRounds:0,unsubmittedRounds:0,unknownRounds:0,lastRoundUsageState:null,hasUnknownUsage:false,confirmedUsage:null,confirmedTotalTokens:null,tools:0,toolRetries:0,suppressedToolRetries:0,toolErrors:{},artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
   // Only safe error codes/counters are logged; signatures stay in this run.
   const describe=c=>{try{return {descriptor:describeCall(c),error:null}}catch(error){return {descriptor:null,error}}};
   const signatureOf=(c,route)=>toolSignature(c,route.descriptor,route.error);
@@ -21,16 +21,65 @@ export function createChatLinker({request,tool,audit=()=>true}){
   // or ambiguous paid request outcome. Preserve those faults for this task
   // even if the model changes command wrappers or tries another prompt.
   const imageBlockedCodes=new Set(['IMAGINE_PROVIDER_NOT_CONFIGURED','IMAGINE_AUTH_FAILED','IMAGINE_QUOTA_EXCEEDED','IMAGINE_BUDGET_EXCEEDED','IMAGINE_PROVIDER_TIMEOUT']);
+  const PRE_SUBMIT_MODEL_ERRORS=new Set([
+   'COLLAB_BUDGET_EXCEEDED','PARENT_PENDING_MODEL','DAILY_QUOTA_EXCEEDED','AI_TASK_BUSY','AI_REQUEST_BUSY',
+   'MODEL_TOKEN_COUNT_UNSUPPORTED','MODEL_TOKEN_COUNT_INVALID_REQUEST','MODEL_TOKEN_COUNT_INVALID_RESPONSE',
+   'MODEL_TOKEN_COUNT_INVALID_COUNT','MODEL_TOKEN_COUNT_UNAVAILABLE','API_KEY_INVALID','MODEL_ACCESS_DENIED',
+   'MODEL_REDIRECT_BLOCKED','INVALID_MODEL_CAP','INVALID_MESSAGES','INVALID_REQUEST','INVALID_RESPONSE_ITEMS',
+   'COLLAB_CHAT_RENEWAL_DENIED','COLLAB_MODEL_SEQUENCE_INVALID','COLLAB_CANCEL_REQUESTED',
+   'CHAT_ATTACHMENT_FORMAT_UNSUPPORTED','CHAT_ATTACHMENT_BYTES_INVALID','CHAT_ATTACHMENT_LIMIT',
+   'CHAT_ATTACHMENT_BYOK_REQUIRED','CHAT_MODEL_ATTACHMENT_UNSUPPORTED','CHAT_MODEL_ATTACHMENT_REJECTED',
+   'CHAT_ATTACHMENT_MISSING','CHAT_ATTACHMENT_NO_MODEL_INPUT','AI_PROFILE_UPGRADE_REQUIRED',
+   'AI_SNAPSHOT_MISMATCH','AI_REQUEST_SIZE_LIMIT','AI_HISTORY_LIMIT','AI_PROFILE_BUDGET_EXCEEDED','DUPLICATE_REQUEST',
+  ]);
   const imageAction=d=>d?.plugin==='imagine'&&d.action==='generate';
   const catalogAction=d=>!d?.plugin&&d?.target==='wps direct command list';
   let catalogSeen=false;
+  const seenCatalogQueries=new Map();
+  const catalogQueryKey=d=>{
+   try{const args=d?.parsedArgs||{};return JSON.stringify([args.root?.trim().toLowerCase()||'',args.query?.trim().toLowerCase()||'',args.offset??'',args.limit??'']);}catch{return d?.command||'command.list';}
+  };
   const rememberImageFault=(d,r)=>{if(imageAction(d)&&(imageBlockedCodes.has(r?.error?.code||r?.error_code)||r?.error?.code==='IMAGINE_INVALID_RESPONSE'&&r.error.provider_request_submitted===true))imageTaskFaults.set('generate',r);};
   let reviewImage=null;
   const pendingToolRound=resume?.status==='TOOL_READY';
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
   const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(performance.now()-started)})};
   const usageKeys={inputTokens:'input',outputTokens:'output',cachedTokens:'cached',reasoningTokens:'reasoning',totalTokens:'total'};
-  const addUsage=usage=>{meter.usageSamples=(meter.usageSamples||0)+1;meter.unknownUsage={...meter.unknownUsage};for(const [key,field] of Object.entries(usageKeys)){const value=usage?.[field];if(!Number.isSafeInteger(value)||value<0){meter.unknownUsage[key]=true;meter[key]=null;}else if(!meter.unknownUsage[key])meter[key]=(meter[key]??0)+value;}};
+  const addUsage=usage=>{
+   meter.usageSamples=(meter.usageSamples||0)+1;
+   meter.confirmedRounds=(meter.confirmedRounds||0)+1;
+   meter.lastRoundUsageState='CONFIRMED';
+   meter.unknownUsage={...meter.unknownUsage};
+   const nextConfirmed={...(meter.confirmedUsage||{input:0,output:0,cached:0,reasoning:0,total:0})};
+   for(const [key,field] of Object.entries(usageKeys)){
+    const value=usage?.[field];
+    if(!Number.isSafeInteger(value)||value<0){
+     meter.unknownUsage[key]=true;
+     if(meter.confirmedRounds<=1)meter[key]=null;
+     if(field==='total'||field==='input'||field==='output')meter.hasUnknownUsage=true;
+    }else{
+     nextConfirmed[field]=(nextConfirmed[field]??0)+value;
+     if(!meter.unknownUsage[key])meter[key]=(meter[key]??0)+value;
+    }
+   }
+   meter.confirmedUsage=nextConfirmed;
+   if(Number.isSafeInteger(nextConfirmed.total)&&nextConfirmed.total>=0)meter.confirmedTotalTokens=nextConfirmed.total;
+  };
+  const recordMissingUsage=roundError=>{
+   const preSubmit=Boolean(roundError&&(roundError.diagnostic?.provider_request_submitted===false||PRE_SUBMIT_MODEL_ERRORS.has(roundError.code)));
+   if(preSubmit){
+    meter.unsubmittedRounds=(meter.unsubmittedRounds||0)+1;
+    meter.lastRoundUsageState='NOT_SUBMITTED';
+    return;
+   }
+   meter.unknownRounds=(meter.unknownRounds||0)+1;
+   meter.lastRoundUsageState='UNKNOWN';
+   meter.hasUnknownUsage=true;
+   meter.unknownUsage={...meter.unknownUsage,inputTokens:true,outputTokens:true,totalTokens:true};
+   if(!(meter.confirmedRounds>0)){
+    meter.inputTokens=null;meter.outputTokens=null;meter.totalTokens=null;
+   }
+  };
   const log=(task,status,error=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter}},duration_ms:Math.round(performance.now()-started)});
   try{
    if(resume&&(!snapshot||!['ROUND_READY','TOOL_READY'].includes(resume.status)||!Array.isArray(resume.history)||!Array.isArray(resume.contexts)||resume.contexts.length!==meter.rounds||meter.rounds>=limits.rounds||remainingMs(snapshot)<=0))throw fault(PROFILE_ERRORS.snapshot);
@@ -44,7 +93,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
       seen.add(c.id);const route=isRouted(c)?describe(c):{},signature=signatureOf(c,route);repeats.set(signature,(repeats.get(signature)||0)+1);
       if(isRouted(c))prior.set(c.id,{signature,descriptor:route.descriptor});
      }
-     if(m.role==='tool'&&prior.has(m.tool_call_id))try{const result=JSON.parse(m.content);const route=prior.get(m.tool_call_id);if(catalogAction(route.descriptor)&&result.status==='SUCCESS')catalogSeen=true;if(confirmedToolFailure(result)){failedTools.set(route.signature,result);rememberImageFault(route.descriptor,result);}}catch{}
+     if(m.role==='tool'&&prior.has(m.tool_call_id))try{const result=JSON.parse(m.content);const route=prior.get(m.tool_call_id);if(catalogAction(route.descriptor)&&result.status==='SUCCESS'){catalogSeen=true;if(result.result?.catalogRevision)seenCatalogQueries.set(catalogQueryKey(route.descriptor),result.result.catalogRevision);}if(confirmedToolFailure(result)){failedTools.set(route.signature,result);rememberImageFault(route.descriptor,result);}}catch{}
     }
     audit({plugin_id:'chat',task_id:'chain',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,event_type:'RESUME',category:'EC',status:'STARTED',message:'Resuming a committed tool round.',attributes:{source,rounds:meter.rounds}});
    }else{
@@ -80,9 +129,9 @@ export function createChatLinker({request,tool,audit=()=>true}){
       const next=transient?{...body,pdfReviewImage:transient}:body;
       meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
      },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1,plugin?{imagine:true,web:true}:null);
-     let roundUsage=null,roundOutputLimit=null;const modelStarted=performance.now();
+     let roundUsage=null,roundOutputLimit=null,roundError=null;const modelStarted=performance.now();
      try{for await(const e of response.events){if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit,nativeWebSearch,networkSearchUsage}=response.consume(e);if(networkSearchUsage)await emit({type:'networkSearchUsage',data:networkSearchUsage});if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(nativeWebSearch){if(Number.isSafeInteger(nativeWebSearch.web_search_calls)&&nativeWebSearch.web_search_calls>0)meter.nativeWebSearchCalls=(meter.nativeWebSearchCalls||0)+nativeWebSearch.web_search_calls;emit({type:'nativeWebSearch',data:nativeWebSearch});}if(usage){roundUsage=usage;emit({type:'usage',usage,model,round:meter.rounds});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
-     }finally{addUsage(roundUsage)}
+     }catch(err){roundError=err;throw err;}finally{if(roundUsage)addUsage(roundUsage);else recordMissingUsage(roundError);}
      const result=response.result();log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
      if(result.finish!=='tool_calls'){
       if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});await publish();await processOutput(getOutput(),{runId});log('output','SUCCESS');await checkpointState('COMPLETE');log('chain','SUCCESS');return;
@@ -168,7 +217,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
         else if(result.status!=='SUCCESS'){
          const errCode=result.error?.code||result.error_code||(typeof result.error==='string'?result.error:'PLUGIN_EXECUTION_FAILED');
          const error=toolFailure({
-          code:errCode,...(pluginName==='imagine'?{stage:result.error?.stage,location:result.error?.location,provider:result.error?.provider,model:result.error?.model,reason_code:result.error?.reason_code,provider_request_submitted:result.error?.provider_request_submitted}:{}),
+          code:errCode,...(pluginName==='imagine'?{stage:result.error?.stage,location:result.error?.location,provider:result.error?.provider,model:result.error?.model,reason_code:result.error?.reason_code,provider_request_submitted:result.error?.provider_request_submitted,phase:result.error?.phase,media_type:result.error?.media_type,http_status:result.error?.http_status,bytes_read:result.error?.bytes_read,meta_bytes:result.error?.meta_bytes,image_fields:result.error?.image_fields,field_summary:result.error?.field_summary,declared_manifest_bytes:result.error?.declared_manifest_bytes}:{}),
           ...(Array.isArray(result.error?.missing)?{missing:result.error.missing}:{}),
          },d);
          const safeHint=typeof (result.error?.hint||result.error?.repair_hint)==='string'?String(result.error.hint||result.error.repair_hint).slice(0,200):null;
@@ -188,15 +237,24 @@ export function createChatLinker({request,tool,audit=()=>true}){
       const cancelled=result?.error?.code==='PLUGIN_CANCELLED'||signal?.aborted;
       emitPlugin({intermediate:false,state:cancelled?'stopped':result?.status==='SUCCESS'?'done':'error',phase:result?.phase||'DONE',status:result?.status||'ERROR',summary:result?.summary??null,error:result?.error?.code??result?.error_code??null,durationMs:Math.round(performance.now()-started)});
       log('plugin',result?.status||'ERROR',result?.error?.code??result?.error_code??null);
-     }else if(catalogSeen&&imageTaskFaults.size&&catalogAction(route.descriptor)){
+     }else if(catalogAction(route.descriptor)&&catalogSeen&&imageTaskFaults.size){
       // The previously authorized catalog already exists in this task's context.
       // A repeat cannot configure a missing personal provider. Do not re-fetch it
       // or return a cached permission snapshot; simply explain the skipped read.
       meter.suppressedCatalogReads=(meter.suppressedCatalogReads||0)+1;
       result={status:'ERROR',error:'COMMAND_CATALOG_ALREADY_SEEN',diagnostic:{code:'COMMAND_CATALOG_ALREADY_SEEN',retryable:false,hint:'The command catalog is already in this task context. Resolve the image provider error rather than listing commands again.'}};
       emit({type:'tool',id:call.id,op:route.descriptor.op,target:route.descriptor.target,data:{state:'error',status:'ERROR',error:result.error,intermediate:false}});
+     }else if(catalogAction(route.descriptor)&&seenCatalogQueries.has(catalogQueryKey(route.descriptor))){
+      const rev=seenCatalogQueries.get(catalogQueryKey(route.descriptor));
+      meter.suppressedCatalogReads=(meter.suppressedCatalogReads||0)+1;
+      result={status:'SUCCESS',unchanged:true,catalogRevision:rev,hint:'Catalog slice already present in task context; query specific --root/--query/--offset if needed.'};
+      emit({type:'tool',id:call.id,op:route.descriptor.op,target:route.descriptor.target,data:{state:'done',status:'SUCCESS',intermediate:false}});
      }else result=await invokeWPSTool(call,async(command,signal,onProgress)=>{if(log('wps','STARTED')===false)throw Error('AUDIT_UNAVAILABLE');return tool(command,signal,onProgress)},event=>{emit(event);if(event.data?.state!=='running')audit({plugin_id:'chat-wps-linker',task_id:'wps.invoke',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,operation_id:event.data.operationId||null,category:'EC',event_type:'WPS_TOOL_END',status:event.data.status||'ERROR',error_code:event.data.error||null,message:'WPS tool completed.',duration_ms:event.data.durationMs,attributes:{source:'modules/chat/wps-linker.mjs',operation:event.op}})},signal,{...route,cached});
-     if(catalogAction(route.descriptor)&&result?.status==='SUCCESS')catalogSeen=true;
+     if(catalogAction(route.descriptor)&&result?.status==='SUCCESS'){
+      catalogSeen=true;
+      const rev=result?.result?.catalogRevision??result?.catalogRevision??'default';
+      if(!result?.unchanged)seenCatalogQueries.set(catalogQueryKey(route.descriptor),rev);
+     }
      if(result?.status==='ERROR'||result?.status==='DENIED'){
       const code=result?.error?.code||result?.error_code||result?.error;
       const key=typeof code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(code)?code:'TOOL_ERROR';
@@ -242,12 +300,14 @@ export function createChatLinker({request,tool,audit=()=>true}){
     'MODEL_TOKEN_COUNT_INVALID_COUNT','MODEL_TOKEN_COUNT_UNAVAILABLE','MODEL_RATE_LIMITED',
     'MODEL_OUTPUT_LIMIT_REACHED','MODEL_INCOMPLETE','MODEL_PROVIDER_FAILED','MODEL_RESPONSE_INVALID',
     'PROVIDER_REJECTED','PROVIDER_UNAVAILABLE','WEB_MODEL_UNAVAILABLE','DAILY_QUOTA_EXCEEDED',
-    'COLLAB_BUDGET_EXCEEDED','INVALID_MODEL_CAP','INVALID_MESSAGES','INVALID_REQUEST','INVALID_RESPONSE_ITEMS',
+    'COLLAB_BUDGET_EXCEEDED','PARENT_PENDING_MODEL','AI_TASK_BUSY','AI_REQUEST_BUSY','COLLAB_CHAT_RENEWAL_DENIED','COLLAB_CANCEL_REQUESTED',
+    'INVALID_MODEL_CAP','INVALID_MESSAGES','INVALID_REQUEST','INVALID_RESPONSE_ITEMS',
     'TOOLS_DISABLED','CHAT_ATTACHMENT_FORMAT_UNSUPPORTED','CHAT_ATTACHMENT_BYTES_INVALID','CHAT_ATTACHMENT_LIMIT','CHAT_ATTACHMENT_BYOK_REQUIRED','CHAT_MODEL_ATTACHMENT_UNSUPPORTED','CHAT_MODEL_ATTACHMENT_REJECTED','CHAT_ATTACHMENT_MISSING','CHAT_ATTACHMENT_NO_MODEL_INPUT',PROFILE_ERRORS.tools,PROFILE_ERRORS.budget,PROFILE_ERRORS.loop,PROFILE_ERRORS.request,
     PROFILE_ERRORS.history,
    ]);
-   const status=userSignal.aborted?'CANCELLED':KNOWN_MODEL_FAILURES.has(code)?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':'FAILED';
-   log('chain',userSignal.aborted?'CANCELLED':'ERROR',code);
+   const cancelled=userSignal.aborted||code==='COLLAB_CANCEL_REQUESTED';
+   const status=cancelled?'CANCELLED':KNOWN_MODEL_FAILURES.has(code)?'FAILED':(operation?.status==='PENDING'||phase==='MODEL_PENDING')?'UNKNOWN_OUTCOME':'FAILED';
+   log('chain',cancelled?'CANCELLED':'ERROR',code);
    try{emit({type:'error',code,status,diagnostic:error.diagnostic??null});}catch{}
    // The Worker explicitly rejected or settled a quota-limited / known-failed round.
    // There is no active provider call to recover or tool continuation to replay.

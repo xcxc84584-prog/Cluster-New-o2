@@ -1,4 +1,4 @@
-import {IMAGINE_WEB_POLICY,PDF_VISION_POLICY,STORAGE_POLICY} from '../../../modules/core/ai-main-core.mjs';
+import {COLLAB_ADMISSION_POLICY,IMAGINE_WEB_POLICY,PDF_VISION_POLICY,STORAGE_POLICY} from '../../../modules/core/ai-main-core.mjs';
 import {validateUserAttachmentContent,knownUnsupportedAttachmentModel} from '../../../modules/chat/ai-io-processor/model-attachments.mjs';
 import {parseArtifactCommand} from '../../../modules/artifact/cli.mjs';
 import {defaultPluginRegistry} from '../../../modules/plugin-core/registry.mjs';
@@ -314,11 +314,13 @@ const imageHttpStatus=code=>{
 };
 async function runModelServerImage({request,body,actor,sessionHash,db,env,fetcher,collabBudget,onCollabImageSubmitted,onCollabImageSettled}){
  const started=performance.now();
- const audit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_IMAGE_GENERATE',status,{
+ const audit=(status,code=null,httpStatus=null,diagnostic=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_IMAGE_GENERATE',status,{
   task:uuid.test(body.taskId||'')?body.taskId:null,trace:uuid.test(body.taskId||'')?body.taskId:null,plugin:'chat-api',chainId:CHAT_POLICY.chainId,category:'HTTP',
-  error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
- let admitted=false;
- const fail=(code,stage='PREFLIGHT')=>{throw imagineFailure(code,stage,'runModelServerImage');};
+  error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs',
+  ...(diagnostic?{attributes:{reason_code:diagnostic.reason_code??null,phase:diagnostic.phase??null,media_type:diagnostic.media_type??null,bytes_read:diagnostic.bytes_read??null,meta_bytes:diagnostic.meta_bytes??null,image_fields:diagnostic.image_fields??null,provider_request_submitted:diagnostic.provider_request_submitted??null}}:{}),
+ });
+ let admitted=false,submitted=false;
+ const fail=(code,stage='PREFLIGHT')=>{throw imagineFailure(code,stage,'runModelServerImage',{providerSubmitted:submitted});};
  try{
   const allowed=new Set(['op','actorId','model','modelId','key','provider','imageModel','prompt','size','format','quality','count','seed','taskId','roomId','callId','requestId','profileLevel','profileVersion','transport']);
   if((body.transport!==undefined&&body.transport!=='stream-v1')||Object.keys(body).some(k=>!allowed.has(k))||!uuid.test(body.taskId||'')||!uuid.test(body.roomId||'')||
@@ -341,14 +343,17 @@ async function runModelServerImage({request,body,actor,sessionHash,db,env,fetche
   if(imageReceipts.has(receipt))fail('IMAGINE_DUPLICATE_REQUEST');
   if(activeImageRequests>=IMAGINE_WEB_POLICY.imagineWorkerConcurrent||imageReceipts.size>=IMAGINE_WEB_POLICY.imagineReceiptLimit)fail('IMAGINE_BUDGET_EXCEEDED');
   let attempted=0;
-  for(const v of imageReceipts.values())if(v.scope===scope)attempted+=v.count;
+  for(const v of imageReceipts.values())if(v.scope===scope&&v.submitted!==false)attempted+=v.count;
   if(attempted+config.count>IMAGINE_WEB_POLICY.maxImagesPerTask)fail('IMAGINE_BUDGET_EXCEEDED');
-  imageReceipts.set(receipt,{scope,count:config.count,expires:now+IMAGINE_WEB_POLICY.imagineReceiptTtlMs});activeImageRequests++;admitted=true;
+  const entry={scope,count:config.count,submitted:false,expires:now+IMAGINE_WEB_POLICY.imagineReceiptTtlMs};
+  imageReceipts.set(receipt,entry);activeImageRequests++;admitted=true;
   const preflight_ms=Math.max(0,performance.now()-started);
   const provider=createRemoteImagineProvider({endpoint:upstream,apiKey:body.key,model:config.model,protocol:'openai_images',fetcher});
-  await onCollabImageSubmitted?.();
   const binaryTransport=body.transport==='stream-v1';
-  const out=await provider.generate({...config,signal:request.signal,binaryTransport});
+  const out=await provider.generate({...config,signal:request.signal,binaryTransport,onSubmitted:async()=>{
+   await onCollabImageSubmitted?.();
+   submitted=true;entry.submitted=true;
+  }});
   await onCollabImageSettled?.(out.usage?.total_tokens??null);
   request.signal.throwIfAborted();
   await audit('SUCCESS',null,200);
@@ -362,8 +367,10 @@ async function runModelServerImage({request,body,actor,sessionHash,db,env,fetche
  }catch(e){
   const code=request.signal.aborted?'PLUGIN_CANCELLED':/^IMAGINE_[A-Z_]+$/.test(e?.code||'')?e.code:'IMAGINE_PROVIDER_UNAVAILABLE';
   const status=imageHttpStatus(code);
-  await audit(code==='PLUGIN_CANCELLED'?'CANCELLED':'ERROR',code,e?.diagnostic?.http_status??status);
-  return err(code,status,e?.diagnostic??imagineFailure(code,'PROVIDER_REQUEST','runModelServerImage').diagnostic);
+  const diag=e?.diagnostic??imagineFailure(code,'PROVIDER_REQUEST','runModelServerImage',{providerSubmitted:submitted}).diagnostic;
+  if(diag.provider_request_submitted===undefined)diag.provider_request_submitted=submitted;
+  await audit(code==='PLUGIN_CANCELLED'?'CANCELLED':'ERROR',code,diag?.http_status??status,diag);
+  return err(code,status,diag);
  }finally{if(admitted)activeImageRequests--;}
 }
 async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCollabRoundSettled=null,onCollabModelSubmitted=null,onCollabBudgetRequired=null,onCollabImageSubmitted=null,onCollabImageSettled=null}={},lease){
@@ -615,7 +622,7 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCo
   await audit('SUCCESS',null,r.status);return json({modelId:model,quota,capabilities});
  }
  if(body.op!=='stream'||!uuid.test(body.requestId||'')||typeof body.tools!=='boolean')return err('INVALID_REQUEST');
- if(!lease.markStream())return err(PROFILE_ERRORS.backpressure,429);
+ if(!lease.markStream())return err(PROFILE_ERRORS.backpressure,429,{stage:'ADMISSION',reason_code:'WORKER_BACKPRESSURE',resource_state:'WAITING_RESOURCE',retryable:true,retry_after_ms:COLLAB_ADMISSION_POLICY.queueBaseMs,provider_request_submitted:false});
  // Versioned task protocol: old pages must reload, rather than silently using
  // an unmetered continuation. The server never accepts client limit values.
  if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||'')||!Number.isSafeInteger(body.round)||body.profileVersion!==PROFILE_VERSION||typeof body.profileLevel!=='string')return err('AI_PROFILE_UPGRADE_REQUIRED',409);
@@ -713,18 +720,23 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCo
    await audit('ERROR','MODEL_TOKEN_COUNT_INVALID_COUNT',count.status);
    return err('MODEL_TOKEN_COUNT_INVALID_COUNT',502,{stage:'TOKEN_COUNT',retryable:false,hint:'Provider response omitted a valid non-negative integer input_tokens.'});
   }
+  let budgetDiag=null;
   if(collabBudget!==null&&collabBudget-inputTokens<CHAT_POLICY.minOutputTokens&&onCollabBudgetRequired){
    try{
-    const granted=await onCollabBudgetRequired({inputTokens,outputCap:payload.max_output_tokens});
+    const granted=await onCollabBudgetRequired({inputTokens,outputCap:payload.max_output_tokens,onDiagnostic:d=>{budgetDiag=d;}});
     if(!Number.isSafeInteger(granted)||granted<collabBudget)throw Error('invalid budget authority');
     collabBudget=granted;
-   }catch(e){return err(e?.code||'COLLAB_BUDGET_REALLOCATION_FAILED',409,{stage:'BUDGET',retryable:false,source:'COLLAB'})}
+   }catch(e){return err(e?.code||'COLLAB_BUDGET_REALLOCATION_FAILED',409,{stage:'BUDGET',retryable:false,source:'COLLAB',...(budgetDiag||{})})}
   }
   const available=Math.min(remaining,collabBudget??Infinity)-inputTokens;
   if(available<CHAT_POLICY.minOutputTokens){
    if(collabBudget!==null&&collabBudget-inputTokens<CHAT_POLICY.minOutputTokens){
+    if(budgetDiag?.defer_reason==='PARENT_PENDING_MODEL'){
+     await audit('ERROR','PARENT_PENDING_MODEL',429);
+     return err('PARENT_PENDING_MODEL',429,{stage:'BUDGET',source:'COLLAB',resource_state:'WAITING_RESOURCE',retryable:true,retry_after_ms:COLLAB_ADMISSION_POLICY.queueBaseMs,provider_request_submitted:false,...budgetDiag,hint:'Parent agent has an active model round; waiting to reschedule budget allocation.'});
+    }
     await audit('ERROR','COLLAB_BUDGET_EXCEEDED',429);
-    return err('COLLAB_BUDGET_EXCEEDED',429,{stage:'BUDGET',source:'COLLAB',remaining_tokens:collabBudget,input_tokens:inputTokens,min_output_tokens:CHAT_POLICY.minOutputTokens,retryable:false,hint:'Collab token budget is insufficient for this round.'});
+    return err('COLLAB_BUDGET_EXCEEDED',429,{stage:'BUDGET',source:'COLLAB',remaining_tokens:collabBudget,input_tokens:inputTokens,min_output_tokens:CHAT_POLICY.minOutputTokens,provider_request_submitted:false,retryable:false,...(budgetDiag||{}),hint:'Collab token budget is insufficient for this round.'});
    }
    return quotaError();
   }
@@ -742,13 +754,27 @@ async function runChatRoute(request,env,db,{fetcher=fetch,collabBudget=null,onCo
  // provider usage, not this hold. No charge is applied by the count endpoint.
  const reserved=web?inputTokens+payload.max_output_tokens:0;
  const roundKey={actor:actor.id,task:body.taskId,request:body.requestId,round:body.round};
+ const actorTotalCap=CHAT_POLICY.taskActivePerActor;
+ const outerReserve=COLLAB_ADMISSION_POLICY.outerChatReserve;
+ const collabLimit=Math.max(1,actorTotalCap-outerReserve);
+ const maxActive=collabBudget!==null?collabLimit:actorTotalCap;
  let admission;
  try{
-  admission=await db.beginChatRound({...roundKey,room:body.roomId,snapshot,prior:await digest(JSON.stringify(contexts)),usedTools,bytes:bodyBytes,reserved,quota});
+  admission=await db.beginChatRound({...roundKey,room:body.roomId,snapshot,prior:await digest(JSON.stringify(contexts)),usedTools,bytes:bodyBytes,reserved,quota,maxActive});
   if(admission?.decision==='OK')admittedTrace=body.taskId;
   if(admission?.decision!=='OK'){
    const code=admission?.decision==='QUOTA'?'DAILY_QUOTA_EXCEEDED':admission?.decision==='DUPLICATE'?'DUPLICATE_REQUEST':admission?.decision||'CHAT_STORAGE_UNAVAILABLE';
-   await audit('ERROR',code);return err(code,code==='DAILY_QUOTA_EXCEEDED'||code==='AI_TASK_BUSY'||code===PROFILE_ERRORS.budget?429:409);
+   await audit('ERROR',code);
+   const busy=code==='AI_TASK_BUSY'||code==='AI_REQUEST_BUSY';
+   return err(code,code==='DAILY_QUOTA_EXCEEDED'||busy||code===PROFILE_ERRORS.budget?429:409,busy?{
+    stage:'ADMISSION',
+    reason_code:code==='AI_REQUEST_BUSY'?'WORKER_BACKPRESSURE':'ACTOR_CONCURRENCY_LIMIT',
+    resource_state:'WAITING_RESOURCE',
+    retryable:true,
+    retry_after_ms:COLLAB_ADMISSION_POLICY.queueBaseMs,
+    provider_request_submitted:false,
+    capacity:{actor_limit:actorTotalCap,collab_limit:collabLimit,outer_reserve:outerReserve},
+   }:code==='DAILY_QUOTA_EXCEEDED'?{stage:'QUOTA',provider_request_submitted:false,retryable:false}:null);
   }
  }catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  const authoritative=admission.snapshot;

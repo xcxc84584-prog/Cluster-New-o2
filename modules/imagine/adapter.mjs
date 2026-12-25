@@ -567,17 +567,21 @@ export function createRemoteImagineProvider({
   }
  }
 
- async function callJson(path,body,signal,{binaryTransport=false}={}){
+ async function callJson(path,body,signal,{binaryTransport=false,onSubmitted=null}={}){
   ensureConfigured();
   const strict=protocol==='openai_images';
   const timeoutCtrl=new AbortController();
   const timerId=setTimeout(()=>timeoutCtrl.abort(),timeoutMs);
   const combined=signal?AbortSignal.any([signal,timeoutCtrl.signal]):timeoutCtrl.signal;
   const started=now(),model=body.model||null;let submitted=false;
-  const fail=(code,stage='PROVIDER_REQUEST',httpStatus=null)=>{
-   throw imagineFailure(code,stage,'createRemoteImagineProvider',{model,httpStatus,providerSubmitted:submitted});
+  const fail=(code,stage='PROVIDER_REQUEST',httpStatus=null,extra=null)=>{
+   const err=imagineFailure(code,stage,'createRemoteImagineProvider',{model,httpStatus,providerSubmitted:submitted});
+   if(extra&&typeof extra==='object')Object.assign(err.diagnostic,extra);
+   throw err;
   };
   try{
+   combined.throwIfAborted();
+   if(typeof onSubmitted==='function')await onSubmitted();
    combined.throwIfAborted();
    submitted=true;
    const res=await fetcher(`${String(endpoint).replace(/\/+$/,'')}${path}`,{
@@ -598,7 +602,16 @@ export function createRemoteImagineProvider({
    }
    let data;
    try{data=strict&&binaryTransport?await decodeProviderImageStream(res,combined,body.n):await boundedImagineJson(res,combined,IMAGINE_WEB_POLICY.imagineWorkerResponseBytes);}
-   catch(e){if(combined.aborted||e?.diagnostic)throw e;throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createRemoteImagineProvider',{model,reasonCode:'RESPONSE_BODY_INTERRUPTED',providerSubmitted:true});}
+   catch(e){
+    if(combined.aborted)throw e;
+    if(e?.diagnostic){
+     if(!e.diagnostic.model&&model)e.diagnostic.model=model;
+     if(e.diagnostic.http_status===undefined&&Number.isSafeInteger(res.status))e.diagnostic.http_status=res.status;
+     e.diagnostic.provider_request_submitted=true;
+     throw e;
+    }
+    throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createRemoteImagineProvider',{model,httpStatus:res.status,reasonCode:'RESPONSE_BODY_INTERRUPTED',providerSubmitted:true});
+   }
    return {data,provider_ms:Math.max(0,Math.round((now()-started)*1000)/1000)};
   }catch(e){
    if(signal?.aborted)fail('PLUGIN_CANCELLED');
@@ -632,12 +645,12 @@ export function createRemoteImagineProvider({
 
  return Object.freeze({
   configured:Boolean(endpoint&&apiKey),
-  async generate({prompt,model:reqModel,size,format,quality,count=1,seed,signal,binaryTransport=false}={}){
+  async generate({prompt,model:reqModel,size,format,quality,count=1,seed,signal,binaryTransport=false,onSubmitted=null}={}){
    if(protocol==='openai_images'&&endpoint!=='https://api.openai.com/v1')throw imagineFailure('IMAGINE_PROVIDER_UNAVAILABLE','PREFLIGHT','generate');
    const {data,provider_ms}=await callJson('/images/generations',{
     model:reqModel||model,prompt,size,output_format:format,n:count,
     ...(quality!==undefined?{quality}:{}),...(seed!==undefined?{seed}:{}),
-   },signal,{binaryTransport});
+   },signal,{binaryTransport,onSubmitted});
    if(protocol==='openai_images'){
     const started=now();
     if(!Array.isArray(data?.data)||data.data.length!==count)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:'IMAGE_COUNT_MISMATCH',providerSubmitted:true});

@@ -11,12 +11,28 @@ const pluginRoots=new Set(defaultPluginRegistry.commands.map(c=>c.plugin));
 const dedicated={imagine_cli:'imagine',web_cli:'web'};
 const errorCode=(e,fallback)=>typeof e?.code==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(e.code)?e.code:fallback;
 const fail=code=>Object.assign(Error(code),{code});
-const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_NOT_CONFIGURED','IMAGINE_MODEL_UNSUPPORTED','IMAGINE_AUTH_FAILED','IMAGINE_QUOTA_EXCEEDED','IMAGINE_PROVIDER_TIMEOUT','IMAGINE_INVALID_RESPONSE','IMAGINE_PERMISSION_DENIED','IMAGINE_BUDGET_EXCEEDED','IMAGINE_INVALID_ARGUMENTS','IMAGINE_DUPLICATE_REQUEST','IMAGINE_PROVIDER_REJECTED','IMAGINE_RATE_LIMITED','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN','WEB_INVALID_CONFIG','WEB_PROVIDER_NOT_FOUND','WEB_UNSUPPORTED_METHOD','IMAGINE_INVALID_HEADER','IMAGINE_MIME_MISMATCH','IMAGINE_DIMENSIONS_EXCEEDED','IMAGINE_UNSUPPORTED_FORMAT',...DETERMINISTIC_LPS_ERRORS,...DETERMINISTIC_COLLAB_ERRORS,...DETERMINISTIC_NATIVE_WEB_ERRORS]);
+const deterministic=new Set(['INVALID_TOOL_ARGUMENT','UNKNOWN_TOOL','UNKNOWN_COMMAND','MODE_NOT_IMPLEMENTED','INVALID_ARGUMENT','PLUGIN_UNKNOWN_COMMAND','PLUGIN_INVALID_COMMAND','PLUGIN_INVALID_ARGUMENTS','PLUGIN_INLINE_BINARY_REJECTED','PLUGIN_PAYLOAD_REQUIRED','PLUGIN_UNAVAILABLE','PLUGIN_AUTH_NOT_CONFIGURED','PLUGIN_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_UNAVAILABLE','IMAGINE_PROVIDER_NOT_CONFIGURED','IMAGINE_MODEL_UNSUPPORTED','IMAGINE_AUTH_FAILED','IMAGINE_QUOTA_EXCEEDED','IMAGINE_PROVIDER_TIMEOUT','IMAGINE_INVALID_RESPONSE','IMAGINE_PERMISSION_DENIED','IMAGINE_BUDGET_EXCEEDED','IMAGINE_INVALID_ARGUMENTS','IMAGINE_DUPLICATE_REQUEST','IMAGINE_PROVIDER_REJECTED','IMAGINE_RATE_LIMITED','WEB_SEARCH_PROVIDER_UNAVAILABLE','WEB_PROBE_UNAVAILABLE','IMAGINE_CODEC_UNAVAILABLE','PLUGIN_MCP_UNAVAILABLE','COMMAND_DENIED','PLUGIN_PERMISSION_DENIED','RWXD_DENIED','WEB_SSRF_BLOCKED','WEB_EGRESS_UNPINNED','WEB_INVALID_URL','WEB_UNSAFE_PROTOCOL','WEB_URL_CREDENTIALS_FORBIDDEN','WEB_INVALID_CONFIG','WEB_PROVIDER_NOT_FOUND','WEB_UNSUPPORTED_METHOD','IMAGINE_INVALID_HEADER','IMAGINE_MIME_MISMATCH','IMAGINE_DIMENSIONS_EXCEEDED','IMAGINE_UNSUPPORTED_FORMAT',...DETERMINISTIC_LPS_ERRORS,...DETERMINISTIC_COLLAB_ERRORS,...DETERMINISTIC_NATIVE_WEB_ERRORS]);
 
 export const confirmedToolFailure=result=>{
  const code=typeof result?.error==='string'?result.error:result?.error?.code||result?.error_code;
  return ['ERROR','DENIED'].includes(result?.status)&&deterministic.has(code)&&
   (Boolean(result.diagnostic)||typeof result.error==='object'||['COMMAND_DENIED','RWXD_DENIED'].includes(code));
+};
+const safeStreamFields=error=>{
+ if(!error||typeof error!=='object')return {};
+ const out={};
+ if(typeof error.phase==='string'&&/^[A-Z0-9_]{1,48}$/.test(error.phase))out.phase=error.phase;
+ if(typeof error.media_type==='string'&&/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(error.media_type))out.media_type=error.media_type.slice(0,64);
+ if(Number.isSafeInteger(error.http_status)&&error.http_status>=100&&error.http_status<=599)out.http_status=error.http_status;
+ for(const k of ['bytes_read','meta_bytes','image_fields','declared_manifest_bytes'])if(Number.isSafeInteger(error[k])&&error[k]>=0)out[k]=error[k];
+ if(Array.isArray(error.field_summary)){
+  out.field_summary=error.field_summary.slice(0,16).map(x=>x&&typeof x==='object'?{
+   path:typeof x.path==='string'&&x.path.startsWith('$')?x.path.replace(/[^A-Za-z0-9_.\[\]$-]/g,'_').slice(0,96):'$',
+   type:/^(object|array|string|number|boolean|null|b64_string|unknown)$/.test(x.type||'')?x.type:'unknown',
+   bytes:Number.isSafeInteger(x.bytes)&&x.bytes>=0?x.bytes:0,
+  }:null).filter(Boolean);
+ }
+ return out;
 };
 export function toolFailure(error,descriptor=null){
  const code=errorCode(error,'INVALID_TOOL_ARGUMENT');
@@ -30,9 +46,21 @@ export function toolFailure(error,descriptor=null){
   ...(typeof error.reason_code==='string'&&/^[A-Z_]{1,64}$/.test(error.reason_code)?{reason_code:error.reason_code}:{}),
   ...(typeof error.provider_request_submitted==='boolean'?{provider_request_submitted:error.provider_request_submitted}:{}),
   ...(typeof error.location==='string'&&/^modules\/[a-z0-9/_-]+\.mjs(?::[A-Za-z0-9_.-]+)?$/.test(error.location)?{location:error.location,module:error.location.split(':')[0]}:{}),
+  ...safeStreamFields(error),
  }:{};
- const diagnostic={code,retryable,...imageDiagnostic,...(retryAfterMs!==null?{retry_after_ms:retryAfterMs}:{}),...(spec?{command:spec.path}:{}),
-  ...(Array.isArray(error?.missing)&&spec?{missing:error.missing.filter(k=>spec.required.includes(k))}:{}),
+ const safeArgDiag=error?.diagnostic&&typeof error.diagnostic==='object'?error.diagnostic:null;
+ const cliDiag=(code==='MODE_NOT_IMPLEMENTED'||code==='UNKNOWN_COMMAND'||code==='INVALID_ARGUMENT'||code==='PLUGIN_INVALID_ARGUMENTS')&&safeArgDiag?{
+  ...(typeof safeArgDiag.command_path==='string'?{command_path:safeArgDiag.command_path.slice(0,96)}:{}),
+  ...(typeof safeArgDiag.command==='string'&&!spec?{command:safeArgDiag.command.slice(0,96)}:{}),
+  ...(safeArgDiag.schema_version!==undefined?{schema_version:safeArgDiag.schema_version}:{}),
+  ...(typeof safeArgDiag.requested_mode==='string'?{requested_mode:safeArgDiag.requested_mode.slice(0,32)}:{}),
+  ...(Array.isArray(safeArgDiag.expected_modes)?{expected_modes:safeArgDiag.expected_modes.slice(0,8)}:{}),
+  ...(typeof safeArgDiag.reason_code==='string'&&/^[A-Z_]{1,64}$/.test(safeArgDiag.reason_code)?{reason_code:safeArgDiag.reason_code}:{}),
+  ...(Array.isArray(safeArgDiag.invalid_fields)?{invalid_fields:safeArgDiag.invalid_fields.slice(0,16).map(v=>String(v).slice(0,48))}:{}),
+  ...(safeArgDiag.expected_types&&typeof safeArgDiag.expected_types==='object'?{expected_types:safeArgDiag.expected_types}:{}),
+ }:{};
+ const diagnostic={code,retryable,...imageDiagnostic,...cliDiag,...(retryAfterMs!==null?{retry_after_ms:retryAfterMs}:{}),...(spec?{command:spec.path}:{}),
+  ...(Array.isArray(error?.missing)?{missing:spec?error.missing.filter(k=>spec.required.includes(k)):error.missing.slice(0,16).map(v=>String(v).slice(0,48))}:{}),
   ...(code==='PLUGIN_PAYLOAD_REQUIRED'?{hint:'Use the dedicated plugin tool with its structured payload.'}:{}),
   ...(/PROVIDER_UNAVAILABLE$|PROBE_UNAVAILABLE$/.test(code)?{hint:'Configure the required provider before retrying.'}:{}),
  };
@@ -66,7 +94,7 @@ export function describeCall(call){
   }catch(error){error.plugin=expected||root;throw error;}
  }
  const parsed=parse(args.command,64,{internal:true});
- return {command:args.command,op:classification[parsed.action]||'USE',target:parsed.md?'MD · '+parsed.action:parsed.pdf?'PDF · '+parsed.action:parsed.command};
+ return {command:args.command,op:classification[parsed.action]||'USE',target:parsed.md?'MD · '+parsed.action:parsed.pdf?'PDF · '+parsed.action:parsed.command,parsedArgs:parsed.args};
 }
 
 // Same registered plugin call regardless of wrapper, flag order or JSON spacing.

@@ -25,7 +25,18 @@ export function createWps({permissions,mounts,mergeStore}){
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
    if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
    if(action==='command.list'){
-    const commands=[...COMMANDS,...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
+    const scopedCaps=context.chatAgent?.treeId&&Array.isArray(context.chatAgent.capabilities)?new Set(context.chatAgent.capabilities):null;
+    const rawCommands=[...COMMANDS,...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].filter(c=>{
+     if(!scopedCaps)return true;
+     if(c.id.startsWith('wps collab remote-')||['factor.set','factor.reset'].includes(c.action))return false;
+     if(c.mode==='COLLAB'&&c.action.startsWith('runtime.')&&c.action!=='runtime.status')return false;
+     const op=c.engine==='Plugin'?c.rwxd:(c.operation||'');
+     if(op.includes('R')&&!scopedCaps.has('read'))return false;
+     if(/[WD]/.test(op)&&!scopedCaps.has('write'))return false;
+     if(op.includes('X')&&!scopedCaps.has('execute'))return false;
+     return true;
+    });
+    const commands=rawCommands.map(c=>({command:c.id,usage:usage(c),policy:c.policyId??c.id,
      ...(c.id.startsWith('wps collab agent-')?{agentScoped:true,requiresConsent:true}:{}),
      ...(c.id.startsWith('wps collab merge ')?{agentScoped:true}:{}),
      ...(['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
@@ -38,14 +49,20 @@ export function createWps({permissions,mounts,mergeStore}){
     if(root&&root.length>120||query&&query.length>256)throw fail('INVALID_ARGUMENT');
     const filtered=commands.filter(c=>(!root||c.command.toLowerCase()===root||c.command.toLowerCase().startsWith(root+' '))&&(!query||[c.command,c.usage,...Object.values(c.description||{})].some(v=>v.toLowerCase().includes(query))));
     const paging=args.offset!==undefined||args.limit!==undefined||Boolean(root||query);
+    const compact=Boolean(context.catalogCompact)&&!paging;
     const offset=Number(args.offset??0),limit=Number(args.limit??(paging?30:filtered.length));
     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1&&paging||paging&&limit>100)throw fail('INVALID_ARGUMENT');
     const selected=filtered.slice(offset,offset+limit);
-    // AI sees a short discovery index, and requests full metadata only for
-    // matching commands. Human CLI / MCP exports retain the complete catalog.
-    const compact=context.catalogCompact&&!paging;
-    return {commands:compact?selected.map(c=>({command:c.command,usage:c.usage,...(c.mcpClaimOnly?{mcpClaimOnly:true}:{}),...(c.ownerOnly?{ownerOnly:true}:{}),...(c.requiresConsent?{requiresConsent:true}:{}),...(c.agentScoped?{agentScoped:true}:{})})):selected,
-     ...(paging||compact?{total:filtered.length,offset,nextOffset:offset+selected.length<filtered.length?offset+selected.length:null,compact:Boolean(compact),hint:'Use wps direct command list --root "imagine" --query "generate" --limit 30 --offset 0 to discover details.'}:{})};
+    const scopeTag=scopedCaps?'agent:'+[...scopedCaps].sort().join(''):'full';
+    const catalogRevision='cat-v1:'+String(context.policyRevision??0)+':'+scopeTag+':'+commands.length;
+    const roots=compact?[...new Set(commands.map(c=>c.command.split(' ',2).join(' ')))]:undefined;
+    // AI sees a minimal discovery index with all authorized command names,
+    // revision and roots, and fetches full usage/flags only via filtered queries.
+    // Human CLI / MCP exports retain the complete catalog.
+    return {commands:compact?selected.map(c=>({command:c.command,...(c.mcpClaimOnly?{mcpClaimOnly:true}:{}),...(c.ownerOnly?{ownerOnly:true}:{}),...(c.requiresConsent?{requiresConsent:true}:{}),...(c.agentScoped?{agentScoped:true}:{})})):selected,
+     catalogRevision,
+     ...(roots?{roots}:{}),
+     ...(paging?{total:filtered.length,offset,nextOffset:offset+selected.length<filtered.length?offset+selected.length:null,hint:'Use wps direct command list --root "imagine" --query "generate" --limit 30 --offset 0 to discover details.'}:compact?{total:filtered.length,compact:true,hint:'Use wps direct command list --root "<root>" --query "<term>" --limit 30 --offset 0 to fetch full usage and flags.'}:{})};
    }
    if(action==='mount.list'){const result=await mounts.list();if(context.verifyRemote)await context.verifyRemote();guard();size(bytes.encode(JSON.stringify(result)).length);return {mounts:result};}
    const path=args.path?.split('/')||[];

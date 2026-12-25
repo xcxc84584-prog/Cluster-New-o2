@@ -159,13 +159,14 @@ export function createSessionRuntimeStore({query,sessionHash,verifiedActorId,tre
     throw err;
    }
   },
-  async commit(expected,state,event,operationId=crypto.randomUUID()){
+  async commit(expected,state,event,operationId=crypto.randomUUID(),fingerprintOverride=null){
    if(!['READ_ONLY','AUTONOMOUS'].includes(state.mode)||state.actorId!==actorId||state.id!==treeId||state.revision!==expected+1||!uuid.test(operationId)||!/^[A-Z_]{1,64}$/.test(event?.type||''))throw fail('COLLAB_INVALID_RUNTIME');
    if(remote&&(state.mode!=='READ_ONLY'||state.remoteSessionId!==remoteSessionId))throw fail('COLLAB_REMOTE_DENIED');
    assertRuntimeReferencePayload(state);
    const payload=JSON.stringify(await transform(state,true));
    if(encoder.encode(payload).length>textPolicy.collabSnapshotMaxBytes)throw fail('COLLAB_SNAPSHOT_LIMIT');
-   const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(JSON.stringify([expected,event.type,state]))));
+   const fpSource=fingerprintOverride!==null?JSON.stringify([expected,event.type,fingerprintOverride]):JSON.stringify([expected,event.type,state]);
+   const fp=encode(await crypto.subtle.sign('HMAC',await fingerprintKey,encoder.encode(fpSource)));
    const fn='cluster_o2_collab_runtime.commit_session_tree($1,$2,$3::int,$4::uuid,$5,$6::jsonb,$7)';
    const [row]=await query(remote?claim(8,9,10)+`SELECT CASE WHEN EXISTS(SELECT 1 FROM claim) THEN ${fn} ELSE 'COLLAB_REMOTE_DENIED' END AS status`:`SELECT ${fn} AS status`,
     [sessionHash,treeId,expected,operationId,fp,payload,event.type,...(remote?[actorId,remoteSessionId,remoteTaskId]:[])]);
