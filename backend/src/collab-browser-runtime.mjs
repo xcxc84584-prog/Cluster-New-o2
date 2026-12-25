@@ -126,10 +126,6 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    }
    const sibReclaim=tree.reclaimSettledChildrenInPlace(s,parent.id,now,'reclaim-sib:'+body.requestId);
    const totalReclaimed=ownReclaim.reclaimed+sibReclaim.reclaimed;
-   if(s.tasks.some(x=>x.agentId===parent.id&&x.pendingModel)){
-    diag=baseDiag({reclaimed_from_children:totalReclaimed,unallocated_parent:remaining(s,parent),defer_reason:'PARENT_PENDING_MODEL',denied_reason:'PARENT_PENDING_MODEL'});
-    return totalReclaimed>0?{event:{type:'COLLAB_BUDGET_RECLAIMED',taskId:t.id,fence:t.fence,agentId:parent.id,reclaimed:totalReclaimed}}:{event:null};
-   }
    const parentInput=Math.max(inputTokens,...s.tasks.filter(x=>x.agentId===parent.id).map(x=>x.lastModelReceipt?.inputTokens??0));
    const parentReserve=parentInput+CHAT_POLICY.minOutputTokens;
    const parentFree=remaining(s,parent);
@@ -138,6 +134,10 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    if(free<need){
     const denied_reason=hasUnconfirmedChildReserve(s,parent.id)?'UNCONFIRMED_CHILD_RESERVE':parentFree>=need?'PARENT_RESERVE_PROTECTED':'TREE_BUDGET_EXHAUSTED';
     diag=baseDiag({reclaimed_from_children:totalReclaimed,unallocated_parent:parentFree,parent_reserve:parentReserve,denied_reason});
+    return totalReclaimed>0?{event:{type:'COLLAB_BUDGET_RECLAIMED',taskId:t.id,fence:t.fence,agentId:parent.id,reclaimed:totalReclaimed}}:{event:null};
+   }
+   if(s.tasks.some(x=>x.agentId===parent.id&&x.pendingModel)){
+    diag=baseDiag({reclaimed_from_children:totalReclaimed,unallocated_parent:parentFree,parent_reserve:parentReserve,defer_reason:'PARENT_PENDING_MODEL',denied_reason:'PARENT_PENDING_MODEL'});
     return totalReclaimed>0?{event:{type:'COLLAB_BUDGET_RECLAIMED',taskId:t.id,fence:t.fence,agentId:parent.id,reclaimed:totalReclaimed}}:{event:null};
    }
    // Reserve bounded useful output headroom (provider cap and measured input),
@@ -259,7 +259,7 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    delete t.resourceWait;
    if(receipts.length)t.lpsReceipts=[...new Map([...(t.lpsReceipts??[]),...receipts].map(r=>[r.task_id,r])).values()];
    if(outcome!=='WAITING')t.finishedAt=now;
-   if(outcome!=='WAITING'&&a.parent!==null&&tree.isAgentBudgetReclaimable(s,a)){
+   if(outcome!=='WAITING'&&a.parent!==null&&a.state==='TERMINATED'&&tree.isAgentBudgetReclaimable(s,a)){
     const rec=tree.reclaimUnusedBudgetInPlace(s,{childAgentId:a.id,operationId:'reclaim:'+a.id+':'+t.id+':'+t.fence,now});
     reclaimedBudget=rec.reclaimed;
    }
@@ -279,7 +279,7 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    Object.assign(s,r.state,{revision:prevRevision});
    outcome=r.outcome;reconciliationStatus=r.reconciliationStatus;reconciled=r.reconciled;
    const t=s.tasks.find(x=>x.id===taskId),a=t?s.agents.find(x=>x.id===t.agentId):null;
-   if(a&&a.parent!==null&&r.reconciliationStatus==='CONFIRMED_CANCELLED'&&tree.isAgentBudgetReclaimable(s,a)){
+   if(a&&a.parent!==null&&a.state==='TERMINATED'&&r.reconciliationStatus==='CONFIRMED_CANCELLED'&&tree.isAgentBudgetReclaimable(s,a)){
     const rec=tree.reclaimUnusedBudgetInPlace(s,{childAgentId:a.id,operationId:'reclaim:'+a.id+':'+t.id+':'+t.fence,now});
     reclaimedBudget=rec.reclaimed;
    }

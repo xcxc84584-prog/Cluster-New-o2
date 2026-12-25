@@ -369,6 +369,17 @@ test('T12/T13/T14: budget top-up preserves parent reserve, defers on PARENT_PEND
  assert.equal(after2.tokenBudget,20000);
  assert.equal(after2.agents.find(a=>a.id==='main').budget,20000);
  assert.equal(after2.agents.find(a=>a.id==='unknown-child').budget,4000);
+
+ // When parent has pendingModel AND free < need, topUpPreparedModel must fail fast (never defer and re-count).
+ const sTight=structuredClone(after2);
+ const tMainTight=sTight.tasks.find(t=>t.id==='t-main');
+ tMainTight.pendingModel={requestId:crypto.randomUUID(),round:1,phase:'PREPARED'};
+ const storeTight=makeInMemoryTreeStore(sTight);
+ const rtTight=createBrowserRuntime({store:storeTight,actorId,treeId});
+ let diagTight=null;
+ await rtTight.topUpPreparedModel(activeScope,activeReq,{inputTokens:25000,outputCap:2000,onDiagnostic:d=>{diagTight=d;}});
+ assert.equal(diagTight.defer_reason,undefined);
+ assert.ok(['UNCONFIRMED_CHILD_RESERVE','TREE_BUDGET_EXHAUSTED','PARENT_RESERVE_PROTECTED'].includes(diagTight.denied_reason));
 });
 
 // T15: runtime.create atomic idempotency across retries, conflicts, and actors.
