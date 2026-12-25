@@ -1,6 +1,6 @@
 import {prepareTextMerge} from '../collab/native-merge.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
-import {COMMANDS,UI_COMMANDS,commandFor,usage,fail} from '../command-core/registry.mjs';
+import {COMMANDS,UI_COMMANDS,getExtensionCommands,commandFor,usage,fail} from '../command-core/registry.mjs';
 import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
 import {resumeMarkdownWrite} from '../md/write-journal.mjs';
 import {scan,route,digest,readMountedSnapshot} from '../stream/core.mjs';
@@ -26,7 +26,7 @@ export function createWps({permissions,mounts,mergeStore}){
    if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
    if(action==='command.list'){
     const scopedCaps=context.chatAgent?.treeId&&Array.isArray(context.chatAgent.capabilities)?new Set(context.chatAgent.capabilities):null;
-    const rawCommands=[...COMMANDS,...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].filter(c=>{
+    const rawCommands=[...COMMANDS,...getExtensionCommands(),...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].filter(c=>{
      if(!scopedCaps)return true;
      if(c.id.startsWith('wps collab remote-')||['factor.set','factor.reset'].includes(c.action))return false;
      if(c.mode==='COLLAB'&&c.action.startsWith('runtime.')&&c.action!=='runtime.status')return false;

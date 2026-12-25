@@ -1,0 +1,29 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<script>
+(()=>{
+ const arr=new Uint8Array(16);
+ crypto.getRandomValues(arr);
+ const token=Array.from(arr,b=>b.toString(16).padStart(2,'0')).join('');
+ let mounted=false;
+ const onMessage=e=>{
+  if(mounted||e.source!==window.parent)return;
+  const d=e.data;
+  if(!d||d.type!=='cluster.extension.sandbox.mount'||d.token!==token||typeof d.html!=='string')return;
+  mounted=true;
+  window.removeEventListener('message',onMessage);
+  document.open();
+  document.write(d.html);
+  document.close();
+ };
+ window.addEventListener('message',onMessage);
+ window.parent.postMessage({type:'cluster.extension.sandbox.ready',token},'*');
+})();
+</script>
+</head>
+<body></body>
+</html>

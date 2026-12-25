@@ -1,9 +1,9 @@
-import {nodes,lineage,registeredCommandFor,canonical,DEFAULTS,LIMITS,fail} from './registry.mjs';
+import {getAllNodes,isExtensionCommandId,lineage,registeredCommandFor,canonical,DEFAULTS,LIMITS,fail} from './registry.mjs';
 const modes=['AUTO','QUERY','DENY'];
-// Inactive Artifact plugin rules are retained, never authorized; removing a plugin
+// Inactive Artifact/Extension plugin rules are retained, never authorized; removing a plugin
 // from the registry must not invalidate existing WPS preferences.
-const recognizedRule=id=>nodes.includes(id)||/^artifact(?: [a-z0-9_-]+){0,2}$/.test(id);
-const recognizedGrant=id=>Boolean(registeredCommandFor(id))||/^artifact(?: [a-z0-9_-]+){2}$/.test(id);
+const recognizedRule=id=>getAllNodes().includes(id)||isExtensionCommandId(id)||/^artifact(?: [a-z0-9_-]+){0,2}$/.test(id);
+const recognizedGrant=id=>Boolean(registeredCommandFor(id))||isExtensionCommandId(id)||/^artifact(?: [a-z0-9_-]+){2}$/.test(id);
 const explicitConsentAuto=id=>registeredCommandFor(id)?.requiresConsent===true;
 const validSettings=s=>s&&Object.keys(DEFAULTS).every(k=>Number.isInteger(s[k])&&s[k]>=1&&s[k]<=LIMITS[k]);
 export function createPolicy({storage,actorId}){
@@ -30,7 +30,7 @@ export function createPolicy({storage,actorId}){
  }
  function update(fn){const s=read();fn(s);s.revision++;try{storage.setItem(key,JSON.stringify(s));}catch{throw fail('POLICY_UNAVAILABLE');}return s;}
  function effective(id,s=read()){
-  id=canonical(id);if(!nodes.includes(id))throw fail('UNKNOWN_COMMAND');
+  id=canonical(id);if(!getAllNodes().includes(id))throw fail('UNKNOWN_COMMAND');
   const a=lineage(id).map(k=>s.rules[k]).filter(Boolean);
   if(a.includes('DENY'))return 'DENY';
   if(registeredCommandFor(id)?.engine==='Plugin'&&registeredCommandFor(id).requiresConsent)return 'QUERY';
@@ -38,10 +38,10 @@ export function createPolicy({storage,actorId}){
   return a.at(-1)||'AUTO';
  }
  // An always grant is scoped to the command, mount, path and executor; payload size is still enforced.
- const scope=r=>r.command.startsWith('MindMap ')?JSON.stringify(['mindmap',r.args.note??null,r.args.id??null,r.agentSession??null]):r.command.startsWith('artifact ')?JSON.stringify(['artifact',r.source,r.args.room,r.args.id??null,r.agentSession??null]):JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
+ const scope=r=>r.command.startsWith('MindMap ')?JSON.stringify(['mindmap',r.args.note??null,r.args.id??null,r.agentSession??null]):r.command.startsWith('artifact ')?JSON.stringify(['artifact',r.source,r.args.room,r.args.id??null,r.agentSession??null]):r.command.startsWith('ext ')?JSON.stringify(['ext',r.moduleId??null,r.extAction??null,r.agentSession??null]):JSON.stringify([r.args.resource??null,r.args.path??null,r.args.executor??null,r.args.encoding??'utf8',...(r.agentSession?[r.agentSession]:[])]);
  function allowed(r,s=read()){const state=effective(r.command,s);return state==='AUTO'||state==='QUERY'&&!registeredCommandFor(r.command)?.requiresConsent&&s.grants.some(g=>g.command===r.command&&g.scope===scope(r));}
  function setRule(id,mode,cascade=false){
-  id=canonical(id);if(!nodes.includes(id)||!modes.includes(mode))throw fail('INVALID_ARGUMENT');
+  id=canonical(id);if(!getAllNodes().includes(id)||!modes.includes(mode))throw fail('INVALID_ARGUMENT');
   return update(s=>{s.rules[id]=mode;if(cascade)for(const k of Object.keys(s.rules))if(k.startsWith(id+' '))delete s.rules[k];
    s.grants=s.grants.filter(g=>g.command!==id&&!g.command.startsWith(id+' '));
    s.consentAuto=s.consentAuto.filter(k=>k!==id&&!(cascade&&k.startsWith(id+' ')));

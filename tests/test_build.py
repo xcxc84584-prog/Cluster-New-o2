@@ -75,6 +75,9 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/chat/live-queue.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/progress-engine.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/lps/panel.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/extensions/panel.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/extensions/sandbox-frame.html").is_file())
+        self.assertTrue((root/"backend/dist/assets/extensions/runtime.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/lps/runtime.ps1").is_file())
         manifest_path = root/"backend/dist/assets/lps/runtime-manifest.json"
         self.assertTrue(manifest_path.is_file())
@@ -82,6 +85,7 @@ class BuildTests(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text())
         self.assertEqual(manifest["sha256"], hashlib.sha256((root/"backend/dist/assets/lps/runtime.ps1").read_bytes()).hexdigest())
         self.assertFalse((root/"pages-dist/assets/lps").exists())
+        self.assertFalse((root/"pages-dist/assets/extensions").exists())
         self.assertFalse((root/"pages-dist/assets/plugin-core").exists())
         self.assertFalse((root/"pages-dist/assets/imagine").exists())
         self.assertFalse((root/"pages-dist/assets/web").exists())

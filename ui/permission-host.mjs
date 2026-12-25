@@ -18,7 +18,7 @@ import {createLpsCommandStore} from './lps/store.mjs';
 import {createLpsConflictGuard} from './lps/conflict-guard.mjs';
 import {createLpsClient,createLpsGateway} from './lps/gateway.mjs';
 import {mountLpsPanel} from './lps/panel.mjs';
-export async function attachPermissionWorkspace(host,{account,language,wpsHost,lpsHost,collector,executeArtifact,verifyPluginSession,onProgress=()=>{},onEvent=()=>{}}){
+export async function attachPermissionWorkspace(host,{account,language,wpsHost,lpsHost,collector,executeArtifact,executeExtensionCli,verifyPluginSession,onProgress=()=>{},onEvent=()=>{}}){
  // The authenticated host provides id; visitor id is the generation, not visitor_id.
  const actorId=JSON.stringify([account.kind||'google',account.id]);
  let store,memory,registry,mounts,bridge,panel,wps,lps,lpsStore,lpsGateway,lpsClient,lpsConflict,core,agent,mountEditor=null,mountEditorPromise=null,mountEditorLang=language;
@@ -143,6 +143,10 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
      };
      core=createCommandCore({actorId,storage:localStorage,engine:createWps({permissions:registry,mounts}),
        approve:detail=>wps.authorization(detail),audit:event=>collector.addEvent(event),verifyPluginSession,mindMapApi:createMindMapApi({actorId,registry}),lpsApi:lpsGateway,collabAgentApi,
+       extensionCliApi:async(request,ctx)=>{
+        if(typeof executeExtensionCli!=='function')throw Object.assign(Error('EXTENSION_CLI_UNAVAILABLE'),{code:'EXTENSION_CLI_UNAVAILABLE'});
+        return executeExtensionCli(request,ctx);
+       },
        artifactApi:async(op,args,{content,signal,verify,guard,sessionId,taskId})=>{
         if(typeof executeArtifact!=='function')throw denied();
         await verify();
@@ -188,7 +192,7 @@ export async function attachPermissionWorkspace(host,{account,language,wpsHost,l
     if(!lease||lease.roomId!==context.roomId||lease.sessionId!==context.agentSession||lease.commandId!==context.commandId||lease.catalog!==(context.mcpCatalog??null))throw denied();
     const live=()=>{if(remoteArtifacts.get(context.taskId)!==lease||lease.signal.aborted)throw denied();lease.guard();};
     const combinedVerify=async()=>{live();await lease.verify();await verify();live();};
-    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress,extra={}){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000,userSignal:extra.signal,...(extra?.chatAgent?{chatAgent:extra.chatAgent}:{}),...(extra?.chatRuntime?{chatRuntime:extra.chatRuntime}:{})});},setLanguage(i){mountEditorLang=i;mountEditor?.setLanguage(i);panel.setLanguage(i);wps?.setLanguage(i);lps?.setLanguage(i);},refreshWps(){wps?.refresh();},refreshLps(){lps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
+    return core.authorizeArtifact(context,{verify:combinedVerify,signal:lease.signal,mcpVerified:true}).then(check=>()=>{live();return check();});},refreshArtifactHistory(){wps?.refreshHistory();},executeChatWps(command,verifyRemote,onProgress,extra={}){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000,userSignal:extra.signal,...(extra?.chatAgent?{chatAgent:extra.chatAgent}:{}),...(extra?.chatRuntime?{chatRuntime:extra.chatRuntime}:{})});},executeWps(command,extra={}){if(!core)throw Error("WPS_UNAVAILABLE");return core.execute(command,{userSignal:extra.signal});},setLanguage(i){mountEditorLang=i;mountEditor?.setLanguage(i);panel.setLanguage(i);wps?.setLanguage(i);lps?.setLanguage(i);},refreshWps(){wps?.refresh();},refreshLps(){lps?.refresh();},savePosition:panel.savePosition,restorePosition:panel.restorePosition,dispose});
  }catch(e){dispose();throw e;}
 }
 

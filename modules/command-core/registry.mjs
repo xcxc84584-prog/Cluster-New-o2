@@ -172,7 +172,43 @@ export function canonical(id){
  const mode=Object.hasOwn(MODES,parts[1])?MODES[parts[1]]:null;
  return mode?['wps',mode,...parts.slice(2)].join(' '):['wps','direct',...parts.slice(1)].join(' ');
 }
-export const commandFor=id=>[...COMMANDS,...MINDMAP_COMMANDS].find(c=>c.id===canonical(id));
+const extensionCommands=new Map();
+const EXT_MOD_RE=/^[a-z0-9][a-z0-9._-]{1,63}$/;
+const EXT_ACTION_RE=/^[a-z][a-z0-9-]{0,31}$/;
+const EXT_FLAG_RE=/^[a-z][a-z0-9-]{0,31}$/;
+export const isExtensionCommandId=id=>typeof id==='string'&&/^ext(?: [a-z0-9][a-z0-9._-]{0,63}){0,2}$/.test(id);
+export function unregisterExtensionCommands(moduleId){
+ for(const [id,entry] of extensionCommands)if(entry.moduleId===moduleId)extensionCommands.delete(id);
+}
+export function registerExtensionCommands(moduleId,specs=[]){
+ if(!EXT_MOD_RE.test(moduleId||'')||!Array.isArray(specs))throw fail('INVALID_ARGUMENT');
+ unregisterExtensionCommands(moduleId);
+ const added=[];
+ for(const raw of specs){
+  if(!raw||!EXT_ACTION_RE.test(raw.action||''))throw fail('INVALID_ARGUMENT');
+  const id='ext '+moduleId+' '+raw.action;
+  if(extensionCommands.has(id))throw fail('DUPLICATE_COMMAND');
+  const req=Array.isArray(raw.required)?raw.required.filter(k=>EXT_FLAG_RE.test(k)):[];
+  const opt=Array.isArray(raw.optional)?raw.optional.filter(k=>EXT_FLAG_RE.test(k)&&!req.includes(k)):[];
+  const rwxd=typeof raw.rwxd==='string'&&/^[RWXD]{1,4}$/.test(raw.rwxd)?raw.rwxd:'X';
+  const desc=raw.description&&typeof raw.description==='object'&&!Array.isArray(raw.description)?Object.freeze({...raw.description}):String(raw.description||raw.action);
+  const entry=Object.freeze({
+   id,action:'ext.'+moduleId+'.'+raw.action,moduleId,extAction:raw.action,
+   operation:rwxd,rwxd,engine:'Extension',mode:'EXTENSION',version:VERSION,
+   requiresConsent:Boolean(raw.requiresConsent),
+   required:Object.freeze(req),optional:Object.freeze(opt),
+   description:desc,
+   usage:[id,...req.map(p=>'--'+p+' <'+p+'>'),...opt.map(p=>'[--'+p+' <'+p+'>]')].join(' '),
+  });
+  extensionCommands.set(id,entry);
+  added.push(entry);
+ }
+ return Object.freeze(added);
+}
+export const getExtensionCommands=()=>Object.freeze([...extensionCommands.values()]);
+export const getAllUiCommands=()=>Object.freeze([...UI_COMMANDS,...extensionCommands.values()]);
+export const getAllNodes=()=>Object.freeze([...new Set([...nodes,...[...extensionCommands.values()].flatMap(c=>lineage(c.id))])]);
+export const commandFor=id=>{const cid=canonical(id);return [...COMMANDS,...MINDMAP_COMMANDS].find(c=>c.id===cid)||extensionCommands.get(cid)||undefined;};
 export const lineage=id=>canonical(id).split(' ').map((_,i,a)=>a.slice(0,i+1).join(' '));
 // The catalog is compiled from each registered plugin; WPS's parser remains WPS-only.
 export const ARTIFACT_ROOTS=Object.freeze(artifactCliRegistry.nodes.map(spec=>Object.freeze({...spec,id:spec.path})));
@@ -194,7 +230,7 @@ export const MOUNTED_PDF_COMMANDS=Object.freeze(COMMANDS.filter(c=>c.mode==='DIR
   optional:Object.freeze(c.optional.filter(key=>!required.includes(key)&&key!=='encoding'))});
 }));
 export const UI_COMMANDS=Object.freeze([...policyCommands,...MOUNTED_MD_COMMANDS,...MOUNTED_PDF_COMMANDS]);
-export const registeredCommandFor=id=>policyCommands.find(c=>c.id===canonical(id));
+export const registeredCommandFor=id=>{const cid=canonical(id);return policyCommands.find(c=>c.id===cid)||extensionCommands.get(cid)||undefined;};
 export const nodes=Object.freeze([...new Set([...policyCommands.flatMap(c=>lineage(c.id)),...ARTIFACT_ROOTS.map(c=>c.id),'wps stream','wps collab'])]);
 const LOCALES=Object.freeze(['en','zh','fr','ja','es','hi']);
 export const commandDescription=(c,locale='en')=>Array.isArray(c.description)?c.description[LOCALES.indexOf(locale)]||c.description[0]:c.description?.[locale]||c.description?.en||'';
@@ -211,7 +247,7 @@ export const pluginScopeLabel=(c,locale='en')=>{
 };
 const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
-export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(UI_COMMANDS,locale),...directNotes].join('\n');
+export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(getAllUiCommands(),locale),...directNotes].join('\n');
 const safeWord=w=>String(w||'').replace(/[^A-Za-z0-9_.-]/g,'').slice(0,32);
 const safeCmdPath=arr=>arr.slice(0,4).map(safeWord).filter(Boolean).join(' ');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
@@ -225,6 +261,22 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
   else {token+=ch;inToken=true;}
  }
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
+ const isExt=words[0]==='ext';
+ if(isExt){
+  const c=extensionCommands.get(words.slice(0,3).join(' '));
+  if(!c)throw fail('UNKNOWN_COMMAND',{command_path:safeCmdPath(words.slice(0,3)),schema_version:VERSION,reason_code:'UNKNOWN_COMMAND'});
+  const args=Object.create(null),keys=[...c.required,...c.optional];
+  let position=0;
+  for(let i=3;i<words.length;i++){
+   let k,v;
+   if(words[i].startsWith('--')){k=words[i].slice(2);if(++i>=words.length)throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:[safeWord(k)],missing:[],reason_code:'MISSING_FLAG_VALUE'});v=words[i];}
+   else {while(Object.hasOwn(args,keys[position]))position++;k=keys[position++];v=words[i];}
+   if(!keys.includes(k)||Object.hasOwn(args,k))throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,invalid_fields:[safeWord(k||'positional')],missing:[],reason_code:Object.hasOwn(args,k)?'DUPLICATE_FLAG':'INVALID_FLAG'});args[k]=v;
+  }
+  const missing=c.required.filter(k=>!Object.hasOwn(args,k));
+  if(missing.length)throw fail('INVALID_ARGUMENT',{command_path:c.id,schema_version:VERSION,missing,invalid_fields:[],reason_code:'MISSING_REQUIRED_FLAGS'});
+  return Object.freeze({api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,moduleId:c.moduleId,extAction:c.extAction,args:Object.freeze(args)});
+ }
  const md=internal&&words[0]==='md',pdf=internal&&words[0]==='pdf';
  if(md||pdf){
   if(!['file','fold','document'].includes(words[1]))throw fail('UNKNOWN_COMMAND',{command_path:safeCmdPath(words),schema_version:VERSION,reason_code:'UNKNOWN_COMMAND'});

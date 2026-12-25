@@ -327,3 +327,30 @@ export const PROGRESS_POLICY=Object.freeze({
  maxDedupEntries:512,
 });
 
+// Extension System V1 policy (PRD-01..PRD-50). Shared verbatim across browser,
+// Worker asset checks, and unit tests; zero parallel config constants.
+export const EXTENSION_POLICY=Object.freeze({
+ schemaVersion:1,
+ idbName:'cluster-o2-extensions',
+ idbVersion:1,
+ backupFormat:'cluster-extension-backup-v1',
+ maxZipBytes:16*1024*1024,
+ maxUnpackedBytes:32*1024*1024,
+ maxFiles:256,
+ maxFileBytes:8*1024*1024,
+ maxCompressionRatio:50,
+ maxPathLength:180,
+ maxPathDepth:10,
+ maxManifestBytes:128*1024,
+ maxModulesPerActor:64,
+ maxModuleDataBytes:4*1024*1024,
+ maxBridgePayloadBytes:256*1024,
+ bridgeTimeoutMs:15000,
+ maxConcurrentBridgeCalls:8,
+ maxCliPerModule:32,
+ maxServicesPerModule:16,
+ maxApisPerModule:32,
+ allowedExtensions:Object.freeze(['.html','.htm','.css','.js','.mjs','.json','.svg','.png','.jpg','.jpeg','.webp','.gif','.ico','.woff2','.woff','.ttf','.txt','.md']),
+});
+
+

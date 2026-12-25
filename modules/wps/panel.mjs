@@ -1,4 +1,4 @@
-import {UI_COMMANDS,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,pluginScopeLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
+import {getAllUiCommands,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,pluginScopeLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
  artifactVisionPage:['頁碼／修訂','Page / revision','Page / révision','ページ／リビジョン','Página / revisión','पृष्ठ / संशोधन'],
@@ -43,7 +43,7 @@ const words={
  faqCapacity:["MCP 和 Direct 的容量限制是什麼？", "What are the MCP and Direct limits?", "Quelles sont les limites MCP et Direct ?", "MCP と Direct の容量制限は？", "¿Cuáles son los límites de MCP y Direct?", "MCP और Direct की क्षमता सीमाएँ क्या हैं?"],
  faqExecution:["能同時執行幾項任務？命令何時逾時？", "How many tasks can run, and when do commands time out?", "Combien de tâches peuvent s’exécuter et quand une commande expire-t-elle ?", "同時実行数とコマンドのタイムアウトは？", "¿Cuántas tareas se ejecutan a la vez y cuándo vence un comando?", "कितने कार्य साथ चल सकते हैं और कमांड कब समय सीमा पार करता है?"],
  faqConnection:["無法授權或連線怎麼辦？", "What should I check if authorization or connection fails?", "Que vérifier si l’autorisation ou la connexion échoue ?", "承認や接続ができないときは？", "¿Qué revisar si falla la autorización o la conexión?", "अनुमति या कनेक्शन विफल हो तो क्या जाँचें?"],
- faqConnectionHelp:["確認已登入、MCP URL 正確且網路可用。本地檔案仍需透過瀏覽器授權。", "Check sign-in, the MCP URL, and your network. Local files still require browser permission.", "Vérifiez la connexion au compte, l’URL MCP et le réseau. Les fichiers locaux nécessitent toujours l’autorisation du navigateur.", "ログイン、MCP URL、ネットワークを確認してください。ローカルファイルにはブラウザーの許可が必要です。", "Comprueba la sesión, la URL MCP y la red. Los archivos locales siguen requiriendo permiso del navegador.", "साइन-इन, MCP URL और नेटवर्क की जाँच करें। स्थानीय फ़ाइलों के लिए ब्राउज़र की अनुमति अब भी आवश्यक है।"],
+ faqConnectionHelp:["確認已登入、MCP URL 正確且網路可用。本地檔案仍需透過瀏覽器授權。", "Check sign-in, the MCP URL, and your network. Local files still require browser permission.", "Vérifiez la connexion au compte, l’URL MCP et le réseau. Les fichiers locaux nécessitent toujours l’autorisation du navigateur.", "ログイン、MCP URL、ネットワークを確認してください。ローカルファイルにはブラウザーの許可が必要です。", "Comprueba la sesión, la URL MCP y la red. Los archivos locaux siguen requiriendo permiso del navegador.", "साइन-इन, MCP URL और नेटवर्क की जाँच करें। स्थानीय फ़ाइलों के लिए ब्राउज़र की अनुमति अब भी आवश्यक है।"],
  refreshShort:['刷新','Refresh','Actualiser','更新','Recargar','रीफ़्रेश'],
  unifyShort:['權限','Rights','Droits','権限','Permisos','अधिकार'],
  downloadShort:['下載','Download','Télécharger','取得','Descargar','डाउनलोड'],
@@ -116,15 +116,16 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  // Expansion is presentation state, independent of command policy. Scope it to
  // the existing actor-specific browser key. An explicit refresh persists closure.
  const memoryKey=core.policyStorageKey+':tree-expanded-v1';
- const branchIds=new Set(UI_COMMANDS.flatMap(c=>lineage(c.id).slice(0,-1)));
- const leafIds=new Set(UI_COMMANDS.map(c=>c.id));
+ let currentCommands=getAllUiCommands();
+ let branchIds=new Set(currentCommands.flatMap(c=>lineage(c.id).slice(0,-1)));
+ let leafIds=new Set(currentCommands.map(c=>c.id));
  let remembered;
  try{remembered=JSON.parse(localStorage.getItem(memoryKey)||'null')}catch{}
  const restore=(items,valid)=>new Set(Array.isArray(items)?items.filter(id=>valid.has(id)):[]);
  const open=restore(remembered?.open,branchIds),details=restore(remembered?.details,leafIds);
  function rememberTree(){try{localStorage.setItem(memoryKey,JSON.stringify({open:[...open],details:[...details]}))}catch{/* Keep in-session state when storage is unavailable. */}}
  rememberTree();
- const leaf=new Map(UI_COMMANDS.map(c=>[c.id,c])),branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
+ let leaf=new Map(currentCommands.map(c=>[c.id,c]));const branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
  const locale=()=>['zh','en','fr','ja','es','hi'][lang]||'en';
  const t=k=>words[k]?.[lang]||k;
  const statusName=k=>logStatuses[k]?.[lang]||k;
@@ -148,8 +149,12 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  function select(id,values){const s=$(id),old=s.value;s.replaceChildren(...values.map(([v,txt])=>{const o=el('option',txt);o.value=v;return o;}));s.value=values.some(([v])=>v===old)?old:values[0][0];}
  const commandLabel=id=>id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':id==='wps collab'?'Collab (c)':id.split(' ').at(-1);
  function renderTree(){
+  currentCommands=getAllUiCommands();
+  branchIds=new Set(currentCommands.flatMap(c=>lineage(c.id).slice(0,-1)));
+  leafIds=new Set(currentCommands.map(c=>c.id));
+  leaf=new Map(currentCommands.map(c=>[c.id,c]));
   const state=core.state(),q=$('search').value.trim().toLocaleLowerCase(),filter=$('state').value;
-  const matched=UI_COMMANDS.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).flatMap(id=>[commandLabel(id),branches.has(id)?desc(branches.get(id)):''])].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
+  const matched=currentCommands.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).flatMap(id=>[commandLabel(id),branches.has(id)?desc(branches.get(id)):''])].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
   const list=$('tree'),hierarchy=new Map();list.replaceChildren();
   for(const command of matched){
    let parent='';
