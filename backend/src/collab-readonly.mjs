@@ -25,7 +25,7 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }
   throw fail('COLLAB_STATE_CONFLICT');
  }
- async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId,mode='READ_ONLY',capabilities=[],originRoomId=null}){
+ async function create({prompt,budget,profileLevel=DEFAULT_PROFILE,factorCeilings,remoteSessionId,mode='READ_ONLY',capabilities=[],originRoomId=null,renewableTime=false}){
   if(!PROFILE_LEVELS.includes(profileLevel)||!['READ_ONLY','AUTONOMOUS'].includes(mode))throw fail('COLLAB_INVALID_TASK');
   let limits;
   try{
@@ -38,9 +38,10 @@ export function createReadOnlyRuntime({store,model,actorId,treeId,clock=Date.now
   }catch{throw fail('COLLAB_INVALID_TASK')}
   if(!promptValid(prompt)||!Number.isSafeInteger(budget)||budget<256||(limits.treeTokenBudget!==null&&budget>limits.treeTokenBudget))throw fail('COLLAB_INVALID_TASK');
   const now=clock(),rootId=crypto.randomUUID(),taskId=crypto.randomUUID();
-  const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:mode==='AUTONOMOUS'?capabilities:[],deadline:now+14*60*1000,now});
+  const renewable=mode==='AUTONOMOUS'&&renewableTime===true;
+  const s=tree.newTree({treeId,rootId,actorId,values:limits,tokenBudget:budget,capabilities:mode==='AUTONOMOUS'?capabilities:[],deadline:now+(renewable?tree.collabWorkWindowMs(profileLevel,limits):14*60*1000),now});
   const next=tree.createTask(s,{expected:0,agentId:rootId,taskId,now}).state;
-  next.mode=mode;next.profileLevel=profileLevel;if(originRoomId!==null)next.originRoomId=originRoomId;if(remoteSessionId!==undefined)next.remoteSessionId=remoteSessionId;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
+  next.mode=mode;next.profileLevel=profileLevel;if(renewable){next.renewableTime=true;next.timeProgress={seq:0,at:now,event:'TREE_CREATED',taskId}};if(originRoomId!==null)next.originRoomId=originRoomId;if(remoteSessionId!==undefined)next.remoteSessionId=remoteSessionId;next.revision=0;next.createdAt=now;next.tasks[0].prompt=prompt;
   const status=await store.commit(-1,next,{type:'TREE_CREATED'});
   if(status!=='COMMITTED')throw fail(status);
   return next;

@@ -7,11 +7,11 @@ import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailure} from './wps-linker.mjs';
 import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
- return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null}){
+ return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null,renewableScope=false}){
   const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),failedTools=new Map(),imageTaskFaults=new Map(),activityThrottle=createActivityThrottle();
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
-  const timer=AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
-  const signal=AbortSignal.any([userSignal,timer]);
+  const timer=renewableScope?null:AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
+  const signal=timer?AbortSignal.any([userSignal,timer]):userSignal;
   const meter={rounds:0,tools:0,toolRetries:0,suppressedToolRetries:0,toolErrors:{},artifactCalls:0,inputTokens:null,outputTokens:null,cachedTokens:null,reasoningTokens:null,totalTokens:null,requestBytes:0,resultBytes:0,artifactBytes:null,queueWaitMs:null,...(resume?.meter||{})};
   // Only safe error codes/counters are logged; signatures stay in this run.
   const describe=c=>{try{return {descriptor:describeCall(c),error:null}}catch(error){return {descriptor:null,error}}};
@@ -74,7 +74,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
      // The old per-room setting is intentionally ignored. The tool still runs only
      // through the validated, actor-scoped WPS host and its permission/approval gates.
      const toolsAllowed=meter.tools<limits.tools&&round+1<limits.rounds;
-     const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
+     const modelSignal=AbortSignal.any([signal,AbortSignal.timeout(renewableScope?limits.modelMs:Math.min(limits.modelMs,snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs))]);
      const transient=reviewImage;reviewImage=null;
      const response=await requestModel(async(body,sig)=>{
       const next=transient?{...body,pdfReviewImage:transient}:body;
@@ -234,8 +234,8 @@ export function createChatLinker({request,tool,audit=()=>true}){
    }
    throw Object.assign(Error('TOOL_ROUND_LIMIT'),{code:'TOOL_ROUND_LIMIT'});
   }catch(e){
-   const error=timer.aborted&&!userSignal.aborted?fault(PROFILE_ERRORS.deadline):e;
-   const code=error.code||'CHAT_FAILED';
+   const error=timer?.aborted&&!userSignal.aborted?fault(PROFILE_ERRORS.deadline):e;
+   const code=typeof error.code==='string'?error.code:error.name==='TimeoutError'?PROFILE_ERRORS.deadline:error.name==='AbortError'?'CANCELLED':'CHAT_FAILED';
    const KNOWN_MODEL_FAILURES=new Set([
     'API_KEY_INVALID','MODEL_ACCESS_DENIED','MODEL_ENDPOINT_UNSUPPORTED','MODEL_REDIRECT_BLOCKED',
     'MODEL_TOKEN_COUNT_UNSUPPORTED','MODEL_TOKEN_COUNT_INVALID_REQUEST','MODEL_TOKEN_COUNT_INVALID_RESPONSE',

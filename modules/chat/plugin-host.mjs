@@ -10,6 +10,7 @@ import {createModelServerStore} from '../web/providers.mjs';
 import {createWebHandler} from '../web/engine.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
 import {IMAGINE_WEB_POLICY,PROFILE_VERSION,DEFAULT_PROFILE} from '../core/ai-main-core.mjs';
+import {IMAGINE_STREAM_TYPE,readImagineBinaryResponse} from '../imagine/image-stream.mjs';
 
 const IMAGE_OUTPUT_ACTIONS=new Set(['generate','edit','convert','resize','crop']);
 const SERIALIZED_WEB_ACTIONS=new Set(['http.post','model_server.set','model_server.reset','model_server.import','model_server.calibrate']);
@@ -247,11 +248,15 @@ export function createWorkerImagineProvider({request,collabRequest,getModelConfi
    if(scope&&typeof collabRequest!=='function')throw responseFailure('IMAGINE_PROVIDER_UNAVAILABLE','COLLAB_IMAGE_ROUTE_UNAVAILABLE',{providerSubmitted:false});
    const invoke=scope?(body,sig)=>collabRequest({op:'image',treeId:scope.treeId,scope:scope.lease,body},sig,true):request;
    try{
-    res=await invoke({op:'image_generate',model:mc.model,...(mc.modelId?{modelId:mc.modelId}:{}),key:mc.key,
+    res=await invoke({op:'image_generate',transport:'stream-v1',model:mc.model,...(mc.modelId?{modelId:mc.modelId}:{}),key:mc.key,
      provider:config.provider,imageModel:config.model,prompt:config.prompt,size:config.size,format:config.format,quality:config.quality,count:config.count,
      taskId:context.taskId,roomId:context.roomId,callId:context.callId||context.operationId,requestId:context.operationId,profileLevel:scope?.profileLevel||mc.profileLevel||DEFAULT_PROFILE,profileVersion:PROFILE_VERSION},signal);
+    if(res.ok&&res.headers.get('content-type')?.includes(IMAGINE_STREAM_TYPE)){
+     return await readImagineBinaryResponse(res,signal,{count:config.count,format:config.format});
+    }
     data=await res.json();
    }catch(e){
+    if(e?.diagnostic)throw e;
     if(signal?.aborted)throw imagineFailure('PLUGIN_CANCELLED','PROVIDER_RESPONSE','createWorkerImagineProvider');
     throw imagineFailure('IMAGINE_PROVIDER_UNAVAILABLE','PROVIDER_RESPONSE','createWorkerImagineProvider');
    }

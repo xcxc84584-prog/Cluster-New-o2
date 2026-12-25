@@ -7,6 +7,7 @@ import {verifyLeaseFence,buildBoundedRuntimeSnapshot} from '../artifact/text-col
 import {route,digest} from '../stream/core.mjs';
 import {validateImageBytes,validateImageMetadata} from './image-validator.mjs';
 import {createImageProcessor} from './image-processor.mjs';
+import {decodeProviderImageStream,verifiedImage} from './image-stream.mjs';
 
 function bytesToBase64(bytes){
  let raw='';
@@ -566,7 +567,7 @@ export function createRemoteImagineProvider({
   }
  }
 
- async function callJson(path,body,signal){
+ async function callJson(path,body,signal,{binaryTransport=false}={}){
   ensureConfigured();
   const strict=protocol==='openai_images';
   const timeoutCtrl=new AbortController();
@@ -596,7 +597,7 @@ export function createRemoteImagineProvider({
     fail(res.status===401||res.status===403?'IMAGINE_AUTH_FAILED':res.status===429?'IMAGINE_RATE_LIMITED':`IMAGINE_HTTP_${res.status}`,'PROVIDER_RESPONSE',res.status);
    }
    let data;
-   try{data=await boundedImagineJson(res,combined,IMAGINE_WEB_POLICY.imagineWorkerResponseBytes);}
+   try{data=strict&&binaryTransport?await decodeProviderImageStream(res,combined,body.n):await boundedImagineJson(res,combined,IMAGINE_WEB_POLICY.imagineWorkerResponseBytes);}
    catch(e){if(combined.aborted||e?.diagnostic)throw e;throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','createRemoteImagineProvider',{model,reasonCode:'RESPONSE_BODY_INTERRUPTED',providerSubmitted:true});}
    return {data,provider_ms:Math.max(0,Math.round((now()-started)*1000)/1000)};
   }catch(e){
@@ -631,17 +632,18 @@ export function createRemoteImagineProvider({
 
  return Object.freeze({
   configured:Boolean(endpoint&&apiKey),
-  async generate({prompt,model:reqModel,size,format,quality,count=1,seed,signal}={}){
+  async generate({prompt,model:reqModel,size,format,quality,count=1,seed,signal,binaryTransport=false}={}){
    if(protocol==='openai_images'&&endpoint!=='https://api.openai.com/v1')throw imagineFailure('IMAGINE_PROVIDER_UNAVAILABLE','PREFLIGHT','generate');
    const {data,provider_ms}=await callJson('/images/generations',{
     model:reqModel||model,prompt,size,output_format:format,n:count,
     ...(quality!==undefined?{quality}:{}),...(seed!==undefined?{seed}:{}),
-   },signal);
+   },signal,{binaryTransport});
    if(protocol==='openai_images'){
     const started=now();
     if(!Array.isArray(data?.data)||data.data.length!==count)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:'IMAGE_COUNT_MISMATCH',providerSubmitted:true});
     const images=[];
     for(const item of data.data){
+     if(binaryTransport){images.push(await verifiedImage(item.bytes,format));signal?.throwIfAborted();continue}
      let bytes,meta;try{({bytes,meta}=decodeModelServerImageBase64(item?.b64_json,{computeDigest:false}))}catch(e){throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:e?.diagnostic?.reason_code||'INVALID_IMAGE_BYTES',providerSubmitted:true})}
      if(format&&meta.format!==format)throw imagineFailure('IMAGINE_INVALID_RESPONSE','PROVIDER_RESPONSE','generate',{model:reqModel||model,reasonCode:'FORMAT_MISMATCH',providerSubmitted:true});
      const hash=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));

@@ -60,7 +60,7 @@ export async function collabRoute(request,env,db,options={}){
  if(request.method!=='POST')return bad('METHOD_NOT_ALLOWED',405);
  if(request.headers.get('Origin')!==new URL(request.url).origin)return bad('ACCESS_DENIED',403);
  if(!db)return bad('AUTH_UNAVAILABLE',503);
- let actor,hash,input,ready=false,autonomousReady=false;
+ let actor,hash,input,ready=false,autonomousReady=false,renewableReady=false;
  try{const token=sessionToken(request);if(!token)return bad('AUTH_REQUIRED',401);hash=await digest(token);actor=await db.session(hash);if(!actor)return bad('AUTH_REQUIRED',401);if(actor.kind==='visitor')return bad('COLLAB_MEMBER_REQUIRED',403);input=await boundedBody(request)}catch{return bad('INVALID_REQUEST')}
  if(!uuid.test(actor.id||''))return bad('AUTH_REQUIRED',401);
  if(input.actorId!==actor.id)return bad('COLLAB_ACTOR_MISMATCH',403);
@@ -87,7 +87,8 @@ export async function collabRoute(request,env,db,options={}){
  try{ready=READ_ONLY_RUNTIME_ENABLED&&env.O2_COLLAB_RUNTIME!=='0'&&await db.collabReady?.()===true}catch{}
  const readOnlyReady=ready&&providerConfigured(env);
  try{autonomousReady=ready&&await db.collabAutonomousReady?.()===true}catch{}
- if(input.op==='status')return json({runtimeEnabled:readOnlyReady,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',autonomousSupported:autonomousReady&&!remote,autonomousExecution:'BROWSER_BYOK',mergeEnabled:false,mergeMode:'NO_SERVER_MOUNT_WRITER',agentMergeSupported:autonomousReady&&!remote,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:readOnlyReady});
+ if(autonomousReady&&!remote&&['status','create'].includes(input.op))try{renewableReady=await db.collabRenewableReady?.()===true}catch{}
+ if(input.op==='status')return json({renewableTimeSupported:renewableReady,runtimeEnabled:readOnlyReady,configuredEnabled:READ_ONLY_RUNTIME_ENABLED,mode:'READ_ONLY',autonomousSupported:autonomousReady&&!remote,autonomousExecution:'BROWSER_BYOK',mergeEnabled:false,mergeMode:'NO_SERVER_MOUNT_WRITER',agentMergeSupported:autonomousReady&&!remote,providerConfigured:providerConfigured(env),maxParallel:4,remoteReadOnly:readOnlyReady});
  if(input.op==='run'&&input.drain!==undefined&&typeof input.drain!=='boolean')return bad('INVALID_REQUEST');
  if(!ready)return bad('COLLAB_RUNTIME_UNAVAILABLE',503);
  const treeId=input.op==='create'?(remote?.taskId??crypto.randomUUID()):input.treeId;
@@ -114,7 +115,7 @@ export async function collabRoute(request,env,db,options={}){
    if(reqMode==='AUTONOMOUS'&&!uuid.test(input.originRoomId||''))return bad('COLLAB_BYOK_ROOM_REQUIRED');
    if(reqMode==='AUTONOMOUS'&&input.capabilities!==undefined&&(!Array.isArray(input.capabilities)||input.capabilities.some(c=>!['read','write','execute'].includes(c))))return bad('COLLAB_INVALID_TASK');
    if(remote){const existing=await store.read();if(existing)return json({runtimeEnabled:true,tree:existing});}
-   return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,remoteSessionId:remote?.sessionId,mode:reqMode,capabilities:reqMode==='AUTONOMOUS'?(input.capabilities??['read','write','execute']):[],originRoomId:reqMode==='AUTONOMOUS'?input.originRoomId:null})},201);
+   return json({runtimeEnabled:true,tree:await runtime.create({prompt:input.prompt,budget:input.budget,profileLevel:input.profileLevel,factorCeilings:input.factorCeilings,remoteSessionId:remote?.sessionId,mode:reqMode,capabilities:reqMode==='AUTONOMOUS'?(input.capabilities??['read','write','execute']):[],originRoomId:reqMode==='AUTONOMOUS'?input.originRoomId:null,renewableTime:renewableReady})},201);
   }
   if(['claim','verify','renew','model','image','complete'].includes(input.op)){
    if(remote||reqMode!=='AUTONOMOUS')return bad('COLLAB_REMOTE_DENIED',403);
@@ -151,10 +152,17 @@ export async function collabRoute(request,env,db,options={}){
    }
    if(!body||body.op!=='stream'||!isByok(body.model)||body.actorId&&body.actorId!==actor.id)return bad('COLLAB_INVALID_TASK');
    const budget=await browser.beginModel(scope,body);
+   // Existing Chat round ledger retains its normal limits for all clients.
+   // Only an authenticated renewable tree can extend its own READY model row.
+   if(state.renewableTime===true&&body.round>1){
+    let renewed=false;try{renewed=await db.renewCollabChatWork?.({sessionHash:hash,treeId,scope,body})===true}catch{}
+    if(!renewed){await browser.rejectPreparedModel(scope,body,'COLLAB_CHAT_RENEWAL_DENIED');return bad('COLLAB_CHAT_RENEWAL_DENIED',409)}
+   }
    const headers=new Headers({'Content-Type':'application/json','Origin':new URL(request.url).origin,'Cookie':request.headers.get('Cookie')||''});
    let submitted=false;
    const response=await chatRoute(new Request(new URL('/api/v1/chat',request.url),{method:'POST',headers,body:JSON.stringify({...body,actorId:actor.id}),signal}),env,db,{
     ...options,collabBudget:budget,
+    onCollabBudgetRequired:counts=>browser.topUpPreparedModel(scope,body,counts),
     onCollabModelSubmitted:async()=>{await browser.markModelSubmitted(scope,body);submitted=true;},
     onCollabRoundSettled:(outcome,usage)=>browser.finishModel(scope,body,outcome,usage)
    });

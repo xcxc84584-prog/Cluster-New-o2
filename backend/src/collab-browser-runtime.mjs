@@ -20,7 +20,7 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
  async function change(fn){
   for(let i=0;i<16;i++){
    const s=check(await store.read()),now=clock();
-   const next=tree.mutateBatch(s,s.revision,draft=>fn(draft,now,s));
+   const next=tree.mutateBatch(s,s.revision,draft=>{const result=fn(draft,now,s);if(result?.event){result.event=tree.advanceWorkHorizonInPlace(draft,result.event,now);if(result.event.type==='TASK_CLAIMED'&&draft.renewableTime){const t=draft.tasks.find(t=>t.id===result.event.taskId);t.expiresAt=Math.min(draft.deadline,now+draft.limits.leaseSeconds*1000)}}return result;});
    if(!next.event)return next.state;
    const status=await store.commit(s.revision,next.state,next.event);
    if(status==='COMMITTED')return next.state;
@@ -42,19 +42,19 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
   });
   const t=s.tasks.find(x=>x.id===selected),a=s.agents.find(x=>x.id===t.agentId);
   const children=(t.terminalChildDependencies||[]).map(id=>s.tasks.find(x=>x.id===id)).filter(Boolean).map(x=>({taskId:x.id,status:x.state,result:x.result??null}));
-  return {scope:{actorId,treeId,taskId:t.id,agentId:a.id,parentAgentId:a.parent,fence:t.fence,generation:a.generation,round:t.attempt,modelRunId,profileLevel:s.profileLevel,capabilities:a.capabilities,prompt:t.prompt,budget:remaining(s,a)},context:t.context??null,heartbeatSeconds:s.limits.heartbeatSeconds,previous:t.attempt>1?{result:t.result??null,children}:null};
+  return {scope:{actorId,treeId,taskId:t.id,agentId:a.id,parentAgentId:a.parent,fence:t.fence,generation:a.generation,round:t.attempt,modelRunId,profileLevel:s.profileLevel,renewableTime:s.renewableTime===true,capabilities:a.capabilities,prompt:t.prompt,budget:remaining(s,a)},context:t.context??null,heartbeatSeconds:s.limits.heartbeatSeconds,workDeadline:s.deadline,renewableTime:s.renewableTime===true,leaseExpiresAt:t.expiresAt,previous:t.attempt>1?{result:t.result??null,children}:null};
  }
  function validateScope(s,scope,now){check(s);current(s,scope,now);}
  async function verify(scope){
-  const s=check(await store.read());current(s,scope,clock());return {verified:true};
+  const s=check(await store.read());const {t}=current(s,scope,clock());return {verified:true,workDeadline:s.deadline,leaseExpiresAt:t.expiresAt,renewableTime:s.renewableTime===true};
  }
  async function renew(scope){
-  if(typeof store.renew==='function'){await verify(scope);await store.renew(scope);return {verified:true};}
-  await change((s,now,original)=>{
+  if(typeof store.renew==='function'){const status=await verify(scope);await store.renew(scope);return status;}
+  const s=await change((s,now,original)=>{
    const {t}=current(s,scope,now);
    t.expiresAt=Math.min(s.deadline,now+s.limits.leaseSeconds*1000);
    return {event:{type:'TASK_LEASE_RENEWED',taskId:t.id,fence:t.fence}};
-  });return {verified:true};
+  });return {verified:true,workDeadline:s.deadline,leaseExpiresAt:s.tasks.find(t=>t.id===scope.taskId).expiresAt,renewableTime:s.renewableTime===true};
  }
  async function beginModel(scope,body){
   if(!uuid.test(body?.requestId||'')||!Number.isSafeInteger(body.round)||body.round<1)throw fail('COLLAB_INVALID_TASK');
@@ -63,11 +63,38 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    const {t,a}=current(s,scope,now);
    if(body.taskId!==t.modelRunId||body.roomId!==treeId||body.profileLevel!==s.profileLevel||body.round!==t.modelRound+1||t.pendingModel||t.modelOutcome&&t.modelOutcome!=='READY')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
    budget=remaining(s,a);
-   if(budget<CHAT_POLICY.minOutputTokens)throw fail('COLLAB_BUDGET_EXCEEDED');
+   if(budget<0)throw fail('COLLAB_BUDGET_EXCEEDED');
    t.pendingModel={requestId:body.requestId,round:body.round,phase:'PREPARED'};
    return {event:{type:'COLLAB_MODEL_PENDING',taskId:t.id,fence:t.fence}};
   });
   return budget;
+ }
+ // Exact provider input count is authoritative; a child may borrow only
+ // unallocated parent tokens while reserving a measured parent continuation.
+ // Never increase the tree total, consume siblings' reservations or infer usage.
+ async function topUpPreparedModel(scope,body,{inputTokens,outputCap}){
+  if(!Number.isSafeInteger(inputTokens)||inputTokens<0||!Number.isSafeInteger(outputCap)||outputCap<CHAT_POLICY.minOutputTokens)throw fail('COLLAB_INVALID_TASK');
+  let effective;
+  await change((s,now)=>{
+   const {t,a}=current(s,scope,now);
+   if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round||t.pendingModel.phase!=='PREPARED')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
+   effective=remaining(s,a);
+   if(effective>=inputTokens+CHAT_POLICY.minOutputTokens||!a.parent)return {event:null};
+   const parent=s.agents.find(x=>x.id===a.parent);
+   if(!parent||parent.state==='TERMINATED'||s.tasks.some(x=>x.agentId===parent.id&&x.pendingModel))return {event:null};
+   const parentInput=Math.max(inputTokens,...s.tasks.filter(x=>x.agentId===parent.id).map(x=>x.lastModelReceipt?.inputTokens??0));
+   const parentReserve=parentInput+CHAT_POLICY.minOutputTokens;
+   const free=Math.max(0,remaining(s,parent)-parentReserve);
+   const need=inputTokens+CHAT_POLICY.minOutputTokens-effective;
+   if(free<need)return {event:null};
+   // Reserve bounded useful output headroom (provider cap and measured input),
+   // not a guessed exact cost; actual subsequent usage is still settled.
+   const target=inputTokens+Math.max(CHAT_POLICY.minOutputTokens,Math.min(outputCap,inputTokens));
+   const amount=Math.min(free,target-effective);
+   a.budget+=amount;effective+=amount;
+   return {event:{type:'COLLAB_CHILD_BUDGET_REALLOCATED',taskId:t.id,fence:t.fence,agentId:a.id,parentId:parent.id,amount,inputTokens,parentReserve}};
+  });
+  return effective;
  }
  // Only Worker-side code can advance the request boundary. A committed
  // SUBMITTED marker means recovery must never blindly replay provider work.
@@ -102,7 +129,7 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
    if(t.pendingModel?.requestId!==body.requestId||t.pendingModel.round!==body.round||t.pendingModel.phase!=='SUBMITTED')throw fail('COLLAB_MODEL_SEQUENCE_INVALID');
    if(used>remaining(s,a))throw fail('COLLAB_BUDGET_EXCEEDED');
    a.used+=used;t.usedTokens=(t.usedTokens??0)+used;
-   t.modelRound=body.round;t.modelOutcome=outcome;t.lastModelReceipt={requestId:body.requestId,round:body.round,outcome,usedTokens:used};delete t.pendingModel;
+   t.modelRound=body.round;t.modelOutcome=outcome;t.lastModelReceipt={requestId:body.requestId,round:body.round,outcome,usedTokens:used,inputTokens:usage.input_tokens};delete t.pendingModel;
    return {event:{type:'COLLAB_MODEL_SETTLED',taskId:t.id,fence:t.fence,usedTokens:used}};
   });
  }
@@ -148,5 +175,5 @@ export function createBrowserRuntime({store,actorId,treeId,clock=Date.now}){
   const t=s.tasks.find(x=>x.id===scope.taskId);
   return {taskId:t.id,state:t.state,usedTokens:t.usedTokens??0};
  }
- return Object.freeze({claim,verify,validateScope,renew,beginModel,markModelSubmitted,rejectPreparedModel,finishModel,beginImage,advanceImage,complete});
+ return Object.freeze({claim,verify,validateScope,renew,beginModel,topUpPreparedModel,markModelSubmitted,rejectPreparedModel,finishModel,beginImage,advanceImage,complete});
 }
