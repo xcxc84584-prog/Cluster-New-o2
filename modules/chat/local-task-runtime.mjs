@@ -12,11 +12,12 @@ export function createLocalTaskRuntime({onState=()=>{},maxTasks=1}={}) {
   has(roomId){return tasks.has(roomId);},
   start({roomId,taskId}){
    if(closed||tasks.has(roomId)||tasks.size>=maxTasks||!roomId||!taskId||[...tasks.values()].some(t=>t.taskId===taskId))return null;
-   const slot={roomId,taskId,controller:new AbortController()};
+   const slot={roomId,taskId,controller:new AbortController(),paused:false};
    tasks.set(roomId,slot);report(slot,stateOf(slot));
    return Object.freeze({
     signal:slot.controller.signal,
     current:()=>!closed&&tasks.get(roomId)===slot,
+    isPaused:()=>slot.paused,
     finish(state){if(tasks.get(roomId)===slot){tasks.delete(roomId);report(slot,state);}},
    });
   },
@@ -24,6 +25,15 @@ export function createLocalTaskRuntime({onState=()=>{},maxTasks=1}={}) {
    const old=new Map([...tasks.values()].map(slot=>[slot,stateOf(slot)]));
    visible=Boolean(value);visibleRoom=roomId;
    for(const slot of tasks.values())if(old.get(slot)!==stateOf(slot))report(slot,stateOf(slot));
+  },
+  pause(roomId){
+   const slot=roomId===undefined&&tasks.size===1?tasks.values().next().value:tasks.get(roomId);
+   if(!slot||slot.controller.signal.aborted||slot.paused)return false;
+   slot.paused=true;report(slot,'PAUSING');return true;
+  },
+  isPaused(roomId){
+   const slot=roomId===undefined&&tasks.size===1?tasks.values().next().value:tasks.get(roomId);
+   return Boolean(slot?.paused);
   },
   cancel(roomId){
    const slot=roomId===undefined&&tasks.size===1?tasks.values().next().value:tasks.get(roomId);
