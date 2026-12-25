@@ -131,6 +131,7 @@ document.getElementById('btnDomProbe').onclick = () => {
                     ignore_https_errors=True,
                     accept_downloads=True,
                     viewport={"width": 1280, "height": 800},
+                    has_touch=True,
                     reduced_motion="reduce",
                 )
                 page = context.new_page()
@@ -221,24 +222,42 @@ document.getElementById('btnDomProbe').onclick = () => {
                 # Switch to Installed Modules and test malicious ZIP rejection.
                 group.locator("#extModulesNav").click()
                 expect(page.locator("#extModPanel")).to_be_visible()
-                page.locator("#extMountBtn").click()
+                page.set_viewport_size({"width": 390, "height": 800})
+                if page.locator("#explorerToggle").get_attribute("aria-expanded") == "true":
+                    page.locator("#explorerToggle").tap()
+                expect(page.locator("#explorerToggle")).to_have_attribute("aria-expanded", "false")
+                page.locator("#extMountBtn").tap()
                 expect(page.locator("#extMountDialog")).to_be_visible()
-                page.locator("#extZipInput").set_input_files(str(bad_zip_path))
+                # Exercise the actual mobile control, not the hidden input directly.
+                with page.expect_file_chooser(timeout=5000) as invalid_zip:
+                    page.locator("#extPickZip").tap()
+                assert invalid_zip.value.element.get_attribute("id") == "extZipInput"
+                invalid_zip.value.set_files(str(bad_zip_path))
                 expect(page.locator("#extMountStatus")).to_contain_text("PATH_TRAVERSAL")
 
                 # Install valid multi-capability ZIP v1.
-                page.locator("#extZipInput").set_input_files(str(v1_zip_path))
+                with page.expect_file_chooser(timeout=5000) as zip_choice:
+                    page.locator("#extPickZip").tap()
+                assert zip_choice.value.element.get_attribute("id") == "extZipInput"
+                zip_choice.value.set_files(str(v1_zip_path))
                 expect(page.locator("#extMountDialog")).to_be_hidden()
                 expect(page.locator("#extModList")).to_contain_text("demo-ui")
                 mod_entry = page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")
-                expect(mod_entry).to_be_visible()
+                expect(mod_entry).to_have_count(1)
 
                 # Also verify pure-CLI folder import (no HTML required, no sidebar entry added).
-                page.locator("#extMountBtn").click()
-                page.locator("#extFolderInput").set_input_files(str(folder_dir))
+                page.locator("#extMountBtn").tap()
+                with page.expect_file_chooser(timeout=5000) as folder_choice:
+                    page.locator("#extPickFolder").tap()
+                assert folder_choice.value.element.get_attribute("id") == "extFolderInput"
+                folder_choice.value.set_files(str(folder_dir))
                 expect(page.locator("#extMountDialog")).to_be_hidden()
                 expect(page.locator("#extModList")).to_contain_text("folder-cli")
                 assert page.locator("#extensionModuleNav [data-ext-module-id='folder-cli']").count() == 0
+
+                page.set_viewport_size({"width": 1280, "height": 800})
+                page.locator("#explorerToggle").click()
+                expect(mod_entry).to_be_visible()
 
                 # Open mounted UI extension inside opaque sandboxed iframe (PRD-33..35).
                 mod_entry.click()
@@ -332,7 +351,9 @@ document.getElementById('btnDomProbe').onclick = () => {
                 # Verify update permission escalation + rollback.
                 page.locator("#extModulesNav").click()
                 page.locator("#extMountBtn").click()
-                page.locator("#extZipInput").set_input_files(str(v2_zip_path))
+                with page.expect_file_chooser(timeout=5000) as update_choice:
+                    page.locator("#extPickZip").click()
+                update_choice.value.set_files(str(v2_zip_path))
                 expect(page.locator("#extMountDialog")).to_be_hidden()
                 expect(page.locator("#extModList")).to_contain_text("待核准權限")
                 page.locator("#extModList button", has_text="詳情").first.click()
@@ -357,7 +378,10 @@ document.getElementById('btnDomProbe').onclick = () => {
                 expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_have_count(0)
 
                 # Verify backup restore opens preview dialog with all privileged checkboxes unchecked by default.
-                page.locator("#extRestoreInput").set_input_files(str(backup_zip_path))
+                with page.expect_file_chooser(timeout=5000) as restore_choice:
+                    page.locator("#extRestoreBtn").click()
+                assert restore_choice.value.element.get_attribute("id") == "extRestoreInput"
+                restore_choice.value.set_files(str(backup_zip_path))
                 expect(page.locator("#extRestoreDialog")).to_be_visible()
                 assert not page.locator("#extRestoreApprovePerms").is_checked()
                 assert not page.locator("#extRestoreApplyPolicies").is_checked()

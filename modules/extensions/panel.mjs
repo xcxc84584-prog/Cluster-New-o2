@@ -159,8 +159,6 @@ export async function mountExtensionPanel(host,{
    </div>
    <div class="ext-scroll" id="extModList" tabindex="0"></div>
   </section>
-  <input type="file" id="extZipInput" accept=".zip,application/zip" hidden>
-  <input type="file" id="extFolderInput" webkitdirectory directory multiple hidden>
   <input type="file" id="extRestoreInput" accept=".zip,application/zip" hidden>
   <dialog class="ext-dialog" id="extPermDialog">
    <div class="ext-dialog-head"><h3 id="extPermTitle"></h3><span class="ext-dialog-hex" id="extPermHex">00</span><button type="button" class="ext-close" id="extPermClose"></button></div>
@@ -170,6 +168,10 @@ export async function mountExtensionPanel(host,{
    <div class="ext-dialog-actions"><button type="button" class="ext-btn" id="extPermCancel"></button><button type="button" class="ext-btn ext-btn-primary" id="extPermSave"></button></div>
   </dialog>
   <dialog class="ext-dialog" id="extMountDialog">
+   <!-- Keep picker targets inside the active modal: the shared interaction
+        guard rejects synthetic clicks outside the top-layer dialog. -->
+   <input type="file" id="extZipInput" accept=".zip,application/zip" hidden>
+   <input type="file" id="extFolderInput" webkitdirectory directory multiple hidden>
    <div class="ext-dialog-head"><h3 id="extMountTitle"></h3><button type="button" class="ext-close" id="extMountClose"></button></div>
    <p class="ext-dialog-desc" id="extMountHint"></p>
    <div class="ext-drop-grid">

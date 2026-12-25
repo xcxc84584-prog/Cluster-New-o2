@@ -123,6 +123,7 @@ export function createLargeDocumentController({
  let bomBytes=0;
  let baseFingerprint='';
  let indexController=null;
+ let indexTask=null;
  let activeSearchController=null;
 
  let windowStartByte=0;
@@ -251,7 +252,7 @@ export function createLargeDocumentController({
    indexController?.abort();
    const ctrl=new AbortController();
    indexController=ctrl;
-   void lineIndex.build({signal:ctrl.signal,onProgress:onIndexProgress}).catch(()=>{});
+   indexTask=lineIndex.build({signal:ctrl.signal,onProgress:onIndexProgress}).catch(()=>{});
   }
   log('LARGE_EDITOR_OPEN','SUCCESS',{duration_ms:Math.max(0,now()-started),attributes:{readonly,recoveredJournal,syntaxMode:win.syntaxMode}});
   return Object.freeze({
@@ -615,6 +616,7 @@ export function createLargeDocumentController({
 
  function cancelIndex(){
   indexController?.abort();
+  return indexTask;
  }
 
  function dispose(){

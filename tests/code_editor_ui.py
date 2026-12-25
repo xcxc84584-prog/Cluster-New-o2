@@ -512,7 +512,8 @@ window.verify25MbOpfs = async (filename) => {
   const lineBytes = enc.encode('export const row = "中文"; // 0123456789abcdefghij\\n').byteLength;
   const midOff = 199999 * lineBytes;
   const mid = await f.slice(Math.max(0, midOff - 4096), midOff + 4096).text();
-  return {size: f.size, head, hasMid: mid.includes('/*V11_MID*/')};
+  const exactMid = await f.slice(midOff + enc.encode('/*V11_HEAD*/').byteLength, midOff + enc.encode('/*V11_HEAD*//*V11_MID*/').byteLength).text();
+  return {size: f.size, head, hasMid: mid.includes('/*V11_MID*/'), exactMid};
 };
 window.cleanupOpfs = async (filename) => {
   const root = await navigator.storage.getDirectory();
@@ -610,8 +611,23 @@ def test_v1_1_large_opfs_and_bundles(browser):
         page.keyboard.insert_text('/*V11_HEAD*/')
         dlg.locator('#codev-goto').fill('200000')
         expect(dlg.locator('.cm-lineNumbers')).to_contain_text('200000', timeout=20000)
-        cm.focus()
+        # Confirm the async window jump and transfer focus through CodeMirror,
+        # whose native selection must match the positioned document before typing.
+        dlg.locator('#codev-goto').press('Enter')
+        expect(cm).to_be_focused(timeout=20000)
+        page.wait_for_function('''async () => {
+            const {EditorView} = await import('/assets/codemirror/core.mjs');
+            const view = EditorView.findFromDOM(document.querySelector('dialog.codev .cm-editor'));
+            const state = window.editor.getSessionState();
+            const selection = view.state.selection.main;
+            const line = view.state.doc.lineAt(selection.head);
+            return view.hasFocus && selection.empty && selection.head === line.from &&
+                state.windowStartLine + line.number - 1 === 200000;
+        }''')
         page.keyboard.insert_text('/*V11_MID*/')
+        expect(cm).to_contain_text('/*V11_MID*/')
+        # The edit journal must include both changes, not merely paint a DOM node.
+        page.wait_for_function('window.editor.getSessionState().totalBytes === 25000023')
         dlg.locator('#codev-search').fill('V11_HEAD')
         expect(dlg.locator('#codev-match-count')).to_contain_text('/1', timeout=20000)
         dlg.locator('#codev-save').click()
@@ -622,7 +638,8 @@ def test_v1_1_large_opfs_and_bundles(browser):
         verified = page.evaluate('f => window.verify25MbOpfs(f)', fname)
         assert verified['head'].startswith('/*V11_HEAD*/'), verified
         assert verified['hasMid'] is True, verified
-        assert verified['size'] > 25000000, verified
+        assert verified['size'] == 25000023, verified
+        assert verified['exactMid'] == '/*V11_MID*/', verified
 
         page.evaluate('f => window.cleanupOpfs(f)', fname)
         assert not errors, errors
