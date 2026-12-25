@@ -119,6 +119,129 @@ FIXTURE = r"""(() => {
    return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
   }
 
+  if (state.mode === 'dynamic_live_adopt' && body.round === 1) {
+   const c1 = { index: 0, id: 'call_ad_1', function: { name: 'wps', arguments: JSON.stringify({ command: 'wps direct system status' }) } };
+   const c2 = { index: 1, id: 'call_ad_2', function: { name: 'wps', arguments: JSON.stringify({ command: 'wps direct mount list' }) } };
+   return new Response(sse([
+    { choices: [{ delta: { tool_calls: [c1, c2] }, finish_reason: 'tool_calls' }], providerItems: [
+     { type: 'function_call', id: 'fc_ad_1', call_id: 'call_ad_1', name: 'wps', arguments: c1.function.arguments },
+     { type: 'function_call', id: 'fc_ad_2', call_id: 'call_ad_2', name: 'wps', arguments: c2.function.arguments },
+    ] },
+    { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
+    '[DONE]',
+   ]), { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  if (state.mode === 'dynamic_live_adopt' && body.round === 2) {
+   const enc = new TextEncoder();
+   const stream = new ReadableStream({
+    start(ctrl) {
+     ctrl.enqueue(enc.encode(sse([{ choices: [{ delta: { content: 'Advancing...' } }] }])));
+     state.finishAdoptR2 = () => {
+      const c3 = { index: 0, id: 'call_ad_3', function: { name: 'wps', arguments: JSON.stringify({ command: 'wps direct system status' }) } };
+      ctrl.enqueue(enc.encode(sse([
+       { choices: [{ delta: { tool_calls: [c3] }, finish_reason: 'tool_calls' }], providerItems: [
+        { type: 'function_call', id: 'fc_ad_3', call_id: 'call_ad_3', name: 'wps', arguments: c3.function.arguments },
+       ] },
+       { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
+       '[DONE]',
+      ])));
+      ctrl.close();
+     };
+    },
+   });
+   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  if (state.mode === 'dynamic_live_adopt' && body.round === 3) {
+   const enc = new TextEncoder();
+   const stream = new ReadableStream({
+    start(ctrl) {
+     ctrl.enqueue(enc.encode(sse([{ choices: [{ delta: { content: 'Evaluating...' } }] }])));
+     setTimeout(() => {
+      const c4 = { index: 0, id: 'call_ad_4', function: { name: 'wps', arguments: JSON.stringify({ command: 'wps direct mount list' }) } };
+      ctrl.enqueue(enc.encode(sse([
+       { choices: [{ delta: { tool_calls: [c4] }, finish_reason: 'tool_calls' }], providerItems: [
+        { type: 'function_call', id: 'fc_ad_4', call_id: 'call_ad_4', name: 'wps', arguments: c4.function.arguments },
+       ] },
+       { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
+       '[DONE]',
+      ])));
+      ctrl.close();
+     }, 400);
+    },
+   });
+   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  if (state.mode === 'dynamic_live_adopt' && body.round === 4) {
+   const enc = new TextEncoder();
+   const stream = new ReadableStream({
+    start(ctrl) {
+     ctrl.enqueue(enc.encode(sse([{ choices: [{ delta: { content: 'Recalibrating...' } }] }])));
+     state.finishAdoptR4 = () => {
+      ctrl.enqueue(enc.encode(sse([
+       { choices: [{ delta: { content: ' Adopted and complete.' }, finish_reason: 'stop' }] },
+       { usage: { prompt_tokens: 12, completion_tokens: 6 }, choices: [] },
+       '[DONE]',
+      ])));
+      ctrl.close();
+     };
+    },
+   });
+   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  if (state.mode === 'dynamic_rework' && body.round === 1) {
+   const c1 = { index: 0, id: 'call_rw_1', function: { name: 'wps', arguments: JSON.stringify({ command: 'wps direct system status' }) } };
+   return new Response(sse([
+    { choices: [{ delta: { tool_calls: [c1] }, finish_reason: 'tool_calls' }], providerItems: [
+     { type: 'function_call', id: 'fc_rw_1', call_id: 'call_rw_1', name: 'wps', arguments: c1.function.arguments },
+    ] },
+    { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
+    '[DONE]',
+   ]), { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  if (state.mode === 'dynamic_rework' && body.round === 2) {
+   const enc = new TextEncoder();
+   const stream = new ReadableStream({
+    start(ctrl) {
+     ctrl.enqueue(enc.encode(sse([{ choices: [{ delta: { content: 'Checking...' } }] }])));
+     setTimeout(() => {
+      const c2 = { index: 0, id: 'call_rw_2', function: { name: 'wps', arguments: JSON.stringify({ command: 'wps direct validate fixture' }) } };
+      ctrl.enqueue(enc.encode(sse([
+       { choices: [{ delta: { tool_calls: [c2] }, finish_reason: 'tool_calls' }], providerItems: [
+        { type: 'function_call', id: 'fc_rw_2', call_id: 'call_rw_2', name: 'wps', arguments: c2.function.arguments },
+       ] },
+       { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
+       '[DONE]',
+      ])));
+      ctrl.close();
+     }, 500);
+    },
+   });
+   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
+  if (state.mode === 'dynamic_rework' && body.round === 3) {
+   const enc = new TextEncoder();
+   const stream = new ReadableStream({
+    start(ctrl) {
+     ctrl.enqueue(enc.encode(sse([{ choices: [{ delta: { content: 'Reworking...' } }] }])));
+     state.finishReworkR2 = () => {
+      ctrl.enqueue(enc.encode(sse([
+       { choices: [{ delta: { content: ' Fixed.' }, finish_reason: 'stop' }] },
+       { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
+       '[DONE]',
+      ])));
+      ctrl.close();
+     };
+    },
+   });
+   return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
+  }
+
   return new Response(sse([
    { choices: [{ delta: { content: 'Fixture OK' }, finish_reason: 'stop' }] },
    { usage: { prompt_tokens: 10, completion_tokens: 5 }, choices: [] },
@@ -396,10 +519,81 @@ def main():
             expect(f.locator("#taskProgressPct")).to_have_text("57%")
             expect(f.locator("#composerCard")).to_have_attribute("data-starlight", "paused")
             expect(f.locator("[data-cancel-paused='true']")).to_be_visible()
+            # Ensure PAUSED progress does not creep while idle.
+            page.wait_for_timeout(600)
+            expect(f.locator("#taskProgressPct")).to_have_text("57%")
             # Cancel paused fixture cleanly and verify bar hides.
             f.locator("[data-cancel-paused='true']").click()
             expect(f.locator("#taskProgressWrap")).to_be_hidden()
             print("V18 S4: PAUSED progress freeze, reload restore, and cancel OK")
+
+            # 7b. Dynamic recalibration (PR-08): adopted live follow-up retreat, validation rework retreat,
+            # long stall ceiling (< 50%, never 99%), and zero extra /api/v1/chat requests during animation.
+            page.emulate_media(reduced_motion="no-preference")
+            f.locator("body").evaluate("""() => {
+              const doc = document;
+              const log = { dirs: [], pcts: [] };
+              window.__dynLog = log;
+              const wrap = doc.getElementById('taskProgressWrap');
+              const pct = doc.getElementById('taskProgressPct');
+              const record = () => {
+                if (wrap.dataset.direction) log.dirs.push(wrap.dataset.direction);
+                const v = parseInt(pct.textContent, 10);
+                if (Number.isFinite(v)) log.pcts.push(v);
+              };
+              const mo = new MutationObserver(record);
+              mo.observe(wrap, { attributes: true, attributeFilter: ['data-direction', 'data-state'] });
+              mo.observe(pct, { childList: true, characterData: true, subtree: true });
+              window.__dynObserver = mo;
+            }""")
+
+            # 7b-1. Long stall stays bounded well below 99% and sends zero extra API calls while animating.
+            reqs_before = page.evaluate("() => v18Fixture.modelRequests.length")
+            page.evaluate("() => { v18Fixture.mode = 'slow_text'; }")
+            f.locator("#msg").fill("Long stall check")
+            f.locator("#send").click()
+            expect(f.locator("#taskProgressWrap")).to_be_visible()
+            page.wait_for_timeout(1200)
+            stall_pct = int(f.locator("#taskProgressPct").inner_text().rstrip("%"))
+            assert stall_pct < 45, f"long stall crept too high: {stall_pct}%"
+            assert page.evaluate("() => v18Fixture.modelRequests.length") == reqs_before + 1
+            page.evaluate("() => { v18Fixture.mode = 'single'; v18Fixture.finishSlowText?.(); }")
+            expect(f.locator("#taskProgressWrap")).to_be_hidden()
+
+            # 7b-2. Validation rework (REVIEW_REQUIRED / validate error) smoothly retreats and reverses starlight.
+            f.locator("body").evaluate("() => { window.__dynLog.dirs.length = 0; window.__dynLog.pcts.length = 0; }")
+            page.evaluate("() => { v18Fixture.mode = 'dynamic_rework'; }")
+            f.locator("#msg").fill("Run and validate rework")
+            f.locator("#send").click()
+            page.wait_for_function("() => typeof v18Fixture.finishReworkR2 === 'function'")
+            page.wait_for_timeout(750)
+            rw_log = f.locator("body").evaluate("() => ({ dirs: window.__dynLog.dirs.slice(), pcts: window.__dynLog.pcts.slice() })")
+            assert "reverse" in rw_log["dirs"], f"expected reverse starlight on rework, got {rw_log}"
+            page.evaluate("() => { v18Fixture.finishReworkR2?.(); }")
+            expect(f.locator("#taskProgressWrap")).to_be_hidden()
+
+            # 7b-3. Adopted live requirement smoothly retreats and reverses starlight, then completes to hide.
+            f.locator("body").evaluate("() => { window.__dynLog.dirs.length = 0; window.__dynLog.pcts.length = 0; }")
+            page.evaluate("() => { v18Fixture.mode = 'dynamic_live_adopt'; }")
+            f.locator("#msg").fill("Start adopt test")
+            f.locator("#send").click()
+            page.wait_for_function("() => typeof v18Fixture.finishAdoptR2 === 'function'")
+            page.wait_for_timeout(350)
+            pct_pre_queue = int(f.locator("#taskProgressPct").inner_text().rstrip("%"))
+            f.locator("#msg").fill("New adopted scope requirement")
+            f.locator("#send").click()
+            expect(f.locator(".msgrow.self").last).to_have_attribute("data-live-status", "PENDING")
+            pct_post_queue = int(f.locator("#taskProgressPct").inner_text().rstrip("%"))
+            assert pct_post_queue >= pct_pre_queue, f"unadopted queue dropped pct: {pct_pre_queue} -> {pct_post_queue}"
+            page.evaluate("() => { v18Fixture.finishAdoptR2?.(); }")
+            page.wait_for_function("() => typeof v18Fixture.finishAdoptR4 === 'function'")
+            page.wait_for_timeout(750)
+            ad_log = f.locator("body").evaluate("() => ({ dirs: window.__dynLog.dirs.slice(), pcts: window.__dynLog.pcts.slice() })")
+            assert "reverse" in ad_log["dirs"], f"expected reverse starlight on live requirement adoption, got {ad_log}"
+            page.evaluate("() => { v18Fixture.finishAdoptR4?.(); }")
+            expect(f.locator("#taskProgressWrap")).to_be_hidden()
+            f.locator("body").evaluate("() => { window.__dynObserver?.disconnect(); }")
+            print("Dynamic Progress PR-08: stall cap, rework retreat, live adoption retreat OK")
 
             # 8. Send failure retains draft & pending attachments (runs last since IDB failure flags storageFailed).
             f.locator("#msg").fill("Keep me on failure")

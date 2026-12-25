@@ -295,3 +295,35 @@ export const LPS_POLICY=Object.freeze({
  defaultLocalPort:8765,
  blockedPorts:Object.freeze([1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080]),
 });
+
+// Dynamic progress recalibration & starlight policy (Standard 11, PR-07).
+// Zero AI token, DB table, or Worker API overhead; shared verbatim by browser and tests.
+export const PROGRESS_POLICY=Object.freeze({
+ schemaVersion:2,
+ starlightK:9.0,
+ minPeriodSec:1.2,
+ maxPeriodSec:8.0,
+ defaultPeriodSec:3.0,
+ rateTransitionMs:400,
+ retreatDurationMs:600,
+ forwardDurationMs:280,
+ mergeThresholdPct:2.0,
+ majorChangePct:5.0,
+ minDisplayVelocity:0.05,
+ maxUnverifiedAdvancePct:14,
+ idleDecayHalfLifeSec:12,
+ asymptoteThresholdPct:85,
+ hardCapPct:99,
+ completeHideMs:320,
+ weights:Object.freeze({
+  initialTask:100,
+  modelRound:20,
+  toolDefault:20,
+  liveAdoption:40,
+  reworkDefault:25,
+  collabSubtask:30,
+  maxTrackedUnits:512,
+ }),
+ maxDedupEntries:512,
+});
+

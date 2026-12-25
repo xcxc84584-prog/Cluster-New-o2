@@ -119,9 +119,10 @@ body[data-keyboard-open=true] #msg{max-height:clamp(46px,22dvh,120px)}
 .composer-shell{display:flex;flex-direction:column;gap:6px;min-inline-size:0;max-inline-size:100%}
 .task-progress-wrap{position:relative;padding-inline:4px;min-inline-size:0}
 .task-progress-bar{position:relative;height:14px;border-radius:999px;background:color-mix(in srgb,var(--soft) 85%,var(--bg));border:1px solid color-mix(in srgb,var(--line) 65%,transparent);overflow:hidden;display:flex;align-items:center;justify-content:center}
-.task-progress-fill{position:absolute;inset:0 auto 0 0;width:0%;border-radius:999px;overflow:hidden;background:linear-gradient(90deg,color-mix(in srgb,var(--accent,var(--ink)) 78%,var(--bg)),var(--accent,var(--ink)) 62%,color-mix(in srgb,var(--accent,var(--ink)) 70%,var(--ink)));transition:width .24s var(--ease)}
+.task-progress-fill{position:absolute;inset:0 auto 0 0;width:0%;border-radius:999px;overflow:hidden;background:linear-gradient(90deg,color-mix(in srgb,var(--accent,var(--ink)) 78%,var(--bg)),var(--accent,var(--ink)) 62%,color-mix(in srgb,var(--accent,var(--ink)) 70%,var(--ink)))}
 .task-progress-shimmer{position:absolute;inset:0;background:linear-gradient(100deg,transparent 0%,color-mix(in srgb,var(--surface) 45%,transparent) 48%,color-mix(in srgb,var(--bg) 72%,transparent) 54%,transparent 100%);transform:translateX(-110%);opacity:0;pointer-events:none}
 .task-progress-wrap[data-state=running] .task-progress-shimmer{opacity:.85;animation:v18shimmer 2.1s linear infinite}
+.task-progress-wrap[data-state=running][data-direction=reverse] .task-progress-shimmer{animation-direction:reverse}
 .task-progress-wrap[data-state=paused] .task-progress-shimmer{opacity:.35;animation:none}
 .task-progress-wrap[data-state=complete] .task-progress-fill{width:100%!important;transition:width .16s var(--ease)}
 .task-progress-pct{position:relative;z-index:1;font-size:10px;line-height:1;font-weight:700;font-variant-numeric:tabular-nums;padding:1px 6px;border-radius:999px;color:var(--ink);background:color-mix(in srgb,var(--surface) 90%,var(--bg));box-shadow:0 0 0 1px color-mix(in srgb,var(--line) 35%,transparent);pointer-events:none}
@@ -246,7 +247,7 @@ import {createChatLinker} from "./linker.mjs";
 import {createBrowserCollabRunner} from "../collab/agent-executor.mjs";
 import {createLocalTaskRuntime} from './local-task-runtime.mjs';
 import {createLiveQueue,buildInjectedUserTurn,LIVE_QUEUE_STATUS} from './live-queue.mjs';
-import {createProgressController,computeStarlightSpeed,interpolateRate,isProgressVisible,isStarlightActive,PROGRESS_STATUS,STARLIGHT_POLICY} from './progress-engine.mjs';
+import {createProgressController,computeStarlightSpeed,interpolateRate,isProgressVisible,isStarlightActive,shouldApplySnapshot,PROGRESS_POLICY,PROGRESS_STATUS,STARLIGHT_POLICY} from './progress-engine.mjs';
 import {prepareUserAttachmentContent} from './ai-io-processor/model-attachments.mjs';
 import {createRoomReplica} from './room-replica.mjs';
 import {createChatHistory} from "./history.mjs";
@@ -1362,8 +1363,11 @@ function applyRoomReplica(snapshot){
   messages=[...items.values()].sort((a,b)=>a._seq-b._seq);
  }else{markdownCache.clear();messages=snapshot.messages;olderCursor=snapshot.older;chatWindowEnd=null;}
  favoriteFiles=roomState.favoriteFiles||[];
+ const prevProgress=log?.progress||null;
  const sameRun=log?.id&&log.id===roomState.run?.id;
- log=roomState.run;archivedRuns[chatId]=roomState.archivedRuns||[];
+ log=roomState.run;
+ if(sameRun&&prevProgress&&!shouldApplySnapshot(prevProgress,log?.progress))log.progress=prevProgress;
+ archivedRuns[chatId]=roomState.archivedRuns||[];
  if(!sameRun)collapsed=log?.state!==0;
  if(replicaMessage!==2)replicaMessage=0;
  syncChatName();renderReplicaComposer();syncProgressFromRun();if(view!=='chat'){if(libraryChanged){resetLibrary();void loadLibrary();}}else{renderMessages();w.scrollTop=tail?w.scrollHeight:top;}
@@ -2047,8 +2051,15 @@ const progressVisual=(()=>{
  const wrap=$('taskProgressWrap'),bar=$('taskProgressBar'),fill=$('taskProgressFill'),pct=$('taskProgressPct'),star=$('taskProgressStar');
  const card=$('composerCard'),rim=$('composerRim'),glow=$('composerRimGlow'),comet=$('composerRimComet');
  const reducedMotion=()=>Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
- let activeCtrl=null,raf=null,hideTimer=null,lastInt=-1,lastPerimeter=0,cometAnim=null,glowAnim=null,lastLap=0;
+ const CYCLE_MS=PROGRESS_POLICY.defaultPeriodSec*1000,ANCHOR_MS=1000*CYCLE_MS;
+ let activeCtrl=null,raf=null,hideTimer=null,lastInt=-1,lastPerimeter=0,cometAnim=null,glowAnim=null,lastLap=1000;
  let curRate=1,fromRate=1,targetRate=1,rateStartAt=0,animState='hidden';
+ const setDirection=dir=>{
+  const label=dir>0?'forward':dir<0?'reverse':'idle';
+  if(wrap.dataset.direction!==label)wrap.dataset.direction=label;
+  if(card.dataset.starlightDir!==label)card.dataset.starlightDir=label;
+ };
+ const clearDirection=()=>{delete wrap.dataset.direction;delete card.dataset.starlightDir;};
  const setPct=value=>{
   const safe=Math.max(0,Math.min(100,Number.isFinite(value)?value:0));
   const rounded=Math.round(safe);
@@ -2062,22 +2073,22 @@ const progressVisual=(()=>{
  const stopAnims=()=>{
   if(raf!==null){cancelAnimationFrame(raf);raf=null;}
   try{cometAnim?.cancel();}catch{}try{glowAnim?.cancel();}catch{}
-  cometAnim=null;glowAnim=null;lastLap=0;animState='hidden';
+  cometAnim=null;glowAnim=null;lastLap=1000;animState='hidden';
  };
  const ensureAnims=perimeter=>{
   if(!perimeter||reducedMotion()||typeof comet.animate!=='function')return;
   if(cometAnim&&Math.abs(perimeter-lastPerimeter)<4)return;
   lastPerimeter=perimeter;
-  const oldProgress=(cometAnim&&typeof cometAnim.currentTime==='number')?(cometAnim.currentTime%3000)/3000:0;
+  const oldTime=(cometAnim&&typeof cometAnim.currentTime==='number')?cometAnim.currentTime:ANCHOR_MS;
+  const phaseMs=((oldTime%CYCLE_MS)+CYCLE_MS)%CYCLE_MS;
   try{cometAnim?.cancel();}catch{}try{glowAnim?.cancel();}catch{}
   const frames=[{strokeDashoffset:'0'},{strokeDashoffset:String(-perimeter)}];
-  const opts={duration:STARLIGHT_POLICY.defaultPeriodSec*1000,iterations:Infinity,easing:'linear'};
+  const opts={duration:CYCLE_MS,iterations:Infinity,easing:'linear'};
   cometAnim=comet.animate(frames,opts);
   glowAnim=glow.animate(frames,opts);
-  if(oldProgress>0){
-   const offsetMs=oldProgress*STARLIGHT_POLICY.defaultPeriodSec*1000;
-   cometAnim.currentTime=offsetMs;glowAnim.currentTime=offsetMs;
-  }
+  const seedTime=ANCHOR_MS+phaseMs;
+  cometAnim.currentTime=seedTime;glowAnim.currentTime=seedTime;
+  lastLap=Math.floor(seedTime/CYCLE_MS);
   cometAnim.playbackRate=curRate;glowAnim.playbackRate=curRate;
  };
  syncComposerRimGeometry=()=>{
@@ -2115,20 +2126,31 @@ const progressVisual=(()=>{
   if(disposed||!activeCtrl||animState!=='running')return;
   const tick=activeCtrl.tick(Date.now());
   setPct(tick.progress);
-  if(tick.speed.active){
-   setTargetRate(tick.speed.playbackRate);
-   curRate=interpolateRate(fromRate,targetRate,nowMs-rateStartAt,STARLIGHT_POLICY.transitionMs);
-   if(cometAnim){
-    if(cometAnim.playState==='paused')cometAnim.play();
-    if(glowAnim&&glowAnim.playState==='paused')glowAnim.play();
-    cometAnim.playbackRate=curRate;
-    if(glowAnim)glowAnim.playbackRate=curRate;
-    const lap=Math.floor((Number(cometAnim.currentTime)||0)/(STARLIGHT_POLICY.defaultPeriodSec*1000));
-    if(lap>lastLap){lastLap=lap;flashStar();}
-   }
-  }else{
+  const nextSigned=tick.speed.active?tick.speed.signedRate:0;
+  setDirection(tick.direction);
+  setTargetRate(nextSigned);
+  curRate=interpolateRate(fromRate,targetRate,nowMs-rateStartAt,PROGRESS_POLICY.rateTransitionMs);
+  if(Math.abs(curRate)<0.03&&nextSigned===0){
    curRate=0;
    try{cometAnim?.pause();glowAnim?.pause();}catch{}
+  }else if(cometAnim){
+   if(cometAnim.playState==='paused')cometAnim.play();
+   if(glowAnim&&glowAnim.playState==='paused')glowAnim.play();
+   cometAnim.playbackRate=curRate;
+   if(glowAnim)glowAnim.playbackRate=curRate;
+   const curTime=Number(cometAnim.currentTime);
+   if(Number.isFinite(curTime)){
+    if(curTime<100*CYCLE_MS||curTime>10000*CYCLE_MS){
+     const wrapped=ANCHOR_MS+(((curTime%CYCLE_MS)+CYCLE_MS)%CYCLE_MS);
+     cometAnim.currentTime=wrapped;
+     if(glowAnim)glowAnim.currentTime=wrapped;
+     lastLap=Math.floor(wrapped/CYCLE_MS);
+    }else{
+     const lap=Math.floor(curTime/CYCLE_MS);
+     if(lap>lastLap){lastLap=lap;flashStar();}
+     else if(lap<lastLap){lastLap=lap;}
+    }
+   }
   }
   raf=requestAnimationFrame(loop);
  };
@@ -2138,33 +2160,34 @@ const progressVisual=(()=>{
   const st=ctrl?.status||PROGRESS_STATUS.IDLE;
   if(!ctrl||!isProgressVisible(st)){
    stopAnims();
-   wrap.hidden=true;delete wrap.dataset.state;delete card.dataset.starlight;
+   wrap.hidden=true;delete wrap.dataset.state;delete card.dataset.starlight;clearDirection();
    return;
   }
   wrap.hidden=false;
   if(st===PROGRESS_STATUS.RUNNING){
    wrap.dataset.state='running';card.dataset.starlight='running';animState='running';
-   setPct(ctrl.display);
+   const tick=ctrl.tick(Date.now());
+   setPct(tick.progress);setDirection(tick.direction);
    syncComposerRimGeometry();
    if(cometAnim){try{cometAnim.play();glowAnim?.play();}catch{}}
    if(raf===null)raf=requestAnimationFrame(loop);
   }else if(st===PROGRESS_STATUS.PAUSED||st===PROGRESS_STATUS.AWAITING_AUTH){
    if(raf!==null){cancelAnimationFrame(raf);raf=null;}
    wrap.dataset.state='paused';card.dataset.starlight='paused';animState='paused';
-   setPct(ctrl.display);
+   setPct(ctrl.display);setDirection(0);
    syncComposerRimGeometry();
    try{cometAnim?.pause();glowAnim?.pause();}catch{}
   }else if(st===PROGRESS_STATUS.COMPLETED){
    stopAnims();
-   wrap.dataset.state='complete';delete card.dataset.starlight;
+   wrap.dataset.state='complete';delete card.dataset.starlight;clearDirection();
    setPct(100);
-   hideTimer=setTimeout(()=>{hideTimer=null;if(!disposed&&animState==='hidden'&&wrap.dataset.state==='complete'){wrap.hidden=true;delete wrap.dataset.state;}},reducedMotion()?0:320);
+   hideTimer=setTimeout(()=>{hideTimer=null;if(!disposed&&animState==='hidden'&&wrap.dataset.state==='complete'){wrap.hidden=true;delete wrap.dataset.state;}},reducedMotion()?0:PROGRESS_POLICY.completeHideMs);
   }
  };
  return Object.freeze({
   sync:applyVisual,
-  refresh(){if(activeCtrl&&animState==='running')setPct(activeCtrl.display);},
-  dispose(){clearHide();stopAnims();activeCtrl=null;wrap.hidden=true;delete wrap.dataset.state;delete card.dataset.starlight;},
+  refresh(){if(activeCtrl&&animState==='running'){const tick=activeCtrl.tick(Date.now());setPct(tick.progress);setDirection(tick.direction);}},
+  dispose(){clearHide();stopAnims();activeCtrl=null;wrap.hidden=true;delete wrap.dataset.state;delete card.dataset.starlight;clearDirection();},
  });
 })();
 syncProgressFromRun=()=>{
@@ -2542,7 +2565,13 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
  const setCarryStatus=status=>{if(!carrySet.size)return;for(const m of messages)if(m.liveInjectionId&&carrySet.has(m.liveInjectionId))m.liveInjectionStatus=status;};
  if(carrySet.size)setCarryStatus(LIVE_QUEUE_STATUS.DELIVERED);
  const liveQueue=createLiveQueue(resume&&Array.isArray(log.liveQueue)?log.liveQueue:[],{taskId:runId,roomId:id});
- const progress=createProgressController(resume&&log.progress?log.progress:null);
+ const progress=createProgressController(resume&&log.progress?log.progress:null,{
+  taskId:runId,
+  reducedMotion:Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches),
+  onCalibration:evt=>{
+   try{host?.audit?.({plugin_id:'chat',task_id:'progress.calibrate',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:'CHAT_PROGRESS_CALIBRATED',status:'INFO',message:'Progress recalibrated.',attributes:{source:'modules/chat/panel.html',...evt}});}catch{}
+  },
+ });
  if(resume&&log.progress)progress.resume();else progress.start();
  log.liveQueue=liveQueue.snapshot();log.progress=progress.snapshot();
 
@@ -2582,6 +2611,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),
   audit:host.audit,profileSnapshot,guard:needsRoom,onEvent:event=>{
    if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
+   if(event.type==='collabProgress'){progress.onCollabTaskEvent(event);run.progress=progress.snapshot();if(foreground())progressVisual.refresh();return;}
    if(event.type==='usage'&&event.usage){const u=event.usage;entry.usage.push([new Date().toISOString(),String(event.model).replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128),u.input,u.output,u.cached]);run.tokens=(run.tokens||0)+u.input+u.output;persist();}
   },
  }):null;
@@ -2640,9 +2670,14 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   isPauseRequested:()=>localTaskRuntime.isPaused(id),
   hasLiveInjection:()=>liveQueue.hasPending(),
   drainLiveInjection:drainLiveBatch,
-  onLiveInjectionState:({batchId,status,errorCode})=>{
+  onLiveInjectionState:({batchId,status,errorCode,count})=>{
    if(status==='ACKNOWLEDGED')liveQueue.markAcknowledged(batchId);
-   else if(status==='ADOPTED')liveQueue.markAdopted(batchId);
+   else if(status==='ADOPTED'){
+    liveQueue.markAdopted(batchId);
+    progress.onLiveRequirementAdopted({batchId,count:count??1});
+    run.progress=progress.snapshot();
+    if(foreground())progressVisual.refresh();
+   }
    else if(status==='FAILED')liveQueue.markFailed(batchId,errorCode);
    syncLiveMessageStatus(batchId,status);
   },
@@ -2654,8 +2689,10 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   if(event.type==='snapshot'){run.snapshot=event.snapshot;persist();}
   if(event.type==='progress'){
    if(event.event==='round_start')progress.onRoundStart(event.round);
-   else if(event.event==='tool_start')progress.onToolStart({index:event.index,total:event.total,op:event.op});
-   else if(event.event==='tool_end')progress.onToolEnd({ok:event.ok});
+   else if(event.event==='tools_planned')progress.onToolsPlanned(event.calls);
+   else if(event.event==='tool_start')progress.onToolStart({callId:event.callId,index:event.index,total:event.total,op:event.op});
+   else if(event.event==='tool_end')progress.onToolEnd({callId:event.callId,index:event.index,ok:event.ok,needsRework:event.needsRework,unknownOutcome:event.unknownOutcome});
+   else if(event.event==='tool_deferred')progress.onToolDeferred({callId:event.callId,reason:event.reason});
    else if(event.event==='injection_drained')progress.onLiveInjectionReceived();
    run.progress=progress.snapshot();
    if(foreground())progressVisual.refresh();
@@ -2674,7 +2711,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
    if(event.data?.intermediate&&r.state!=='running')return;
     Object.assign(r,event.data||{});
     if(event.data?.intermediate){
-     if(Number.isFinite(event.data.done)&&Number.isFinite(event.data.total)&&event.data.total>0)progress.onToolProgress({done:event.data.done,total:event.data.total});
+     if(Number.isFinite(event.data.done)&&Number.isFinite(event.data.total)&&event.data.total>0)progress.onToolProgress({callId:event.id,done:event.data.done,total:event.data.total});
      defer();
      if(!foreground())return;
      dirtyActivity.add(r);
