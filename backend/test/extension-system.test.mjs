@@ -4,14 +4,14 @@ import {deflateRawSync} from 'node:zlib';
 import {makeWorker} from '../src/index.mjs';
 import {EXTENSION_ASSET_PATHS} from '../src/extension-assets.mjs';
 import {EXTENSION_POLICY} from '../../modules/core/ai-main-core.mjs';
-import {createApiRegistry,registerCoreExtensionApis} from '../../modules/extensions/api-registry.mjs';
+import {createApiRegistry,registerCoreExtensionApis,SUPPORTED_SCHEMA_KEYWORDS} from '../../modules/extensions/api-registry.mjs';
 import {parseZipArchive,readFolderEntries} from '../../modules/extensions/zip-reader.mjs';
 import {validateExtensionManifest} from '../../modules/extensions/manifest.mjs';
-import {createMemoryExtensionStorage} from '../../modules/extensions/storage.mjs';
-import {bundleExtensionUiHtml} from '../../modules/extensions/bundler.mjs';
+import {createMemoryExtensionStorage,classifyStorageError} from '../../modules/extensions/storage.mjs';
+import {bundleExtensionUiHtml,bundleHeadlessRunnerHtml} from '../../modules/extensions/bundler.mjs';
 import {createExtensionManager} from '../../modules/extensions/runtime.mjs';
 import {createCommandCore} from '../../modules/command-core/index.mjs';
-import {parse,getExtensionCommands,unregisterExtensionCommands} from '../../modules/command-core/registry.mjs';
+import {parse,getExtensionCommands,registerExtensionCommands,validateExtensionCommands,unregisterExtensionCommands} from '../../modules/command-core/registry.mjs';
 
 const encoder=new TextEncoder();
 const crcTable=Uint32Array.from({length:256},(_,v)=>{
@@ -469,5 +469,369 @@ test('Worker serves extension assets and sets opaque sandbox CSP on sandbox-fram
    assert.ok(csp.includes("connect-src 'none'"));
    assert.ok(csp.includes("frame-ancestors 'self'"));
   }
+ }
+});
+
+test('Hardening: cross-tab revoke without BroadcastChannel, permissionRevision mismatch, and CLI uninstall abort (PRD-01..03, 18)',async()=>{
+ unregisterExtensionCommands('rev-ext');
+ const store=createMemoryExtensionStorage();
+ const audits=[];
+ const headless=async({callKind,targetName,api})=>{
+  if(callKind==='cli'&&targetName==='write-twice'){
+   const first=await api.invoke('storage.local.write',{key:'k',value:'v1'});
+   return {first,api};
+  }
+  return {ok:true};
+ };
+ const mgrA=createExtensionManager({actorId:'u-rev',storage:store,broadcastChannelFactory:()=>null,headlessExecutor:headless,audit:e=>audits.push(e)});
+ const mgrB=createExtensionManager({actorId:'u-rev',storage:store,broadcastChannelFactory:()=>null,headlessExecutor:headless});
+ await mgrA.init();
+ await mgrB.init();
+ await mgrA.registry.setApiPolicy('storage.local.write','04');
+ const manifest={
+  schema_version:1,id:'rev-ext',name:'Rev Ext',version:'1.0.0',
+  permissions:['extension.self.info','storage.local.write','storage.local.read'],
+  capabilities:{cli:[{action:'run',handler:'cli.mjs',description:'Run'},{action:'write-twice',handler:'cli.mjs',description:'Write'}]},
+ };
+ await mgrA.installFromZip(makeZip([
+  {path:'manifest.json',content:JSON.stringify(manifest)},
+  {path:'cli.mjs',content:'export default async()=>({});'},
+ ]),{approveInitialPermissions:true});
+
+ // mgrB revokes storage.local.write policy with NO BroadcastChannel.
+ await mgrB.registry.setApiPolicy('storage.local.write','00');
+ await assert.rejects(
+  ()=>mgrA.invokeCli({moduleId:'rev-ext',extAction:'write-twice',args:{}}),
+  e=>e.code==='PERMISSION_DENIED',
+ );
+
+ // Re-enable policy, then test live permissionRevision mismatch inside an active headless session.
+ await mgrB.registry.setApiPolicy('storage.local.write','04');
+ let capturedApi=null;
+ const mgrC=createExtensionManager({
+  actorId:'u-rev',
+  storage:store,
+  broadcastChannelFactory:()=>null,
+  headlessExecutor:async({api})=>{
+   capturedApi=api;
+   await mgrB.revokePermissions('rev-ext',['storage.local.write']);
+   return api.invoke('storage.local.write',{key:'x',value:'blocked'});
+  },
+ });
+ await mgrC.init();
+ await assert.rejects(
+  ()=>mgrC.invokeCli({moduleId:'rev-ext',extAction:'run',args:{}}),
+  e=>e.code==='PERMISSION_REVISION_MISMATCH'||e.code==='SESSION_REVOKED',
+ );
+ assert.ok(capturedApi);
+
+ // Cross-tab uninstall immediately aborts CLI invocation even without BroadcastChannel.
+ await mgrB.uninstallModule('rev-ext');
+ await assert.rejects(
+  ()=>mgrA.invokeCli({moduleId:'rev-ext',extAction:'run',args:{}}),
+  e=>e.code==='MODULE_DISABLED',
+ );
+ assert.ok(audits.some(e=>e.attributes?.actor_id==='u-rev'&&e.attributes?.operation_id));
+ mgrA.dispose();mgrB.dispose();mgrC.dispose();
+});
+
+test('Hardening: CAS conflicts, VERSION_NOT_STAGING, two-phase CLI validation, and DB failure rollbacks (PRD-10..15)',async()=>{
+ unregisterExtensionCommands('cas-ext');
+ const baseStore=createMemoryExtensionStorage();
+ const audits=[];
+ let failCommit=false;
+ let failPolicyWrite=false;
+ const wrappedStore=Object.freeze({
+  ...baseStore,
+  async commitVersion(...args){
+   if(failCommit)throw Object.assign(new Error('Quota exceeded'),{code:'STORAGE_QUOTA_EXCEEDED'});
+   return baseStore.commitVersion(...args);
+  },
+  async setApiPolicy(...args){
+   if(failPolicyWrite)throw Object.assign(new Error('Storage down'),{code:'STORAGE_UNAVAILABLE'});
+   return baseStore.setApiPolicy(...args);
+  },
+  async setAllApiPolicies(...args){
+   if(failPolicyWrite)throw Object.assign(new Error('Storage down'),{code:'STORAGE_UNAVAILABLE'});
+   return baseStore.setAllApiPolicies(...args);
+  },
+ });
+ const mgr=createExtensionManager({actorId:'u-cas',storage:wrappedStore,audit:e=>audits.push(e)});
+ await mgr.init();
+ const mkZip=(ver,action='good')=>makeZip([
+  {path:'manifest.json',content:JSON.stringify({
+   schema_version:1,id:'cas-ext',name:'CAS',version:ver,
+   capabilities:{cli:[{action,handler:'cli.mjs',description:action}]},
+  })},
+  {path:'cli.mjs',content:'export default async()=>({});'},
+ ]);
+ await mgr.installFromZip(mkZip('1.0.0','good'));
+ // CAS mismatch rejects update.
+ await assert.rejects(
+  ()=>mgr.installFromZip(mkZip('1.1.0','better'),{expectedActiveVersion:'0.9.0'}),
+  e=>e.code==='VERSION_CAS_CONFLICT',
+ );
+ assert.equal((await baseStore.getModule('u-cas','cas-ext')).activeVersion,'1.0.0');
+
+ // Committing a non-STAGING version rejects with VERSION_NOT_STAGING.
+ const activeMod=await baseStore.getModule('u-cas','cas-ext');
+ await assert.rejects(
+  ()=>baseStore.commitVersion('u-cas',activeMod,'1.0.0',null,{allowedStatuses:['STAGING']}),
+  e=>e.code==='VERSION_NOT_STAGING',
+ );
+
+ // Two-phase CLI registration leaves existing command intact when new batch has invalid spec.
+ assert.throws(()=>validateExtensionCommands('cas-ext',[{action:'ok'},{action:'BAD!'}]),e=>e.code==='INVALID_ARGUMENT');
+ assert.throws(()=>registerExtensionCommands('cas-ext',[{action:'ok'},{action:'BAD!'}]),e=>e.code==='INVALID_ARGUMENT');
+ assert.equal(getExtensionCommands().some(c=>c.id==='ext cas-ext good'),true);
+
+ // DB commit failure aborts staging and preserves live CLI v1.0.0.
+ failCommit=true;
+ await assert.rejects(()=>mgr.installFromZip(mkZip('1.1.0','better')),e=>e.code==='STORAGE_QUOTA_EXCEEDED');
+ failCommit=false;
+ assert.equal(await baseStore.getVersion('u-cas','cas-ext','1.1.0'),null);
+ assert.equal(getExtensionCommands().some(c=>c.id==='ext cas-ext good'),true);
+ assert.ok(audits.some(e=>e.event_type==='EXT_TX_ABORT'));
+
+ // Persist-before-publish: policy write failures must not mutate in-memory policies.
+ const beforeHex=mgr.registry.listApis({query:'storage.local.write'})[0].hex;
+ failPolicyWrite=true;
+ await assert.rejects(()=>mgr.registry.setApiPolicy('storage.local.write','04'),e=>e.code==='STORAGE_UNAVAILABLE');
+ await assert.rejects(()=>mgr.registry.updateAllApiPolicies('08'),e=>e.code==='STORAGE_UNAVAILABLE');
+ failPolicyWrite=false;
+ assert.equal(mgr.registry.listApis({query:'storage.local.write'})[0].hex,beforeHex);
+ assert.ok(audits.some(e=>e.event_type==='EXT_POLICY_FAILED'));
+ mgr.dispose();
+});
+
+test('Hardening: backup integrity, elevated grant/policy opt-in, same-version conflict, stale file cleanup, and atomic batch rollback (PRD-07..11, 21)',async()=>{
+ const srcStore=createMemoryExtensionStorage();
+ const srcMgr=createExtensionManager({actorId:'u-bk',storage:srcStore});
+ await srcMgr.init();
+ const mkMod=(id,ver,extraFiles=[])=>makeZip([
+  {path:'manifest.json',content:JSON.stringify({
+   schema_version:1,id,name:id,version:ver,
+   permissions:['extension.self.info','storage.local.write'],
+   capabilities:{sidebar:{title:id,entry:'index.html'}},
+  })},
+  {path:'index.html',content:`<!doctype html><html><head></head><body>${id}@${ver}</body></html>`},
+  ...extraFiles,
+ ]);
+ await srcMgr.installFromZip(mkMod('bk-a','1.0.0'),{approveInitialPermissions:true});
+ await srcMgr.installFromZip(mkMod('bk-b','1.0.0'),{approveInitialPermissions:true});
+ await srcMgr.registry.setApiPolicy('storage.local.write','04');
+ const {blob}=await srcMgr.exportBackup();
+ const backupBytes=new Uint8Array(await blob.arrayBuffer());
+
+ // Extra entry inside backup ZIP rejected by shared ZIP32 extractor.
+ const badZip=makeZip([
+  {path:'extension-backup.json',content:'{"format":"cluster-extension-backup-v1","modules":[]}'},
+  {path:'extra.js',content:'alert(1)'},
+ ]);
+ const dstStore=createMemoryExtensionStorage();
+ const dstMgr=createExtensionManager({actorId:'u-dst',storage:dstStore});
+ await dstMgr.init();
+ await assert.rejects(()=>dstMgr.restoreBackup(badZip),e=>e.code==='INVALID_BACKUP');
+
+ // Preview reports elevated permissions and policies without mutating storage.
+ const preview=await dstMgr.previewBackup(backupBytes);
+ assert.equal(preview.moduleCount,2);
+ assert.equal(preview.permissionChanges.length,2);
+ assert.equal(preview.policyCount,1);
+ assert.equal((await dstStore.listModules('u-dst')).length,0);
+
+ // Default restore does NOT elevate permissions or apply api_policies.
+ const defaultHex=dstMgr.registry.listApis({query:'storage.local.write'})[0].hex;
+ await dstMgr.restoreBackup(backupBytes);
+ const modA=await dstStore.getModule('u-dst','bk-a');
+ assert.deepEqual(modA.approvedPermissions,[]);
+ assert.equal(modA.pendingPermissions.length,2);
+ assert.equal(dstMgr.registry.listApis({query:'storage.local.write'})[0].hex,defaultHex);
+
+ // Same-version fewer-files backup triggers VERSION_CONTENT_CONFLICT; overwriteSameVersion removes stale files.
+ await dstStore.setApiPolicy('u-dst','storage.local.write',{policy:{R:'-',W:'-',X:'-',D:'-'},hex:'00',updatedAt:new Date().toISOString()});
+ const richStore=createMemoryExtensionStorage();
+ const richMgr=createExtensionManager({actorId:'u-rich',storage:richStore});
+ await richMgr.init();
+ await richMgr.installFromZip(mkMod('bk-a','1.0.0',[{path:'stale.txt',content:'old'}]),{approveInitialPermissions:false});
+ await assert.rejects(()=>richMgr.restoreBackup(backupBytes),e=>e.code==='VERSION_CONTENT_CONFLICT');
+ const forced=await richMgr.restoreBackup(backupBytes,{overwriteSameVersion:true,approveBackupPermissions:true,applyApiPolicies:true});
+ assert.equal(forced.restored,2);
+ const filesAfter=await richStore.getVersionFiles('u-rich','bk-a','1.0.0');
+ assert.equal(filesAfter.has('stale.txt'),false);
+ assert.deepEqual((await richStore.getModule('u-rich','bk-a')).approvedPermissions,['extension.self.info','storage.local.write']);
+ assert.equal(richMgr.registry.listApis({query:'storage.local.write'})[0].hex,'04');
+
+ // Fault-injected module #2 rollback leaves module #1 untouched.
+ const faultStore=createMemoryExtensionStorage({
+  beforeBatchItem:(_item,idx)=>{if(idx===1)throw Object.assign(new Error('Disk full'),{code:'STORAGE_QUOTA_EXCEEDED'});},
+ });
+ const faultMgr=createExtensionManager({actorId:'u-fault',storage:faultStore});
+ await faultMgr.init();
+ await assert.rejects(()=>faultMgr.restoreBackup(backupBytes),e=>e.code==='STORAGE_QUOTA_EXCEEDED');
+ assert.equal((await faultStore.listModules('u-fault')).length,0);
+
+ // Tampered SHA-256 rejected.
+ const tamperedView=new DataView(backupBytes.buffer,backupBytes.byteOffset,backupBytes.byteLength);
+ let eocd=-1;
+ for(let i=backupBytes.byteLength-22;i>=0;i--)if(tamperedView.getUint32(i,true)===0x06054b50){eocd=i;break;}
+ const cdOff=tamperedView.getUint32(eocd+16,true);
+ const locOff=tamperedView.getUint32(cdOff+42,true);
+ const lStart=locOff+30+tamperedView.getUint16(locOff+26,true)+tamperedView.getUint16(locOff+28,true);
+ const uncomp=tamperedView.getUint32(cdOff+24,true);
+ const parsedJson=JSON.parse(new TextDecoder().decode(backupBytes.subarray(lStart,lStart+uncomp)));
+ parsedJson.modules[0].versions[0].files[0].sha256='0'.repeat(64);
+ const tamperedZip=makeZip([{path:'extension-backup.json',content:JSON.stringify(parsedJson)}]);
+ await assert.rejects(()=>dstMgr.restoreBackup(tamperedZip),e=>e.code==='BACKUP_INTEGRITY_MISMATCH');
+
+ srcMgr.dispose();dstMgr.dispose();richMgr.dispose();faultMgr.dispose();
+});
+
+test('Hardening: mutating timeout fencing, LATE_COMMITTED, idempotent replay, headless bridge limits, and audit hygiene (PRD-04, 05, 19, 28)',async()=>{
+ const store=createMemoryExtensionStorage();
+ const audits=[];
+ let slowRuns=0;
+ let idemRuns=0;
+ const registry=createApiRegistry({storage:store,actorId:'u-op',audit:e=>audits.push(e)});
+ registry.register({
+  id:'test.slow.write',version:'1.0.0',providerId:'test',component:'Test',operations:['W'],defaultPolicy:'04',timeoutMs:30,
+  inputSchema:{type:'object',required:['secret'],properties:{secret:{type:'string',minLength:2}}},
+  handler:async()=>{slowRuns++;await new Promise(r=>setTimeout(r,70));return {done:true};},
+ });
+ registry.register({
+  id:'test.idem.write',version:'1.0.0',providerId:'test',component:'Test',operations:['W'],defaultPolicy:'04',
+  handler:async()=>{idemRuns++;return {run:idemRuns};},
+ });
+ // Reject unsupported schema keywords.
+ assert.ok(SUPPORTED_SCHEMA_KEYWORDS.includes('minLength'));
+ assert.throws(()=>registry.register({id:'test.bad.schema',version:'1.0.0',providerId:'test',component:'Test',operations:['R'],inputSchema:{oneOf:[{type:'string'}]}}),e=>e.code==='UNSUPPORTED_SCHEMA_KEYWORD');
+ // minLength enforced.
+ await assert.rejects(()=>registry.dispatch('test.slow.write',{secret:'x'},{internal:false}),e=>e.code==='INVALID_REQUEST');
+
+ // Mutating timeout produces UNKNOWN_OUTCOME and then transitions to LATE_COMMITTED.
+ await assert.rejects(
+  ()=>registry.dispatch('test.slow.write',{secret:'TOP_SECRET_VALUE'},{operationId:'op-slow-1'}),
+  e=>e.code==='API_TIMEOUT'&&e.outcome==='UNKNOWN_OUTCOME'&&e.operationId==='op-slow-1',
+ );
+ await new Promise(r=>setTimeout(r,90));
+ assert.equal(registry.getOperationStatus(null,'test.slow.write','op-slow-1')?.status,'LATE_COMMITTED');
+ assert.ok(audits.some(e=>e.event_type==='EXT_API_LATE_COMPLETION'));
+ assert.equal(slowRuns,1);
+ // Audit log must never contain raw payload secret.
+ assert.equal(JSON.stringify(audits).includes('TOP_SECRET_VALUE'),false);
+
+ // Idempotent replay returns cached result without invoking handler again.
+ const r1=await registry.dispatch('test.idem.write',{},{operationId:'op-idem-1'});
+ const r2=await registry.dispatch('test.idem.write',{},{operationId:'op-idem-1'});
+ assert.deepEqual(r1,{run:1});
+ assert.deepEqual(r2,{run:1});
+ assert.equal(idemRuns,1);
+
+ // Headless CLI/Service payload & concurrency limits.
+ unregisterExtensionCommands('lim-ext');
+ const mgr=createExtensionManager({
+  actorId:'u-lim',storage:store,
+  limits:{...EXTENSION_POLICY,maxBridgePayloadBytes:64,maxConcurrentBridgeCalls:2},
+  headlessExecutor:async({callKind,api})=>{
+   if(callKind==='cli'){
+    return api.invoke('storage.local.write',{key:'k',value:'x'.repeat(200)});
+   }
+   const p=[1,2,3].map(()=>api.invoke('extension.self.info',{}));
+   return Promise.all(p);
+  },
+ });
+ await mgr.init();
+ await mgr.registry.setApiPolicy('storage.local.write','04');
+ await mgr.installFromFiles([
+  {path:'manifest.json',bytes:encoder.encode(JSON.stringify({
+   schema_version:1,id:'lim-ext',name:'Lim',version:'1.0.0',
+   permissions:['extension.self.info','storage.local.write'],
+   capabilities:{cli:[{action:'big',handler:'h.mjs'}],services:[{name:'lim.conc',handler:'h.mjs'}]},
+  }))},
+  {path:'h.mjs',bytes:encoder.encode('export default async()=>({});')},
+ ],{approveInitialPermissions:true});
+ await assert.rejects(()=>mgr.invokeCli({moduleId:'lim-ext',extAction:'big',args:{}}),e=>e.code==='PAYLOAD_TOO_LARGE');
+ await assert.rejects(()=>mgr.invokeService('lim.conc',{}),e=>e.code==='TOO_MANY_CONCURRENT_CALLS');
+ mgr.dispose();
+});
+
+test('Hardening: reverse-dependency guard, cascade disable, rollback pendingPermissions, bundler edge cases, and classifyStorageError (PRD-22..27)',async()=>{
+ const store=createMemoryExtensionStorage();
+ const mgr=createExtensionManager({actorId:'u-dep',storage:store,broadcastChannelFactory:()=>null});
+ try{
+  await mgr.init();
+  const mkBase=(ver,perms=['extension.self.info'])=>makeZip([
+   {path:'manifest.json',content:JSON.stringify({
+    schema_version:1,id:'base-ext',name:'Base',version:ver,permissions:perms,
+    capabilities:{services:[{name:'base.svc',handler:'s.mjs'}]},
+   })},
+   {path:'s.mjs',content:'export default async()=>({});'},
+  ]);
+  const depZip=makeZip([
+   {path:'manifest.json',content:JSON.stringify({
+    schema_version:1,id:'dep-ext',name:'Dep',version:'1.0.0',
+    dependencies:{'base-ext':'^2.0.0'},
+    capabilities:{services:[{name:'dep.svc',handler:'s.mjs'}]},
+   })},
+   {path:'s.mjs',content:'export default async()=>({});'},
+  ]);
+  await mgr.installFromZip(mkBase('1.0.0',['extension.self.info','storage.local.read']),{approveInitialPermissions:false});
+  await mgr.installFromZip(mkBase('2.0.0',['extension.self.info']),{approveAddedPermissions:false});
+  await mgr.installFromZip(depZip);
+
+  await assert.rejects(()=>mgr.disableModule('base-ext'),e=>e.code==='DEPENDENT_MODULE_ACTIVE');
+  await assert.rejects(()=>mgr.pauseModule('base-ext'),e=>e.code==='DEPENDENT_MODULE_ACTIVE');
+  await assert.rejects(()=>mgr.uninstallModule('base-ext'),e=>e.code==='DEPENDENT_MODULE_ACTIVE');
+  await assert.rejects(()=>mgr.rollbackModule('base-ext'),e=>e.code==='REVERSE_DEPENDENCY_CONFLICT');
+
+  // Cascade disable disables dependent first, then base.
+  await mgr.disableModule('base-ext',{cascade:true});
+  assert.equal((await store.getModule('u-dep','dep-ext')).enabled,false);
+  assert.equal((await store.getModule('u-dep','base-ext')).enabled,false);
+
+  // Rollback preserves pendingPermissions for v1.0.0 permissions not approved.
+  await mgr.enableModule('base-ext');
+  const rolled=await mgr.rollbackModule('base-ext');
+  assert.equal(rolled.activeVersion,'1.0.0');
+  assert.deepEqual(rolled.pendingPermissions,['extension.self.info','storage.local.read']);
+
+  // Bundler edge cases: inline style URL, unquoted img src, external srcset strip, HTML comment preservation, uppercase HEAD, </script> in external module src, relative ES module import, external import block.
+  const pngBytes=new Uint8Array([137,80,78,71]);
+  const filesMap=new Map([
+   ['index.html',{path:'index.html',mime:'text/html',size:0,bytes:encoder.encode('<!doctype html><HTML><HEAD><style>.bg{background:url(img.png)}</style></HEAD><body><!-- <script src="https://evil.example/cmt.js"></script> --><img src=img.png srcset="https://evil.example/x.png 2x, img.png 1x"><script type="module" src="./entry.js"></script></body></HTML>')}],
+   ['entry.js',{path:'entry.js',mime:'text/javascript',size:0,bytes:encoder.encode('import {val} from "./helper.js";console.log(val,"</script>");')}],
+   ['img.png',{path:'img.png',mime:'image/png',size:4,bytes:pngBytes}],
+   ['helper.js',{path:'helper.js',mime:'text/javascript',size:20,bytes:encoder.encode('export const val=42;')}],
+  ]);
+  const htmlOut=bundleExtensionUiHtml({manifest:{id:'b',version:'1.0.0',capabilities:{sidebar:{entry:'index.html'}}},filesMap,session:'s1'});
+  assert.ok(htmlOut.includes('<!-- <script src="https://evil.example/cmt.js"></script> -->'));
+  assert.ok(htmlOut.includes('background:url("data:image/png;base64,'));
+  assert.ok(!htmlOut.includes('https://evil.example/x.png'));
+  assert.ok(htmlOut.includes('data:text/javascript;base64,'));
+  assert.ok(htmlOut.includes('ClusterExtension'));
+  assert.ok(htmlOut.includes('<\\/script>'));
+
+  // Inline <script type="module"> relative import rewriting also works.
+  const inlineFilesMap=new Map([
+   ['index.html',{path:'index.html',mime:'text/html',size:0,bytes:encoder.encode('<!doctype html><html><head></head><body><script type="module">import {val} from "./helper.js";console.log(val);</script></body></html>')}],
+   ['helper.js',{path:'helper.js',mime:'text/javascript',size:20,bytes:encoder.encode('export const val=42;')}],
+  ]);
+  const inlineOut=bundleExtensionUiHtml({manifest:{id:'b',version:'1.0.0',capabilities:{sidebar:{entry:'index.html'}}},filesMap:inlineFilesMap,session:'s1b'});
+  assert.ok(inlineOut.includes('data:text/javascript;base64,'));
+
+  const extImpMap=new Map([
+   ['cli.mjs',{path:'cli.mjs',mime:'text/javascript',size:40,bytes:encoder.encode('import "https://evil.example/mod.js";export default ()=>1;')}],
+  ]);
+  assert.throws(()=>bundleHeadlessRunnerHtml({manifest:{id:'b',version:'1.0.0'},filesMap:extImpMap,handlerPath:'cli.mjs',callKind:'cli',targetName:'x',session:'s2'}),e=>e.code==='EXTERNAL_IMPORT_BLOCKED');
+
+  // Storage error classification.
+  assert.equal(classifyStorageError(Object.assign(new Error('q'),{name:'QuotaExceededError'})),'STORAGE_QUOTA_EXCEEDED');
+  assert.equal(classifyStorageError(Object.assign(new Error('s'),{name:'SecurityError'})),'STORAGE_ACCESS_DENIED');
+  assert.equal(classifyStorageError(Object.assign(new Error('v'),{name:'VersionError'})),'STORAGE_VERSION_CONFLICT');
+  assert.equal(classifyStorageError(Object.assign(new Error('a'),{name:'AbortError'})),'STORAGE_TX_ABORTED');
+  assert.equal(classifyStorageError(Object.assign(new Error('x'),{code:'VERSION_CAS_CONFLICT'})),'VERSION_CAS_CONFLICT');
+  assert.equal(classifyStorageError(new Error('other')),'STORAGE_UNAVAILABLE');
+ }finally{
+  mgr.dispose();
  }
 });

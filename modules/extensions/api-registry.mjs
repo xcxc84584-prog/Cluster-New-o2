@@ -30,6 +30,36 @@ const toPolicyObject=value=>{
  return normalizePolicy(value);
 };
 
+export const SUPPORTED_SCHEMA_KEYWORDS=Object.freeze([
+ 'type','enum','required','properties','additionalProperties','items',
+ 'maxLength','minLength','minimum','maximum','maxItems','minItems','description',
+]);
+const SUPPORTED_KEYWORD_SET=new Set(SUPPORTED_SCHEMA_KEYWORDS);
+const MAX_OPERATION_LEDGER=256;
+
+function validateSchemaDefinition(schema,path='$'){
+ if(schema===null||schema===undefined)return;
+ if(typeof schema!=='object'||Array.isArray(schema)){
+  throw extError('INVALID_API_SCHEMA',`Schema at ${path} must be an object`,{path});
+ }
+ for(const key of Object.keys(schema)){
+  if(!SUPPORTED_KEYWORD_SET.has(key)){
+   throw extError('UNSUPPORTED_SCHEMA_KEYWORD',`Unsupported schema keyword "${key}" at ${path}`,{keyword:key,path});
+  }
+ }
+ if(schema.properties!==undefined){
+  if(!schema.properties||typeof schema.properties!=='object'||Array.isArray(schema.properties)){
+   throw extError('INVALID_API_SCHEMA',`properties at ${path} must be an object`,{path});
+  }
+  for(const [k,sub] of Object.entries(schema.properties)){
+   validateSchemaDefinition(sub,`${path}.properties.${k}`);
+  }
+ }
+ if(schema.items!==undefined){
+  validateSchemaDefinition(schema.items,`${path}.items`);
+ }
+}
+
 function validateSchemaValue(schema,value,path='$'){
  if(!schema||typeof schema!=='object')return;
  if(schema.enum&&!schema.enum.some(v=>stableJson(v)===stableJson(value))){
@@ -41,16 +71,22 @@ function validateSchemaValue(schema,value,path='$'){
   const matched=types.some(t=>t===actual||(t==='number'&&(actual==='number'||actual==='integer')));
   if(!matched)throw extError('INVALID_REQUEST',`Expected ${types.join('|')} at ${path}`,{path});
  }
- if(typeof value==='string'&&Number.isInteger(schema.maxLength)&&value.length>schema.maxLength){
-  throw extError('INVALID_REQUEST',`String exceeds maxLength at ${path}`,{path});
+ if(typeof value==='string'){
+  if(Number.isInteger(schema.minLength)&&value.length<schema.minLength){
+   throw extError('INVALID_REQUEST',`String shorter than minLength at ${path}`,{path});
+  }
+  if(Number.isInteger(schema.maxLength)&&value.length>schema.maxLength){
+   throw extError('INVALID_REQUEST',`String exceeds maxLength at ${path}`,{path});
+  }
  }
  if(typeof value==='number'){
   if(typeof schema.minimum==='number'&&value<schema.minimum)throw extError('INVALID_REQUEST',`Below minimum at ${path}`,{path});
   if(typeof schema.maximum==='number'&&value>schema.maximum)throw extError('INVALID_REQUEST',`Above maximum at ${path}`,{path});
  }
- if(Array.isArray(value)&&schema.items){
+ if(Array.isArray(value)){
+  if(Number.isInteger(schema.minItems)&&value.length<schema.minItems)throw extError('INVALID_REQUEST',`Array shorter than minItems at ${path}`,{path});
   if(Number.isInteger(schema.maxItems)&&value.length>schema.maxItems)throw extError('INVALID_REQUEST',`Array exceeds maxItems at ${path}`,{path});
-  value.forEach((item,i)=>validateSchemaValue(schema.items,item,`${path}[${i}]`));
+  if(schema.items)value.forEach((item,i)=>validateSchemaValue(schema.items,item,`${path}[${i}]`));
  }
  if(value&&typeof value==='object'&&!Array.isArray(value)){
   if(Array.isArray(schema.required)){
@@ -80,6 +116,7 @@ const contractDigest=spec=>stableJson({
  operations:[...spec.operations].sort(),
  internalOnly:spec.internalOnly,
  reserved:spec.reserved,
+ mutating:Boolean(spec.mutating),
  inputSchema:spec.inputSchema,
  outputSchema:spec.outputSchema,
 });
@@ -96,36 +133,65 @@ const LOCALES=['zh','en','fr','ja','es','hi'];
  * Declarative, incrementally extensible API Registry (PRD-09..PRD-16).
  * New APIs register their contract + handler directly; no central switch/case.
  */
-export function createApiRegistry({storage=null,actorId='',audit=null,authorize=null,defaultTimeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}={}){
+export function createApiRegistry({storage=null,actorId='',audit=null,authorize=null,authorizer=null,defaultTimeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}={}){
  const entries=new Map();
  const policies=new Map();
  const providerStates=new Map();
  const listeners=new Set();
+ const operationLedger=new Map();
+ let policyRevision=0;
+ let liveAuthorizer=typeof authorizer==='function'?authorizer:null;
 
  const notify=(event,detail)=>{for(const fn of listeners)try{fn(event,detail)}catch{}};
- const emitAudit=(eventType,status,apiId,ctx={},errorCode=null,durationMs=0)=>{
+ const emitAudit=(eventType,status,apiId,ctx={},errorCode=null,durationMs=0,reasonCode=null)=>{
   if(typeof audit!=='function')return;
   try{
+   const attrs={
+    source:'modules/extensions/api-registry.mjs',
+    actor_id:actorId||null,
+    api_id:apiId,
+    duration_ms:Math.round(durationMs),
+    ...(ctx.moduleId?{module_id:ctx.moduleId}:{}),
+    ...(ctx.version?{version:ctx.version}:{}),
+    ...(ctx.sessionId?{session_id:ctx.sessionId}:{}),
+    ...(ctx.operationId?{operation_id:ctx.operationId}:{}),
+    ...(ctx.permissionRevision!==undefined?{permission_revision:ctx.permissionRevision}:{}),
+    ...(reasonCode?{reason_code:reasonCode}:{}),
+    ...(errorCode?{error_code:errorCode}:{}),
+   };
    audit({
     plugin_id:'extensions',
     task_id:ctx.taskId||apiId,
     category:eventType==='EXT_API_DENIED'?'SECURITY':'EC',
-    severity:status==='ERROR'?'ERROR':eventType==='EXT_API_DENIED'?'WARN':'INFO',
+    severity:status==='ERROR'?'ERROR':(eventType==='EXT_API_DENIED'||status==='WARN')?'WARN':'INFO',
     event_type:eventType,
     status,
     duration_ms:Math.round(durationMs),
     ...(errorCode?{error_code:errorCode}:{}),
     ...(ctx.traceId?{trace_id:ctx.traceId}:{}),
     message:`Extension API ${apiId} ${status}`,
-    attributes:{
-     source:'modules/extensions/api-registry.mjs',
-     api_id:apiId,
-     ...(ctx.moduleId?{module_id:ctx.moduleId}:{}),
-     ...(errorCode?{error_code:errorCode}:{}),
-    },
+    attributes:attrs,
    });
   }catch{}
  };
+
+ const recordLedger=(key,entry)=>{
+  if(!operationLedger.has(key)&&operationLedger.size>=MAX_OPERATION_LEDGER){
+   const oldest=operationLedger.keys().next().value;
+   if(oldest!==undefined)operationLedger.delete(oldest);
+  }
+  operationLedger.set(key,entry);
+ };
+
+ function getOperationStatus(moduleId,apiId,operationId){
+  const key=`${moduleId||'host'}:${apiId}:${operationId}`;
+  const entry=operationLedger.get(key);
+  return entry?{...entry}:null;
+ }
+
+ function setAuthorizer(fn){
+  liveAuthorizer=typeof fn==='function'?fn:null;
+ }
 
  function normalizeSpec(raw){
   if(!raw||typeof raw!=='object')throw extError('INVALID_API_SPEC','API spec must be an object');
@@ -138,6 +204,10 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   const providerId=typeof raw.providerId==='string'&&raw.providerId.trim()?raw.providerId.trim():'core';
   const providerStatus=STATUS_SET.has(raw.providerStatus)?raw.providerStatus:(providerStates.get(providerId)||'ACTIVE');
   const timeoutMs=Number.isInteger(raw.timeoutMs)&&raw.timeoutMs>0?Math.min(raw.timeoutMs,EXTENSION_POLICY.bridgeTimeoutMs):defaultTimeoutMs;
+  const inputSchema=raw.inputSchema?deepClone(raw.inputSchema):null;
+  const outputSchema=raw.outputSchema?deepClone(raw.outputSchema):null;
+  validateSchemaDefinition(inputSchema,'$input');
+  validateSchemaDefinition(outputSchema,'$output');
   const spec={
    id:raw.id,
    version,
@@ -147,10 +217,11 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
    defaultPolicy,
    internalOnly:Boolean(raw.internalOnly),
    reserved:Boolean(raw.reserved),
+   mutating:Boolean(raw.mutating),
    requiresConsent:Boolean(raw.requiresConsent),
    description:raw.description&&typeof raw.description==='object'?Object.freeze({...raw.description}):String(raw.description||raw.id),
-   inputSchema:raw.inputSchema?deepClone(raw.inputSchema):null,
-   outputSchema:raw.outputSchema?deepClone(raw.outputSchema):null,
+   inputSchema,
+   outputSchema,
    errors:Object.freeze(Array.isArray(raw.errors)?raw.errors.map(String):['INVALID_REQUEST','PERMISSION_DENIED','CONSENT_REQUIRED','PROVIDER_UNAVAILABLE','API_TIMEOUT']),
    timeoutMs,
    handler:typeof raw.handler==='function'?raw.handler:null,
@@ -243,26 +314,35 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
     try{policies.set(row.apiId,toPolicyObject(row.policy));}catch{}
    }
   }
-  notify('policies-loaded',{count:rows.length});
+  policyRevision++;
+  notify('policies-loaded',{count:rows.length,policyRevision});
  }
 
  async function setApiPolicy(apiId,policyInput){
+  const started=performance.now();
   const spec=entries.get(apiId);
   if(!spec)throw extError('API_NOT_FOUND',`API not found: ${apiId}`);
   if(spec.internalOnly)throw extError('API_INTERNAL_ONLY',`Cannot override internal API policy: ${apiId}`);
   const normalized=toPolicyObject(policyInput);
   const hex=encodeHex(normalized);
-  policies.set(apiId,normalized);
   if(storage&&typeof storage.setApiPolicy==='function'){
-   await storage.setApiPolicy(actorId,apiId,{policy:normalized,hex,updatedAt:new Date().toISOString()});
+   try{
+    await storage.setApiPolicy(actorId,apiId,{policy:normalized,hex,updatedAt:new Date().toISOString()});
+   }catch(err){
+    emitAudit('EXT_POLICY_FAILED','ERROR',apiId,{taskId:'extension.policy'},err?.code||'STORAGE_UNAVAILABLE',performance.now()-started,'POLICY_PERSIST_FAILED');
+    throw err;
+   }
   }
-  notify('policy-change',{apiId,hex});
-  emitAudit('EXT_API_POLICY_UPDATED','SUCCESS',apiId,{taskId:'extension.policy'});
+  policies.set(apiId,normalized);
+  policyRevision++;
+  notify('policy-change',{apiId,hex,policyRevision});
+  emitAudit('EXT_API_POLICY_UPDATED','SUCCESS',apiId,{taskId:'extension.policy'},null,performance.now()-started,'POLICY_UPDATED');
   return Object.freeze({apiId,policy:normalized,hex});
  }
 
  // PRD-42: applies to ALL non-internal registered APIs regardless of search filter.
  async function updateAllApiPolicies(policyInput){
+  const started=performance.now();
   const normalized=toPolicyObject(policyInput);
   const hex=encodeHex(normalized);
   const targets=[];
@@ -270,15 +350,21 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   const updatedAt=new Date().toISOString();
   for(const spec of entries.values()){
    if(spec.internalOnly||spec.reserved)continue;
-   policies.set(spec.id,normalized);
    targets.push(spec.id);
    records.push({apiId:spec.id,policy:normalized,hex,updatedAt});
   }
   if(storage&&typeof storage.setAllApiPolicies==='function'){
-   await storage.setAllApiPolicies(actorId,records);
+   try{
+    await storage.setAllApiPolicies(actorId,records);
+   }catch(err){
+    emitAudit('EXT_POLICY_FAILED','ERROR','*',{taskId:'extension.policy.batch'},err?.code||'STORAGE_UNAVAILABLE',performance.now()-started,'POLICY_BATCH_PERSIST_FAILED');
+    throw err;
+   }
   }
-  notify('policy-batch',{count:targets.length,hex});
-  emitAudit('EXT_API_POLICY_BATCH','SUCCESS','*',{taskId:'extension.policy.batch'});
+  for(const id of targets)policies.set(id,normalized);
+  policyRevision++;
+  notify('policy-batch',{count:targets.length,hex,policyRevision});
+  emitAudit('EXT_API_POLICY_BATCH','SUCCESS','*',{taskId:'extension.policy.batch'},null,performance.now()-started,'POLICY_BATCH_UPDATED');
   return Object.freeze({updated:targets.length,apiIds:Object.freeze(targets),policy:normalized,hex});
  }
 
@@ -357,47 +443,80 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
 
  async function dispatch(apiId,payload={},ctx={}){
   const started=performance.now();
+  const operationId=typeof ctx.operationId==='string'&&ctx.operationId.trim()
+   ?ctx.operationId.trim()
+   :(typeof crypto!=='undefined'&&crypto.randomUUID?crypto.randomUUID():`op-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+  const auditCtx={...ctx,operationId};
   const spec=entries.get(apiId);
   if(!spec){
-   emitAudit('EXT_API_ERROR','ERROR',String(apiId),ctx,'API_NOT_FOUND',performance.now()-started);
+   emitAudit('EXT_API_ERROR','ERROR',String(apiId),auditCtx,'API_NOT_FOUND',performance.now()-started,'API_NOT_FOUND');
    throw extError('API_NOT_FOUND',`API not found: ${apiId}`);
   }
   if(spec.internalOnly&&!ctx.internal){
-   emitAudit('EXT_API_DENIED','DENIED',apiId,ctx,'API_INTERNAL_ONLY',performance.now()-started);
+   emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'API_INTERNAL_ONLY',performance.now()-started,'API_INTERNAL_ONLY');
    throw extError('API_INTERNAL_ONLY',`API is internal only: ${apiId}`);
   }
   const status=providerStates.get(spec.providerId)||spec.providerStatus;
   if(status!=='ACTIVE'){
-   emitAudit('EXT_API_DENIED','DENIED',apiId,ctx,'PROVIDER_UNAVAILABLE',performance.now()-started);
+   emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'PROVIDER_UNAVAILABLE',performance.now()-started,'PROVIDER_UNAVAILABLE');
    throw extError('PROVIDER_UNAVAILABLE',`Provider ${spec.providerId} is ${status}`);
   }
   if(spec.reserved||typeof spec.handler!=='function'){
-   emitAudit('EXT_API_ERROR','ERROR',apiId,ctx,'API_NOT_IMPLEMENTED',performance.now()-started);
+   emitAudit('EXT_API_ERROR','ERROR',apiId,auditCtx,'API_NOT_IMPLEMENTED',performance.now()-started,'API_NOT_IMPLEMENTED');
    throw extError('API_NOT_IMPLEMENTED',`API not implemented: ${apiId}`);
   }
   if(ctx.moduleId&&!ctx.internal){
-   const granted=Array.isArray(ctx.grantedApis)?ctx.grantedApis:[];
-   if(!granted.includes(apiId)){
-    emitAudit('EXT_API_DENIED','DENIED',apiId,ctx,'MODULE_PERMISSION_NOT_GRANTED',performance.now()-started);
-    throw extError('MODULE_PERMISSION_NOT_GRANTED',`Module ${ctx.moduleId} is not granted ${apiId}`);
+   if(liveAuthorizer){
+    try{
+     const authInfo=await liveAuthorizer({apiId,moduleId:ctx.moduleId,ctx:auditCtx});
+     if(authInfo&&typeof authInfo==='object'){
+      if(authInfo.permissionRevision!==undefined)auditCtx.permissionRevision=authInfo.permissionRevision;
+      if(authInfo.version!==undefined&&auditCtx.version===undefined)auditCtx.version=authInfo.version;
+     }
+    }catch(err){
+     const code=err?.code||'PERMISSION_DENIED';
+     emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,code,performance.now()-started,code);
+     throw err?.code?err:extError(code,err?.message||code);
+    }
+   }else{
+    const granted=Array.isArray(ctx.grantedApis)?ctx.grantedApis:[];
+    if(!granted.includes(apiId)){
+     emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'MODULE_PERMISSION_NOT_GRANTED',performance.now()-started,'MODULE_PERMISSION_NOT_GRANTED');
+     throw extError('MODULE_PERMISSION_NOT_GRANTED',`Module ${ctx.moduleId} is not granted ${apiId}`);
+    }
    }
   }
   if(!ctx.internal){
-   const policy=getEffectivePolicy(apiId);
+   let policy;
+   if(storage&&typeof storage.getApiPolicy==='function'){
+    try{
+     const stored=await storage.getApiPolicy(actorId,apiId);
+     if(stored?.policy){
+      const parsed=toPolicyObject(stored.policy);
+      policies.set(apiId,parsed);
+      policy=parsed;
+     }
+    }catch(err){
+     const code=err?.code||'STORAGE_UNAVAILABLE';
+     emitAudit('EXT_API_ERROR','ERROR',apiId,auditCtx,code,performance.now()-started,'POLICY_READ_FAILED');
+     throw err?.code?err:extError(code,err?.message||code);
+    }
+   }
+   if(!policy)policy=getEffectivePolicy(apiId);
    for(const op of spec.operations){
     const mode=policy[op];
     if(mode==='-'){
-     emitAudit('EXT_API_DENIED','DENIED',apiId,ctx,'PERMISSION_DENIED',performance.now()-started);
+     emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'PERMISSION_DENIED',performance.now()-started,'POLICY_DENIED');
      throw extError('PERMISSION_DENIED',`Permission ${op} denied for ${apiId}`);
     }
     if(mode==='Q'&&!ctx.consentApproved){
      if(typeof authorize!=='function'){
-      emitAudit('EXT_API_DENIED','DENIED',apiId,ctx,'CONSENT_REQUIRED',performance.now()-started);
+      emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'CONSENT_REQUIRED',performance.now()-started,'CONSENT_REQUIRED');
       throw extError('CONSENT_REQUIRED',`User consent required for ${apiId} (${op})`);
      }
      const allowed=await authorize({apiId,operation:op,moduleId:ctx.moduleId||null,description:spec.description,payload,signal:ctx.signal});
      if(!allowed){
-      emitAudit('EXT_API_DENIED','DENIED',apiId,ctx,'PERMISSION_DENIED',performance.now()-started);
+      emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'PERMISSION_DENIED',performance.now()-started,'USER_REJECTED');
       throw extError('PERMISSION_DENIED',`User rejected ${apiId} (${op})`);
      }
     }
@@ -406,24 +525,45 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   try{
    if(spec.inputSchema)validateSchemaValue(spec.inputSchema,payload,'$');
   }catch(err){
-   emitAudit('EXT_API_ERROR','ERROR',apiId,ctx,err.code||'INVALID_REQUEST',performance.now()-started);
+   emitAudit('EXT_API_ERROR','ERROR',apiId,auditCtx,err.code||'INVALID_REQUEST',performance.now()-started,'SCHEMA_VALIDATION_FAILED');
    throw err;
+  }
+  const ledgerKey=`${ctx.moduleId||'host'}:${apiId}:${operationId}`;
+  const prevOp=operationLedger.get(ledgerKey);
+  if(prevOp?.status==='COMMITTED'){
+   emitAudit('EXT_API_DISPATCH','SUCCESS',apiId,auditCtx,null,performance.now()-started,'IDEMPOTENT_REPLAY');
+   return prevOp.result;
   }
   const timeoutMs=Number.isInteger(ctx.timeoutMs)&&ctx.timeoutMs>0?Math.min(ctx.timeoutMs,spec.timeoutMs):spec.timeoutMs;
   if(ctx.signal?.aborted){
    throw extError('CANCELLED','Request aborted');
   }
+  const isMutating=Boolean(spec.mutating)||spec.operations.some(op=>op==='W'||op==='D');
+  recordLedger(ledgerKey,{status:'IN_FLIGHT',outcome:'IN_FLIGHT',updatedAt:Date.now()});
   let timer;
+  let timedOut=false;
   const controller=new AbortController();
   const onAbort=()=>controller.abort(ctx.signal.reason);
   ctx.signal?.addEventListener('abort',onAbort,{once:true});
+  const handlerPromise=Promise.resolve().then(()=>spec.handler(payload,{...auditCtx,signal:controller.signal,apiId}));
+  handlerPromise.then(res=>{
+   if(timedOut&&isMutating){
+    recordLedger(ledgerKey,{status:'LATE_COMMITTED',outcome:'LATE_COMMITTED',result:res,updatedAt:Date.now()});
+    emitAudit('EXT_API_LATE_COMPLETION','WARN',apiId,auditCtx,'LATE_COMMITTED',performance.now()-started,'LATE_COMMITTED');
+   }
+  },()=>{});
   try{
    const result=await Promise.race([
-    Promise.resolve().then(()=>spec.handler(payload,{...ctx,signal:controller.signal,apiId})),
+    handlerPromise,
     new Promise((_,reject)=>{
      timer=setTimeout(()=>{
+      timedOut=true;
       controller.abort();
-      reject(extError('API_TIMEOUT',`API ${apiId} timed out after ${timeoutMs}ms`));
+      const outcome=isMutating?'UNKNOWN_OUTCOME':'ABORTED';
+      const timeoutErr=extError('API_TIMEOUT',`API ${apiId} timed out after ${timeoutMs}ms`,{operationId,outcome,retryable:isMutating});
+      timeoutErr.operationId=operationId;
+      timeoutErr.outcome=outcome;
+      reject(timeoutErr);
      },timeoutMs);
     }),
    ]);
@@ -431,12 +571,22 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
     try{validateSchemaValue(spec.outputSchema,result,'$result');}
     catch(err){throw extError('INVALID_RESPONSE',err.message,err.details);}
    }
-   emitAudit('EXT_API_DISPATCH','SUCCESS',apiId,ctx,null,performance.now()-started);
+   recordLedger(ledgerKey,{status:'COMMITTED',outcome:'COMMITTED',result,updatedAt:Date.now()});
+   emitAudit('EXT_API_DISPATCH','SUCCESS',apiId,auditCtx,null,performance.now()-started,'OK');
    return result;
   }catch(err){
+   if(timedOut&&isMutating){
+    recordLedger(ledgerKey,{status:'UNKNOWN_OUTCOME',outcome:'UNKNOWN_OUTCOME',errorCode:'API_TIMEOUT',updatedAt:Date.now()});
+   }else{
+    recordLedger(ledgerKey,{status:'FAILED',outcome:'FAILED',errorCode:ctx.signal?.aborted?'CANCELLED':(err?.code||'API_HANDLER_ERROR'),updatedAt:Date.now()});
+   }
    const code=ctx.signal?.aborted?'CANCELLED':(err?.code||'API_HANDLER_ERROR');
-   emitAudit('EXT_API_ERROR','ERROR',apiId,ctx,code,performance.now()-started);
-   throw err?.code?err:extError(code,err?.message||code);
+   const reasonCode=timedOut&&isMutating?'UNKNOWN_OUTCOME':code;
+   emitAudit('EXT_API_ERROR','ERROR',apiId,auditCtx,code,performance.now()-started,reasonCode);
+   const outErr=err?.code?err:extError(code,err?.message||code);
+   if(outErr.operationId===undefined)outErr.operationId=operationId;
+   if(timedOut&&isMutating&&outErr.outcome===undefined)outErr.outcome='UNKNOWN_OUTCOME';
+   throw outErr;
   }finally{
    clearTimeout(timer);
    ctx.signal?.removeEventListener('abort',onAbort);
@@ -453,6 +603,9 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   getProviderStatus,
   getApi,
   getEffectivePolicy,
+  getPolicyRevision:()=>policyRevision,
+  getOperationStatus,
+  setAuthorizer,
   loadPolicies,
   setApiPolicy,
   updateAllApiPolicies,

@@ -43,7 +43,7 @@ export function mimeForPath(path){
  return MIME_MAP[extensionOf(path)]||'application/octet-stream';
 }
 
-async function sha256Hex(bytes){
+export async function sha256Hex(bytes){
  const digest=await crypto.subtle.digest('SHA-256',bytes);
  return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
 }
@@ -162,10 +162,10 @@ async function inflateBounded(compressed,expectedSize,maxFileBytes,maxRemainingB
 }
 
 /**
- * Parses a ZIP32 archive safely (stored method 0 + deflate method 8), with
- * streaming ZIP-bomb defense, CRC32 check, symlink/encryption rejection (PRD-17, PRD-21).
+ * Shared ZIP32 raw extraction with strict bounds, ZIP64/encryption/symlink rejection,
+ * Stored + Deflate streaming ZIP-bomb defense, and CRC32 verification (PRD-07, PRD-21).
  */
-export async function parseZipArchive(input,limits=EXTENSION_POLICY){
+export async function extractZipRawEntries(input,limits=EXTENSION_POLICY){
  const bytes=await toBytes(input);
  if(bytes.byteLength>limits.maxZipBytes)throw extError('ZIP_TOO_LARGE',`ZIP exceeds maxZipBytes (${limits.maxZipBytes})`);
  if(bytes.byteLength<22)throw extError('INVALID_ZIP','ZIP archive too small');
@@ -240,7 +240,44 @@ export async function parseZipArchive(input,limits=EXTENSION_POLICY){
   unpackedSoFar+=content.byteLength;
   rawEntries.push({path:rawName,bytes:content});
  }
+ return {rawEntries,unpackedSoFar};
+}
+
+/**
+ * Parses a ZIP32 archive safely (stored method 0 + deflate method 8), with
+ * streaming ZIP-bomb defense, CRC32 check, symlink/encryption rejection (PRD-17, PRD-21).
+ */
+export async function parseZipArchive(input,limits=EXTENSION_POLICY){
+ const {rawEntries}=await extractZipRawEntries(input,limits);
  return normalizePackageFiles(rawEntries,limits);
+}
+
+/**
+ * Parses a Cluster extension backup ZIP reusing the shared ZIP32 security extractor.
+ * Rejects extra entries, traversal paths, CRC errors, encryption, symlinks, and ZIP bombs.
+ */
+export async function parseBackupZipArchive(input,limits=EXTENSION_POLICY){
+ const backupLimits={
+  ...limits,
+  maxZipBytes:limits.maxUnpackedBytes*2,
+  maxFileBytes:limits.maxUnpackedBytes*2,
+  maxUnpackedBytes:limits.maxUnpackedBytes*4,
+ };
+ const {rawEntries}=await extractZipRawEntries(input,backupLimits);
+ if(rawEntries.length!==1){
+  throw extError('INVALID_BACKUP','Backup archive must contain exactly extension-backup.json');
+ }
+ const cleanPath=validateRawPath(rawEntries[0].path,backupLimits);
+ if(cleanPath!=='extension-backup.json'){
+  throw extError('INVALID_BACKUP',`Unexpected backup entry: ${cleanPath}`);
+ }
+ let backup;
+ try{
+  backup=JSON.parse(decoder.decode(rawEntries[0].bytes));
+ }catch{
+  throw extError('INVALID_BACKUP','Backup JSON corrupt');
+ }
+ return backup;
 }
 
 async function walkDirectoryHandle(handle,prefix,out,limits){

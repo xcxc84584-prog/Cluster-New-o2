@@ -59,6 +59,15 @@ const I18N={
  restoreDone:['已還原 {n} 個擴充模組。','Restored {n} module(s).','{n} module(s) restauré(s).','{n} 個のモジュールを復元しました。','{n} módulo(s) restaurado(s).','{n} मॉड्यूल पुनर्स्थापित हुए।'],
  installOk:['已安裝 {name} v{ver}','Installed {name} v{ver}','Installé : {name} v{ver}','{name} v{ver} をインストールしました','Instalado {name} v{ver}','{name} v{ver} इंस्टॉल हुआ'],
  installPending:['已安裝 {name} v{ver}；新增權限待手動核准。','Installed {name} v{ver}; added permissions require approval.','Installé ; nouvelles permissions en attente.','{name} v{ver} をインストールしました。追加権限は承認待ちです。','Instalado; nuevos permisos pendientes.','इंस्टॉल हुआ; नई अनुमतियाँ स्वीकृति लंबित।'],
+ revokePerm:['撤銷已核准權限','Revoke permissions','Révoquer les permissions','承認済み権限を取り消す','Revocar permisos','अनुमतियाँ रद्द करें'],
+ restoreTitle:['還原擴充模組備份','Restore Extension Backup','Restaurer la sauvegarde','バックアップの復元','Restaurar respaldo','बैकअप पुनर्स्थापित करें'],
+ restoreConfirm:['確認還原','Confirm restore','Confirmer la restauration','復元を実行','Confirmar restauración','पुनर्स्थापना पुष्टि'],
+ restoreSummary:['共 {n} 個模組、{p} 項 API 策略、{c} 個版本衝突、{e} 個權限變更。','{n} module(s), {p} API policy(s), {c} conflict(s), {e} permission change(s).','{n} module(s), {p} règle(s) API, {c} conflit(s), {e} changement(s) de droits.','{n} モジュール、API ポリシー {p} 件、競合 {c} 件、権限変更 {e} 件。','{n} módulo(s), {p} política(s) API, {c} conflicto(s), {e} cambio(s) de permisos.','{n} मॉड्यूल, {p} API नीतियाँ, {c} विरोध, {e} अनुमति परिवर्तन।'],
+ restoreApprovePerms:['同意套用備份中宣告的模組權限','Approve module permissions declared in backup','Approuver les permissions de la sauvegarde','バックアップ内のモジュール権限を承認','Aprobar permisos declarados en el respaldo','बैकअप में घोषित अनुमतियाँ स्वीकृत करें'],
+ restoreApplyPolicies:['套用備份中的 API 策略（忽略內部與預留項目）','Apply API policies from backup (ignores internal/reserved)','Appliquer les règles API de la sauvegarde','バックアップの API ポリシーを適用（内部・予約除外）','Aplicar políticas API del respaldo','बैकअप की API नीतियाँ लागू करें'],
+ restoreOverwriteSame:['覆寫同版本但內容不同的模組','Overwrite same-version modules with different content','Écraser les modules de même version modifiés','内容が異なる同一バージョンを上書き','Sobrescribir módulos con igual versión y distinto contenido','समान संस्करण के भिन्न मॉड्यूल बदलें'],
+ restoreConflictWarn:['偵測到同版本內容衝突，勾選覆寫後才能還原。','Same-version content conflict detected; check overwrite to proceed.','Conflit de contenu détecté ; cochez l’écrasement pour continuer.','同一バージョンの内容競合があります。上書きを有効にしてください。','Conflicto de contenido en misma versión; marca sobrescribir.','समान संस्करण विरोध; आगे बढ़ने के लिए ओवरराइट चुनें।'],
+ restorePermDetail:['待授權變更：','Elevated permissions: ','Droits élevés : ','追加権限：','Permisos elevados: ','बढ़ी हुई अनुमतियाँ: '],
  opNames:{
   R:['讀取','Read','Lire','読取','Leer','पढ़ें'],
   W:['寫入','Write','Écrire','書込','Escribir','लिखें'],
@@ -182,6 +191,16 @@ export async function mountExtensionPanel(host,{
    <label class="ext-check"><input type="checkbox" id="extDeleteData"><span id="extDeleteDataLabel"></span></label>
    <div class="ext-dialog-actions"><button type="button" class="ext-btn" id="extUninstallCancel"></button><button type="button" class="ext-btn ext-btn-danger" id="extUninstallConfirm"></button></div>
   </dialog>
+  <dialog class="ext-dialog" id="extRestoreDialog">
+   <div class="ext-dialog-head"><h3 id="extRestoreTitle"></h3><button type="button" class="ext-close" id="extRestoreClose"></button></div>
+   <p class="ext-dialog-desc" id="extRestoreSummary"></p>
+   <div class="ext-perm-list" id="extRestoreDetails"></div>
+   <label class="ext-check"><input type="checkbox" id="extRestoreApprovePerms"><span id="extRestoreApprovePermsLabel"></span></label>
+   <label class="ext-check"><input type="checkbox" id="extRestoreApplyPolicies"><span id="extRestoreApplyPoliciesLabel"></span></label>
+   <label class="ext-check" id="extRestoreOverwriteWrap" hidden><input type="checkbox" id="extRestoreOverwriteSame"><span id="extRestoreOverwriteSameLabel"></span></label>
+   <p class="ext-status" id="extRestoreStatus" role="status"></p>
+   <div class="ext-dialog-actions"><button type="button" class="ext-btn" id="extRestoreCancel"></button><button type="button" class="ext-btn ext-btn-primary" id="extRestoreConfirm"></button></div>
+  </dialog>
  `;
  host.append(root);
  // Mount consent dialog on document.body so it stays visible when #extensionWorkspace is hidden
@@ -291,6 +310,15 @@ export async function mountExtensionPanel(host,{
   q('extDeleteDataLabel').textContent=tr('deleteData');
   q('extUninstallCancel').textContent=tr('cancel');
   q('extUninstallConfirm').textContent=tr('remove');
+
+  q('extRestoreTitle').textContent=tr('restoreTitle');
+  q('extRestoreClose').replaceChildren(svg('close'));
+  q('extRestoreClose').setAttribute('aria-label',tr('close'));
+  q('extRestoreApprovePermsLabel').textContent=tr('restoreApprovePerms');
+  q('extRestoreApplyPoliciesLabel').textContent=tr('restoreApplyPolicies');
+  q('extRestoreOverwriteSameLabel').textContent=tr('restoreOverwriteSame');
+  q('extRestoreCancel').textContent=tr('cancel');
+  q('extRestoreConfirm').textContent=tr('restoreConfirm');
  }
 
  function renderApis(){
@@ -527,11 +555,25 @@ export async function mountExtensionPanel(host,{
    const approveBtn=el('button','ext-btn ext-btn-primary',tr('approvePerm'));
    approveBtn.type='button';
    approveBtn.onclick=async()=>{
-    await manager.approvePermissions(m.id);
-    q('extDetailDialog').close();
-    setStatus(`${m.id}: ${tr('approvePerm')}`);
+    try{
+     await manager.approvePermissions(m.id);
+     q('extDetailDialog').close();
+     setStatus(`${m.id}: ${tr('approvePerm')}`);
+    }catch(err){setStatus(err.code||err.message,'error');}
    };
    acts.append(approveBtn);
+  }
+  if(approvedPermissions.length){
+   const revokeBtn=el('button','ext-btn ext-btn-danger',tr('revokePerm'));
+   revokeBtn.type='button';
+   revokeBtn.onclick=async()=>{
+    try{
+     await manager.revokePermissions(m.id);
+     q('extDetailDialog').close();
+     setStatus(`${m.id}: ${tr('revokePerm')}`);
+    }catch(err){setStatus(err.code||err.message,'error');}
+   };
+   acts.append(revokeBtn);
   }
   if(m.previousVersion){
    const rbBtn=el('button','ext-btn',tr('rollback'));
@@ -632,14 +674,73 @@ export async function mountExtensionPanel(host,{
    setStatus(tr('backupDone'));
   }catch(err){setStatus(err.code||err.message,'error');}
  };
+ let pendingRestoreFile=null;
+ let pendingRestoreSummary=null;
+ const syncRestoreConfirmState=()=>{
+  const hasConflict=Boolean(pendingRestoreSummary?.conflicts?.length);
+  const allowed=!hasConflict||q('extRestoreOverwriteSame').checked;
+  q('extRestoreConfirm').disabled=!allowed;
+  q('extRestoreStatus').textContent=(hasConflict&&!allowed)?tr('restoreConflictWarn'):'';
+ };
+ q('extRestoreOverwriteSame').onchange=syncRestoreConfirmState;
+ q('extRestoreClose').onclick=q('extRestoreCancel').onclick=()=>{
+  pendingRestoreFile=null;
+  pendingRestoreSummary=null;
+  q('extRestoreDialog').close();
+ };
+ q('extRestoreConfirm').onclick=async()=>{
+  if(!pendingRestoreFile)return;
+  const file=pendingRestoreFile;
+  const opts={
+   overwrite:true,
+   overwriteSameVersion:q('extRestoreOverwriteSame').checked,
+   approveBackupPermissions:q('extRestoreApprovePerms').checked,
+   applyApiPolicies:q('extRestoreApplyPolicies').checked,
+  };
+  try{
+   const res=await manager.restoreBackup(file,opts);
+   pendingRestoreFile=null;
+   pendingRestoreSummary=null;
+   q('extRestoreDialog').close();
+   setStatus(tr('restoreDone').replace('{n}',String(res.restored)));
+  }catch(err){
+   q('extRestoreStatus').textContent=`${err.code||'RESTORE_FAILED'}: ${err.message||''}`;
+   setStatus(err.code||err.message,'error');
+  }
+ };
  q('extRestoreBtn').onclick=()=>q('extRestoreInput').click();
  q('extRestoreInput').onchange=async e=>{
   const file=e.target.files?.[0];e.target.value='';
   if(!file)return;
   try{
-   const res=await manager.restoreBackup(file);
-   setStatus(tr('restoreDone').replace('{n}',String(res.restored)));
-  }catch(err){setStatus(err.code||err.message,'error');}
+   const summary=await manager.previewBackup(file);
+   pendingRestoreFile=file;
+   pendingRestoreSummary=summary;
+   q('extRestoreSummary').textContent=tr('restoreSummary')
+    .replace('{n}',String(summary.moduleCount))
+    .replace('{p}',String(summary.policyCount))
+    .replace('{c}',String(summary.conflicts.length))
+    .replace('{e}',String(summary.permissionChanges.length));
+   const details=q('extRestoreDetails');
+   details.replaceChildren();
+   for(const modInfo of summary.modules){
+    details.append(el('div','ext-perm-item',`${modInfo.id} · v${modInfo.version}`));
+   }
+   for(const ch of summary.permissionChanges){
+    details.append(el('div','ext-perm-item',`⚠ ${tr('restorePermDetail')}${ch.moduleId} (${ch.elevatedPermissions.join(', ')})`));
+   }
+   for(const cf of summary.conflicts){
+    details.append(el('div','ext-perm-item',`⚠ ${cf.moduleId}@${cf.version}`));
+   }
+   q('extRestoreApprovePerms').checked=false;
+   q('extRestoreApplyPolicies').checked=false;
+   q('extRestoreOverwriteSame').checked=false;
+   q('extRestoreOverwriteWrap').hidden=!summary.conflicts.length;
+   syncRestoreConfirmState();
+   q('extRestoreDialog').showModal();
+  }catch(err){
+   setStatus(err.code||err.message,'error');
+  }
  };
 
  q('extApiSearch').oninput=renderApis;

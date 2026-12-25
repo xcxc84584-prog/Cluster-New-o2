@@ -268,6 +268,29 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page.locator("#extConsentAllow").click()
                 expect(frame.locator("#out")).to_contain_text('"saved":true')
 
+                # Cross-tab live policy revocation (Tab B sets storage.local.write to 00; Tab A fails without reload).
+                page_b = context.new_page()
+                page_b.on("pageerror", lambda err: errors.append(str(err)))
+                page_b.goto(origin + "/cloud/workspace")
+                page_b.wait_for_url(origin + "/cloud/workspace", timeout=8000)
+                page_b.locator("#explorerToggle").click()
+                page_b.locator("#extApiNav").click()
+                page_b.locator("#extApiSearch").fill("storage.local.write")
+                expect(page_b.locator("#extApiList .ext-entry")).to_have_count(1)
+                page_b.locator("#extApiList .ext-hex").first.click()
+                expect(page_b.locator("#extPermDialog")).to_be_visible()
+                cards_b = page_b.locator("#extPermGrid .ext-perm-card")
+                # W is currently Q -> A -> - (2 clicks).
+                cards_b.nth(1).click()
+                cards_b.nth(1).click()
+                expect(page_b.locator("#extPermHex")).to_have_text("00")
+                page_b.locator("#extPermSave").click()
+                expect(page_b.locator("#extPermDialog")).to_be_hidden()
+                page_b.close()
+                # Tab A MUST reject immediately without reloading.
+                frame.locator("#btnWrite").click()
+                expect(frame.locator("#out")).to_contain_text("PERMISSION_DENIED")
+
                 # Verify reload persistence & WPS CLI metadata hydration after reload.
                 page.reload()
                 page.wait_for_url(origin + "/cloud/workspace", timeout=8000)
@@ -301,7 +324,9 @@ document.getElementById('btnDomProbe').onclick = () => {
                 # Verify backup export ZIP download.
                 with page.expect_download() as backup_dl:
                     page.locator("#extBackupBtn").click()
-                assert Path(backup_dl.value.path()).stat().st_size > 100
+                backup_zip_path = temp_path / "exported-backup.zip"
+                backup_dl.value.save_as(str(backup_zip_path))
+                assert backup_zip_path.stat().st_size > 100
 
                 # Verify uninstall retains local data checkbox unchecked by default.
                 page.locator("#extModList button", has_text="卸載").first.click()
@@ -309,6 +334,19 @@ document.getElementById('btnDomProbe').onclick = () => {
                 assert not page.locator("#extDeleteData").is_checked()
                 page.locator("#extUninstallConfirm").click()
                 expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_have_count(0)
+
+                # Verify backup restore opens preview dialog with all privileged checkboxes unchecked by default.
+                page.locator("#extRestoreInput").set_input_files(str(backup_zip_path))
+                expect(page.locator("#extRestoreDialog")).to_be_visible()
+                assert not page.locator("#extRestoreApprovePerms").is_checked()
+                assert not page.locator("#extRestoreApplyPolicies").is_checked()
+                assert not page.locator("#extRestoreOverwriteSame").is_checked()
+                expect(page.locator("#extRestoreDetails")).to_contain_text("demo-ui")
+                page.locator("#extRestoreConfirm").click()
+                expect(page.locator("#extRestoreDialog")).to_be_hidden()
+                expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_be_visible()
+                # Because approveBackupPermissions stayed unchecked, elevated permissions require manual approval.
+                expect(page.locator("#extModList")).to_contain_text("待核准權限")
 
                 # Verify 6-language switching updates labels.
                 page.locator("#settingsToggle").click()

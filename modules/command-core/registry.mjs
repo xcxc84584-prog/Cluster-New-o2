@@ -180,30 +180,37 @@ export const isExtensionCommandId=id=>typeof id==='string'&&/^ext(?: [a-z0-9][a-
 export function unregisterExtensionCommands(moduleId){
  for(const [id,entry] of extensionCommands)if(entry.moduleId===moduleId)extensionCommands.delete(id);
 }
-export function registerExtensionCommands(moduleId,specs=[]){
+export function validateExtensionCommands(moduleId,specs=[]){
  if(!EXT_MOD_RE.test(moduleId||'')||!Array.isArray(specs))throw fail('INVALID_ARGUMENT');
- unregisterExtensionCommands(moduleId);
- const added=[];
+ const seen=new Set();
+ const prepared=[];
  for(const raw of specs){
   if(!raw||!EXT_ACTION_RE.test(raw.action||''))throw fail('INVALID_ARGUMENT');
   const id='ext '+moduleId+' '+raw.action;
-  if(extensionCommands.has(id))throw fail('DUPLICATE_COMMAND');
+  if(seen.has(id))throw fail('DUPLICATE_COMMAND');
+  const existing=extensionCommands.get(id);
+  if(existing&&existing.moduleId!==moduleId)throw fail('DUPLICATE_COMMAND');
+  seen.add(id);
   const req=Array.isArray(raw.required)?raw.required.filter(k=>EXT_FLAG_RE.test(k)):[];
   const opt=Array.isArray(raw.optional)?raw.optional.filter(k=>EXT_FLAG_RE.test(k)&&!req.includes(k)):[];
   const rwxd=typeof raw.rwxd==='string'&&/^[RWXD]{1,4}$/.test(raw.rwxd)?raw.rwxd:'X';
   const desc=raw.description&&typeof raw.description==='object'&&!Array.isArray(raw.description)?Object.freeze({...raw.description}):String(raw.description||raw.action);
-  const entry=Object.freeze({
+  prepared.push(Object.freeze({
    id,action:'ext.'+moduleId+'.'+raw.action,moduleId,extAction:raw.action,
    operation:rwxd,rwxd,engine:'Extension',mode:'EXTENSION',version:VERSION,
    requiresConsent:Boolean(raw.requiresConsent),
    required:Object.freeze(req),optional:Object.freeze(opt),
    description:desc,
    usage:[id,...req.map(p=>'--'+p+' <'+p+'>'),...opt.map(p=>'[--'+p+' <'+p+'>]')].join(' '),
-  });
-  extensionCommands.set(id,entry);
-  added.push(entry);
+  }));
  }
- return Object.freeze(added);
+ return Object.freeze(prepared);
+}
+export function registerExtensionCommands(moduleId,specs=[]){
+ const prepared=validateExtensionCommands(moduleId,specs);
+ unregisterExtensionCommands(moduleId);
+ for(const entry of prepared)extensionCommands.set(entry.id,entry);
+ return prepared;
 }
 export const getExtensionCommands=()=>Object.freeze([...extensionCommands.values()]);
 export const getAllUiCommands=()=>Object.freeze([...UI_COMMANDS,...extensionCommands.values()]);

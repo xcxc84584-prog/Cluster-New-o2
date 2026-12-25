@@ -55,6 +55,52 @@ function inlineCssUrls(cssText,cssPath,filesMap){
  });
 }
 
+function textToBase64(text){
+ return bytesToBase64(new TextEncoder().encode(text));
+}
+
+function inlineJsModuleImports(jsText,modulePath,filesMap,visiting=new Set()){
+ if(visiting.has(modulePath))return jsText;
+ const nextVisiting=new Set(visiting);
+ nextVisiting.add(modulePath);
+ const rewriteSpec=(full,specifier)=>{
+  const ref=String(specifier||'').trim();
+  if(!ref||ref.startsWith('data:')||ref.startsWith('blob:'))return full;
+  if(isExternalUrl(ref))throw extError('EXTERNAL_IMPORT_BLOCKED',`External module import blocked: ${ref}`);
+  if(!ref.startsWith('./')&&!ref.startsWith('../'))return full;
+  const resolved=resolveRelativePath(modulePath,ref);
+  if(!resolved||!filesMap.has(resolved))return full;
+  const depSource=decoder.decode(filesMap.get(resolved).bytes);
+  const rewritten=inlineJsModuleImports(depSource,resolved,filesMap,nextVisiting);
+  const dataUrl=`data:text/javascript;base64,${textToBase64(rewritten)}`;
+  return full.replace(specifier,dataUrl);
+ };
+ // Match static import/export ... from '...' and side-effect import '...'
+ let out=jsText.replace(/(\b(?:import|export)\s+(?:type\s+)?(?:[^;'"`]*?\s+from\s+))(['"])([^'"]+)\2/g,(full,prefix,quote,spec)=>rewriteSpec(full,spec));
+ out=out.replace(/(\bimport\s*)(['"])([^'"]+)\2/g,(full,prefix,quote,spec)=>rewriteSpec(full,spec));
+ return out;
+}
+
+function sanitizeSrcset(srcsetValue,entryPath,filesMap){
+ const parts=String(srcsetValue||'').split(',').map(p=>p.trim()).filter(Boolean);
+ const kept=[];
+ for(const part of parts){
+  const match=/^(\S+)([\s\S]*)$/.exec(part);
+  if(!match)continue;
+  const [,url,desc]=match;
+  if(isExternalUrl(url))continue;
+  if(url.startsWith('data:')||url.startsWith('blob:')){kept.push(part);continue;}
+  const resolved=resolveRelativePath(entryPath,url);
+  if(resolved&&filesMap.has(resolved)){
+   const f=filesMap.get(resolved);
+   kept.push(`data:${f.mime};base64,${bytesToBase64(f.bytes)}${desc}`);
+  }else{
+   kept.push(part);
+  }
+ }
+ return kept.join(', ');
+}
+
 function buildBridgeSdkScript(config){
  const json=safeJsonForScript(config);
  return `<script>
@@ -84,6 +130,8 @@ function buildBridgeSdkScript(config){
    else{
     const err=new Error(d.error?.message||d.error?.code||'API_ERROR');
     err.code=d.error?.code||'API_ERROR';
+    if(d.error?.outcome!==undefined)err.outcome=d.error.outcome;
+    if(d.error?.operationId!==undefined)err.operationId=d.error.operationId;
     entry.reject(err);
    }
   }else if(d.type==='cluster.extension.theme'){
@@ -99,7 +147,7 @@ function buildBridgeSdkScript(config){
    for(const fn of langListeners)try{fn(d.language)}catch{}
   }
  });
- function invoke(api,payload={}){
+ function invoke(api,payload={},opts={}){
   return new Promise((resolve,reject)=>{
    const requestId='req-'+(++seq);
    const timer=setTimeout(()=>{
@@ -107,7 +155,9 @@ function buildBridgeSdkScript(config){
     const err=new Error('API_TIMEOUT');err.code='API_TIMEOUT';reject(err);
    },cfg.timeoutMs||15000);
    pending.set(requestId,{resolve,reject,timer});
-   window.parent.postMessage({type:'cluster.extension.request',session:cfg.session,requestId,api,payload},'*');
+   const msg={type:'cluster.extension.request',session:cfg.session,requestId,api,payload};
+   if(opts&&typeof opts.operationId==='string'&&opts.operationId)msg.operationId=opts.operationId;
+   window.parent.postMessage(msg,'*');
   });
  }
  const sdk=Object.freeze({
@@ -136,6 +186,10 @@ export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},
  if(!entryPath||!filesMap?.has(entryPath))throw extError('MISSING_ENTRY_FILE',`Sidebar entry missing: ${entryPath}`);
  let html=decoder.decode(filesMap.get(entryPath).bytes);
 
+ // Preserve HTML comments untouched while rewriting active elements.
+ const comments=[];
+ html=html.replace(/<!--[\s\S]*?-->/g,m=>`\u0000EXT_CMT_${comments.push(m)-1}\u0000`);
+
  // Strip meta CSP or <base> tags so extensions cannot weaken sandbox isolation.
  html=html.replace(/<meta\b[^>]*http-equiv\s*=\s*['"]?content-security-policy['"]?[^>]*>/gi,'');
  html=html.replace(/<base\b[^>]*>/gi,'');
@@ -152,27 +206,50 @@ export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},
   return `<style>${css.replace(/<\/style/gi,'<\\/style')}</style>`;
  });
 
- // Inline local scripts; block external script URLs.
+ // Rewrite url(...) inside inline <style> blocks too.
+ html=html.replace(/<style\b([^>]*?)>([\s\S]*?)<\/style>/gi,(full,attrs,css)=>{
+  const inlined=inlineCssUrls(css,entryPath,filesMap).replace(/<\/style/gi,'<\\/style');
+  return `<style${attrs}>${inlined}</style>`;
+ });
+
+ // Inline local scripts and rewrite relative static ES module imports; block external URLs.
  html=html.replace(/<script\b([^>]*?)>([\s\S]*?)<\/script>/gi,(full,attrs,body)=>{
+  const isModule=/\btype\s*=\s*['"]?module['"]?/i.test(attrs);
   const srcMatch=/\bsrc\s*=\s*(['"])([^'"]+)\1/i.exec(attrs)||/\bsrc\s*=\s*([^\s>]+)/i.exec(attrs);
-  if(!srcMatch)return full;
+  if(!srcMatch){
+   if(!isModule)return full;
+   const rewritten=escapeScriptClose(inlineJsModuleImports(body,entryPath,filesMap));
+   return `<script${attrs}>${rewritten}</script>`;
+  }
   const src=srcMatch[2]||srcMatch[1];
   if(!src||isExternalUrl(src))return '';
   const resolved=resolveRelativePath(entryPath,src);
   if(!resolved||!filesMap.has(resolved))return '';
   const cleanedAttrs=attrs.replace(/\bsrc\s*=\s*(?:(['"])[^'"]*\1|[^\s>]+)/i,'');
-  const js=escapeScriptClose(decoder.decode(filesMap.get(resolved).bytes));
+  const rawJs=decoder.decode(filesMap.get(resolved).bytes);
+  const processed=isModule?inlineJsModuleImports(rawJs,resolved,filesMap):rawJs;
+  const js=escapeScriptClose(processed);
   return `<script${cleanedAttrs}>${js}</script>`;
  });
 
- // Inline local <img> references as data URIs; neutralize external images.
- html=html.replace(/(<img\b[^>]*?\bsrc\s*=\s*)(['"])([^'"]+)\2/gi,(full,prefix,quote,src)=>{
-  if(src.startsWith('data:')||src.startsWith('blob:'))return full;
-  if(isExternalUrl(src))return `${prefix}${quote}${quote}`;
-  const resolved=resolveRelativePath(entryPath,src);
-  if(!resolved||!filesMap.has(resolved))return full;
-  const f=filesMap.get(resolved);
-  return `${prefix}${quote}data:${f.mime};base64,${bytesToBase64(f.bytes)}${quote}`;
+ // Inline local <img> references (quoted or unquoted) as data URIs; neutralize external src/srcset.
+ html=html.replace(/<img\b([^>]*?)>/gi,(full,attrs)=>{
+  let next=attrs.replace(/(\bsrc\s*=\s*)(?:(['"])([^'"]*)\2|([^\s>]+))/i,(m,prefix,quote,qVal,uVal)=>{
+   const src=quote!==undefined?qVal:uVal;
+   if(!src||src.startsWith('data:')||src.startsWith('blob:'))return m;
+   if(isExternalUrl(src))return `${prefix}${quote||'"'}${quote||'"'}`;
+   const resolved=resolveRelativePath(entryPath,src);
+   if(!resolved||!filesMap.has(resolved))return m;
+   const f=filesMap.get(resolved);
+   const q=quote||'"';
+   return `${prefix}${q}data:${f.mime};base64,${bytesToBase64(f.bytes)}${q}`;
+  });
+  next=next.replace(/(\bsrcset\s*=\s*)(?:(['"])([^'"]*)\2|([^\s>]+))/i,(m,prefix,quote,qVal,uVal)=>{
+   const raw=quote!==undefined?qVal:uVal;
+   const q=quote||'"';
+   return `${prefix}${q}${sanitizeSrcset(raw,entryPath,filesMap)}${q}`;
+  });
+  return `<img${next}>`;
  });
 
  const sdkScript=buildBridgeSdkScript({
@@ -191,6 +268,7 @@ export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},
  }else{
   html=`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${sdkScript}</head><body>${html}</body></html>`;
  }
+ html=html.replace(/\u0000EXT_CMT_(\d+)\u0000/g,(_,idx)=>comments[+idx]??'');
  return html;
 }
 
@@ -200,7 +278,8 @@ export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},
  */
 export function bundleHeadlessRunnerHtml({manifest,filesMap,handlerPath,callKind,targetName,args={},payload={},session,timeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}){
  if(!handlerPath||!filesMap?.has(handlerPath))throw extError('MISSING_ENTRY_FILE',`Handler missing: ${handlerPath}`);
- const source=decoder.decode(filesMap.get(handlerPath).bytes);
+ const rawSource=decoder.decode(filesMap.get(handlerPath).bytes);
+ const source=inlineJsModuleImports(rawSource,handlerPath,filesMap);
  const sdkScript=buildBridgeSdkScript({
   session,
   moduleId:manifest.id,

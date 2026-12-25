@@ -322,7 +322,9 @@ async function loadExtensionSidebarMetadata(){
   const {readEnabledSidebarMetadata}=await import('/assets/extensions/storage.mjs');
   const entries=await readEnabledSidebarMetadata(actor);
   if(epoch===extensionEpoch&&account)renderExtensionModuleNav(entries);
- }catch{}
+ }catch(err){
+  collector?.add('EXT_STORAGE_UNAVAILABLE',err?.code||'STORAGE_UNAVAILABLE');
+ }
 }
 async function ensureExtensionWorkspace(){
  if(extensionWorkspace)return extensionWorkspace;
@@ -394,7 +396,9 @@ async function hydrateExtensionCliMetadata(){
    try{registerExtensionCommands(row.moduleId,row.cli);}catch{}
   }
   permissionWorkspace?.refreshWps();
- }catch{}
+ }catch(err){
+  collector?.add('EXT_STORAGE_UNAVAILABLE',err?.code||'STORAGE_UNAVAILABLE');
+ }
 }
 async function openModule(page,e){
  e.preventDefault();if(!account)return;if(page)switchPage(page);if(page==='wps'&&!extensionWorkspace)void hydrateExtensionCliMetadata();if(permissionWorkspace)return permissionWorkspace;
