@@ -72,6 +72,8 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/chat/code-editor.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/code-editor.css").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/viewer-shell.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/chat/live-queue.mjs").is_file())
+        self.assertTrue((root/"backend/dist/assets/chat/progress-engine.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/lps/panel.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/lps/runtime.ps1").is_file())
         manifest_path = root/"backend/dist/assets/lps/runtime-manifest.json"

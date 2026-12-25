@@ -48,6 +48,8 @@ export function createUnifiedAgentExecutor({
   checkpoint=async()=>{},
   beforeToolRound=()=>true,
   readAttachment=null,
+  hasLiveInjection=()=>false,
+  drainLiveInjection=async()=>null,
   onEvent=()=>{},
  }={}){
   const runId=scope?.modelRunId||scope?.taskId||crypto.randomUUID();
@@ -153,6 +155,8 @@ export function createUnifiedAgentExecutor({
     readAttachment,
     artifact,
     plugin,
+    hasLiveInjection,
+    drainLiveInjection,
     emit:event=>{
      if(event?.type==='delta'&&typeof event.text==='string')outputText+=event.text;
      if(event?.type==='usage'&&event.usage){
@@ -247,13 +251,34 @@ const DEFERRABLE_ADMISSION=new Set(['AI_TASK_BUSY','AI_REQUEST_BUSY','PARENT_PEN
 
 export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifact,plugin,audit,onEvent,profileSnapshot,lifecycleSignal=null,guard=()=>{}}){
  const fail=code=>Object.assign(Error(code),{code});
- const active=new Map(),background=new Map(),statuses=new Map(),taskControllers=new Map(),progressSignals=new Map();
+ const active=new Map(),background=new Map(),statuses=new Map(),taskControllers=new Map(),progressSignals=new Map(),requirementUpdates=new Map();
  const progressFor=treeId=>{let p=progressSignals.get(treeId);if(!p){p={revision:0,waiters:new Set(),notify(){this.revision++;for(const wake of [...this.waiters])wake();}};progressSignals.set(treeId,p);}return p;};
  const scheduler=getActorScheduler(actorId||'default');
  const recordStatus=(treeId,patch)=>{
   const prev=statuses.get(treeId)||{treeId,executionStatus:'IDLE',errorCode:null,waitingResource:0,cancelRequested:false,updatedAt:Date.now()};
   statuses.set(treeId,{...prev,...patch,updatedAt:Date.now()});
  };
+ function activeTreeIds(){
+  return [...active.keys()];
+ }
+ function notifyRequirementUpdate({batchId,summary='',createdAt=new Date().toISOString(),treeIds=null}={}){
+  const safeBatch=typeof batchId==='string'&&batchId?batchId:crypto.randomUUID();
+  const safeSummary=typeof summary==='string'?summary.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').trim().slice(0,1000):'';
+  const targets=(Array.isArray(treeIds)&&treeIds.length?treeIds:activeTreeIds()).filter(id=>typeof id==='string'&&active.has(id));
+  for(const treeId of targets){
+   let list=requirementUpdates.get(treeId);
+   if(!list){list=[];requirementUpdates.set(treeId,list);}
+   if(!list.some(u=>u.batchId===safeBatch)){
+    list.push({batchId:safeBatch,summary:safeSummary,createdAt,deliveredTasks:new Set()});
+    if(list.length>8)list.splice(0,list.length-8);
+   }
+   progressFor(treeId).notify();
+  }
+  if(targets.length){
+   try{audit?.({plugin_id:'collab',event_type:'COLLAB_LIVE_REQUIREMENT_SYNC',category:'EC',status:'SUCCESS',message:'Synced live Main Agent requirement update to active Collab trees.',attributes:{source:'modules/collab/agent-executor.mjs',batch_id:safeBatch,tree_ids:targets,active_count:targets.length}});}catch{}
+  }
+  return {notifiedTrees:targets};
+ }
  function signalCancel(treeId,{taskId=null,agentId=null}={}){
   const entries=taskControllers.get(treeId);
   if(!entries)return 0;
@@ -386,7 +411,21 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
       artifact:artifact?async options=>{await verify();assertScopedPluginOperation(scope,options.command,'artifact');return artifact({...options,verifyScope:verify,collabScope:scopeMeta})}:null,
       plugin:plugin?async options=>{await verify();assertScopedPluginOperation(scope,options.command);return plugin({...options,verifyScope:verify,collabScope:scopeMeta})}:null,audit,
      });
-     const turn=await executor.executeAgentTurn({scope,config:turnConfig,snapshot,previous,params:context?{delegatedContext:context}:null,signal:combined,onEvent});
+     const pendingUpdatesForTask=()=>((requirementUpdates.get(treeId)||[]).filter(u=>!u.deliveredTasks.has(scope.taskId)));
+     const consumeUpdatesForTask=()=>{
+      const pending=pendingUpdatesForTask();
+      if(!pending.length)return null;
+      for(const u of pending)u.deliveredTasks.add(scope.taskId);
+      const text=['[Live Requirement Update from Main Agent — '+pending.length+' update(s)]',...pending.map((u,i)=>(pending.length>1?(i+1)+'. ':'')+u.summary)].join('\n');
+      return {batchId:pending.at(-1).batchId,itemIds:pending.map(u=>u.batchId),userMessage:{role:'user',content:text,_liveBatch:true}};
+     };
+     const initialUpdates=consumeUpdatesForTask();
+     const turnParams=context||initialUpdates?{...(context?{delegatedContext:context}:{}),...(initialUpdates?{liveRequirementUpdates:initialUpdates.userMessage.content}:{})}:null;
+     const turn=await executor.executeAgentTurn({
+      scope,config:turnConfig,snapshot,previous,params:turnParams,signal:combined,onEvent,
+      hasLiveInjection:()=>pendingUpdatesForTask().length>0,
+      drainLiveInjection:async()=>consumeUpdatesForTask(),
+     });
      const cancelSignal=turn.errorCode==='COLLAB_CANCEL_REQUESTED'||taskEntry.cancelRequested||combined.aborted;
      if(cancelSignal){
       const cleanupSig=AbortSignal.timeout(10000);
@@ -509,5 +548,5 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
   for(const [treeId,work] of current)if(background.get(treeId)===work)background.delete(treeId);
   return results;
  }
- return Object.freeze({run,start,awaitTasks,joinStarted,signalCancel,getStatus});
+ return Object.freeze({run,start,awaitTasks,joinStarted,signalCancel,getStatus,activeTreeIds,notifyRequirementUpdate});
 }
