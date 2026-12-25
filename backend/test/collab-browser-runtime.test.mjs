@@ -280,3 +280,37 @@ test('outer AI_TOOL_LOOP does not orphan already-started agent; panel drains bef
   assert.equal(result.value.tree.tasks[0].result,'done');
  }finally{release();lifecycle.abort();}
 });
+
+test('actor scheduler holds provider slots through streaming, not only HTTP response headers',async()=>{
+ const stores=new Map(),localActor={id:crypto.randomUUID()},gates=[];let active=0,peak=0,waiting=false;
+ const db={session:async()=>localActor,collabReady:async()=>true,collabAutonomousReady:async()=>true,
+  collabRuntime:({treeId})=>{if(!stores.has(treeId))stores.set(treeId,memory());return stores.get(treeId)},
+  beginChatRound:async x=>({decision:'OK',snapshot:x.snapshot,remainingMs:90000}),finishChatRound:async()=>true};
+ const fetcher=async url=>{
+  if(url.endsWith('/input_tokens'))return Response.json({input_tokens:20});
+  active++;peak=Math.max(peak,active);
+  return new Response(new ReadableStream({start(c){
+   gates.push(()=>{c.enqueue(new TextEncoder().encode('data: '+JSON.stringify({type:'response.completed',response:{status:'completed',output:[{type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:'ok'}]}],usage:{input_tokens:20,output_tokens:5,total_tokens:25}}})+'\n\n'));active--;c.close()});
+  }}),{headers:{'Content-Type':'text/event-stream'}});
+ };
+ const api=async(body,signal,stream=false)=>{
+  const response=await collabRoute(req({...body,actorId:localActor.id}),env,db,{fetcher});
+  if(stream)return response;
+  const data=await response.json();if(!response.ok)throw Object.assign(Error(data.error),{code:data.error});return data;
+ };
+ const {tree}=await api({op:'create',mode:'AUTONOMOUS',originRoomId:roomId,prompt:'root',budget:50000,profileLevel:'INF'});
+ for(let i=0;i<3;i++)await api({op:'spawn',treeId:tree.id,prompt:'child '+i,budget:5000});
+ const lifecycle=new AbortController();
+ const runner=createBrowserCollabRunner({actorId:localActor.id,roomId,config:{model:'custom',modelId:'fixture-model',key:'fixture-key',profileLevel:'INF'},api,profileSnapshot,lifecycleSignal:lifecycle.signal,tool:()=>assert.fail('unexpected tool'),onEvent:e=>{if(e.type==='resourceWait'&&e.code==='LOCAL_ACTOR_CAPACITY')waiting=true}});
+ const run=runner.run(tree.id);
+ const until=async predicate=>{const t=Date.now();while(!predicate()){if(Date.now()-t>5000)throw Error('fixture did not advance');await new Promise(r=>setTimeout(r,10))}};
+ try{
+  await until(()=>gates.length>=3&&waiting);
+  assert.equal(gates.length,3);assert.equal(active,3);
+  gates.shift()();
+  await until(()=>gates.length===3);
+  assert.equal(peak,3);assert.equal(active,3);
+  for(const close of gates.splice(0))close();
+  const result=await run;assert.equal(result.executionStatus,'SUCCEEDED');assert.equal(result.tree.tasks.length,4);
+ }finally{lifecycle.abort();for(const close of gates.splice(0))close();await run.catch(()=>{});}
+});

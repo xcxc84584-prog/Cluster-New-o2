@@ -139,7 +139,7 @@ test('T08/T09/T11: actor 4-slot cap reserves 1 slot for outer Chat, queues Colla
   chatUsage:async()=>0,
   beginChatRound:async({actor:aid,snapshot,maxActive=4})=>{
    const cur=activeByActor.get(aid)||0;
-   if(cur>=maxActive)return {decision:'AI_TASK_BUSY'};
+   if(cur>=maxActive)return {decision:'AI_TASK_BUSY',admissionVersion:2,activeRounds:cur,readyTasks:2,recoveredUnknown:0};
    activeByActor.set(aid,cur+1);
    maxSeenByActor.set(aid,Math.max(maxSeenByActor.get(aid)||0,cur+1));
    return {decision:'OK',snapshot,remainingMs:60000};
@@ -188,6 +188,7 @@ test('T08/T09/T11: actor 4-slot cap reserves 1 slot for outer Chat, queues Colla
  const collab4Body=await collab4.json();
  assert.equal(collab4Body.error.code,'AI_TASK_BUSY');
  assert.equal(collab4Body.error.diagnostic.resource_state,'WAITING_RESOURCE');
+ assert.equal(collab4Body.error.diagnostic.admission_schema_version,2);assert.equal(collab4Body.error.diagnostic.active_rounds,3);assert.equal(collab4Body.error.diagnostic.ready_tasks,2);
  assert.equal(seenMax[0],3);
 
  // Outer Chat for actorA STILL succeeds using the reserved 4th slot!
@@ -650,7 +651,7 @@ test('T21: cache tokens are not double-counted and missing usage stays null (nev
 });
 
 // T23: Real PostgreSQL 16 DB022 verification (idempotent create, cross-mode lock, cancelRequested deadline guard, settle_ready_chat_work, zero worker table grants).
-test('T23: PostgreSQL 16 DB022 repair migration, atomic create idempotency, settle_ready_chat_work, and strict Worker isolation',{skip:!process.env.O2_TEST_PG_URL},async()=>{
+test('T23: PostgreSQL 16 DB022/DB023 repair migrations, round admission, idempotency, settlement, and Worker isolation',{skip:!process.env.O2_TEST_PG_URL},async()=>{
  const {Client}=await import('pg');
  const admin=new Client({connectionString:process.env.O2_TEST_PG_URL});
  const fixture='pr120_ci_'+crypto.randomUUID().replaceAll('-','');
@@ -669,7 +670,7 @@ test('T23: PostgreSQL 16 DB022 repair migration, atomic create idempotency, sett
    await a.query(sql001);
    await a.query(sql001);
   });
-  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','008_chat_quota.sql','009_ai_profile.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','021_collab_renewable_time.sql','022_collab_repair.sql']){
+  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','008_chat_quota.sql','009_ai_profile.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','021_collab_renewable_time.sql','022_collab_repair.sql','023_chat_round_admission.sql']){
    const sql=fs.readFileSync(path.join(rootDir,'db',p),'utf8');
    await a.query(sql);
    await a.query(sql); // idempotency check
@@ -688,6 +689,49 @@ test('T23: PostgreSQL 16 DB022 repair migration, atomic create idempotency, sett
   await assert.rejects(b.query('SELECT * FROM cluster_o2_collab_runtime.runtime_state'),/permission denied/);
   await assert.rejects(b.query('SELECT * FROM cluster_o2_collab_runtime.runtime_receipt'),/permission denied/);
   await assert.rejects(b.query('SELECT * FROM cluster_o2_chat.ai_tasks'),/permission denied/);
+
+  // DB023: READY continuation rows do not occupy provider capacity, and
+  // resumed rounds cannot bypass the same actor-wide cap. An interrupted
+  // model past its enforced timeout is quarantined, never silently retried.
+  const admissionActor=crypto.randomUUID(),otherActor=crypto.randomUUID(),admissionRoom=crypto.randomUUID();
+  const snapshot={effectiveLimits:{rounds:8,tools:8,requestBytes:65536,taskMs:28800000,modelMs:30000}};
+  const ids=Array.from({length:8},()=>crypto.randomUUID());
+  const requestIds=Array.from({length:8},()=>crypto.randomUUID());
+  const beginSql='SELECT cluster_o2_chat.begin_ai_round($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11,$12) AS result';
+  const begin=async(client,actor,task,request,round=1,maxActive=3,prior=null,tools=0)=>(await client.query(beginSql,[actor,task,admissionRoom,request,round,JSON.stringify(snapshot),prior,tools,100,10,10000,maxActive])).rows[0].result;
+  const finish=async(task,request,outcome='READY',calls=1,next='continuation')=>(await b.query('SELECT cluster_o2_chat.finish_ai_round($1,$2,$3,1,$4,$5,$6,$7::jsonb,$8) AS done',[admissionActor,task,request,outcome,calls,next,JSON.stringify({total_tokens:7}),7])).rows[0].done;
+  for(let i=0;i<3;i++){assert.equal((await begin(b,admissionActor,ids[i],requestIds[i])).decision,'OK');assert.equal(await finish(ids[i],requestIds[i]),true);}
+  // All three READY rows exist under actor cap 3. New child must proceed.
+  for(let i=3;i<6;i++)assert.equal((await begin(b,admissionActor,ids[i],requestIds[i])).decision,'OK');
+  let denied=await begin(b,admissionActor,ids[6],requestIds[6]);
+  assert.deepEqual(denied,{decision:'AI_TASK_BUSY',admissionVersion:2,activeRounds:3,readyTasks:3,recoveredUnknown:0});
+  const continuationId=crypto.randomUUID();
+  assert.equal((await begin(b,admissionActor,ids[0],continuationId,2,3,'continuation',1)).decision,'AI_TASK_BUSY');
+  // Another actor is not affected, and the fourth outer slot is reserved.
+  assert.equal((await begin(b,otherActor,crypto.randomUUID(),crypto.randomUUID())).decision,'OK');
+  assert.equal((await begin(b,admissionActor,ids[6],requestIds[6],1,4)).decision,'OK');
+  const freshDenied=await begin(b,admissionActor,ids[7],requestIds[7],1,4);
+  assert.equal(freshDenied.decision,'AI_TASK_BUSY');assert.equal(freshDenied.activeRounds,4);
+  // A lost provider response from a round older than its authoritative
+  // model deadline + grace: preserve quota hold, mark unknown, do not replay.
+  await a.query("UPDATE cluster_o2_chat.ai_rounds SET started_at=clock_timestamp()-interval '2 minutes' WHERE actor=$1 AND task=$2",[admissionActor,ids[3]]);
+  const recovered=await begin(b,admissionActor,ids[7],requestIds[7],1,4);
+  assert.equal(recovered.decision,'OK');assert.equal(recovered.recoveredUnknown,1);
+  assert.equal((await a.query("SELECT state FROM cluster_o2_chat.ai_tasks WHERE actor=$1 AND id=$2",[admissionActor,ids[3]])).rows[0].state,'UNKNOWN_OUTCOME');
+  assert.equal((await a.query("SELECT state FROM cluster_o2_chat.ai_rounds WHERE actor=$1 AND task=$2",[admissionActor,ids[3]])).rows[0].state,'UNKNOWN_OUTCOME');
+  assert.equal((await a.query("SELECT actual FROM cluster_o2_chat.requests WHERE actor=$1 AND id=$2",[admissionActor,requestIds[3]])).rows[0].actual,null);
+  assert.equal((await begin(b,admissionActor,ids[3],crypto.randomUUID(),2,4,'continuation',1)).decision,'UNKNOWN_OUTCOME');
+  for(let i=4;i<8;i++)assert.equal(await finish(ids[i],requestIds[i],'COMPLETE',0,null),true);
+  assert.equal((await begin(b,admissionActor,ids[0],continuationId,2,3,'continuation',1)).decision,'OK');
+  // At latest round record, ensure no cross-actor interference; direct reads
+  // remain restricted. All writes took the same SQL admission path.
+  assert.equal((await a.query("SELECT count(*)::int AS n FROM cluster_o2_chat.ai_tasks WHERE actor=$1 AND state='IN_FLIGHT'",[otherActor])).rows[0].n,1);
+  const raceActor=crypto.randomUUID();
+  const raced=await Promise.all(Array.from({length:6},(_,i)=>begin(i%2===0?a:b,raceActor,crypto.randomUUID(),crypto.randomUUID())));
+  assert.equal(raced.filter(x=>x.decision==='OK').length,3);
+  assert.equal(raced.filter(x=>x.decision==='AI_TASK_BUSY').length,3);
+  assert.equal((await a.query("SELECT count(*)::int AS n FROM cluster_o2_chat.ai_tasks WHERE actor=$1 AND state='IN_FLIGHT'",[raceActor])).rows[0].n,3);
+
 
   // Atomic create idempotency across different tree_id, same opId, conflict, and cross-actor isolation.
   const opId=crypto.randomUUID(),tree1=crypto.randomUUID(),tree2=crypto.randomUUID(),tree3=crypto.randomUUID(),room=crypto.randomUUID();

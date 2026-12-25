@@ -79,7 +79,19 @@ export function sanitizeCollabBudgetDiagnostic(value){
   if(Number.isSafeInteger(value[k])&&value[k]>=0)out[k]=value[k];
  }
  for(const k of ['denied_reason','defer_reason'])if(['UNCONFIRMED_CHILD_RESERVE','TREE_BUDGET_EXHAUSTED','PARENT_UNAVAILABLE','PARENT_RESERVE_PROTECTED','PARENT_PENDING_MODEL'].includes(value[k]))out[k]=value[k];
- if(value.stage==='BUDGET')out.stage='BUDGET';
+ if(['BUDGET','ADMISSION'].includes(value.stage))out.stage=value.stage;
+ // Admission counts are actor-scoped scalar observations, never task IDs.
+ if(value.stage==='ADMISSION'){
+  for(const k of ['admission_schema_version','active_rounds','ready_tasks','recovered_unknown','retry_after_ms','queue_wait_ms','attempts'])if(Number.isSafeInteger(value[k])&&value[k]>=0)out[k]=value[k];
+  if(['ACTOR_CONCURRENCY_LIMIT','WORKER_BACKPRESSURE','LOCAL_ACTOR_CAPACITY'].includes(value.reason_code))out.reason_code=value.reason_code;
+  if(value.resource_state==='WAITING_RESOURCE')out.resource_state=value.resource_state;
+  if(typeof value.retryable==='boolean')out.retryable=value.retryable;
+  if(value.capacity&&typeof value.capacity==='object'){
+   const capacity={};
+   for(const k of ['actor_limit','collab_limit','outer_reserve'])if(Number.isSafeInteger(value.capacity[k])&&value.capacity[k]>=0)capacity[k]=value.capacity[k];
+   if(Object.keys(capacity).length)out.capacity=capacity;
+  }
+ }
  if(typeof value.provider_request_submitted==='boolean')out.provider_request_submitted=value.provider_request_submitted;
  return out;
 }
