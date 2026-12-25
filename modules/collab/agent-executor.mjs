@@ -302,12 +302,17 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
    recordStatus(treeId,{executionStatus:'RUNNING',errorCode:null,cancelRequested:false});
    const initial=inspected??(await api({op:'inspect',treeId,originRoomId:roomId},signal)).tree;
    if(initial?.mode!=='AUTONOMOUS'||initial.originRoomId!==roomId)throw fail('COLLAB_AUTHORITY_REQUIRED');
+   for(const t of initial.tasks||[]){
+    if(!t?.id)continue;
+    onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${t.id}:init:${t.state||'QUEUED'}`,treeId,taskId:t.id,operationId:null,parentTaskId:t.parentTaskId||null,state:t.state||'QUEUED',revision:1});
+   }
    const outcomes=[];
    const treeControllers=new Map();
    taskControllers.set(treeId,treeControllers);
    async function execute(claim){
     const {scope,previous,context,heartbeatSeconds}=claim;
     if(scope.treeId!==treeId)throw fail('COLLAB_AUTHORITY_REQUIRED');
+    onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${scope.taskId}:start:${scope.generation??0}`,treeId,taskId:scope.taskId,operationId:scope.modelRunId||null,parentTaskId:scope.parentTaskId||null,state:'RUNNING',revision:2});
     const controller=new AbortController(),combined=linkAbortSignals(signal,controller.signal);
     const taskEntry={controller,agentId:scope.agentId,cancelRequested:false};
     treeControllers.set(scope.taskId,taskEntry);
@@ -431,18 +436,31 @@ export function createBrowserCollabRunner({actorId,roomId,config,api,tool,artifa
       const cleanupSig=AbortSignal.timeout(10000);
       try{
        if(turn.errorCode?.includes('UNKNOWN_OUTCOME')||maybeSubmitted&&!turn.errorCode)throw fail('COLLAB_RECONCILIATION_REQUIRED');
-       return await api({op:'complete',treeId,scope:lease,outcome:'CANCELLED',result:turn.result||'',errorCode:'CANCELLED',lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},cleanupSig);
+       const res=await api({op:'complete',treeId,scope:lease,outcome:'CANCELLED',result:turn.result||'',errorCode:'CANCELLED',lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},cleanupSig);
+       onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${scope.taskId}:done:CANCELLED`,treeId,taskId:scope.taskId,operationId:scope.modelRunId||null,parentTaskId:scope.parentTaskId||null,state:'CANCELLED',revision:3});
+       return res;
       }catch(ce){
        if(ce?.code==='COLLAB_RECONCILIATION_REQUIRED'){
+        onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${scope.taskId}:done:UNKNOWN_OUTCOME`,treeId,taskId:scope.taskId,operationId:scope.modelRunId||null,parentTaskId:scope.parentTaskId||null,state:'UNKNOWN_OUTCOME',revision:3});
         return await api({op:'reconcile',treeId,taskId:scope.taskId,confirmedStopped:true},cleanupSig).catch(()=>{throw ce;});
        }
        throw ce;
       }
      }
-     if(turn.errorCode?.includes('UNKNOWN_OUTCOME')||turn.errorCode==='STALE_FENCING_TOKEN')throw fail('COLLAB_RECONCILIATION_REQUIRED');
+     if(turn.errorCode?.includes('UNKNOWN_OUTCOME')||turn.errorCode==='STALE_FENCING_TOKEN'){
+      onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${scope.taskId}:done:UNKNOWN_OUTCOME`,treeId,taskId:scope.taskId,operationId:scope.modelRunId||null,parentTaskId:scope.parentTaskId||null,state:'UNKNOWN_OUTCOME',revision:3});
+      throw fail('COLLAB_RECONCILIATION_REQUIRED');
+     }
      await verify();
      const outcome=turn.outcome==='WAITING'&&turn.waitFor?.length?'WAITING':turn.outcome==='SUCCEEDED'?'SUCCEEDED':'FAILED';
-     return await api({op:'complete',treeId,scope:lease,outcome,result:new TextEncoder().encode(JSON.stringify(turn.result||'')).length<=16384?(turn.result||''):'[Result exceeds bounded collaboration result storage]',waitFor:turn.waitFor||[],errorCode:turn.errorCode||null,lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},combined);
+     const res=await api({op:'complete',treeId,scope:lease,outcome,result:new TextEncoder().encode(JSON.stringify(turn.result||'')).length<=16384?(turn.result||''):'[Result exceeds bounded collaboration result storage]',waitFor:turn.waitFor||[],errorCode:turn.errorCode||null,lpsTaskIds:[...new Set(turn.lpsReceipts.map(r=>r.task_id).filter(Boolean))]},combined);
+     onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${scope.taskId}:done:${outcome}`,treeId,taskId:scope.taskId,operationId:scope.modelRunId||null,parentTaskId:scope.parentTaskId||null,state:outcome==='WAITING'?'PAUSED':outcome,revision:outcome==='WAITING'?2:3});
+     return res;
+    }catch(err){
+     if(err?.code==='COLLAB_RECONCILIATION_REQUIRED'){
+      onEvent?.({type:'collabProgress',eventId:`collab:${treeId}:${scope.taskId}:err:UNKNOWN_OUTCOME`,treeId,taskId:scope.taskId,operationId:scope.modelRunId||null,parentTaskId:scope.parentTaskId||null,state:'UNKNOWN_OUTCOME',revision:3});
+     }
+     throw err;
     }finally{
      clearInterval(timer);controller.abort();treeControllers.delete(scope.taskId);scheduler.notify();progressFor(treeId).notify();
     }

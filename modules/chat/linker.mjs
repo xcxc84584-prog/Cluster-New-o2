@@ -42,14 +42,14 @@ export function createChatLinker({request,tool,audit=()=>true}){
    try{const args=d?.parsedArgs||{};return JSON.stringify([args.root?.trim().toLowerCase()||'',args.query?.trim().toLowerCase()||'',args.offset??'',args.limit??'']);}catch{return d?.command||'command.list';}
   };
   const rememberImageFault=(d,r)=>{if(imageAction(d)&&(imageBlockedCodes.has(r?.error?.code||r?.error_code)||r?.error?.code==='IMAGINE_INVALID_RESPONSE'&&r.error.provider_request_submitted===true))imageTaskFaults.set('generate',r);};
-  let reviewImage=null,pendingBatchId=null,pendingBatchAcked=false;
+  let reviewImage=null,pendingBatchId=null,pendingBatchAcked=false,pendingBatchCount=0;
   const pendingToolRound=resume?.status==='TOOL_READY';
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
   const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(performance.now()-started)})};
   const safeEmit=event=>{try{emit(event);}catch{}};
-  const markBatchState=(batchId,status,errorCode=null)=>{
+  const markBatchState=(batchId,status,errorCode=null,count=null)=>{
    if(!batchId)return;
-   try{onLiveInjectionState({batchId,status,...(errorCode?{errorCode}:{})});}catch{}
+   try{onLiveInjectionState({batchId,status,...(errorCode?{errorCode}:{}),...(Number.isSafeInteger(count)&&count>0?{count}:{})});}catch{}
   };
   const usageKeys={inputTokens:'input',outputTokens:'output',cachedTokens:'cached',reasoningTokens:'reasoning',totalTokens:'total'};
   const addUsage=usage=>{
@@ -107,6 +107,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
     if(!drained?.userMessage)return false;
     history.push(drained.userMessage);
     pendingBatchId=drained.batchId??null;
+    pendingBatchCount=drained.itemIds?.length??1;
     pendingBatchAcked=false;
     audit({plugin_id:'chat',task_id:'live.inject',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:'CHAT_LIVE_INJECTED',status:'SUCCESS',message:'Queued live user follow-up injected into active task context.',attributes:{source,reason,batch_id:pendingBatchId,count:drained.itemIds?.length??1,collab_trees:drained.activeCollabTrees?.length??0}});
     safeEmit({type:'progress',event:'injection_drained',count:drained.itemIds?.length??1,batchId:pendingBatchId});
@@ -165,7 +166,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
      try{for await(const e of response.events){if(pendingBatchId&&!pendingBatchAcked){pendingBatchAcked=true;markBatchState(pendingBatchId,'ACKNOWLEDGED');}if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit,nativeWebSearch,networkSearchUsage}=response.consume(e);if(networkSearchUsage)await emit({type:'networkSearchUsage',data:networkSearchUsage});if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(nativeWebSearch){if(Number.isSafeInteger(nativeWebSearch.web_search_calls)&&nativeWebSearch.web_search_calls>0)meter.nativeWebSearchCalls=(meter.nativeWebSearchCalls||0)+nativeWebSearch.web_search_calls;emit({type:'nativeWebSearch',data:nativeWebSearch});}if(usage){roundUsage=usage;emit({type:'usage',usage,model,round:meter.rounds});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
      }catch(err){roundError=err;throw err;}finally{if(roundUsage)addUsage(roundUsage);else recordMissingUsage(roundError);}
      const result=response.result();
-     if(pendingBatchId){const adopted=pendingBatchId;pendingBatchId=null;pendingBatchAcked=false;markBatchState(adopted,'ADOPTED');}
+     if(pendingBatchId){const adopted=pendingBatchId,count=pendingBatchCount||1;pendingBatchId=null;pendingBatchCount=0;pendingBatchAcked=false;markBatchState(adopted,'ADOPTED',null,count);}
      log('model','SUCCESS');await checkpointState('MODEL_COMPLETE');
      if(result.finish!=='tool_calls'){
       if(!['stop','length'].includes(result.finish))throw Object.assign(Error('MODEL_INCOMPLETE'),{code:'MODEL_INCOMPLETE'});
@@ -184,6 +185,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
      log('checkpoint','SUCCESS');
      return {paused:true};
     }
+    safeEmit({type:'progress',event:'tools_planned',round:meter.rounds,calls:calls.map(c=>({id:c.id,op:c.function?.name||'tool'}))});
     let pausedDuringTools=false;
     for(let callIndex=0;callIndex<calls.length;callIndex++){
      const call=calls[callIndex];
@@ -202,7 +204,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
       }
      }
      meter.tools++;operation={id:call.id,kind:call.function?.name,status:'PENDING'};
-     safeEmit({type:'progress',event:'tool_start',index:callIndex,total:calls.length,op:route.descriptor?.op||call.function?.name||'TOOL'});
+     safeEmit({type:'progress',event:'tool_start',callId:call.id,index:callIndex,total:calls.length,op:route.descriptor?.op||call.function?.name||'TOOL'});
      await checkpointState('TOOL_PENDING');
      let result;
      if(call.function?.name==='artifact_cli'){
@@ -315,7 +317,8 @@ export function createChatLinker({request,tool,audit=()=>true}){
      receipts.push(operation);
      await checkpointState('TOOL_COMPLETE');
      history.push({role:'tool',tool_call_id:call.id,content:encoded});
-     safeEmit({type:'progress',event:'tool_end',index:callIndex,total:calls.length,ok:result?.status==='SUCCESS'});
+     const needsRework=Boolean(result?.review_required||result?.quality?.status==='REVIEW_REQUIRED'||result?.result?.status==='REVIEW_REQUIRED'||result?.error?.code==='PDF_REPAIR_REQUIRED'||(result?.status==='ERROR'&&/\b(validate|check|verify)\b/i.test(call.function?.arguments||'')));
+     safeEmit({type:'progress',event:'tool_end',callId:call.id,index:callIndex,total:calls.length,ok:result?.status==='SUCCESS',needsRework,unknownOutcome:false});
       // A scoped Collab await receipt releases the parent lease. Never let the
       // suspended model continue to issue tools in the same turn.
       if(route.descriptor?.target==='wps collab agent await'&&result?.status==='SUCCESS'&&result.result?.collabWait===true&&Array.isArray(result.result.waitFor)&&result.result.waitFor.length){
@@ -333,6 +336,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
        seen.add(deferred.id);
        const deferredPayload={status:'DEFERRED',code:deferCode,retryable:true};
        safeEmit({type:'tool',id:deferred.id,op:'USE',target:deferred.function?.name||'tool',data:{state:'stopped',status:'DEFERRED',error:deferCode,intermediate:false}});
+       safeEmit({type:'progress',event:'tool_deferred',callId:deferred.id,reason:deferCode});
        audit({plugin_id:'chat',task_id:'tool.defer',chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:'CHAT_TOOL_DEFERRED',status:'INFO',message:'Unstarted tool deferred at safe barrier.',attributes:{source,tool_call_id:deferred.id,reason:deferCode}});
        history.push({role:'tool',tool_call_id:deferred.id,content:JSON.stringify(deferredPayload)});
       }
@@ -356,7 +360,8 @@ export function createChatLinker({request,tool,audit=()=>true}){
   }catch(e){
    const error=timer?.aborted&&!userSignal.aborted?fault(PROFILE_ERRORS.deadline):e;
    const code=typeof error.code==='string'?error.code:error.name==='TimeoutError'?PROFILE_ERRORS.deadline:error.name==='AbortError'?'CANCELLED':'CHAT_FAILED';
-   if(pendingBatchId){const failed=pendingBatchId;pendingBatchId=null;pendingBatchAcked=false;markBatchState(failed,'FAILED',code);}
+   if(code===PROFILE_ERRORS.unknown&&operation?.id)safeEmit({type:'progress',event:'tool_end',callId:operation.id,ok:false,unknownOutcome:true});
+   if(pendingBatchId){const failed=pendingBatchId;pendingBatchId=null;pendingBatchCount=0;pendingBatchAcked=false;markBatchState(failed,'FAILED',code);}
    const KNOWN_MODEL_FAILURES=new Set([
     'API_KEY_INVALID','MODEL_ACCESS_DENIED','MODEL_ENDPOINT_UNSUPPORTED','MODEL_REDIRECT_BLOCKED',
     'MODEL_TOKEN_COUNT_UNSUPPORTED','MODEL_TOKEN_COUNT_INVALID_REQUEST','MODEL_TOKEN_COUNT_INVALID_RESPONSE',

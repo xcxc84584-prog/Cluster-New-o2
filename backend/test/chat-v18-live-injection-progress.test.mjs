@@ -372,18 +372,19 @@ test('progress engine enforces formula, 99% cap, non-subtracting injection, paus
  assert.equal(STARLIGHT_POLICY.maxPeriodSec,8.0);
  assert.equal(STARLIGHT_POLICY.defaultPeriodSec,3.0);
 
- // Starlight speed clamp & v=0 safe stop.
- assert.deepEqual(computeStarlightSpeed(0),{periodSec:null,playbackRate:0,active:false});
- assert.deepEqual(computeStarlightSpeed(-2),{periodSec:null,playbackRate:0,active:false});
+ // Starlight speed clamp, v=0 safe stop, and signed reverse flow on negative velocity.
+ assert.deepEqual(computeStarlightSpeed(0),{periodSec:null,playbackRate:0,signedRate:0,direction:0,active:false});
+ assert.deepEqual(computeStarlightSpeed(-2),{periodSec:4.5,playbackRate:3/4.5,signedRate:-(3/4.5),direction:-1,active:true});
  assert.equal(computeStarlightSpeed(100).periodSec,1.2);
  assert.equal(computeStarlightSpeed(0.1).periodSec,8.0);
  assert.equal(computeStarlightSpeed(3.0).periodSec,3.0);
  assert.equal(computeStarlightSpeed(3.0).playbackRate,1.0);
+ assert.equal(computeStarlightSpeed(3.0).direction,1);
  assert.equal(interpolateRate(1,2,0,400),1);
  assert.equal(interpolateRate(1,2,400,400),2);
  assert.ok(interpolateRate(1,2,200,400)>1.5&&interpolateRate(1,2,200,400)<2);
 
- // Linear advance, asymptotic ceiling <= 99%.
+ // Linear start advance, bounded predictive ceiling (never falsely climbs to 99% without work evidence).
  let clock=1000;
  const ctrl=createProgressController(null,{now:()=>clock});
  assert.equal(isProgressVisible(ctrl.status),false);
@@ -393,16 +394,16 @@ test('progress engine enforces formula, 99% cap, non-subtracting injection, paus
  assert.equal(isStarlightActive(ctrl.status),true);
  clock+=5000;
  const p5=ctrl.display;
- assert.ok(Math.abs(p5-23)<0.05,`expected ~23%, got ${p5}`);
+ assert.ok(p5>14&&p5<24,`expected bounded advance ~19-21%, got ${p5}`);
  clock+=120_000;
  assert.ok(ctrl.display<=99,'must never exceed 99% before completion');
- assert.ok(ctrl.display>95);
+ assert.ok(ctrl.display<30,`must not falsely creep toward 99% without new work evidence, got ${ctrl.display}`);
 
- // Live injection never naively subtracts progress.
+ // Unadopted live injection never subtracts progress; only lowers velocity.
  const beforeInject=ctrl.display;
  ctrl.onLiveInjectionReceived(clock);
  assert.ok(ctrl.display>=beforeInject);
- assert.equal(ctrl.velocity,1.3);
+ assert.equal(ctrl.velocity,1.0);
 
  // Pause freezes progress & starlight; snapshot/restore preserves frozen value.
  const frozenVal=ctrl.display;
