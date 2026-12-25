@@ -202,6 +202,7 @@ def build(*, pages_only=False, worker_only=False):
             shutil.copytree(ROOT/"modules"/"imagine",out/"assets"/"imagine",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"web",out/"assets"/"web",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"code-editor",out/"assets"/"code-editor",dirs_exist_ok=True)
+            shutil.copytree(ROOT/"modules"/"extensions",out/"assets"/"extensions",dirs_exist_ok=True)
             lps_out=out/"assets"/"lps"
             shutil.copytree(ROOT/"modules"/"lps",lps_out,dirs_exist_ok=True)
             ps_bytes=(ROOT/"scripts"/"lps-windows-runtime.ps1").read_bytes()

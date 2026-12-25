@@ -126,6 +126,8 @@ jobs:
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
       - run: python tests/database_admin_ui.py
         if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
+      - run: python tests/extension_system_ui.py
+        if: ${{ !cancelled() && steps.browser_build.outcome == 'success' }}
   large-file-stress:
     runs-on: ubuntu-latest
     timeout-minutes: 10

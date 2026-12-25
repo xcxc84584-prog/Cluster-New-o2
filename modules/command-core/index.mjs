@@ -8,7 +8,7 @@ import {createChatPlugins} from '../chat/plugin-host.mjs';
 import {createCommandLinker} from './linker.mjs';
 // The trusted host injects the actor, approval UI, audit sink and browser engine.
 // Nothing is published on window or accepted from arbitrary postMessage callers.
-export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,collabAgentApi=null,artifactApi,mindMapApi,lpsApi=null,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
+export function createCommandCore({actorId,storage,engine,approve,audit,collabApi,collabAgentApi=null,artifactApi,mindMapApi,lpsApi=null,extensionCliApi=null,pluginProviders={},verifyPluginSession,locks=globalThis.navigator?.locks,clock=()=>performance.now()}){
  const policy=createPolicy({storage,actorId}),linker=createCommandLinker(engine),factors=createFactorService({storage,actorId});
  let active=true;const activeTasks=new Map(),pluginScopes=new Map();
  let cliPlugins;
@@ -127,6 +127,11 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     const authorizedRevision=snapshot.revision;
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
+    if(request.engine==='Extension'){
+     if(typeof extensionCliApi!=='function')throw fail('EXTENSION_CLI_UNAVAILABLE');
+     const result=await extensionCliApi(request,{owner,actorId,agentSession,taskId:id,guard,signal:task.controller.signal});
+     guard();return result;
+    }
     if(request.engine==='MindMap'){
      if(typeof mindMapApi!=='function')throw fail('MINDMAP_UNAVAILABLE');
      if(agentSession&&!claimedRemote)throw fail('MINDMAP_SESSION_REQUIRED');

@@ -9,7 +9,7 @@ const $=id=>document.getElementById(id),data=[],esc=s=>String(s??'—').replace(
 const dict={demo:['示範資料','Demo data','Données de démonstration','デモデータ','Datos de ejemplo','डेमो डेटा'],volume:['時間分類圖','Event volume','Volume des événements','イベント分布','Volumen de eventos','इवेंट वितरण'],search:['搜尋','Search','Recherche','検索','Buscar','खोज'],reset:['清除篩選','Clear filters','Effacer','クリア','Limpiar','फ़िल्टर हटाएँ'],export:['匯出搜尋結果','Export results','Exporter les résultats','検索結果を出力','Exportar resultados','परिणाम निर्यात'],list:['日誌列表','Log list','Journal','ログ一覧','Registro','लॉग सूची'],total:['事件總數','Events','Événements','イベント','Eventos','इवेंट'],errors:['錯誤','Errors','Erreurs','エラー','Errores','त्रुटियाँ'],runs:['事件鏈','Chains','Chaînes','チェーン','Cadenas','चेन'],detail:['詳細內容','Details','Détails','詳細','Detalles','विवरण'],chain:['事件鏈追蹤','Event chain','Chaîne causale','イベント追跡','Cadena causal','इवेंट चेन'],empty:['沒有符合的紀錄','No matching logs','Aucun résultat','該当なし','Sin resultados','कोई परिणाम नहीं'],raw:['原始資料','Raw data','Données brutes','生データ','Datos brutos','मूल डेटा']};dict.log=["日誌","Log","Journal","ログ","Registro","लॉग"];dict.permissions=["本地文件 權限與掛載", "Local files — Permissions & mounts", "Fichiers locaux — Droits et montages", "ローカルファイル — 権限とマウント", "Archivos locales — Permisos y montajes", "स्थानीय फ़ाइलें — अनुमतियाँ और माउंट"];dict.localFiles=["本地文件", "Local files", "Fichiers locaux", "ローカルファイル", "Archivos locales", "स्थानीय फ़ाइलें"];dict.permissionsMounts=["權限與掛載", "Permissions & mounts", "Droits et montages", "権限とマウント", "Permisos y montajes", "अनुमतियाँ और माउंट"];dict.permissionPending=["權限模組尚未接入","Permission module not connected","Module non connecté","権限モジュール未接続","Módulo no conectado","अनुमति मॉड्यूल जुड़ा नहीं है"];dict.logout=["登出","Sign out","Déconnexion","ログアウト","Cerrar sesión","साइन आउट"];Object.assign(dict,{"language":["語言","Language","Langue","言語","Idioma","भाषा"],"navigation":["側邊選單","Navigation","Navigation","ナビゲーション","Navegación","नेविगेशन"],"expandNav":["展開側邊欄","Expand navigation","Développer la navigation","ナビを開く","Expandir navegación","नेविगेशन खोलें"],"collapseNav":["收合側邊欄","Collapse navigation","Réduire la navigation","ナビを閉じる","Contraer navegación","नेविगेशन बंद करें"],"resizeNav":["收合或調整側邊欄","Collapse or resize navigation","Réduire ou redimensionner","ナビを閉じる・サイズ変更","Contraer o redimensionar","नेविगेशन का आकार बदलें"],"range":["UTC+8 · 目前載入範圍","UTC+8 · Loaded range","UTC+8 · Plage chargée","UTC+8 · 読み込み範囲","UTC+8 · Rango cargado","UTC+8 · लोड की गई सीमा"],"userScope":["使用者日誌","User log","Journal utilisateur","ユーザーログ","Registro de usuario","उपयोगकर्ता लॉग"],"systemScope":["系統日誌","System log","Journal système","システムログ","Registro del sistema","सिस्टम लॉग"],"refresh":["重新整理","Refresh","Actualiser","更新","Actualizar","रीफ़्रेश"],"checking":["確認 Session…","Checking session…","Vérification…","セッション確認中…","Verificando…","सत्र जाँच…"],"sessionError":["無法確認 Session","Session unavailable","Session indisponible","セッション確認不可","Sesión no disponible","सत्र अनुपलब्ध"],"loading":["載入中…","Loading…","Chargement…","読み込み中…","Cargando…","लोड हो रहा है…"],"localHint":["本機紀錄 · 最近 1000 筆","Local logs · Latest 1000","Journaux locaux · 1000 derniers","ローカルログ · 最新1000件","Registros locales · Últimos 1000","स्थानीय लॉग · नवीनतम 1000"],"localUnavailable":["本機儲存不可用 · 僅保留此頁","Local storage unavailable · This page only","Stockage local indisponible · Cette page uniquement","ローカル保存不可 · このページのみ","Almacenamiento local no disponible · Solo esta página","स्थानीय संग्रह अनुपलब्ध · केवल यह पृष्ठ"],"systemHint":["自身系統紀錄 · 最近 250 筆","Own system logs · Latest 250","Journaux système personnels · 250 derniers","自分のシステムログ · 最新250件","Registros propios del sistema · Últimos 250","अपने सिस्टम लॉग · नवीनतम 250"],"loadError":["無法載入，請重新整理。","Unable to load. Please refresh.","Chargement impossible. Actualisez.","読み込み失敗。更新してください。","No se pudo cargar. Actualiza.","लोड नहीं हुआ। रीफ़्रेश करें।"],"renewError":["訪客 Session 暫時無法續期，請重試。","Unable to renew visitor session. Try again.","Renouvellement de session impossible. Réessayez.","ゲストセッション更新不可。再試行してください。","No se pudo renovar la sesión. Inténtalo de nuevo.","अतिथि सत्र नवीनीकरण विफल। पुनः प्रयास करें।"],"logoutError":["登出失敗，請重試。","Sign out failed. Try again.","Échec de déconnexion. Réessayez.","ログアウト失敗。再試行してください。","Error al cerrar sesión. Inténtalo de nuevo.","साइन आउट विफल। पुनः प्रयास करें।"],"notLoaded":["尚未載入","Not loaded","Non chargé","未読み込み","Sin cargar","लोड नहीं हुआ"],"close":["關閉","Close","Fermer","閉じる","Cerrar","बंद करें"],"type":["篩選類型","Filter type","Type de filtre","フィルターの種類","Tipo de filtro","फ़िल्टर प्रकार"],"addFilter":["新增篩選","Add filter","Ajouter un filtre","フィルター追加","Añadir filtro","फ़िल्टर जोड़ें"],"removeLabel":["移除標註","Remove label","Supprimer le repère","ラベル削除","Quitar etiqueta","लेबल हटाएँ"],"color":["標註顏色","Label color","Couleur du repère","ラベル色","Color de etiqueta","लेबल का रंग"],"prev":["上一頁","Previous page","Page précédente","前のページ","Página anterior","पिछला पृष्ठ"],"next":["下一頁","Next page","Page suivante","次のページ","Página siguiente","अगला पृष्ठ"],"saturation":["飽和度與亮度","Saturation and brightness","Saturation et luminosité","彩度と明度","Saturación y brillo","संतृप्ति और चमक"],"hue":["色相","Hue","Teinte","色相","Tono","रंगत"],"red":["紅","Red","Rouge","赤","Rojo","लाल"],"green":["綠","Green","Vert","緑","Verde","हरा"],"blue":["藍","Blue","Bleu","青","Azul","नीला"],"type_ALL":["全部","All","Tout","すべて","Todo","सभी"],"type_HTTP":["HTTP","HTTP","HTTP","HTTP","HTTP","HTTP"],"type_TIME":["時間","Time","Heure","時間","Hora","समय"],"type_USER ID":["使用者 ID","User ID","ID utilisateur","ユーザー ID","ID de usuario","यूज़र ID"],"type_Category":["分類","Category","Catégorie","カテゴリ","Categoría","श्रेणी"],"type_Plugin":["插件","Plugin","Extension","プラグイン","Complemento","प्लगइन"],"type_Task":["任務","Task","Tâche","タスク","Tarea","कार्य"],"type_Error Code":["錯誤碼","Error code","Code d’erreur","エラーコード","Código de error","त्रुटि कोड"],"type_Chain Run ID":["事件鏈 ID","Chain run ID","ID de chaîne","チェーン ID","ID de cadena","चेन ID"],"type_Severity":["嚴重程度","Severity","Gravité","重大度","Gravedad","गंभीरता"],"type_Trace ID":["追蹤 ID","Trace ID","ID de trace","トレース ID","ID de traza","ट्रेस ID"],"type_Operation ID":["操作 ID","Operation ID","ID d’opération","操作 ID","ID de operación","ऑपरेशन ID"]});
 Object.assign(dict,{"logTools":["搜尋工具","Search tools","Outils de recherche","検索ツール","Herramientas de búsqueda","खोज उपकरण"],"logActionHelp":["選擇要執行的操作","Choose an action","Choisissez une action","操作を選択","Elige una acción","कार्रवाई चुनें"],"logSearchOnly":["檢索","Filter only","Filtrer uniquement","絞り込みのみ","Solo filtrar","केवल फ़िल्टर"],"logMarkOnly":["標註","Label only","Étiqueter uniquement","ラベルのみ","Solo etiquetar","केवल लेबल"],"logBoth":["檢索並標註","Filter and label","Filtrer et étiqueter","絞り込みとラベル","Filtrar y etiquetar","फ़िल्टर और लेबल"],"logCancel":["取消","Cancel","Annuler","キャンセル","Cancelar","रद्द करें"],"logConfirm":["確認","Confirm","Confirmer","確認","Confirmar","पुष्टि करें"],"logCondition":["條件組合","Condition logic","Logique des conditions","条件の組み合わせ","Lógica de filtros","शर्तों का संयोजन"],"logRun":["執行","Run","Exécuter","実行","Ejecutar","चलाएँ"],"logClear":["清除","Clear","Effacer","消去","Limpiar","साफ़ करें"],"logClearNote":["清除篩選不會刪除標註或日誌。","Clearing filters keeps labels and logs.","Effacer les filtres conserve les étiquettes et les journaux.","絞り込みを解除してもラベルとログは残ります。","Se conservan las etiquetas y los registros.","फ़िल्टर हटाने से लेबल या लॉग नहीं मिटते।"],"logDone":["完成","Done","Terminé","完了","Listo","पूर्ण"]});
 Object.assign(dict,{mapActions:['節點管理','Node management','Gestion des nœuds','ノード管理','Gestionar nodos','नोड प्रबंधन'],notes:['筆記','Notes','Notes','ノート','Notas','नोट्स'],mapBack:['返回心智圖','Back to map','Retour à la carte','マップに戻る','Volver al mapa','मानचित्र पर वापस'],noteBack:['返回筆記','Back to notes','Retour aux notes','ノートに戻る','Volver a notas','नोट्स पर वापस']});
-Object.assign(dict,{wps:['網頁命令功能','Web commands','Commandes web','Web コマンド','Comandos web','वेब कमांड'],lps:['本地命令功能','Local commands','Commandes locales','ローカルコマンド','Comandos locales','स्थानीय कमांड']});
+Object.assign(dict,{wps:['網頁命令功能','Web commands','Commandes web','Web コマンド','Comandos web','वेब कमांड'],lps:['本地命令功能','Local commands','Commandes locales','ローカルコマンド','Comandos locales','स्थानीय कमांड'],extensions:['擴充模組','Extensions','Extensions','拡張モジュール','Extensiones','एक्सटेंशन'],extApiList:['可用 API 清單','Available APIs','API disponibles','利用可能な API','APIs disponibles','उपलब्ध APIs'],extModules:['已掛載模組','Installed modules','Modules installés','インストール済み','Módulos instalados','इंस्टॉल मॉड्यूल']});
 Object.assign(dict,{
  'type_Type':['類型','Type','Type','種類','Tipo','प्रकार'],
  exportShort:['匯出','Export','Exporter','出力','Exportar','निर्यात'],
@@ -99,8 +99,9 @@ let loadingJobs=new Map(),showTimer,hideTimer,shownAt=0;
 function progressJob(total,immediate=false){const key=Symbol();loadingJobs.set(key,{done:0,total});clearTimeout(hideTimer);if(loadingJobs.size===1&&$('globalLoader').hidden){clearTimeout(showTimer);showTimer=setTimeout(()=>{if(loadingJobs.size){$('globalLoader').hidden=false;shownAt=performance.now();updateLoading()}},160);}if(immediate&&$('globalLoader').hidden){clearTimeout(showTimer);$('globalLoader').hidden=false;shownAt=performance.now()}updateLoading();return {step(){const job=loadingJobs.get(key);if(job){job.done=Math.min(job.total,job.done+1);updateLoading();}},finish(){loadingJobs.delete(key);if(loadingJobs.size)updateLoading();else{clearTimeout(showTimer);window.clusterProgress?.(1,1);if(!$('globalLoader').hidden){$('globalProgress').value=100;$('globalPercent').textContent='100%';hideTimer=setTimeout(()=>{if(!loadingJobs.size)$('globalLoader').hidden=true},Math.max(0,250-(performance.now()-shownAt)));}}}};}
 function updateLoading(){let done=0,total=0;for(const j of loadingJobs.values()){done+=j.done;total+=j.total;}if(!total)return;const p=Math.round(done/total*100);$('globalProgress').value=p;$('globalPercent').textContent=p+'%';window.clusterProgress?.(done,total);}
 let permissionWorkspace=null,permissionLoading=null,permissionEpoch=0,workspaceViewKey=null;
+let extensionWorkspace=null,extensionLoading=null,extensionEpoch=0,activeExtModuleId=null,extSidebarEntries=[];
 if('scrollRestoration' in history)history.scrollRestoration='manual';
-function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).catch(()=>{});mapStorePromise=null;noteChat=null;$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();$('lpsHost').replaceChildren();}
+function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).catch(()=>{});mapStorePromise=null;noteChat=null;$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();$('lpsHost').replaceChildren();extensionEpoch++;extensionWorkspace?.dispose();extensionWorkspace=null;activeExtModuleId=null;extSidebarEntries=[];$('extensionModuleNav')?.replaceChildren();$('extensionModuleWorkspace')?.replaceChildren();}
 let currentPage='logs';
 let noteWorkspace=null,noteEpoch=0,noteEditorOpen=false,noteBackPending=false,noteMapName='',noteMapPanelOpen=false;
 let noteChat=null,noteChatBusy=false,noteChatSuspended=false,noteAttachmentOpened=false,mapStorePromise=null;
@@ -267,16 +268,140 @@ function switchPage(page){
  if(adminMode&&page!=='logs'||page==='notes'&&!account)return;
  if(currentPage==='notes'&&page!=='notes'){if(noteAttachmentVisible()){$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();noteChatSuspended=true;noteAttachmentOpened=false}closeNotes()}
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
+ if(currentPage==='ext-view'&&page!=='ext-view'){extensionWorkspace?.unmountUiFrame();activeExtModuleId=null;}
  currentPage=page;document.body.dataset.workspaceView=page;syncMapAttachmentLayer();
- if(workspaceViewKey)try{localStorage.setItem(workspaceViewKey,page)}catch{}
+ if(workspaceViewKey&&page!=='ext-view')try{localStorage.setItem(workspaceViewKey,page)}catch{}
  for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['notes','notesWorkspace','notesNav'],['logs','logPage','logNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav'],['lps','lpsWorkspace','lpsNav']]){
   $(main).hidden=key==='chat'?!chatFrameVisible():key==='notes'?page!=='notes'||noteChatVisible():key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
+ $('extensionWorkspace').hidden=!(page==='ext-api'||page==='ext-modules');
+ $('extensionModuleWorkspace').hidden=page!=='ext-view';
+ if(page==='ext-api')$('extApiNav')?.setAttribute('aria-current','page');else $('extApiNav')?.removeAttribute('aria-current');
+ if(page==='ext-modules')$('extModulesNav')?.setAttribute('aria-current','page');else $('extModulesNav')?.removeAttribute('aria-current');
+ renderExtensionModuleNav(extSidebarEntries);
  $('chatFrame').contentWindow?.clusterChatSurfaceVisible?.(chatVisible());
- syncNoteToolbar();syncChatToolbar();syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='lps')permissionWorkspace?.refreshLps();else if(page==='chat')openChat();else if(page==='notes'){void openNotes();if(noteChat)void resumeMapChat();}else if(account)load();}
+ syncNoteToolbar();syncChatToolbar();syncChatModal();if(page==='permissions')permissionWorkspace?.restorePosition();else {window.scrollTo(0,0);if(page==='wps')permissionWorkspace?.refreshWps();else if(page==='lps')permissionWorkspace?.refreshLps();else if(page==='chat')openChat();else if(page==='notes'){void openNotes();if(noteChat)void resumeMapChat();}else if(page==='logs'&&account)load();}
+}
+const EXT_ICON_PATHS={
+ api:'<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l-2 2 2 2M16 14l2 2-2 2M13 13l-2 6"/>',
+ terminal:'<rect x="2" y="3" width="20" height="18" rx="2"/><path d="m6 9 4 3-4 3M12 16h5"/>',
+ layers:'<path d="m12 2 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 17l9 5 9-5"/>',
+ file:'<path d="M6 2h8l5 5v15H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2Z"/><path d="M14 2v6h5M8 13h8M8 17h6"/>',
+ modules:'<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7m-3.5-3.5h7"/>',
+};
+function extLabel(value){
+ if(typeof value==='string')return value;
+ if(!value||typeof value!=='object')return '';
+ const key=['zh','en','fr','ja','es','hi'][+$('lang').value]||'zh';
+ return value[key]||value.zh||value.en||Object.values(value)[0]||'';
+}
+function renderExtensionModuleNav(entries){
+ extSidebarEntries=Array.isArray(entries)?entries:[];
+ const container=$('extensionModuleNav');
+ if(!container)return;
+ container.replaceChildren();
+ for(const item of extSidebarEntries){
+  const btn=document.createElement('button');
+  btn.type='button';
+  btn.className='ext-nav-item';
+  btn.dataset.extModuleId=item.id;
+  if(currentPage==='ext-view'&&activeExtModuleId===item.id)btn.setAttribute('aria-current','page');
+  const iconSvg=EXT_ICON_PATHS[item.sidebar?.icon]||EXT_ICON_PATHS.modules;
+  btn.innerHTML=`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconSvg}</svg>`;
+  const label=document.createElement('span');
+  label.textContent=extLabel(item.sidebar?.title||item.name||item.id);
+  btn.append(label);
+  btn.onclick=()=>void openExtensionPage('ext-view',item.id);
+  container.append(btn);
+ }
+}
+async function loadExtensionSidebarMetadata(){
+ if(!account||adminMode)return;
+ const actor=JSON.stringify([account.kind||'google',account.id]),epoch=extensionEpoch;
+ try{
+  const {readEnabledSidebarMetadata}=await import('/assets/extensions/storage.mjs');
+  const entries=await readEnabledSidebarMetadata(actor);
+  if(epoch===extensionEpoch&&account)renderExtensionModuleNav(entries);
+ }catch(err){
+  collector?.add('EXT_STORAGE_UNAVAILABLE',err?.code||'STORAGE_UNAVAILABLE');
+ }
+}
+async function ensureExtensionWorkspace(){
+ if(extensionWorkspace)return extensionWorkspace;
+ if(extensionLoading)return extensionLoading;
+ const epoch=extensionEpoch,owner=account,actor=JSON.stringify([owner.kind||'google',owner.id]);
+ const live=()=>epoch===extensionEpoch&&account?.id===owner.id&&account?.kind===owner.kind;
+ const job=(async()=>{
+  try{
+   if(!document.querySelector('link[href="/assets/extensions/panel.css"]')){
+    const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/extensions/panel.css';document.head.append(link);
+   }
+   const {mountExtensionPanel}=await import('/assets/extensions/panel.mjs');
+   if(!live())return null;
+   const mounted=await mountExtensionPanel($('extensionHost'),{
+    actorId:actor,
+    language:+$('lang').value,
+    audit:event=>collector?.addEvent(event),
+    getPaletteVars:()=>ClusterPalette.derive($('bg').value).vars,
+    commandCoreHooks:{
+     refreshWps:()=>permissionWorkspace?.refreshWps(),
+     executeWps:async(command,extra={})=>{
+      if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
+      if(!permissionWorkspace)throw Object.assign(Error('WPS_UNAVAILABLE'),{code:'WPS_UNAVAILABLE'});
+      return permissionWorkspace.executeWps(command,extra);
+     },
+    },
+    onSidebarChange:entries=>{if(live())renderExtensionModuleNav(entries);},
+   });
+   if(!live()){mounted.dispose();return null;}
+   extensionWorkspace=mounted;
+   mounted.syncTheme(ClusterPalette.derive($('bg').value).vars);
+   return mounted;
+  }catch{
+   if(live())collector?.add('EXT_INIT_FAILED','Extension manager initialization failed.');
+   return null;
+  }finally{
+   if(extensionLoading===job)extensionLoading=null;
+  }
+ })();
+ extensionLoading=job;
+ return job;
+}
+async function openExtensionPage(page,moduleId=null){
+ if(!account||adminMode)return;
+ activeExtModuleId=page==='ext-view'?moduleId:null;
+ if(document.body.hasAttribute('data-sidebar-overlay'))navOpen(false);
+ switchPage(page);
+ const ws=await ensureExtensionWorkspace();
+ if(!ws||currentPage!==page)return;
+ if(page==='ext-api')ws.setView('api');
+ else if(page==='ext-modules')ws.setView('modules');
+ else if(page==='ext-view'&&moduleId){
+  if(activeExtModuleId!==moduleId)return;
+  try{await ws.mountUiFrame($('extensionModuleWorkspace'),moduleId);}
+  catch(err){collector?.add('EXT_MOUNT_FAILED',err?.code||'EXT_MOUNT_FAILED');switchPage('ext-modules');}
+ }
+}
+async function hydrateExtensionCliMetadata(){
+ if(!account||adminMode||extensionWorkspace)return;
+ const actor=JSON.stringify([account.kind||'google',account.id]),epoch=extensionEpoch;
+ try{
+  const [{readEnabledCliMetadata},{registerExtensionCommands}]=await Promise.all([
+   import('/assets/extensions/storage.mjs'),
+   import('/assets/command-core/registry.mjs'),
+  ]);
+  const rows=await readEnabledCliMetadata(actor);
+  if(epoch!==extensionEpoch||extensionWorkspace||!account)return;
+  for(const row of rows){
+   try{registerExtensionCommands(row.moduleId,row.cli);}catch{}
+  }
+  permissionWorkspace?.refreshWps();
+ }catch(err){
+  collector?.add('EXT_STORAGE_UNAVAILABLE',err?.code||'STORAGE_UNAVAILABLE');
+ }
 }
 async function openModule(page,e){
- e.preventDefault();if(!account)return;if(page)switchPage(page);if(permissionWorkspace)return permissionWorkspace;
+ e.preventDefault();if(!account)return;if(page)switchPage(page);if(page==='wps'&&!extensionWorkspace)void hydrateExtensionCliMetadata();if(permissionWorkspace)return permissionWorkspace;
  // Chat tools and OAuth/focus recovery may arrive while the first caller is
  // loading authority. Join the same promise instead of returning early.
  if(permissionLoading)return permissionLoading;
@@ -287,14 +412,14 @@ async function openModule(page,e){
   try{
    const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
    if(!live())return null;
-   const attached=await attachPermissionWorkspace($('permissionHost'),{account:owner,language:+$('lang').value,wpsHost:$('wpsHost'),lpsHost:$('lpsHost'),collector:log,verifyPluginSession:async()=>{if(!live())throw Error('SESSION_CLOSED');const session=await api('auth/session');if(!live()||session.id!==owner.id)throw Error('SESSION_CLOSED');return true;},executeArtifact:options=>{
+   const attached=await attachPermissionWorkspace($('permissionHost'),{account:owner,language:+$('lang').value,wpsHost:$('wpsHost'),lpsHost:$('lpsHost'),collector:log,executeExtensionCli:async(request,ctx)=>{const ws=await ensureExtensionWorkspace();if(!ws)throw Object.assign(Error('EXTENSION_CLI_UNAVAILABLE'),{code:'EXTENSION_CLI_UNAVAILABLE'});return ws.manager.invokeCli(request,ctx);},verifyPluginSession:async()=>{if(!live())throw Error('SESSION_CLOSED');const session=await api('auth/session');if(!live()||session.id!==owner.id)throw Error('SESSION_CLOSED');return true;},executeArtifact:options=>{
     const execute=$('chatFrame').contentWindow?.clusterArtifactWeb;
     if(!live()||typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
      return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
     return execute(options);
    },onProgress:()=>progress.step(),onEvent:(type,message)=>{if(live())log?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})}});
    if(!live()){attached.dispose();return null;}
-   permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps')attached.refreshWps();if(currentPage==='lps')attached.refreshLps();
+   permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps'){attached.refreshWps();if(!extensionWorkspace)void hydrateExtensionCliMetadata();}if(currentPage==='lps')attached.refreshLps();
    return attached;
   }catch{if(live()){log?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;$('lpsError').hidden=false;}return null;}
   finally{if(permissionLoading===job)permissionLoading=null;progress.finish();}
@@ -507,8 +632,14 @@ $('chatNav').onclick=async e=>{e.preventDefault();if(!account)return;if($('chatW
 $('notesNav').onclick=e=>{e.preventDefault();if(account)switchPage('notes')};
 $('lang').addEventListener('change',syncChatTheme);$('bg').addEventListener('input',syncChatTheme);new MutationObserver(syncChatTheme).observe(document.documentElement,{attributes:true,attributeFilter:['style']});addEventListener('resize',syncChatTheme);
 $('permissionNav').onclick=e=>openModule('permissions',e);$('wpsNav').onclick=e=>openModule('wps',e);$('lpsNav').onclick=e=>openModule('lps',e);
+$('extensionToggle').onclick=()=>{const b=$('extensionToggle'),open=b.getAttribute('aria-expanded')!=='true';b.setAttribute('aria-expanded',String(open));$('extensionItems').hidden=!open;};
+$('extApiNav').onclick=()=>void openExtensionPage('ext-api');
+$('extModulesNav').onclick=()=>void openExtensionPage('ext-modules');
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 $('lang').addEventListener('change',()=>noteWorkspace?.setLanguage(+$('lang').value));
+$('lang').addEventListener('change',()=>{extensionWorkspace?.setLanguage(+$('lang').value);renderExtensionModuleNav(extSidebarEntries);});
+$('bg').addEventListener('input',()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars));
+new MutationObserver(()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars)).observe(document.documentElement,{attributes:true,attributeFilter:['style']});
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 const workspaceHeader=document.querySelector('body > header');
 function syncNavAnchor(){
@@ -638,11 +769,11 @@ $('refresh').onclick=()=>{const button=$('refresh');button.classList.remove('ref
 $('logout').onclick=async()=>{ if(adminMode){try{await adminRequest('logout',{});adminLock();}catch{showStatus('logoutError')}return;} $('logout').disabled=true;try{collector?.add('SIGN_OUT','Sign out requested.');await api('auth/logout');closePermissions();location.replace('/signin')}catch{$('logout').disabled=false;showStatus('logoutError')}};
 (async()=>{if(adminMode){await initAdmin();return;}const progress=progressJob(3);try{
  account=await api('auth/session');progress.step();
- profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;$('lpsNav').hidden=false;$('chatNav').hidden=false;$('notesNav').hidden=false;
+ profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;$('lpsNav').hidden=false;$('chatNav').hidden=false;$('notesNav').hidden=false;$('extensionNavGroup').hidden=false;void loadExtensionSidebarMetadata();
  collector=createUserLog(account.id);marksKey='cluster-o2:marks:'+account.id;restoreMarks();filterKey='cluster-o2:filters:'+account.id;try{const saved=JSON.parse(localStorage.getItem(filterKey)||'{}');filterAnd=saved.and===true;filters=Array.isArray(saved.filters)?saved.filters.filter(f=>f&&typeof f.type==='string'&&typeof f.q==='string'):[]}catch{};progress.step();
  // Recycled numeric IDs never access an older generation's local history.
  if(account.kind==='visitor')try{const key='cluster-o2:last-visitor',old=localStorage.getItem(key);if(old&&old!==account.id){localStorage.removeItem('cluster-o2:user-log:'+old);localStorage.removeItem('cluster-o2:marks:'+old);}localStorage.setItem(key,account.id)}catch{}
- collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume='logs';try{resume=localStorage.getItem(workspaceViewKey)}catch{}if(['chat','notes'].includes(resume)){switchPage(resume)}else if(['permissions','wps','lps'].includes(resume)){await openModule(resume,{preventDefault(){}});}else if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]))){await openModule(null,{preventDefault(){}});}await load();progress.step();
+ collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume='logs';try{resume=localStorage.getItem(workspaceViewKey)}catch{}if(['chat','notes'].includes(resume)){switchPage(resume)}else if(['permissions','wps','lps'].includes(resume)){await openModule(resume,{preventDefault(){}});}else if(['ext-api','ext-modules'].includes(resume)){await openExtensionPage(resume);}else if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]))){await openModule(null,{preventDefault(){}});}await load();progress.step();
 }catch{profileKey='sessionError';showProfile();showStatus('notLoaded');}finally{progress.finish();}})();
 
 

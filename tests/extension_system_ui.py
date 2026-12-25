@@ -1,0 +1,396 @@
+"""Playwright Chromium E2E test for Extension System V1 (PRD-01..PRD-50)."""
+import io
+import json
+import os
+import subprocess
+import zipfile
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from playwright.sync_api import sync_playwright, expect
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build_zip_bytes(entries):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, content in entries:
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+def main():
+    with TemporaryDirectory() as temp, sync_playwright() as playwright:
+        temp_path = Path(temp)
+        key, cert = [str(temp_path / name) for name in ("key.pem", "cert.pem")]
+        subprocess.run(
+            ["openssl", "req", "-newkey", "rsa:2048", "-nodes", "-x509", "-days", "1",
+             "-subj", "/CN=127.0.0.1", "-keyout", key, "-out", cert],
+            check=True, capture_output=True,
+        )
+
+        # Build test ZIP v1 (UI + CLI + Service), v2 (adds wps.command.list permission), and malicious traversal ZIP.
+        v1_zip_path = temp_path / "demo-ui-v1.zip"
+        v1_zip_path.write_bytes(build_zip_bytes([
+            ("manifest.json", json.dumps({
+                "schema_version": 1,
+                "id": "demo-ui",
+                "name": {"zh": "示範面板", "en": "Demo Panel"},
+                "version": "1.0.0",
+                "description": {"zh": "獨立沙箱擴充", "en": "Sandboxed extension"},
+                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read"],
+                "capabilities": {
+                    "sidebar": {"title": {"zh": "示範面板", "en": "Demo Panel"}, "icon": "layers", "entry": "index.html"},
+                    "cli": [{"action": "hello", "handler": "cli.mjs", "description": "Hello CLI", "optional": ["name"]}],
+                    "services": [{"name": "demo.ping", "handler": "svc.mjs", "description": "Ping service"}],
+                },
+            })),
+            ("index.html", """<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="app.css"></head>
+<body>
+<h1 id="extTitle">Extension Sandbox Ready</h1>
+<pre id="out">IDLE</pre>
+<button id="btnInfo" type="button">INFO</button>
+<button id="btnWrite" type="button">WRITE</button>
+<button id="btnDenied" type="button">DENIED</button>
+<button id="btnDomProbe" type="button">PROBE</button>
+<script src="app.js"></script>
+</body></html>"""),
+            ("app.css", "body{margin:16px;font-family:system-ui,sans-serif}h1{font-size:20px}"),
+            ("app.js", """
+const out = document.getElementById('out');
+document.getElementById('btnInfo').onclick = async () => {
+  try { out.textContent = JSON.stringify(await window.ClusterExtension.selfInfo()); }
+  catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
+};
+document.getElementById('btnWrite').onclick = async () => {
+  try { out.textContent = JSON.stringify(await window.ClusterExtension.invoke('storage.local.write', { key: 'k1', value: 'saved-v1' })); }
+  catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
+};
+document.getElementById('btnDenied').onclick = async () => {
+  try { out.textContent = JSON.stringify(await window.ClusterExtension.invoke('extension.install', {})); }
+  catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
+};
+document.getElementById('btnDomProbe').onclick = () => {
+  let blocked = false;
+  try { void window.parent.document.title; } catch { blocked = true; }
+  let storageBlocked = false;
+  try { void window.localStorage.length; } catch { storageBlocked = true; }
+  out.textContent = JSON.stringify({ origin: window.origin, blocked, storageBlocked });
+};
+"""),
+            ("cli.mjs", "export default async ({ args }) => ({ greeting: 'hi ' + (args.name || 'world') });"),
+            ("svc.mjs", "export default async ({ payload }) => ({ pong: true, payload });"),
+        ]))
+
+        v2_zip_path = temp_path / "demo-ui-v2.zip"
+        v2_zip_path.write_bytes(build_zip_bytes([
+            ("manifest.json", json.dumps({
+                "schema_version": 1,
+                "id": "demo-ui",
+                "name": {"zh": "示範面板", "en": "Demo Panel"},
+                "version": "1.1.0",
+                "description": {"zh": "升級權限測試", "en": "Permission upgrade test"},
+                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read", "wps.command.list"],
+                "capabilities": {
+                    "sidebar": {"title": {"zh": "示範面板", "en": "Demo Panel"}, "icon": "layers", "entry": "index.html"},
+                    "cli": [{"action": "hello", "handler": "cli.mjs", "description": "Hello CLI", "optional": ["name"]}],
+                },
+            })),
+            ("index.html", "<!doctype html><html><head></head><body><h1>Demo V2</h1></body></html>"),
+            ("cli.mjs", "export default async () => ({ v: 2 });"),
+        ]))
+
+        bad_zip_path = temp_path / "traversal.zip"
+        bad_zip_path.write_bytes(build_zip_bytes([
+            ("../evil.js", "alert(1)"),
+            ("manifest.json", "{}"),
+        ]))
+
+        folder_dir = temp_path / "folder-cli-only"
+        folder_dir.mkdir()
+        (folder_dir / "manifest.json").write_text(json.dumps({
+            "schema_version": 1,
+            "id": "folder-cli",
+            "name": "Folder CLI",
+            "version": "1.0.0",
+            "capabilities": {
+                "cli": [{"action": "run", "handler": "run.mjs", "description": "Run cli"}],
+            },
+        }), encoding="utf-8")
+        (folder_dir / "run.mjs").write_text("export default async () => ({ ran: true });", encoding="utf-8")
+
+        with subprocess.Popen(
+            ["node", str(ROOT / "tests/fixtures/oauth-ui.mjs"), key, cert],
+            stdout=subprocess.PIPE, text=True,
+        ) as server:
+            try:
+                origin = server.stdout.readline().strip()
+                assert origin.startswith("https://127.0.0.1:")
+                browser = playwright.chromium.launch(executable_path=os.environ.get("CHROMIUM_EXECUTABLE"))
+                context = browser.new_context(
+                    ignore_https_errors=True,
+                    accept_downloads=True,
+                    viewport={"width": 1280, "height": 800},
+                    reduced_motion="reduce",
+                )
+                page = context.new_page()
+                errors = []
+                loaded_urls = []
+                page.on("pageerror", lambda err: errors.append(str(err)))
+                page.on("request", lambda req: loaded_urls.append(req.url))
+
+                page.goto(origin + "/signin")
+                page.get_by_role("link", name="Google 登入").click()
+                page.wait_for_url(origin + "/cloud/workspace", timeout=8000)
+                page.wait_for_timeout(400)
+
+                # PRD-37: Verify lazy loading — panel.mjs and runtime.mjs are NOT loaded on sign-in.
+                assert not any("/assets/extensions/panel.mjs" in u for u in loaded_urls), loaded_urls
+                assert not any("/assets/extensions/runtime.mjs" in u for u in loaded_urls), loaded_urls
+
+                # Open Explorer and check exact sidebar ordering and NO extra heading/divider.
+                page.locator("#explorerToggle").click()
+                nav_ids = page.locator("#sidebar nav .navitem").evaluate_all("es=>es.map(e=>e.id)")
+                assert nav_ids == ["chatNav", "notesNav", "logNav", "permissionNav", "wpsNav", "lpsNav"], nav_ids
+                group = page.locator("#extensionNavGroup")
+                expect(group).to_be_visible()
+                expect(group.locator("#extensionToggle")).to_contain_text("擴充模組")
+                expect(group.locator("#extApiNav")).to_contain_text("可用 API 清單")
+                expect(group.locator("#extModulesNav")).to_contain_text("已掛載模組")
+                assert "模組介面" not in group.inner_text()
+                assert group.locator("hr, [role='separator']").count() == 0
+
+                # Open Available API List (triggers lazy load).
+                group.locator("#extApiNav").click()
+                expect(page.locator("#extApiPanel")).to_be_visible()
+                expect(page.locator("#extApiList .ext-entry").first).to_be_visible()
+                initial_api_count = page.locator("#extApiList .ext-entry").count()
+                assert initial_api_count >= 13
+
+                # Search & expand API contract.
+                page.locator("#extApiSearch").fill("storage.local")
+                expect(page.locator("#extApiList .ext-entry")).to_have_count(3)
+                page.locator("#extApiList .ext-expand").first.click()
+                expect(page.locator("#extApiList .ext-contract").first).to_be_visible()
+
+                # Filtered JSON export.
+                with page.expect_download() as dl_info:
+                    page.locator("#extApiDownload").click()
+                dl_data = json.loads(Path(dl_info.value.path()).read_text(encoding="utf-8"))
+                assert dl_data["format"] == "cluster-extension-api-contracts-v1"
+                assert dl_data["record_count"] == 3
+
+                # Single API 2-hex RWXD editor.
+                hex_btn = page.locator("#extApiList .ext-hex").first
+                hex_btn.click()
+                expect(page.locator("#extPermDialog")).to_be_visible()
+                page.locator("#extPermSave").click()
+                expect(page.locator("#extPermDialog")).to_be_hidden()
+
+                # Batch-all permission applies to ALL non-internal APIs regardless of search filter.
+                page.locator("#extApiBatch").click()
+                expect(page.locator("#extPermDialog")).to_be_visible()
+                # Set R to A (cycle R-: - -> Q -> A).
+                r_card = page.locator("#extPermGrid .ext-perm-card").first
+                r_card.click()
+                r_card.click()
+                expect(page.locator("#extPermHex")).to_have_text("08")
+                page.locator("#extPermSave").click()
+                expect(page.locator("#extPermDialog")).to_be_hidden()
+                page.locator("#extApiSearch").fill("")
+                expect(page.locator("#extApiList .ext-entry")).to_have_count(initial_api_count)
+                assert page.locator("#extApiList .ext-hex", has_text="08").count() >= 10
+
+                # Switch to Installed Modules and test malicious ZIP rejection.
+                group.locator("#extModulesNav").click()
+                expect(page.locator("#extModPanel")).to_be_visible()
+                page.locator("#extMountBtn").click()
+                expect(page.locator("#extMountDialog")).to_be_visible()
+                page.locator("#extZipInput").set_input_files(str(bad_zip_path))
+                expect(page.locator("#extMountStatus")).to_contain_text("PATH_TRAVERSAL")
+
+                # Install valid multi-capability ZIP v1.
+                page.locator("#extZipInput").set_input_files(str(v1_zip_path))
+                expect(page.locator("#extMountDialog")).to_be_hidden()
+                expect(page.locator("#extModList")).to_contain_text("demo-ui")
+                mod_entry = page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")
+                expect(mod_entry).to_be_visible()
+
+                # Also verify pure-CLI folder import (no HTML required, no sidebar entry added).
+                page.locator("#extMountBtn").click()
+                page.locator("#extFolderInput").set_input_files(str(folder_dir))
+                expect(page.locator("#extMountDialog")).to_be_hidden()
+                expect(page.locator("#extModList")).to_contain_text("folder-cli")
+                assert page.locator("#extensionModuleNav [data-ext-module-id='folder-cli']").count() == 0
+
+                # Open mounted UI extension inside opaque sandboxed iframe (PRD-33..35).
+                mod_entry.click()
+                iframe_loc = page.locator("#extensionModuleWorkspace iframe")
+                expect(iframe_loc).to_be_visible()
+                assert iframe_loc.get_attribute("sandbox") == "allow-scripts"
+                assert "allow-same-origin" not in (iframe_loc.get_attribute("sandbox") or "")
+                # No extra Cluster module header injected inside #extensionModuleWorkspace.
+                assert page.locator("#extensionModuleWorkspace header").count() == 0
+
+                frame = iframe_loc.content_frame
+                expect(frame.locator("#extTitle")).to_have_text("Extension Sandbox Ready", timeout=8000)
+                frame.locator("#btnDomProbe").click()
+                expect(frame.locator("#out")).to_contain_text('"origin":"null"')
+                expect(frame.locator("#out")).to_contain_text('"blocked":true')
+                expect(frame.locator("#out")).to_contain_text('"storageBlocked":true')
+
+                frame.locator("#btnInfo").click()
+                expect(frame.locator("#out")).to_contain_text('"id":"demo-ui"')
+
+                # Verify storage.local.write is denied while batch policy is 08 (W=-).
+                frame.locator("#btnWrite").click()
+                expect(frame.locator("#out")).to_contain_text("PERMISSION_DENIED")
+
+                frame.locator("#btnDenied").click()
+                expect(frame.locator("#out")).to_contain_text("API_INTERNAL_ONLY")
+
+                # Grant W=Q (40) on storage.local.write and verify interactive consent prompt works while #extensionWorkspace is hidden.
+                group.locator("#extApiNav").click()
+                page.locator("#extApiSearch").fill("storage.local.write")
+                expect(page.locator("#extApiList .ext-entry")).to_have_count(1)
+                page.locator("#extApiList .ext-hex").first.click()
+                # Cycle R (A -> -), W (- -> Q).
+                cards = page.locator("#extPermGrid .ext-perm-card")
+                cards.nth(0).click()
+                cards.nth(1).click()
+                expect(page.locator("#extPermHex")).to_have_text("40")
+                page.locator("#extPermSave").click()
+                mod_entry.click()
+                frame = page.locator("#extensionModuleWorkspace iframe").content_frame
+                expect(frame.locator("#extTitle")).to_have_text("Extension Sandbox Ready", timeout=8000)
+                frame.locator("#btnWrite").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                page.locator("#extConsentAllow").click()
+                expect(frame.locator("#out")).to_contain_text('"saved":true')
+
+                # Cross-tab live policy revocation (Tab B sets storage.local.write to 00; Tab A fails without reload).
+                page_b = context.new_page()
+                page_b.on("pageerror", lambda err: errors.append(str(err)))
+                page_b.goto(origin + "/cloud/workspace")
+                page_b.wait_for_url(origin + "/cloud/workspace", timeout=8000)
+                page_b.locator("#explorerToggle").click()
+                page_b.locator("#extApiNav").click()
+                page_b.locator("#extApiSearch").fill("storage.local.write")
+                expect(page_b.locator("#extApiList .ext-entry")).to_have_count(1)
+                page_b.locator("#extApiList .ext-hex").first.click()
+                expect(page_b.locator("#extPermDialog")).to_be_visible()
+                cards_b = page_b.locator("#extPermGrid .ext-perm-card")
+                # W is currently Q -> A -> - (2 clicks).
+                cards_b.nth(1).click()
+                cards_b.nth(1).click()
+                expect(page_b.locator("#extPermHex")).to_have_text("00")
+                page_b.locator("#extPermSave").click()
+                expect(page_b.locator("#extPermDialog")).to_be_hidden()
+                page_b.close()
+                # Tab A MUST reject immediately without reloading.
+                frame.locator("#btnWrite").click()
+                expect(frame.locator("#out")).to_contain_text("PERMISSION_DENIED")
+
+                # Verify reload persistence & WPS CLI metadata hydration after reload.
+                page.reload()
+                page.wait_for_url(origin + "/cloud/workspace", timeout=8000)
+                page.locator("#explorerToggle").click()
+                expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_be_visible()
+                page.locator("#wpsNav").click()
+                wps_ext_btn = page.locator("#wpsHost button", has_text="ext").first
+                expect(wps_ext_btn).to_be_visible(timeout=8000)
+                wps_search = page.locator("#wpsHost input[data-id='search']")
+                wps_search.fill("ext demo-ui hello")
+                expect(page.locator("#wpsHost")).to_contain_text("demo-ui", timeout=8000)
+                expect(page.locator("#wpsHost")).to_contain_text("hello", timeout=8000)
+                wps_search.fill("ext folder-cli run")
+                expect(page.locator("#wpsHost")).to_contain_text("folder-cli", timeout=8000)
+                expect(page.locator("#wpsHost")).to_contain_text("run", timeout=8000)
+                wps_search.fill("")
+
+                # Verify update permission escalation + rollback.
+                page.locator("#extModulesNav").click()
+                page.locator("#extMountBtn").click()
+                page.locator("#extZipInput").set_input_files(str(v2_zip_path))
+                expect(page.locator("#extMountDialog")).to_be_hidden()
+                expect(page.locator("#extModList")).to_contain_text("待核准權限")
+                page.locator("#extModList button", has_text="詳情").first.click()
+                expect(page.locator("#extDetailDialog")).to_be_visible()
+                expect(page.locator("#extDetailDialog")).to_contain_text("wps.command.list")
+                page.locator("#extDetailDialog button", has_text="回滾至上一版").click()
+                expect(page.locator("#extDetailDialog")).to_be_hidden()
+                expect(page.locator("#extModList")).to_contain_text("v1.0.0")
+
+                # Verify backup export ZIP download.
+                with page.expect_download() as backup_dl:
+                    page.locator("#extBackupBtn").click()
+                backup_zip_path = temp_path / "exported-backup.zip"
+                backup_dl.value.save_as(str(backup_zip_path))
+                assert backup_zip_path.stat().st_size > 100
+
+                # Verify uninstall retains local data checkbox unchecked by default.
+                page.locator("#extModList button", has_text="卸載").first.click()
+                expect(page.locator("#extUninstallDialog")).to_be_visible()
+                assert not page.locator("#extDeleteData").is_checked()
+                page.locator("#extUninstallConfirm").click()
+                expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_have_count(0)
+
+                # Verify backup restore opens preview dialog with all privileged checkboxes unchecked by default.
+                page.locator("#extRestoreInput").set_input_files(str(backup_zip_path))
+                expect(page.locator("#extRestoreDialog")).to_be_visible()
+                assert not page.locator("#extRestoreApprovePerms").is_checked()
+                assert not page.locator("#extRestoreApplyPolicies").is_checked()
+                assert not page.locator("#extRestoreOverwriteSame").is_checked()
+                expect(page.locator("#extRestoreDetails")).to_contain_text("demo-ui")
+                page.locator("#extRestoreConfirm").click()
+                expect(page.locator("#extRestoreDialog")).to_be_hidden()
+                expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_be_visible()
+                # Because approveBackupPermissions stayed unchecked, elevated permissions require manual approval.
+                expect(page.locator("#extModList")).to_contain_text("待核准權限")
+
+                # Verify 6-language switching updates labels.
+                page.locator("#settingsToggle").click()
+                page.locator("#languageOpen").click()
+                page.locator("[data-lang-choice='1']").click()
+                expect(page.locator("#extensionToggle")).to_contain_text("Extensions")
+                expect(page.locator("#extApiNav")).to_contain_text("Available APIs")
+                expect(page.locator("#extModulesNav")).to_contain_text("Installed modules")
+
+                # Verify preset + custom palette switching updates CSS variables cleanly.
+                bg_before = page.evaluate("getComputedStyle(document.getElementById('extensionWorkspace')).getPropertyValue('--bg').trim() || getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()")
+                page.locator("#settingsToggle").click()
+                page.locator("#paletteOpen").click()
+                page.locator("[data-preset='1']").click()
+                bg_preset = page.evaluate("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()")
+                assert bg_preset != bg_before, f"Palette did not update: {bg_before} -> {bg_preset}"
+                page.locator("#customOpen").click()
+                page.locator("#r").fill("34")
+                page.locator("#g").fill("68")
+                page.locator("#b").fill("102")
+                page.locator("#b").dispatch_event("change")
+                page.locator("#palClose").click()
+
+                # Verify mobile 375px layout has no horizontal overflow.
+                page.set_viewport_size({"width": 375, "height": 740})
+                if page.locator("#explorerToggle").get_attribute("aria-expanded") != "true":
+                    page.locator("#explorerToggle").click()
+                page.locator("#extApiNav").click()
+                expect(page.locator("#extApiPanel")).to_be_visible()
+                overflow = page.evaluate("document.documentElement.scrollWidth > window.innerWidth + 1")
+                assert not overflow, "Horizontal overflow on 375px mobile viewport"
+
+                # Verify /database admin hides #extensionNavGroup.
+                page.goto(origin + "/database")
+                page.wait_for_load_state("domcontentloaded")
+                expect(page.locator("#extensionNavGroup")).to_be_hidden()
+
+                assert not errors, f"Page errors: {errors}"
+                print("extension_system_ui: PASS")
+                browser.close()
+            finally:
+                server.terminate()
+                server.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    main()
