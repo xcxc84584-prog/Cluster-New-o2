@@ -198,6 +198,8 @@ export const IMAGINE_WEB_POLICY=Object.freeze({
  imagineWorkerResponseBytes:8*MiB, // legacy JSON envelope only
  imagineStreamBatchBytes:STORAGE_POLICY.attachmentPendingBytes,
  imagineStreamMetadataBytes:256*KiB,
+ // Bounded wire allowance for documented opaque edit state, never stored.
+ imagineStreamEditStateBytes:Math.ceil(STORAGE_POLICY.attachmentPendingBytes/3)*4,
  imagineStreamChunkBytes:TRANSFER_POLICY.chunkBytes,
  imagineWorkerConcurrent:2,
  imaginePromptMaxChars:1024,

@@ -666,7 +666,7 @@ export function createRemoteImagineProvider({
     }
     const safeUsage={};
     for(const k of ['input_tokens','output_tokens','total_tokens'])if(Number.isSafeInteger(data.usage?.[k])&&data.usage[k]>=0)safeUsage[k]=data.usage[k];
-    return {images,usage:safeUsage,timing:{provider_ms,validate_ms:Math.max(0,now()-started),storage_ms:0}};
+    return {images,usage:safeUsage,timing:{provider_ms,validate_ms:Math.max(0,now()-started),storage_ms:0},...(binaryTransport&&data.diagnostics?{responseDiagnostic:data.diagnostics}:{})};
    }
    const decoded=await decodeAndValidateImages(data?.data||data?.images,provider_ms);
    return {images:decoded.images,usage:data?.usage??null,timing:decoded.timing};

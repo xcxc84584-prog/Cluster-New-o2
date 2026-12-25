@@ -235,3 +235,85 @@ test('T07: mid-response failure marks provider_request_submitted=true without bl
  assert.equal(host.refStore.getBytes(rolledBackId),null,'Failed publish must roll back all staged blobs');
 });
 
+
+test('production-shaped ImagesResponse: documented opaque encrypted_edit_state is skipped, canonical image bytes and usage retained',async()=>{
+ const opaque='opaque-state-not-for-storage-'.repeat(50000);
+ const raw=JSON.stringify({created:1,data:[{encrypted_edit_state:opaque,b64_json:b64OnePx},{b64_json:b64OnePx,encrypted_edit_state:opaque}],usage:{total_tokens:17}});
+ assert.ok(opaque.length>IMAGINE_WEB_POLICY.imagineStreamMetadataBytes);
+ const out=await decodeProviderImageStream(splitResponse(raw,16381),null,2);
+ assert.equal(out.data.length,2);
+ for(const item of out.data)assert.deepEqual(item.bytes,new Uint8Array(Buffer.from(b64OnePx,'base64')));
+ assert.equal(out.usage.total_tokens,17);
+ assert.equal(out.diagnostics.discarded_edit_state_bytes,2*opaque.length);
+ assert.ok(out.diagnostics.meta_bytes<1024);
+ assert.ok(out.diagnostics.field_summary.some(e=>e.path==='$.data[0].encrypted_edit_state'&&e.type==='discarded_string'));
+ assert.ok(!JSON.stringify(out.diagnostics).includes(opaque.slice(0,40)));
+ // Escapes are validated across chunk boundaries; their raw wire bytes count.
+ const escaped='{"data":[{"b64_json":"'+b64OnePx+'","\\u0065ncrypted_edit_state":"星\\u0041\\\\\\\"\\/"}]}';
+ const escapedOut=await decodeProviderImageStream(splitResponse(escaped,1),null,1);
+ assert.deepEqual(escapedOut.data[0].bytes,new Uint8Array(Buffer.from(b64OnePx,'base64')));
+});
+
+test('edit-state skipping cannot evade JSON syntax, field placement, duplicate or total resource guards',async()=>{
+ for(const [raw,reason] of [
+  ['{"data":[{"encrypted_edit_state":"\\q","b64_json":"'+b64OnePx+'"}]}','INVALID_JSON'],
+  ['{"data":[{"encrypted_edit_state":"\\u00xx","b64_json":"'+b64OnePx+'"}]}','INVALID_JSON'],
+  ['{"data":[{"encrypted_edit_state":"unfinished','RESPONSE_BODY_INTERRUPTED'],
+  ['{"data":[{"encrypted_edit_state":"one","encrypted_edit_state":"two","b64_json":"'+b64OnePx+'"}]}','INVALID_JSON'],
+  ['{"data":[{"b64_json":{}}]}','INVALID_IMAGE_FIELD_TYPE'],
+  [JSON.stringify({encrypted_edit_state:'A'.repeat(IMAGINE_WEB_POLICY.imagineStreamMetadataBytes+1),data:[{b64_json:b64OnePx}]}),'PROVIDER_METADATA_LIMIT'],
+ ]){
+  await assert.rejects(decodeProviderImageStream(splitResponse(raw,1021),null,1),e=>e.diagnostic.reason_code===reason);
+ }
+ const enc=new TextEncoder(),block=enc.encode('A'.repeat(65536));
+ let emitted=false,left=IMAGINE_WEB_POLICY.imagineStreamEditStateBytes+1,cancelled=false;
+ const oversized=new Response(new ReadableStream({
+  pull(c){if(!emitted){emitted=true;c.enqueue(enc.encode('{"data":[{"encrypted_edit_state":"'));return;}
+   if(left>0){const n=Math.min(left,block.length);left-=n;c.enqueue(block.subarray(0,n));return;}
+   c.enqueue(enc.encode('","b64_json":"'+b64OnePx+'"}]}'));c.close();
+  },cancel(){cancelled=true;}
+ }),{headers:{'Content-Type':'application/json'}});
+ await assert.rejects(decodeProviderImageStream(oversized,null,1),e=>e.diagnostic.reason_code==='PROVIDER_EDIT_STATE_LIMIT'&&e.diagnostic.limit_field==='$.data[0].encrypted_edit_state');
+ assert.equal(cancelled,true);
+});
+
+test('Chat → authorized Worker → image Provider → attachment with edit state; failure diagnostics survive both log sinks',async()=>{
+ const rawPng=realPng(),opaque='SECRET-OPAQUE-STATE-'.repeat(120000);
+ const good=JSON.stringify({data:[{encrypted_edit_state:opaque,b64_json:rawPng.toString('base64')}],usage:{total_tokens:19}});
+ const bad=JSON.stringify({data:[{b64_json:b64OnePx}],secretKeyMustNotLeak:'X'.repeat(IMAGINE_WEB_POLICY.imagineStreamMetadataBytes+1)});
+ const system=[],local=[],published=[];
+ const accountDb={session:async()=>actor,recordSystemEvent:async e=>{system.push(e)}};
+ const roomId=crypto.randomUUID();let upstreamCalls=0,response=good;
+ const provider=createWorkerImagineProvider({
+  getModelConfig:()=>({model:'luna',modelId:'gpt-6-luna',key:'fixture-secret',profileLevel:'INF'}),
+  request:(req,signal)=>chatRoute(new Request('https://cluster.test/api/v1/chat',{method:'POST',headers:{Origin:'https://cluster.test',Cookie:'__Host-cluster-o2='+'A'.repeat(43),'Content-Type':'application/json'},body:JSON.stringify({...req,actorId:actor.id}),signal}),{},accountDb,{fetcher:async(url,opts)=>{
+   upstreamCalls++;assert.equal(url,'https://api.openai.com/v1/images/generations');
+   assert.equal(JSON.parse(opts.body).model,IMAGINE_WEB_POLICY.imagineModelDefault);
+   return splitResponse(response,65537);
+  }}),
+ });
+ const host=createChatPlugins({actorId:actor.id,roomId,authorize:()=>()=>true,providers:{imagine:provider},
+  audit:e=>{local.push(e);return true},publishBatch:async(_target,attachments)=>{published.push(...attachments);}});
+ const run=(callId)=>host.run({command:'imagine generate --prompt "sky"',taskId:crypto.randomUUID(),callId},{id:'msg-'+callId});
+ const success=await run('success');assert.equal(success.status,'SUCCESS',JSON.stringify(success.error));
+ assert.equal(published.length,1);assert.equal(published[0].size,rawPng.length);
+ assert.deepEqual(Buffer.from(host.refStore.getBytes(success.result_ref)),rawPng);
+ assert.equal(upstreamCalls,1);
+ assert.equal(system.at(-1).attributes.discarded_edit_state_bytes,opaque.length);
+ assert.ok(!JSON.stringify(success).includes(opaque.slice(0,20)));
+ response=bad;
+ const failure=await run('failure');assert.equal(failure.status,'ERROR');assert.equal(upstreamCalls,2);
+ assert.equal(failure.error.reason_code,'PROVIDER_METADATA_LIMIT');
+ assert.equal(failure.error.limit_field,'$._unknown');
+ assert.equal(failure.error.phase,'PROVIDER_JSON_STREAM');
+ assert.equal(failure.error.provider_request_submitted,true);
+ assert.ok(failure.error.meta_bytes>IMAGINE_WEB_POLICY.imagineStreamMetadataBytes);
+ for(const event of [system.at(-1),local.findLast(e=>e.error_code==='IMAGINE_INVALID_RESPONSE')]){
+  assert.equal(event.attributes.reason_code,'PROVIDER_METADATA_LIMIT');
+  assert.equal(event.attributes.limit_field,'$._unknown');
+  assert.ok(event.attributes.field_summary.some(e=>e.path==='$._unknown'));
+  assert.ok(!JSON.stringify(event).includes('secretKeyMustNotLeak'));
+  assert.ok(!JSON.stringify(event).includes(opaque.slice(0,20)));
+ }
+ assert.equal(published.length,1,'failed response must never publish an attachment');
+});

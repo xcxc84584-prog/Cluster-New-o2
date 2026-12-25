@@ -8,6 +8,7 @@
 import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
 import {createLocatedError,createLogTransmitter} from '../artifact/text-security.mjs';
 import {defaultPluginRegistry} from './registry.mjs';
+import {sanitizeStreamDiagnostic} from '../imagine/stream-diagnostic.mjs';
 
 const SOURCES=new Set(['cli','chat','mcp','web']);
 const IDENT=/^[A-Za-z0-9_.:@-]{1,180}$/;
@@ -109,7 +110,7 @@ function safePluginError(error){
   retryable:false,
   ...(typeof raw.reason_code==='string'&&/^[A-Z_]{1,64}$/.test(raw.reason_code)?{reason_code:raw.reason_code}:{}),
   ...(typeof raw.provider_request_submitted==='boolean'?{provider_request_submitted:raw.provider_request_submitted}:{}),
-  ...(Number.isInteger(raw.http_status)&&raw.http_status>=100&&raw.http_status<=599?{http_status:raw.http_status}:{}),
+  ...(sanitizeStreamDiagnostic(raw)||{}),
  }:{};
  const imageHints={
   IMAGINE_PROVIDER_NOT_CONFIGURED:'Bind a personal ModelServer API key.',
@@ -389,7 +390,7 @@ export function createPluginGateway({
      operation_id:operationId,
      actor_id:input?.actorId??null,
      status:cancelled?'CANCELLED':'ERROR',
-     duration_ms:Math.max(0,now()-started),...scopeFields,attributes:{...scopeAttrs,...(diagnostic.reason_code?{reason_code:diagnostic.reason_code}:{})},
+     duration_ms:Math.max(0,now()-started),...scopeFields,attributes:{...scopeAttrs,...(diagnostic.reason_code?{reason_code:diagnostic.reason_code}:{}),...(finalCode.startsWith('IMAGINE_')?sanitizeStreamDiagnostic(diagnostic)||{}:{})},
     });
     return normalizePluginResult({
      taskId,

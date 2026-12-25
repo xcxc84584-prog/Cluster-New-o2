@@ -4,39 +4,12 @@
 import {IMAGINE_WEB_POLICY as policy} from '../core/ai-main-core.mjs';
 import {createLocatedError} from '../artifact/text-security.mjs';
 import {validateImageMetadata} from './image-validator.mjs';
+import {safeMediaType,safePath,safeFieldName,sanitizeStreamDiagnostic} from './stream-diagnostic.mjs';
+export {sanitizeStreamDiagnostic} from './stream-diagnostic.mjs';
 
 export const IMAGINE_STREAM_TYPE='application/x-cluster-imagine-stream';
-const chunkSize=policy.imagineStreamChunkBytes,maxMeta=policy.imagineStreamMetadataBytes,maxBatch=policy.imagineStreamBatchBytes;
+const chunkSize=policy.imagineStreamChunkBytes,maxMeta=policy.imagineStreamMetadataBytes,maxBatch=policy.imagineStreamBatchBytes,maxEditState=policy.imagineStreamEditStateBytes;
 const utf8=new TextEncoder(),text=()=>new TextDecoder('utf-8',{fatal:true});
-const safeMediaType=raw=>{
- if(typeof raw!=='string')return null;
- const essence=raw.split(';',1)[0].trim().toLowerCase();
- return /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(essence)?essence.slice(0,64):null;
-};
-const safePath=raw=>{
- if(typeof raw!=='string')return '$';
- const cleaned=raw.replace(/[^A-Za-z0-9_.\[\]$-]/g,'_').slice(0,96);
- return cleaned.startsWith('$')?cleaned:'$';
-};
-export function sanitizeStreamDiagnostic(input){
- if(!input||typeof input!=='object'||Array.isArray(input))return null;
- const out={};
- if(typeof input.phase==='string'&&/^[A-Z0-9_]{1,48}$/.test(input.phase))out.phase=input.phase;
- const mt=safeMediaType(input.media_type);if(mt)out.media_type=mt;
- if(Number.isSafeInteger(input.http_status)&&input.http_status>=100&&input.http_status<=599)out.http_status=input.http_status;
- for(const k of ['bytes_read','meta_bytes','image_fields','declared_manifest_bytes']){
-  if(Number.isSafeInteger(input[k])&&input[k]>=0)out[k]=input[k];
- }
- if(Array.isArray(input.field_summary)){
-  out.field_summary=input.field_summary.slice(0,16).map(entry=>{
-   if(!entry||typeof entry!=='object')return null;
-   const type=/^(object|array|string|number|boolean|null|b64_string|unknown)$/.test(entry.type||'')?entry.type:'unknown';
-   const bytes=Number.isSafeInteger(entry.bytes)&&entry.bytes>=0?entry.bytes:0;
-   return {path:safePath(entry.path),type,bytes};
-  }).filter(Boolean);
- }
- return Object.keys(out).length?out:null;
-}
 const fail=(reason,extra=null)=>{
  const details=sanitizeStreamDiagnostic(extra)||{};
  return createLocatedError('IMAGINE_INVALID_RESPONSE','modules/imagine/image-stream.mjs',reason,null,{
@@ -101,7 +74,7 @@ export async function verifiedImage(bytes,expectedFormat){
 export async function decodeProviderImageStream(response,signal,expectedCount){
  const mediaType=safeMediaType(response?.headers?.get?.('content-type'));
  const httpStatus=Number.isSafeInteger(response?.status)?response.status:null;
- let seen=0,metaBytes=0,imageFields=0;
+ let seen=0,metaBytes=0,imageFields=0,discardedEditStateBytes=0;
  const fieldMap=new Map();
  const fieldOrder=[];
  const trackField=(path,type,byteDelta)=>{
@@ -124,6 +97,7 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
   bytes_read:seen,
   meta_bytes:metaBytes,
   image_fields:imageFields,
+   discarded_edit_state_bytes:discardedEditStateBytes,
   field_summary:fieldOrder.slice(0,16).map(e=>({path:e.path,type:e.type,bytes:e.bytes})),
   ...extra,
  });
@@ -136,8 +110,10 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
  signal?.addEventListener?.('abort',onAbort,{once:true});
  const decoder=text(),blockChars=65536;
  const encodedCap=Math.ceil(maxBatch/3)*4+expectedCount*4+maxMeta;
+ const wireCap=encodedCap+maxEditState;
  let total=0,meta='',str='',inString=false,stringIsKey=false,escaped=false,stringPath='$';
  let insideB64=false,b64Escaped=false,b64Unicode=null,b64Path='$',b64Bytes=0;
+ let discardEditState=false,discardEscape=false,discardUnicode=0,discardPath='$';
  let block='',parts=[],imageBytes=0;
  let rootState='value'; // 'value' | 'done'
  let inLiteral=false,literalToken='',literalPath='$';
@@ -149,7 +125,7 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
   let p='$';
   for(const frame of stack){
    if(frame.kind==='object'){
-    if(frame.currentKey!==null)p+='.'+frame.currentKey.replace(/[^A-Za-z0-9_-]/g,'_').slice(0,32);
+    if(frame.currentKey!==null)p+='.'+safeFieldName(frame.currentKey);
    }else{
     p+='['+frame.index+']';
    }
@@ -162,14 +138,14 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
   const b=utf8BytesOfString(chunk);
   metaBytes+=b;
   if(pathHint)trackField(pathHint,typeHint,b);
-  if(metaBytes>maxMeta)throw fail('PROVIDER_METADATA_LIMIT',diag(activePhase));
+  if(metaBytes>maxMeta)throw fail('PROVIDER_METADATA_LIMIT',diag(activePhase,{limit_field:pathHint||currentPath()}));
   meta+=chunk;
  };
  const appendMetaChar=(ch,pathHint=null,typeHint='unknown')=>{
   const b=utf8BytesOfCharCode(ch.charCodeAt(0));
   metaBytes+=b;
   if(pathHint)trackField(pathHint,typeHint,b);
-  if(metaBytes>maxMeta)throw fail('PROVIDER_METADATA_LIMIT',diag(activePhase));
+  if(metaBytes>maxMeta)throw fail('PROVIDER_METADATA_LIMIT',diag(activePhase,{limit_field:pathHint||currentPath()}));
   meta+=ch;
  };
  const finishValue=()=>{
@@ -208,6 +184,7 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
  };
  const startValueToken=(ch)=>{
   const path=currentPath();
+  if(isCanonicalB64Slot()&&ch!=='"')throw fail('INVALID_IMAGE_FIELD_TYPE',diag('PROVIDER_JSON_STREAM',{limit_field:path}));
   if(ch==='{'){
    if(stack.length>=32)throw fail('INVALID_JSON',diag('PROVIDER_JSON_STREAM'));
    stack.push({kind:'object',expect:'key_or_end',currentKey:null,seenKeys:new Set()});
@@ -228,11 +205,18 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
     insideB64=true;b64Escaped=false;b64Unicode=null;b64Path=path;b64Bytes=0;imageFields++;
     return true;
    }
+   // OpenAI ImagesResponse may contain an opaque encrypted_edit_state alongside
+   // b64_json. Generate/publish does not use it (edit is not this code path).
+   // Keep only a JSON null placeholder; do not retain or decode the opaque state.
+   if(isCanonicalDataItem()&&stack[2].currentKey==='encrypted_edit_state'){
+    appendMeta('null',path,'discarded_string');
+    discardEditState=true;discardEscape=false;discardUnicode=0;discardPath=path;
+    return true;
+   }
    inString=true;stringIsKey=false;escaped=false;str='"';stringPath=path;
    appendMetaChar(ch,path,'string');
    return true;
   }
-  if(isCanonicalB64Slot())throw fail('INVALID_IMAGE_FIELD_TYPE',diag('PROVIDER_JSON_STREAM'));
   if((ch>='0'&&ch<='9')||ch==='-'||ch==='t'||ch==='f'||ch==='n'){
    inLiteral=true;literalToken=ch;literalPath=path;
    const t=ch==='t'||ch==='f'?'boolean':ch==='n'?'null':'number';
@@ -252,6 +236,34 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
  };
  function consume(s){
   for(let i=0;i<s.length;){
+   if(discardEditState){
+    // Validate JSON string syntax across chunk boundaries without materializing it.
+    // Fast path scans runs of ordinary characters, and accounts wire UTF-8 bytes.
+    const account=part=>{
+     const b=utf8BytesOfString(part);
+     discardedEditStateBytes+=b;trackField(discardPath,'discarded_string',b);
+     if(discardedEditStateBytes>maxEditState)throw fail('PROVIDER_EDIT_STATE_LIMIT',diag(activePhase,{limit_field:discardPath}));
+    };
+    if(discardUnicode){
+     const c=s[i++];account(c);
+     if(!/^[0-9a-fA-F]$/.test(c))throw fail('INVALID_JSON',diag(activePhase,{limit_field:discardPath}));
+     discardUnicode--;continue;
+    }
+    if(discardEscape){
+     const c=s[i++];account(c);discardEscape=false;
+     if(c==='u')discardUnicode=4;
+     else if(!/^["\\/bfnrt]$/.test(c))throw fail('INVALID_JSON',diag(activePhase,{limit_field:discardPath}));
+     continue;
+    }
+    const special=/["\\\x00-\x1f]/g;special.lastIndex=i;
+    const match=special.exec(s),end=match?match.index:s.length;
+    if(end>i){account(s.slice(i,end));i=end;}
+    if(!match)continue;
+    const c=s[i++];
+    if(c==='"'){discardEditState=false;finishValue();continue;}
+    if(c==='\\'){account(c);discardEscape=true;continue;}
+    throw fail('INVALID_JSON',diag(activePhase,{limit_field:discardPath}));
+   }
    if(insideB64){
     if(b64Unicode!==null){
      const ch=s[i++];b64Unicode+=ch;
@@ -367,18 +379,19 @@ export async function decodeProviderImageStream(response,signal,expectedCount){
  }
  try{
   if(!positive(expectedCount)||expectedCount>policy.maxImagesPerTask)throw fail('IMAGE_COUNT_MISMATCH',diag('PROVIDER_HEADERS'));
-  if(Number(response.headers.get('content-length'))>encodedCap)throw fail('ENCODED_SIZE_LIMIT',diag('PROVIDER_HEADERS'));
+  if(Number(response.headers.get('content-length'))>wireCap)throw fail('ENCODED_SIZE_LIMIT',diag('PROVIDER_HEADERS'));
   while(true){
    signal?.throwIfAborted();
    const {value,done}=await reader.read();
    if(done)break;
    seen+=value.byteLength;
-   if(seen>encodedCap)throw fail('ENCODED_SIZE_LIMIT',diag('PROVIDER_JSON_STREAM'));
+   if(seen>wireCap)throw fail('ENCODED_SIZE_LIMIT',diag('PROVIDER_JSON_STREAM'));
    consume(decoder.decode(value,{stream:true}));
+   if(seen-discardedEditStateBytes>encodedCap)throw fail('ENCODED_SIZE_LIMIT',diag('PROVIDER_JSON_STREAM'));
   }
   consume(decoder.decode());
   if(inLiteral)closeLiteral();
-  if(insideB64||b64Escaped||b64Unicode!==null||inString||escaped||stack.length||rootState!=='done'){
+  if(discardEditState||discardEscape||discardUnicode||insideB64||b64Escaped||b64Unicode!==null||inString||escaped||stack.length||rootState!=='done'){
    throw fail('RESPONSE_BODY_INTERRUPTED',diag('PROVIDER_JSON_STREAM'));
   }
   activePhase='PROVIDER_JSON_PARSE';
