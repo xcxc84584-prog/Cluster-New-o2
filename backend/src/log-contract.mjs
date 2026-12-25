@@ -1,4 +1,5 @@
 /* Versioned event contract and Google auth transmitter. No arbitrary payloads. */
+import {sanitizeStreamDiagnostic} from '../../modules/imagine/stream-diagnostic.mjs';
 const PROJECT = 'cluster-new-o2';
 const CHAIN = 'AUTH_GOOGLE_SIGN_IN';
 const PROVIDER = 'google';
@@ -74,9 +75,8 @@ export function systemEnvelope(actor,event,status,{task=null,trace=null,chainId=
   const info=attachment&&Number.isSafeInteger(attachment.count)&&attachment.count>0?{attachment_count:attachment.count,attachment_types:['image','file'].filter(x=>attachment.types?.includes(x)).join(','),model_mode:['luna','sol','custom'].includes(attachment.mode)?attachment.mode:null,provider:'OpenAI',provider_request_dispatched:attachment.dispatched===true,room_id:/^[0-9a-f-]{36}$/i.test(attachment.room||'')?attachment.room:null}:{};
   const diag={};
   if(attributes&&typeof attributes==='object'&&!Array.isArray(attributes)){
-    for(const k of ['reason_code','phase'])if(typeof attributes[k]==='string'&&/^[A-Z0-9_]{1,64}$/.test(attributes[k]))diag[k]=attributes[k];
-    if(typeof attributes.media_type==='string'&&/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(attributes.media_type))diag.media_type=attributes.media_type.slice(0,64);
-    for(const k of ['bytes_read','meta_bytes','image_fields','declared_manifest_bytes'])if(Number.isSafeInteger(attributes[k])&&attributes[k]>=0)diag[k]=attributes[k];
+    if(typeof attributes.reason_code==='string'&&/^[A-Z0-9_]{1,64}$/.test(attributes.reason_code))diag.reason_code=attributes.reason_code;
+    Object.assign(diag,sanitizeStreamDiagnostic(attributes)||{});
     if(typeof attributes.provider_request_submitted==='boolean')diag.provider_request_submitted=attributes.provider_request_submitted;
   }
   return {schema_version:1,project_id:PROJECT,plugin_id:plugin,task_id:event,event_id:eventId,timestamp_utc:new Date().toISOString(),actor_id:actor,

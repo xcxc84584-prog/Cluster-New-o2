@@ -4,6 +4,7 @@ import {parse} from '../command-core/registry.mjs';
 import {parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {defaultPluginRegistry} from '../plugin-core/registry.mjs';
 import {IMAGINE_WEB_POLICY} from '../core/ai-main-core.mjs';
+import {sanitizeStreamDiagnostic} from '../imagine/stream-diagnostic.mjs';
 import {DETERMINISTIC_NATIVE_WEB_ERRORS} from '../web/native-search.mjs';
 import {DETERMINISTIC_LPS_ERRORS,DETERMINISTIC_COLLAB_ERRORS} from '../core/execution-contract.mjs';
 const classification={'document.index':'SEARCH','document.search':'SEARCH','document.patch':'UPDATE','file.inspect':'READ','file.append':'UPDATE','file.read':'READ','file.create':'WRITE','file.write':'UPDATE','file.delete':'DELETE','fold.create':'WRITE','fold.list':'SEARCH','mount.list':'SEARCH'};
@@ -18,22 +19,6 @@ export const confirmedToolFailure=result=>{
  return ['ERROR','DENIED'].includes(result?.status)&&deterministic.has(code)&&
   (Boolean(result.diagnostic)||typeof result.error==='object'||['COMMAND_DENIED','RWXD_DENIED'].includes(code));
 };
-const safeStreamFields=error=>{
- if(!error||typeof error!=='object')return {};
- const out={};
- if(typeof error.phase==='string'&&/^[A-Z0-9_]{1,48}$/.test(error.phase))out.phase=error.phase;
- if(typeof error.media_type==='string'&&/^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/.test(error.media_type))out.media_type=error.media_type.slice(0,64);
- if(Number.isSafeInteger(error.http_status)&&error.http_status>=100&&error.http_status<=599)out.http_status=error.http_status;
- for(const k of ['bytes_read','meta_bytes','image_fields','declared_manifest_bytes'])if(Number.isSafeInteger(error[k])&&error[k]>=0)out[k]=error[k];
- if(Array.isArray(error.field_summary)){
-  out.field_summary=error.field_summary.slice(0,16).map(x=>x&&typeof x==='object'?{
-   path:typeof x.path==='string'&&x.path.startsWith('$')?x.path.replace(/[^A-Za-z0-9_.\[\]$-]/g,'_').slice(0,96):'$',
-   type:/^(object|array|string|number|boolean|null|b64_string|unknown)$/.test(x.type||'')?x.type:'unknown',
-   bytes:Number.isSafeInteger(x.bytes)&&x.bytes>=0?x.bytes:0,
-  }:null).filter(Boolean);
- }
- return out;
-};
 export function toolFailure(error,descriptor=null){
  const code=errorCode(error,'INVALID_TOOL_ARGUMENT');
  const spec=descriptor?.spec||defaultPluginRegistry.resolve(error?.command);
@@ -46,7 +31,7 @@ export function toolFailure(error,descriptor=null){
   ...(typeof error.reason_code==='string'&&/^[A-Z_]{1,64}$/.test(error.reason_code)?{reason_code:error.reason_code}:{}),
   ...(typeof error.provider_request_submitted==='boolean'?{provider_request_submitted:error.provider_request_submitted}:{}),
   ...(typeof error.location==='string'&&/^modules\/[a-z0-9/_-]+\.mjs(?::[A-Za-z0-9_.-]+)?$/.test(error.location)?{location:error.location,module:error.location.split(':')[0]}:{}),
-  ...safeStreamFields(error),
+  ...(sanitizeStreamDiagnostic(error)||{}),
  }:{};
  const safeArgDiag=error?.diagnostic&&typeof error.diagnostic==='object'?error.diagnostic:null;
  const cliDiag=(code==='MODE_NOT_IMPLEMENTED'||code==='UNKNOWN_COMMAND'||code==='INVALID_ARGUMENT'||code==='PLUGIN_INVALID_ARGUMENTS')&&safeArgDiag?{

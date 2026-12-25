@@ -7,7 +7,7 @@ import {systemEvent} from '../log-contract.mjs';
 import {CHAT_POLICY,PROFILE_VERSION,DEFAULT_PROFILE,PROFILE_ERRORS,MODEL_MODES,isByok,validModelId,resolveProfile,profileSnapshot,byteSize} from '../../../modules/core/ai-profile.mjs';
 import {NATIVE_PROTOCOLS,DEFAULT_NATIVE_ENDPOINTS,resolveNativeCapability,executeNativeWebSearch,probeNativeWebSearch,normalizeOpenAiNativeOutput,sanitizeCitationUrl} from '../../../modules/web/native-search.mjs';
 import {createRemoteImagineProvider,preflightModelServerImage,imagineFailure} from '../../../modules/imagine/adapter.mjs';
-import {createImagineBinaryResponse,IMAGINE_STREAM_TYPE} from '../../../modules/imagine/image-stream.mjs';
+import {createImagineBinaryResponse,IMAGINE_STREAM_TYPE,sanitizeStreamDiagnostic} from '../../../modules/imagine/image-stream.mjs';
 const {maxBodyBytes,guestLimit,memberLimit,defaultWebModel}=CHAT_POLICY;
 // New canonical bindings, with backward-compatible aliases for existing deployments.
 const webModel=env=>env.OPENAI_MODEL?.trim()||env.O2_CHAT_WEB_MODEL?.trim()||defaultWebModel;
@@ -317,7 +317,7 @@ async function runModelServerImage({request,body,actor,sessionHash,db,env,fetche
  const audit=(status,code=null,httpStatus=null,diagnostic=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_IMAGE_GENERATE',status,{
   task:uuid.test(body.taskId||'')?body.taskId:null,trace:uuid.test(body.taskId||'')?body.taskId:null,plugin:'chat-api',chainId:CHAT_POLICY.chainId,category:'HTTP',
   error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs',
-  ...(diagnostic?{attributes:{reason_code:diagnostic.reason_code??null,phase:diagnostic.phase??null,media_type:diagnostic.media_type??null,bytes_read:diagnostic.bytes_read??null,meta_bytes:diagnostic.meta_bytes??null,image_fields:diagnostic.image_fields??null,provider_request_submitted:diagnostic.provider_request_submitted??null}}:{}),
+  ...(diagnostic?{attributes:{reason_code:diagnostic.reason_code??null,...(sanitizeStreamDiagnostic(diagnostic)||{}),provider_request_submitted:diagnostic.provider_request_submitted??null}}:{}),
  });
  let admitted=false,submitted=false;
  const fail=(code,stage='PREFLIGHT')=>{throw imagineFailure(code,stage,'runModelServerImage',{providerSubmitted:submitted});};
@@ -356,7 +356,7 @@ async function runModelServerImage({request,body,actor,sessionHash,db,env,fetche
   }});
   await onCollabImageSettled?.(out.usage?.total_tokens??null);
   request.signal.throwIfAborted();
-  await audit('SUCCESS',null,200);
+  await audit('SUCCESS',null,200,out.responseDiagnostic);
   const usage={tokens:out.usage?.total_tokens??null,provider:'openai',model:config.model,preflight_ms};
   if(binaryTransport){
    const response=createImagineBinaryResponse({...out,usage},{headers,signal:request.signal,onClose:()=>{activeImageRequests--}});

@@ -34,7 +34,7 @@ function session(response) {
 }
 
 // A successful build alone cannot prove that the Worker publishes its modules.
-test('all packaged Chat JavaScript modules are exposed by the actual Worker',async()=>{
+test('all packaged Chat and plugin browser modules are exposed by the actual Worker',async()=>{
   const worker=makeWorker(()=>{throw Error('Static assets must not open the database')});
   const walk=async(dir,prefix='')=>{
     const out=[];
@@ -60,6 +60,18 @@ test('all packaged Chat JavaScript modules are exposed by the actual Worker',asy
     assert.equal(await response.text(),path);
   }
   assert.equal((await worker.fetch(get('/assets/artifact/not-a-public-module.mjs'),env)).status,404);
+  // Plugin modules are a transitive dependency of Chat, WPS and LPS. A file
+  // copied by build.py but omitted from the explicit Worker allowlist prevents
+  // all of those module graphs from initializing in the browser.
+  for(const group of ['imagine','plugin-core','web']){
+    for(const file of await walk(new URL('../../modules/'+group+'/',import.meta.url))){
+      const path='/assets/'+group+'/'+file,response=await worker.fetch(get(path),env);
+      assert.equal(response.status,200,path);
+      assert.equal(await response.text(),path);
+    }
+    assert.equal((await worker.fetch(get('/assets/'+group+'/not-a-public-module.mjs'),env)).status,404);
+  }
+
 
 });
 

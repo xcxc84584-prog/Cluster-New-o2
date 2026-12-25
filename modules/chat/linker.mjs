@@ -6,6 +6,7 @@ import {processOutput} from './ai-io-processor/output.mjs';
 import {requestModel} from './ai-chat-interface/task.mjs';
 import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailure} from './wps-linker.mjs';
 import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
+import {sanitizeStreamDiagnostic} from '../imagine/stream-diagnostic.mjs';
 export function createChatLinker({request,tool,audit=()=>true}){
  return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null,renewableScope=false}){
   const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),failedTools=new Map(),imageTaskFaults=new Map(),activityThrottle=createActivityThrottle();
@@ -217,7 +218,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
         else if(result.status!=='SUCCESS'){
          const errCode=result.error?.code||result.error_code||(typeof result.error==='string'?result.error:'PLUGIN_EXECUTION_FAILED');
          const error=toolFailure({
-          code:errCode,...(pluginName==='imagine'?{stage:result.error?.stage,location:result.error?.location,provider:result.error?.provider,model:result.error?.model,reason_code:result.error?.reason_code,provider_request_submitted:result.error?.provider_request_submitted,phase:result.error?.phase,media_type:result.error?.media_type,http_status:result.error?.http_status,bytes_read:result.error?.bytes_read,meta_bytes:result.error?.meta_bytes,image_fields:result.error?.image_fields,field_summary:result.error?.field_summary,declared_manifest_bytes:result.error?.declared_manifest_bytes}:{}),
+          code:errCode,...(pluginName==='imagine'?{stage:result.error?.stage,location:result.error?.location,provider:result.error?.provider,model:result.error?.model,reason_code:result.error?.reason_code,provider_request_submitted:result.error?.provider_request_submitted,...(sanitizeStreamDiagnostic(result.error)||{})}:{}),
           ...(Array.isArray(result.error?.missing)?{missing:result.error.missing}:{}),
          },d);
          const safeHint=typeof (result.error?.hint||result.error?.repair_hint)==='string'?String(result.error.hint||result.error.repair_hint).slice(0,200):null;
