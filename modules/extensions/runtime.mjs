@@ -144,7 +144,7 @@ export function createExtensionManager({
   if(!approvedApis.includes(apiId)){
    throw extError('MODULE_PERMISSION_NOT_GRANTED',`Module ${moduleId} is not granted ${apiId}`);
   }
-  return {version:mod.activeVersion,permissionRevision:liveRev};
+  return {version:mod.activeVersion,permissionRevision:liveRev,moduleInstallation:mod.installedAt};
  }
 
  if(typeof registry.setAuthorizer==='function'){

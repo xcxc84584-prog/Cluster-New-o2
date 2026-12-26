@@ -475,6 +475,7 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
      if(authInfo&&typeof authInfo==='object'){
       if(authInfo.permissionRevision!==undefined)auditCtx.permissionRevision=authInfo.permissionRevision;
       if(authInfo.version!==undefined&&auditCtx.version===undefined)auditCtx.version=authInfo.version;
+      if(authInfo.moduleInstallation!==undefined)auditCtx.moduleInstallation=authInfo.moduleInstallation;
      }
     }catch(err){
      const code=err?.code||'PERMISSION_DENIED';
@@ -533,7 +534,7 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   }
   const ledgerKey=`${ctx.moduleId||'host'}:${apiId}:${operationId}`;
   const prevOp=operationLedger.get(ledgerKey);
-  const replayScope=JSON.stringify([auditCtx.sessionId,auditCtx.version,auditCtx.permissionRevision]);
+  const replayScope=JSON.stringify([auditCtx.sessionId,auditCtx.version,auditCtx.permissionRevision,auditCtx.moduleInstallation]);
   if(prevOp?.status==='COMMITTED'&&prevOp.replayScope===replayScope){
    emitAudit('EXT_API_DISPATCH','SUCCESS',apiId,auditCtx,null,performance.now()-started,'IDEMPOTENT_REPLAY');
    return prevOp.result;
@@ -549,7 +550,20 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   const controller=new AbortController();
   const onAbort=()=>controller.abort(ctx.signal.reason);
   ctx.signal?.addEventListener('abort',onAbort,{once:true});
-  const handlerPromise=Promise.resolve().then(()=>spec.handler(payload,{...auditCtx,signal:controller.signal,apiId}));
+  const revalidateAccess=async()=>{
+   controller.signal.throwIfAborted();
+   if(ctx.internal)return;
+   if(ctx.moduleId&&liveAuthorizer){
+    const current=await liveAuthorizer({apiId,moduleId:ctx.moduleId,ctx:auditCtx});
+    if(current?.moduleInstallation!==auditCtx.moduleInstallation)
+     throw extError('SESSION_REVOKED','Module installation changed');
+   }
+   const stored=await storage?.getApiPolicy?.(actorId,apiId);
+   const policy=stored?.policy?toPolicyObject(stored.policy):getEffectivePolicy(apiId);
+   if(spec.operations.some(op=>policy[op]==='-'))throw extError('PERMISSION_DENIED','API permission revoked');
+   controller.signal.throwIfAborted();
+  };
+  const handlerPromise=Promise.resolve().then(()=>spec.handler(payload,{...auditCtx,signal:controller.signal,apiId,revalidateAccess}));
   handlerPromise.then(res=>{
    if(timedOut&&isMutating){
     recordLedger(ledgerKey,{status:'LATE_COMMITTED',outcome:'LATE_COMMITTED',result:res,updatedAt:Date.now()});
@@ -843,9 +857,31 @@ export function registerChatAiExtensionApis(registry, adapters = {}) {
  if(adapters.aiService){
   specs.push(
    {
-    id:'ai.task.submit',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',mutating:true,requiresConsent:true,
+    id:'ai.document.select',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('選擇本機文件','Select local documents','Sélectionner des documents locaux','ローカル文書を選択','Seleccionar documentos locales','स्थानीय दस्तावेज़ चुनें'),
+    inputSchema:{type:'object',additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').selectDocuments(p,ctx);},
+   },
+   {
+    id:'ai.document.search',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('搜尋本機文件','Search a local document','Rechercher dans un document local','ローカル文書を検索','Buscar en un documento local','स्थानीय दस्तावेज़ में खोजें'),
+    inputSchema:{type:'object',required:['documentId','query'],properties:{documentId:idProp,query:{type:'string',minLength:1,maxLength:256}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').searchDocument(p,ctx);},
+   },
+   {
+    id:'ai.document.release',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',mutating:true,
+    description:d('釋放本機文件引用','Release a local document reference','Libérer une référence locale','ローカル文書の参照を解放','Liberar referencia local','स्थानीय दस्तावेज़ का संदर्भ हटाएँ'),
+    inputSchema:{type:'object',required:['documentId'],properties:{documentId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').releaseDocument(p,ctx);},
+   },
+   {
+    id:'ai.task.submit',version:'1.1.0',component:'AI',operations:['X'],defaultPolicy:'00',mutating:true,requiresConsent:true,
     description:d('非阻塞提交 AI 任務並立即回傳 taskId','Submit AI task asynchronously and return taskId','Soumettre une tâche IA et retourner taskId','AIタスクを非同期送信してtaskIdを返す','Enviar tarea IA y devolver taskId','AI कार्य भेजें और taskId पाएँ'),
-    inputSchema:{type:'object',required:['roomId','idempotencyKey','messages'],properties:{roomId:roomIdProp,idempotencyKey:idProp,model:{type:'string',maxLength:32},modelId:{type:'string',maxLength:128},modelProfileRef:idProp,profileLevel:{type:'string',maxLength:16},messages:{type:'array'},tools:{type:'boolean'},background:{type:'boolean'},backgroundConsent:{type:'boolean'}},additionalProperties:false},
+    inputSchema:{type:'object',required:['roomId','idempotencyKey','messages'],properties:{roomId:roomIdProp,idempotencyKey:idProp,model:{type:'string',maxLength:32},modelId:{type:'string',maxLength:128},modelProfileRef:idProp,profileLevel:{type:'string',maxLength:16},messages:{type:'array'},tools:{type:'boolean'},background:{type:'boolean'},backgroundConsent:{type:'boolean'},documentMode:{type:'string',enum:['local','cloud']},
+      documents:{type:'array',minItems:1,maxItems:4,items:{type:'object',required:['documentId'],properties:{
+       documentId:idProp,query:{type:'string',minLength:1,maxLength:256},page:{type:'integer',minimum:1},
+       offset:{type:'integer',minimum:0},length:{type:'integer',minimum:1,maximum:8192}
+      },additionalProperties:false}}},additionalProperties:false},
     handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').submitTask(p,ctx);},
    },
    {

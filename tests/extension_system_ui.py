@@ -20,6 +20,36 @@ def build_zip_bytes(entries):
     return buf.getvalue()
 
 
+def write_padded_pdf(path, size):
+    stream = b"BT /F1 14 Tf 36 96 Td (Document needle) Tj ET"
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Length " + str(len(stream)).encode() + b" >>\nstream\n" + stream + b"\nendstream",
+    ]
+    with path.open("wb") as pdf:
+        pdf.write(b"%PDF-1.7\n")
+        offsets = []
+        padding = size - 2048
+        padding_offset = pdf.tell()
+        pdf.write(f"6 0 obj\n<< /Length {padding} >>\nstream\n".encode())
+        pdf.seek(padding, os.SEEK_CUR)
+        pdf.write(b"\nendstream\nendobj\n")
+        for index, body in enumerate(objects, 1):
+            offsets.append(pdf.tell())
+            pdf.write(f"{index} 0 obj\n".encode() + body + b"\nendobj\n")
+        offsets.append(padding_offset)
+        xref = pdf.tell()
+        pdf.write(f"xref\n0 {len(offsets)+1}\n0000000000 65535 f \n".encode())
+        for offset in offsets:
+            pdf.write(f"{offset:010d} 00000 n \n".encode())
+        pdf.write(f"trailer\n<< /Size {len(offsets)+1} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF".encode())
+        pdf.write(b" " * (size - pdf.tell()))
+    assert path.stat().st_size == size
+
+
 def main():
     with TemporaryDirectory() as temp, sync_playwright() as playwright:
         temp_path = Path(temp)
@@ -30,6 +60,11 @@ def main():
             check=True, capture_output=True,
         )
 
+        pdf_path = temp_path / "fixture.pdf"
+        csv_path = temp_path / "fixture.csv"
+        csv_path.write_text("name,amount\nDocument needle,7\n", encoding="utf-8")
+        write_padded_pdf(pdf_path, 20 * 1024 * 1024)
+
         # Build test ZIP v1 (UI + CLI + Service), v2 (adds wps.command.list permission), and malicious traversal ZIP.
         v1_zip_path = temp_path / "demo-ui-v1.zip"
         v1_zip_path.write_bytes(build_zip_bytes([
@@ -39,7 +74,7 @@ def main():
                 "name": {"zh": "示範面板", "en": "Demo Panel"},
                 "version": "1.0.0",
                 "description": {"zh": "獨立沙箱擴充", "en": "Sandboxed extension"},
-                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read", "ai.task.submit"],
+                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read", "ai.task.submit", "ai.document.select", "ai.document.search"],
                 "capabilities": {
                     "sidebar": {"title": {"zh": "示範面板", "en": "Demo Panel"}, "icon": "layers", "entry": "index.html"},
                     "cli": [{"action": "hello", "handler": "cli.mjs", "description": "Hello CLI", "optional": ["name"]}],
@@ -51,6 +86,9 @@ def main():
 <h1 id="extTitle">Extension Sandbox Ready</h1>
 <pre id="out">IDLE</pre>
 <button id="btnTask" type="button">TASK</button>
+<button id="btnDocuments" type="button">DOCUMENTS</button>
+<button id="btnSearchDocuments" type="button">SEARCH</button>
+<button id="btnSendDocuments" type="button">SEND</button>
 <button id="btnInfo" type="button">INFO</button>
 <button id="btnWrite" type="button">WRITE</button>
 <button id="btnDenied" type="button">DENIED</button>
@@ -60,6 +98,25 @@ def main():
             ("app.css", "body{margin:16px;font-family:system-ui,sans-serif}h1{font-size:20px}"),
             ("app.js", """
 const out = document.getElementById('out');
+let documents = [];
+const documentAction = (id, action) => {
+  document.getElementById(id).onclick = async () => {
+    try { out.textContent = JSON.stringify(await action()); }
+    catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
+  };
+};
+documentAction('btnDocuments', async () => {
+  const result = await window.ClusterExtension.invoke('ai.document.select', {});
+  documents = result.items;
+  return result;
+});
+documentAction('btnSearchDocuments', () => Promise.all(documents.map(({documentId}) =>
+  window.ClusterExtension.invoke('ai.document.search', {documentId, query:'Document needle'}))));
+documentAction('btnSendDocuments', () => window.ClusterExtension.invoke('ai.task.submit', {
+  roomId:'fixture-room', idempotencyKey:'document-request',
+  messages:[{role:'user',content:'Review these excerpts'}], documentMode:'cloud',
+  documents:documents.map(({documentId,format}) => format==='pdf'?{documentId,page:1}:{documentId,length:30}),
+}));
 document.getElementById('btnTask').onclick = async () => {
   try {
     const result = await window.ClusterExtension.invoke('ai.task.submit', {
@@ -352,6 +409,38 @@ document.getElementById('btnDomProbe').onclick = () => {
                     assert UUID(sent[field]).version == 4
                 assert sent["model"] == "web"
                 assert sent["messages"] == [{"role": "user", "content": "fixture text"}]
+                frame.locator("#btnDocuments").click()
+                expect(page.locator("#extDocumentFiles")).to_be_visible()
+                page.locator("#extDocumentFiles").set_input_files([str(pdf_path), str(csv_path)])
+                page.locator("#extConsentAllow").click()
+                expect(frame.locator("#out")).to_contain_text('"size":20971520')
+                frame.locator("#btnSearchDocuments").click()
+                expect(frame.locator("#out")).to_contain_text('"matchingPages":[1]', timeout=18000)
+                expect(frame.locator("#out")).to_contain_text('"matches":1')
+                assert len(task_requests) == 1
+
+                frame.locator("#btnSendDocuments").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                page.locator("#extConsentAllow").click()
+                try:
+                    expect(page.locator("#extDocumentPreview")).to_contain_text("Document needle", timeout=12000)
+                except AssertionError as exc:
+                    raise AssertionError(frame.locator("#out").text_content()) from exc
+                assert len(task_requests) == 1
+                page.locator("#extConsentDeny").click()
+                expect(frame.locator("#out")).to_contain_text("AI_DOCUMENT_CLOUD_DENIED")
+                assert len(task_requests) == 1
+
+                frame.locator("#btnSendDocuments").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                page.locator("#extConsentAllow").click()
+                expect(page.locator("#extDocumentPreview")).to_contain_text("fixture.pdf", timeout=12000)
+                preview = page.locator("#extDocumentPreview").text_content()
+                page.locator("#extConsentAllow").click()
+                expect(frame.locator("#out")).to_contain_text('"status":"QUEUED"')
+                assert len(task_requests) == 2
+                assert task_requests[1]["messages"][-1]["content"].endswith(preview)
+                assert len(json.dumps(task_requests[1])) < 8192
                 page.unroute("**/api/v1/chat", stub_chat)
 
                 # Cross-tab live policy revocation (Tab B sets storage.local.write to 00; Tab A fails without reload).

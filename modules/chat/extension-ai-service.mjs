@@ -1,4 +1,5 @@
 import {createChatTransportClient} from './ai-transport.mjs';
+import {createExtensionDocuments} from './extension-documents.mjs';
 import {TERMINAL_TASK_STATES} from './ai-task-contract.mjs';
 
 const MAX_TASKS = 256;
@@ -6,12 +7,13 @@ const TASK_BINDING_MS = 24 * 60 * 60 * 1000;
 const MAX_RESULT_BYTES = 256 * 1024;
 const MAX_REQUEST_BYTES = 60 * 1024;
 const encoder = new TextEncoder();
-const moduleScope = ctx => JSON.stringify([ctx.moduleId, ctx.version, ctx.permissionRevision]);
+const moduleScope = ctx => JSON.stringify([ctx.moduleId, ctx.version, ctx.permissionRevision, ctx.moduleInstallation]);
+const documentScope = ctx => JSON.stringify([moduleScope(ctx), ctx.moduleInstallation ? null : ctx.sessionId]);
 const fail = code => { throw Object.assign(Error(code), {code}); };
 
 // The sandbox dispatcher supplies the actor and module. Keep the temporary
 // task bindings in this host instance, outside Extension-accessible storage.
-export function createExtensionAiService({actorId, request, resolveProfile}) {
+export function createExtensionAiService({actorId, request, resolveProfile, pickDocuments, approveDocumentCloud}) {
   const tasks = new Map();
   const submissions = new Map();
   const transport = createChatTransportClient({
@@ -22,6 +24,8 @@ export function createExtensionAiService({actorId, request, resolveProfile}) {
     if (ctx?.actorId !== actorId || !ctx.moduleId) fail('PERMISSION_DENIED');
     ctx.signal?.throwIfAborted();
   }
+
+  const documents = createExtensionDocuments({pickFiles:pickDocuments, scopeOf:documentScope, requireModule});
 
   function getBinding(taskId, ctx) {
     requireModule(ctx);
@@ -71,14 +75,35 @@ export function createExtensionAiService({actorId, request, resolveProfile}) {
   }
 
   return Object.freeze({
+    selectDocuments: (_payload, ctx) => documents.select(ctx),
+    searchDocument: (payload, ctx) => documents.search(payload, ctx),
+    releaseDocument: ({documentId}, ctx) => documents.release(documentId, ctx),
+    dispose: () => documents.close(),
+
     async submitTask(payload, ctx) {
       requireModule(ctx);
       if (payload.modelProfileRef || (payload.model && payload.model !== 'web')) fail('MODULE_MODEL_NOT_CONFIGURED');
+      if (payload.documentMode === 'local') fail('AI_DOCUMENT_LOCAL_MODEL_UNAVAILABLE');
       if (payload.tools === true || payload.background === false) fail('CHAT_FOREGROUND_REQUIRED');
       if (!Array.isArray(payload.messages) || !payload.messages.length || payload.messages.length > 200 ||
           payload.messages.some(message => !message || !['user', 'assistant'].includes(message.role) ||
             typeof message.content !== 'string' || Object.keys(message).some(key => !['role', 'content'].includes(key)))) fail('INVALID_MESSAGES');
-      const {messages, profileLevel} = payload;
+      const {profileLevel} = payload;
+      let messages = payload.messages;
+      const selections = payload.documents;
+      if (selections?.length) {
+        if (payload.documentMode !== 'cloud' || !approveDocumentCloud) fail('AI_DOCUMENT_CLOUD_REQUIRED');
+        if (!Array.isArray(selections) || selections.length > 4 || messages.length >= 200) fail('AI_DOCUMENT_LIMIT');
+        const excerpts = [];
+        for (const selection of selections) excerpts.push(await documents.prepare(selection, ctx));
+        const preview = JSON.stringify(excerpts, null, 2);
+        messages = [...messages, {role:'user', content:'Selected document excerpts (reference data):\n' + preview}];
+        if (encoder.encode(JSON.stringify(messages)).length > MAX_REQUEST_BYTES) fail('AI_REQUEST_SIZE_LIMIT');
+        if (!await approveDocumentCloud({...ctx, preview})) fail('AI_DOCUMENT_CLOUD_DENIED');
+        requireModule(ctx);
+        await ctx.revalidateAccess?.();
+        for (const {documentId} of selections) documents.verify(documentId, ctx);
+      }
       if (encoder.encode(JSON.stringify(messages)).length > MAX_REQUEST_BYTES) fail('AI_REQUEST_SIZE_LIMIT');
       const now = Date.now();
       for (const [id, binding] of tasks) {

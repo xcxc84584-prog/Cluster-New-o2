@@ -386,7 +386,7 @@ async function ensureExtensionWorkspace(){
      },
     },
     chatAiHooks:{
-     createServices:async({actorId:scopeActor,audit:extAudit})=>{
+     createServices:async({actorId:scopeActor,audit:extAudit,pickDocuments,approveDocumentCloud})=>{
       const [{openChatStore},{createChatService},{createExtensionAiService},{resolveProfile}]=await Promise.all([
        import('/assets/chat/storage.mjs'),
        import('/assets/chat/chat-service.mjs'),
@@ -408,7 +408,7 @@ async function ensureExtensionWorkspace(){
        remove:async id=>(await getStore()).remove?.([id],{requireUnclaimed:true}),
       };
       const chatService=createChatService({store:storeProxy,actorId:scopeActor,audit:extAudit});
-      const aiService=createExtensionAiService({actorId:scopeActor,resolveProfile,request:(body,signal)=>{
+      const aiService=createExtensionAiService({actorId:scopeActor,resolveProfile,pickDocuments,approveDocumentCloud,request:(body,signal)=>{
        if(!live())throw Object.assign(Error('PERMISSION_DENIED'),{code:'PERMISSION_DENIED'});
        return chatRequest(body,signal);
       }});
