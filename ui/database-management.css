@@ -50,3 +50,58 @@ body[data-workspace-view=database-management]>header{grid-row:1;align-self:start
 .db-empty{padding:16px;text-align:center;color:var(--muted)}
 @media(max-width:660px){.db-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}.db-node{grid-template-columns:minmax(0,1fr) auto;gap:8px}.db-node-state{grid-row:2;grid-column:1}.db-node .db-button{grid-row:1/3;grid-column:2}.db-figures{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-height:425px){#databaseWorkspace{gap:6px}.db-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}}
+
+/* V12 composition: fixed heading, three counters, underline tabs and an independently scrolling panel. */
+#databaseWorkspace{gap:clamp(6px,1.6vw,12px);max-width:1250px;margin-block:0!important}
+.db-heading h1{font-size:clamp(18px,2vw,20px)}
+.db-icon-button{width:var(--db-control-height);height:var(--db-control-height);flex:none;padding:0}
+.db-icon-button>span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.db-icon-button svg{width:20px;height:20px}
+.db-overview{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:0;flex:none}
+.db-overview>div{background:var(--panel);padding:12px}
+.db-overview dd{font-size:clamp(20px,3vw,27px)}
+.db-tabs{display:flex;overflow-x:auto;flex-wrap:nowrap;gap:0;background:transparent;border:0;border-bottom:1px solid var(--border);padding:0;border-radius:0;scrollbar-width:thin}
+.db-tabs .db-button{flex:1 0 auto;white-space:nowrap;border:0;border-bottom:2px solid transparent;border-radius:0;min-height:38px;padding:8px 10px;color:var(--muted);background:transparent}
+.db-tabs .db-button[aria-selected=true]{background:transparent;color:var(--fg);border-bottom-color:var(--fg)}
+.db-search-row{display:flex;gap:8px;align-items:stretch;flex:none;min-width:0}
+.db-search-row .db-search{flex:1 1 0;width:0}
+.db-search-row .db-button{flex:none;max-width:48%;white-space:normal}
+.db-scroll{padding:0 2px var(--db-space)}
+.db-scroll>.db-cluster{padding:0}
+.db-cluster{overflow:hidden}
+.db-cluster-summary{list-style:none;cursor:pointer;flex-wrap:nowrap}
+.db-cluster-summary::-webkit-details-marker{display:none}
+.db-cluster-summary:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.db-cluster-summary:after{content:'›';font-size:22px;line-height:1;flex:none;transition:transform .15s ease}
+.db-cluster[open] .db-cluster-summary:after{transform:rotate(90deg)}
+.db-cluster-summary>svg:not(.db-ring),.db-cardhead>svg:not(.db-ring){width:22px;height:22px;flex:none}
+.db-cluster-name{display:grid;gap:4px;flex:1;min-width:0;overflow-wrap:anywhere}
+.db-cluster-name small{color:var(--muted);font-size:.8rem}
+.db-cluster-body{border-top:1px solid var(--border)}
+.db-cluster-body>.db-figures,.db-scroll .db-card>.db-figures{grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;padding:0;margin:var(--db-space);border:1px solid var(--border);border-radius:8px;overflow:hidden;background:var(--border)}
+.db-cluster-body>.db-figures>div,.db-scroll .db-card>.db-figures>div{background:var(--panel);border:0;border-radius:0;padding:9px 10px}
+.db-cluster-nodes{margin:0 var(--db-space)}
+.db-cluster-nodes>.db-node{padding-inline:0}
+.db-backup-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;padding:var(--db-space)}
+.db-backup-actions .db-button{min-height:34px;font-size:.88rem}
+.db-button:disabled{cursor:not-allowed;opacity:.65}
+.db-cardhead>.db-ring:last-child{margin-inline-start:auto}
+.db-route-table{padding:0 var(--db-space) var(--db-space);overflow:auto}
+.db-route-table h2{font-size:1rem;margin:0 0 6px}
+.db-route-table table{width:100%;border-collapse:collapse;text-align:start}
+.db-route-table th,.db-route-table td{padding:9px;border-bottom:1px solid var(--border);text-align:start}
+.db-route-table th{font-weight:500;color:var(--muted)}
+.db-route-table tr:last-child td{border-bottom:0}
+.db-filters{grid-template-columns:repeat(4,minmax(0,1fr))}
+.db-chart-custom{grid-column:1/-1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media(max-width:700px){.db-overview{gap:6px}.db-overview>div{padding:9px}.db-overview dt{font-size:.77rem}.db-filters{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-height:500px){#databaseWorkspace{gap:4px}.db-overview>div{padding:5px 8px;gap:2px}.db-overview dd{font-size:18px}.db-overview dt{line-height:1.2}.db-tabs .db-button{min-height:30px;padding:4px 8px}.db-heading .db-icon-button{width:32px;height:32px}.db-search-row .db-button,.db-search-row .db-search{min-height:32px;padding-block:4px}}
+@media(prefers-reduced-motion:reduce){.db-cluster-summary:after{transition:none}}
+/* Keep node identity and observations side by side, even on a narrow phone. */
+@media(max-width:660px){
+  .db-cluster-nodes>.db-node{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:5px 8px;align-items:start}
+  .db-cluster-nodes .db-node-id{grid-row:1/3;grid-column:1;gap:3px}
+  .db-cluster-nodes .db-node-state{grid-row:1;grid-column:2;justify-content:flex-end;text-align:end;gap:4px;font-size:.85rem}
+  .db-cluster-nodes .db-node .db-button{grid-row:2;grid-column:2;min-height:32px;padding:4px 8px;font-size:.85rem}
+  .db-cluster-nodes .db-node-state small{font-size:.75rem}
+}

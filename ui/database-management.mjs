@@ -1,11 +1,30 @@
 // Mounted only on the authenticated /database management page.
 const strings={
+  pendingBatches:['待處理請求','Pending requests','Requêtes en attente','待機リクエスト','Solicitudes pendientes','लंबित अनुरोध'],
+  nodeCount:['節點數','Node count','Nombre de nœuds','ノード数','Número de nodos','नोड संख्या'],
+  remainingCapacity:['剩餘容量','Remaining capacity','Capacité restante','残り容量','Capacidad restante','शेष क्षमता'],
+  waitingBatches:['等待批次','Queued batches','Lots en attente','待機バッチ','Lotes en cola','कतारबद्ध बैच'],
+  activeBatches:['執行批次','Running batches','Lots en cours','実行中バッチ','Lotes activos','चल रहे बैच'],
+  director:['前導器','Director','Ordonnanceur','スケジューラ','Planificador','नियोजक'],
+  routeRules:['路由規則','Routing rules','Règles de routage','ルーティング規則','Reglas de rutas','रूटिंग नियम'],
+  type:['類型','Type','Type','種類','Tipo','प्रकार'],
+  generalData:['一般資料','General data','Données générales','一般データ','Datos generales','सामान्य डेटा'],
+  stateCacheIndex:['有狀態 / 快取 / 索引','State / cache / index','État / cache / index','状態 / キャッシュ / 索引','Estado / caché / índice','स्थिति / कैश / इंडेक्स'],
+  addNode:['新增節點','Add node','Ajouter un nœud','ノードを追加','Añadir nodo','नोड जोड़ें'],
+  nodeOps:['節點登錄由維運命令執行','Register nodes through the maintenance command','Enregistrer les nœuds via la commande de maintenance','ノード登録は運用コマンドで行います','Registrar nodos con el comando de mantenimiento','नोड पंजीकरण रखरखाव कमांड से करें'],
+  createBackup:['建立備份','Create backup','Créer une sauvegarde','バックアップ作成','Crear copia','बैकअप बनाएँ'],
+  restoreBackup:['還原備份','Restore backup','Restaurer la sauvegarde','バックアップ復元','Restaurar copia','बैकअप बहाल करें'],
+  activeSessions:['有效 Session','Active sessions','Sessions actives','有効セッション','Sesiones activas','सक्रिय सत्र'],
+  cacheHit:['快取命中率','Cache hit rate','Taux de succès du cache','キャッシュ命中率','Tasa de aciertos','कैश हिट दर'],
+  indexCount:['索引數量','Index count','Nombre d’index','索引数','Número de índices','इंडेक्स संख्या'],
+  syncDelay:['同步延遲','Sync delay','Retard de synchronisation','同期遅延','Retraso de sincronización','सिंक विलंब'],
+  clusterNode:['資料庫 / 節點','Database / node','Base / nœud','DB / ノード','Base / nodo','डेटाबेस / नोड'],
   clusters:['集群','Clusters','Clusters','クラスター','Clústeres','क्लस्टर'],
   scheduling:['調度','Scheduling','Planification','スケジューリング','Planificación','शेड्यूलिंग'],
   state:['狀態與索引','State & index','État et index','状態・索引','Estado e índice','स्थिति और इंडेक्स'],
   charts:['圖表','Charts','Graphiques','グラフ','Gráficos','चार्ट'],
   stateless:['無狀態集群','Stateless cluster','Cluster sans état','ステートレス','Sin estado','स्टेटलेस'],
-  'state-index':['有狀態集群','Stateful cluster','Cluster avec état','ステートフル','Con estado','स्टेटफुल'],
+  'state-index':['有狀態、快取、索引集群','State, cache & index cluster','Cluster état, cache et index','状態・キャッシュ・索引クラスター','Clúster de estado, caché e índice','स्थिति, कैश और इंडेक्स क्लस्टर'],
   'backup':['備份','Backup','Sauvegarde','バックアップ','Copia','बैकअप'],
   missing:['未配置','Not configured','Non configuré','未設定','Sin configurar','कॉन्फ़िगर नहीं'],
   invalid:['配置無效','Invalid configuration','Configuration invalide','設定が無効','Configuración inválida','अमान्य कॉन्फ़िगरेशन'],
@@ -91,6 +110,10 @@ const strings={
 };
 const svgNS='http://www.w3.org/2000/svg';
 const icons={
+  database:'M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0M4 5c0-4 16-4 16 0s-16 4-16 0',
+  add:'M12 5v14M5 12h14',
+  create:'M12 3v12m-4-4 4 4 4-4M4 15v5h16v-5',
+  restore:'M3 10a9 9 0 1 1 2 8M3 4v6h6M12 7v5l3 2',
   refresh:'M20 7v5h-5M4 17v-5h5M5.5 9A8 8 0 0 1 19 7l1 5M4 12l1 5a8 8 0 0 0 13.5-2',
   probe:'M5 12h4l3-7 3 14 3-7h2',
   line:'M3 3v18h18M6 15l5-6 4 4 5-7',
@@ -116,8 +139,8 @@ const schemaLabel=seen=>({verified:'schemaVerified',mismatch:'schemaMismatch',un
 export function mountDatabaseManagement(root,{request,language}){
   let active='clusters',overview=null,observations=new Map(),controller=null,epoch=0,disposed=false,busy=false,message='',chartResult=null,registryResult=null;
   let inventoryWarning=false,backupResult=null,search='';
-  const scrollByTab=new Map();
-  const chart={metric:'latency',module:'health',cluster:'all',node:'all',range:'3600000',from:localDate(Date.now()-3600000),to:localDate(Date.now()),type:'line'};
+  const scrollByTab=new Map(),expanded=new Set(['DB01']);
+  const chart={metric:'latency',module:'health',cluster:'all',node:'all',range:'86400000',from:localDate(Date.now()-86400000),to:localDate(Date.now()),type:'line'};
   const tr=k=>strings[k]?.[language()]||k;
   const date=ms=>new Date(ms).toLocaleString(document.documentElement.lang);
   const format=(value,options={})=>new Intl.NumberFormat(document.documentElement.lang,{maximumFractionDigits:1,...options}).format(value);
@@ -137,6 +160,8 @@ export function mountDatabaseManagement(root,{request,language}){
     return out;
   }
   function button(label,click,iconName){const b=el('button','db-button');b.type='button';b.dataset.dbFocus=label;if(iconName)b.append(icon(iconName));b.append(el('span','',tr(label)));b.onclick=click;return b;}
+  function iconButton(label,click,iconName){const b=button(label,click,iconName);b.classList.add('db-icon-button');b.setAttribute('aria-label',tr(label));b.title=tr(label);return b;}
+  function unavailableButton(label,iconName,reason){const b=button(label,null,iconName);b.disabled=true;b.title=tr(reason);b.setAttribute('aria-label',tr(label)+' · '+tr(reason));return b;}
   function select(label,value,options,change){
     const wrapper=el('label','db-field');wrapper.append(el('span','',tr(label)));
     const s=el('select');s.dataset.dbFocus=label;for(const [key,text] of options)s.add(new Option(text,key));s.value=value;s.onchange=()=>change(s.value);wrapper.append(s);return wrapper;
@@ -180,16 +205,24 @@ export function mountDatabaseManagement(root,{request,language}){
       void chartQuery();
     };
     const isHealth=chart.module==='health';
-    const availableNodes=inventory().filter(c=>chart.cluster==='all'||c.id===chart.cluster).flatMap(c=>c.nodes)
-      .filter(n=>!n.candidate||isHealth&&observations.has(n.id));
-    filter.append(select('module',chart.module,[['health',tr('health')],['execution',tr('execution')]],v=>change('module',v)),
-      select('metric',chart.metric,(isHealth?overview?.metrics||[]:overview?.executionMetrics||[]).map(k=>[k,metricLabel(k)]),v=>change('metric',v)),
-      select('cluster',chart.cluster,[['all',tr('all')],...(overview?.clusters||[]).map(c=>[c.id,c.id])],v=>change('cluster',v)),
-      select('node',chart.node,[['all',tr('all')],...availableNodes.map(n=>[n.id,n.id])],v=>change('node',v)),
-      select('time',chart.range,[[900000,15,'minute'],[3600000,1,'hour'],[86400000,24,'hour'],[604800000,7,'day']]
+    const scopeOptions=[['all',tr('all')]];
+    for(const cluster of inventory()){
+      scopeOptions.push([cluster.id,cluster.id]);
+      for(const node of cluster.nodes.filter(n=>!n.candidate||isHealth&&observations.has(n.id)))scopeOptions.push([node.id,'　'+node.id]);
+    }
+    filter.append(select('metric',chart.metric,(isHealth?overview?.metrics||[]:overview?.executionMetrics||[]).map(k=>[k,metricLabel(k)]),v=>change('metric',v)),
+      select('module',chart.module,[['health',tr('health')],['execution',tr('execution')]],v=>change('module',v)),
+      select('clusterNode',chart.node==='all'?chart.cluster:chart.node,scopeOptions,v=>{
+        chart.cluster=v==='all'?'all':v.split('-')[0];chart.node=v.includes('-')?v:'all';void chartQuery();
+      }),
+      select('time',chart.range,[[3600000,1,'hour'],[21600000,6,'hour'],[86400000,24,'hour'],[604800000,7,'day'],[2592000000,30,'day']]
         .map(([ms,value,unit])=>[String(ms),format(value,{style:'unit',unit})]).concat([['custom',tr('custom')]]),v=>change('range',v)));
-    if(chart.range==='custom')for(const k of ['from','to']){const l=el('label','db-field');l.append(el('span','',tr(k)));const input=el('input');input.type='datetime-local';input.dataset.dbFocus=k;input.value=chart[k];input.onchange=()=>change(k,input.value);l.append(input);filter.append(l);}
-    const actions=el('div','db-actions');for(const type of ['bar','line']){const b=button(type,()=>{chart.type=type;render();},type);b.setAttribute('aria-pressed',String(chart.type===type));actions.append(b);}
+    if(chart.range==='custom'){
+      const custom=el('div','db-chart-custom');
+      for(const k of ['from','to']){const l=el('label','db-field');l.append(el('span','',tr(k)));const input=el('input');input.type='datetime-local';input.dataset.dbFocus=k;input.value=chart[k];input.onchange=()=>change(k,input.value);l.append(input);custom.append(l);}
+      filter.append(custom);
+    }
+    const actions=el('div','db-actions');for(const type of ['bar','line']){const b=iconButton(type,()=>{chart.type=type;render();},type);b.setAttribute('aria-pressed',String(chart.type===type));actions.append(b);}
     body.append(filter);
     const card=el('div','db-chart');const header=cardHead(metricLabel(chart.metric));header.append(actions);card.append(header);
     card.append(el('small','db-chart-note',tr('isolate')+(chartResult?.truncated?' · '+tr('truncated'):'')));
@@ -220,7 +253,7 @@ export function mountDatabaseManagement(root,{request,language}){
   }
   function renderBackup(body){
     const card=el('section','db-card');const head=cardHead('DB03 · '+tr('backup'));
-    head.prepend(ring(inventory().find(cluster=>cluster.id==='DB03')?.nodes||[],nodeColor));
+    head.prepend(icon('database'));head.append(ring(inventory().find(cluster=>cluster.id==='DB03')?.nodes||[],nodeColor));
     card.append(head);
     if(backupResult){
       const rows=backupResult.sources||[];
@@ -233,7 +266,8 @@ export function mountDatabaseManagement(root,{request,language}){
         card.append(row);
       }
     }
-    card.append(el('p','db-note',tr('backupOps')));body.append(card);
+    const actions=el('div','db-backup-actions');actions.append(unavailableButton('createBackup','create','backupOps'),unavailableButton('restoreBackup','restore','backupOps'));
+    card.append(actions,el('p','db-note',tr('backupOps')));body.append(card);
   }
   function showTab(key){
     if(active===key)return;
@@ -247,7 +281,7 @@ export function mountDatabaseManagement(root,{request,language}){
     const focusKey=focused?.dataset.dbFocus;
     const caret=focusKey==='search'?[focused.selectionStart,focused.selectionEnd]:null;
     const top=el('div','db-heading');top.append(el('h1','',tr('title')));
-    const reload=button('refresh',active==='charts'?chartQuery:active==='backup'?refreshBackup:refresh,'refresh');reload.disabled=busy;top.append(reload);
+    const reload=iconButton('refresh',active==='charts'?chartQuery:active==='backup'?refreshBackup:refresh,'refresh');reload.disabled=busy;top.append(reload);
     const tabs=el('div','db-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label',tr('title'));
     for(const [index,key] of tabsOrder.entries()){
       const b=button(key,()=>showTab(key));b.id='database-tab-'+key;b.setAttribute('role','tab');b.setAttribute('aria-controls','database-panel');
@@ -261,14 +295,16 @@ export function mountDatabaseManagement(root,{request,language}){
     }
     const status=el('div','db-status',message?tr(message):busy?tr('loading'):'');status.setAttribute('role','status');status.hidden=!status.textContent;
     const body=el('div','db-scroll');body.id='database-panel';body.tabIndex=0;body.setAttribute('role','tabpanel');body.setAttribute('aria-labelledby','database-tab-'+active);
+    const clusters=inventory(),nodes=clusters.flatMap(c=>c.nodes);
+    const unverified=nodes.filter(node=>node.configuration==='configured'&&node.lifecycle!=='DISABLED'&&!observations.get(node.id)?.schemaVerified).length;
+    const runtime=overview?.execution?.runtime;
+    const overviewMetrics=figures([['clusters',overview?format(clusters.length):'—'],['unverifiedNodes',overview&&!inventoryWarning?format(unverified):'—'],['pendingBatches',runtime?format(runtime.queueDepth):'—']],true);
+    overviewMetrics.classList.add('db-overview');
+    const fixedSearch=el('div','db-search-row');
     if(active==='clusters'){
-      const clusters=inventory(),nodes=clusters.flatMap(c=>c.nodes);
-      if(overview){
-        const unverified=nodes.filter(node=>node.configuration==='configured'&&node.lifecycle!=='DISABLED'&&!observations.get(node.id)?.schemaVerified).length;
-        body.append(figures([['clusters',format(clusters.length)],['node',inventoryWarning?'—':format(nodes.length)],['unverifiedNodes',inventoryWarning?'—':format(unverified)]],true));
-        const input=el('input','db-search');input.type='search';input.dataset.dbFocus='search';input.placeholder=tr('search');input.setAttribute('aria-label',tr('search'));
-        input.value=search;input.oninput=()=>{search=input.value;render();};body.append(input);
-      }
+      const input=el('input','db-search');input.type='search';input.dataset.dbFocus='search';input.placeholder=tr('search');input.setAttribute('aria-label',tr('search'));
+      input.value=search;input.oninput=()=>{search=input.value;render();};
+      fixedSearch.append(input,unavailableButton('addNode','add','nodeOps'));
       if(inventoryWarning)body.append(el('p','db-note',tr('partialInventory')));
       const query=search.trim().toLocaleLowerCase(document.documentElement.lang);
       let visible=0;
@@ -276,23 +312,32 @@ export function mountDatabaseManagement(root,{request,language}){
         const matches=value=>value.toLocaleLowerCase(document.documentElement.lang).includes(query);
         const listed=matches(cluster.id+' '+tr(cluster.role))?cluster.nodes:cluster.nodes.filter(node=>matches(node.id+' '+node.binding));
         if(!listed.length)continue;visible+=listed.length;
-        const card=el('section','db-card'),head=cardHead(cluster.id);head.prepend(ring(cluster.nodes,nodeColor));head.append(el('span','muted',tr(cluster.role)));card.append(head);
+        const card=el('details','db-card db-cluster');card.dataset.cluster=cluster.id;card.open=!!query||expanded.has(cluster.id);
+        card.ontoggle=()=>{if(card.isConnected&&!search.trim()){if(card.open)expanded.add(cluster.id);else expanded.delete(cluster.id);}};
+        const head=el('summary','db-cardhead db-cluster-summary');const name=el('div','db-cluster-name');name.append(el('strong','',cluster.id),el('small','',tr(cluster.role)));
+        head.append(icon('database'),name,ring(cluster.nodes,nodeColor));card.append(head);
+        const details=el('div','db-cluster-body');
+        details.append(figures([['nodeCount',inventoryWarning?'—':format(cluster.nodes.length)],['remainingCapacity','—'],['waitingBatches','—'],['activeBatches','—']]));
+        const list=el('div','db-cluster-nodes');
         for(const node of listed){const row=el('div','db-node');const id=el('div','db-node-id');id.append(el('strong','',node.id),el('small','',node.binding));
           const state=el('div','db-node-state');const dot=el('i','db-led');dot.style.background='var(--db-'+nodeColor(node)+')';state.append(dot,el('span','',tr(nodeStatus(node))));
           id.append(el('span','db-badge',tr(node.candidate?lifecycleLabels[node.lifecycle]:'primary')));
           const seen=observations.get(node.id);if(seen?.observedAt){
             state.append(el('small','',date(seen.observedAt)));
-            state.append(el('small','',tr(schemaLabel(seen))));
           }
+          state.append(el('small','',tr(schemaLabel(seen))));
           const b=button('probe',()=>run('probe',{node:node.id},value=>observations.set(node.id,value)),'probe');b.dataset.dbFocus=node.id;b.disabled=busy||node.configuration!=='configured'||node.candidate&&['REGISTERED','DISABLED'].includes(node.lifecycle);
-          row.append(id,state,b);card.append(row);
-        }body.append(card);
+          row.append(id,state,b);list.append(row);
+        }details.append(list);card.append(details);body.append(card);
       }
       if(query&&!visible)body.append(el('p','db-empty',tr('noMatch')));
     }else if(active==='scheduling'){
-      const card=el('section','db-card');card.append(cardHead(tr('scheduling')));
+      const card=el('section','db-card');card.append(cardHead(tr('director')));
       const runtime=overview?.execution?.runtime,profile=overview?.execution?.profile;
-      card.append(figures([['queueDepth',runtime?format(runtime.queueDepth):'—'],['runningCount',runtime?format(runtime.activeInflight):'—'],['p95',profile?.sampleCount&&profile.p95Ms!=null?format(profile.p95Ms)+' ms':'—'],['budget',overview?.probeBudgetMs==null?'—':format(overview.probeBudgetMs)+' ms']]));body.append(card);
+      card.append(figures([['queueDepth',runtime?format(runtime.queueDepth):'—'],['runningCount',runtime?format(runtime.activeInflight):'—'],['p95',profile?.sampleCount&&profile.p95Ms!=null?format(profile.p95Ms)+' ms':'—'],['budget',overview?.probeBudgetMs==null?'—':format(overview.probeBudgetMs)+' ms']]));
+      const routes=el('div','db-route-table');routes.append(el('h2','',tr('routeRules')));
+      const table=el('table'),thead=el('thead'),th=el('tr');th.append(el('th','',tr('type')),el('th','',tr('cluster')));thead.append(th);table.append(thead);
+      const tbody=el('tbody');for(const [label,cluster] of [['generalData','DB01'],['stateCacheIndex','DB02'],['backup','DB03']]){const row=el('tr');row.append(el('td','',tr(label)),el('td','',cluster));tbody.append(row);}table.append(tbody);routes.append(table);card.append(routes);body.append(card);
       const registry=el('section','db-card'),head=cardHead(tr('registry'));
       head.append(el('span','muted',tr('registryVersion')+' · '+(registryResult?.registryVersion??'—')));
       const read=button('refresh',()=>{void run('registry',{},value=>{setRegistry(value);inventoryWarning=false;});},'refresh');read.disabled=busy;read.style.marginInlineStart='auto';head.append(read);registry.append(head);
@@ -303,10 +348,16 @@ export function mountDatabaseManagement(root,{request,language}){
     else if(active==='backup')renderBackup(body);
     else{
       const card=el('section','db-card');const head=cardHead('DB02 · '+tr('state')),obs=observations.get('DB02-01');
-      card.append(head,figures([['health',tr(obs?.health||'unknown')],['schema',tr(schemaLabel(obs))]]),el('p','db-note',tr('stateHistory')));body.append(card);
+      card.append(head,figures([['activeSessions','—'],['cacheHit','—'],['indexCount','—'],['syncDelay','—'],['health',tr(obs?.health||'unknown')],['schema',tr(schemaLabel(obs))]]),el('p','db-note',tr('stateHistory')));body.append(card);
     }
     const scroll=keepScroll?root.querySelector('.db-scroll')?.scrollTop||0:scrollByTab.get(active)||0;
-    root.replaceChildren(top,tabs,status,body);body.scrollTop=scroll;
+    const tabScroll=root.querySelector('.db-tabs')?.scrollLeft||0;
+    root.replaceChildren(top,overviewMetrics,tabs,status,...(active==='clusters'?[fixedSearch]:[]),body);body.scrollTop=scroll;
+    tabs.scrollLeft=tabScroll;const selected=tabs.querySelector('[aria-selected=true]');
+    if(selected){const outer=tabs.getBoundingClientRect(),inner=selected.getBoundingClientRect();
+      if(inner.left<outer.left)tabs.scrollLeft-=outer.left-inner.left;
+      if(inner.right>outer.right)tabs.scrollLeft+=inner.right-outer.right;
+    }
     if(focusKey){
       const next=Array.from(root.querySelectorAll('[data-db-focus]')).find(e=>e.dataset.dbFocus===focusKey&&!e.disabled);
       next?.focus({preventScroll:true});if(next&&caret)next.setSelectionRange(...caret);
