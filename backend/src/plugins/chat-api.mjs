@@ -953,6 +953,11 @@ async function runChatRoute(request,env,db,options={},lease){
   try{request.signal.throwIfAborted();await onCollabModelSubmitted()}
   catch(e){return failRound(e?.code||'COLLAB_RECONCILIATION_REQUIRED',409,null,0,{stage:'MODEL_ADMISSION',retryable:false})}
  }
+ // DB02 persists the irreversible submission boundary for inline rounds too.
+ if(typeof repo.markInlineRoundSubmitted==='function'){
+  try{request.signal.throwIfAborted();await repo.markInlineRoundSubmitted(roundKey,request.signal);}
+  catch{return failRound('CHAT_STORAGE_UNAVAILABLE',503,null,0,{stage:'MODEL_ADMISSION',retryable:false,provider_request_submitted:false})}
+ }
  try{modelSubmitted=true;if(attachmentAudit)attachmentAudit.dispatched=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
  catch{return failRound(modelSignal.aborted?'MODEL_CONNECTION_TIMEOUT':'PROVIDER_UNAVAILABLE',502,null,null,{stage:'MODEL_REQUEST',retryable:true,hint:modelSignal.aborted?'Model request timed out.':'Could not reach model provider.'})}
  if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status,0,{stage:'MODEL_REQUEST',http_status:response.status,retryable:false,hint:'Upstream redirected /responses; redirect blocked.'});
