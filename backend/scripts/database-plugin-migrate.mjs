@@ -7,7 +7,11 @@ import {bootstrapRegistry,endpointIdentity,expectedSchemaVersion} from '../src/p
 const fail=code=>Object.assign(Error(code),{safeCode:code});
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
-const files=['001-common.sql','002-authority.sql','003-registry.sql'];
+const files=Object.freeze({
+ DB01:['001-common.sql','002-authority.sql','003-data-plane.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql'],
+ DB03:['001-common.sql']
+});
 const runtimeRoutines=[
  'identity()',
  'acquire_lease(text,text,bigint,uuid,integer)',
@@ -15,7 +19,13 @@ const runtimeRoutines=[
  'release_lease(text,text,bigint,uuid,bigint)',
  'registry_snapshot()'
 ];
-const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?runtimeRoutines.slice(0,4):runtimeRoutines;
+const dataRoutines=[
+ 'resource_mutate(uuid,uuid,bigint,uuid,bigint,uuid,text,uuid,bigint,text,text)',
+ 'resource_read(uuid,uuid,bigint,uuid)',
+ 'resource_list(uuid,uuid,bigint,uuid,integer)',
+ 'resource_operation(uuid,uuid,uuid)'
+];
+const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines]:runtimeRoutines;
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {
@@ -44,8 +54,8 @@ export function migrationPlan(env) {
 
 async function migrationFiles(cluster) {
   const version=expectedSchemaVersion[cluster];
-  if(!version)throw fail('TARGET_NOT_ISOLATED');
-  return Promise.all(files.slice(0,version).map(async(file,i)=>{
+  if(!version||files[cluster]?.length!==version)throw fail('TARGET_NOT_ISOLATED');
+  return Promise.all(files[cluster].map(async(file,i)=>{
     const sql=await readFile(new URL('../../database-plugin/migrations/'+file,import.meta.url),'utf8');
     return {version:i+1,sql,checksum:createHash('sha256').update(sql).digest('hex')};
   }));

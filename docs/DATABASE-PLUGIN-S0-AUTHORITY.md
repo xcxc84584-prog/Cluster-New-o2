@@ -1,6 +1,6 @@
 # Database Plugin V1 — S0 checkpoint 2: isolated migrations and target authority
 
-This extends PR #130's read-only foundation. It does **not** migrate an existing feature, execute production DDL, enable runtime business writes, or change DB00.
+This historical checkpoint extends PR #130's read-only foundation. Checkpoint 3 advances DB01 to schema v3 and is documented in [the DB01 data-plane checkpoint](DATABASE-PLUGIN-S0-DATA-PLANE.md). It does **not** migrate an existing feature, execute production DDL, enable runtime business writes, or change DB00.
 
 ## Provisioning boundaries
 

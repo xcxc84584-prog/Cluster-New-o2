@@ -1,5 +1,6 @@
 import {bootstrapRegistry,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion} from './registry.mjs';
 import {neonHealthAdapter} from './provider.mjs';
+import {createDatabaseDataPlane} from './data-plane.mjs';
 import {adaptiveDeadline,probeBudget,PROBE_SAFETY} from './adaptive.mjs';
 
 const instances=new WeakMap();
@@ -12,7 +13,7 @@ const METRICS=Object.freeze(['latency','requests','errors','timeout']);
 // SQL endpoint. Caller identity is verified by database-admin-api before entry.
 export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now}={}) {
   let state='initialized';
-  const entries=bootstrapRegistry(env), samples=[], running=new Map();
+  const entries=bootstrapRegistry(env), samples=[], running=new Map(), dataOperations=new Set();
   const nodeIds=new Set(entries.map(e=>e.nodeId));
   const budget=probeBudget(env);
   const select=(id)=>entries.find(e=>e.nodeId===id);
@@ -112,7 +113,18 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now
     init(){return state;},
     validate(){return snapshot();},
     start(){if(state==='disposed'||state==='draining')throw fail('DB_PLUGIN_NOT_READY');state='started';return state;},
-    async drain(){if(state==='disposed')return;state='draining';await Promise.allSettled([...running.values()]);},
+    // Trusted modules may request the internal data gateway. No external
+    // management operation exposes it, and plugin drain closes admission.
+    dataPlane(options){
+      const gateway=createDatabaseDataPlane(env,options);
+      return Object.freeze({async execute(request,context,execution){
+        if(state!=='started')return {version:1,status:'failed',error:{code:'DB_PLUGIN_NOT_READY'}};
+        const work=gateway.execute(request,context,execution);
+        dataOperations.add(work);
+        try{return await work;}finally{dataOperations.delete(work);}
+      }});
+    },
+    async drain(){if(state==='disposed')return;state='draining';await Promise.allSettled([...running.values(),...dataOperations]);},
     async dispose(){await this.drain();samples.length=0;state='disposed';},
     async execute(operation,body, {authorized=false,signal}={}){
       if(!authorized)throw fail('DB_PLUGIN_DENIED');

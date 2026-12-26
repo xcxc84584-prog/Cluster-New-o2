@@ -86,6 +86,7 @@ test('database management is behind existing admin session and returns no creden
  assert.equal((await call('management-probe',{node:'DB02-01'},cookie,{env:testEnv})).status,200);
  assert.equal((await call('management-overview',{},cookie,{headers:{Origin:'https://foreign.test'}})).status,403);
  assert.equal((await call('management-overview',{},cookie,{env:{DATABASE_PLUGIN_ENABLED:'0'}})).status,503);
+ assert.equal((await call('management-resource-mutate',{operation:'resource.create'},cookie)).status,404);
  await call('logout',{},cookie);
  assert.equal((await call('management-overview',{},cookie,{env:testEnv})).status,401);
 });

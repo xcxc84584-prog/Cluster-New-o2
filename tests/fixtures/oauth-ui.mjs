@@ -72,7 +72,7 @@ const fixturePluginFor=env=>{
     const entries=ids.map((cluster,i)=>({cluster,node:cluster+'-01',binding:'DATABASE_URL_'+(i+2),instance:env['DATABASE_PLUGIN_ID_'+cluster],version:String(i+1)}));
     fixturePlugin=createDatabasePlugin(env,{adapter:secret=>{
       const node=entries.find(n=>env[n.binding]===secret);
-      return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:{DB01:2,DB02:3,DB03:1}[node.cluster]}),
+      return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:{DB01:3,DB02:3,DB03:1}[node.cluster]}),
         registry:async()=>({version:'3',nodes:entries})};
     }});fixturePlugin.start();
   }
