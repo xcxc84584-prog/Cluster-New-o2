@@ -328,7 +328,7 @@ export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.
   }
 }
 
-export function recordChatProviderObservation(env, {
+export async function recordChatProviderObservation(env, {
   serviceId,
   ok,
   latencyMs = null,
@@ -367,13 +367,17 @@ export function recordChatProviderObservation(env, {
     }
   }
   if (repository?.recordProviderMetric) {
-    Promise.resolve(repository.recordProviderMetric({
+    // This request owns a DB02 permit until the repository's bounded cleanup
+    // settles. Never detach its promise from the Worker invocation.
+    try {
+      await repository.recordProviderMetric({
       providerId,
       serviceId,
       ok: Boolean(ok),
       status: ok ? 'HEALTHY' : 'DEGRADED',
       latencyMs: Number.isFinite(latencyMs) && latencyMs >= 0 ? Math.round(latencyMs) : null,
       errorCode: errorCode || null,
-    })).catch(() => {});
+      });
+    } catch { /* optional observations must not change the model result */ }
   }
 }

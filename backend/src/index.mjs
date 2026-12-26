@@ -100,7 +100,7 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
       const [old]=await Promise.allSettled([original(),scheduler()]);
       if(old.status==='rejected')throw old.reason;
     },
-    async fetch(request,env) {
+    async fetch(request,env,ctx) {
       const url = new URL(request.url);
       const path = url.pathname;
       const cloud = configured(env) && !!env.ASSETS && url.origin === env.O2_ORIGIN;
@@ -113,7 +113,7 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
       if (!cloud) return missing();
       if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb(),databasePluginFactory,adminCatalogFactory);
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
-      if(path==='/api/v1/chat')return chatRoute(request,env,openDb(),databasePluginFactory?{databasePluginFactory}:undefined);
+      if(path==='/api/v1/chat')return chatRoute(request,env,openDb(),{...(databasePluginFactory?{databasePluginFactory}:{}),...(typeof ctx?.waitUntil==='function'?{waitUntil:promise=>ctx.waitUntil(promise)}:{})});
       if(path==='/api/v1/collab')return collabRoute(request,env,openDb());
       if(path==='/api/v1/lps'||path.startsWith('/api/v1/lps/device/'))return lpsRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());
