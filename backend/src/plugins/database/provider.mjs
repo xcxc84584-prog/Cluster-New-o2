@@ -1,5 +1,16 @@
 import {neon} from '@neondatabase/serverless';
 
+export function neonAdminParameterAdapter(connectionString,createClient=neon){
+ const sql={read:'SELECT cluster_db_plugin.admin_parameters_read($1::uuid) AS value',
+  write:'SELECT cluster_db_plugin.admin_parameters_write($1::uuid,$2::bigint,$3::jsonb) AS value'};
+ const invoke=async(method,args,signal)=>{
+  const rows=await createClient(connectionString).query(sql[method],args,{fetchOptions:{signal}});
+  if(rows?.length!==1)throw Error('PARAMETER_STORAGE');
+  return rows[0].value;
+ };
+ return {read:(args,signal)=>invoke('read',args,signal),write:(args,signal)=>invoke('write',args,signal)};
+}
+
 // HTTP adapter: only a fixed read-only query is exposed in S0. Transaction,
 // write and server-side cancellation capabilities are deliberately unavailable.
 export function neonHealthAdapter(connectionString, createClient = neon) {

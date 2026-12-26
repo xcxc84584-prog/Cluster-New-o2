@@ -1,3 +1,4 @@
+import {createParameterRegistry,createProviderRegistry} from '../../backend/src/plugins/admin-catalogs.mjs';
 import {createDatabasePlugin} from '../../backend/src/plugins/database/index.mjs';
 import {expectedSchemaVersion} from '../../backend/src/plugins/database/registry.mjs';
 import {ARTIFACT_ASSET_PATHS} from '../../backend/src/artifact-assets.mjs';
@@ -82,11 +83,30 @@ const fixturePluginFor=env=>{
   }
   return fixturePlugin;
 };
+let fixtureCatalogs;
+function catalogFixture(){
+ if(fixtureCatalogs)return fixtureCatalogs;
+ const providers=createProviderRegistry(),providerModule=providers.forModule('fixture');
+ providerModule.registerProvider({id:'fixture.provider',name:'Fixture Provider',description:'Provider annotation',icon:{kind:'system',name:'provider'}});
+ providerModule.registerService('fixture.provider',{id:'fixture.gateway',name:'Fixture Gateway',status:'DEGRADED',region:'Fixture region',
+  metrics:[{id:'rps',name:'RPS',value:0}],icon:{kind:'system',name:'service'}});
+ let stored={revision:'0',values:{}};
+ const parameters=createParameterRegistry({persistence:{read:async()=>structuredClone(stored),write:async(revision,values)=>{
+  if(revision!==stored.revision)return null;
+  stored={revision:String(Number(revision)+1),values:structuredClone(values)};return stored.revision;
+ }}});
+ const parameterModule=parameters.forModule('fixture');
+ parameterModule.registerCategory({id:'fixture.category',name:'Fixture category',icon:{kind:'system',name:'category'}});
+ parameterModule.registerParameters([{id:'fixture.interval',name:'Fixture interval',remark:'Fixture note',categoryId:'fixture.category',
+  type:'integer',currentValue:12,defaultValue:12,mutable:true,exportable:true,validation:{min:1,max:120},unit:'ms'},
+ {id:'fixture.secret',name:'Protected fixture',type:'string',currentValue:'browser-secret-canary',sensitive:true}]);
+ return fixtureCatalogs={providers,parameters};
+}
 const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
-},adminFixture?fixturePluginFor:undefined);
-const assets=new Set(['/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/database-management.mjs','/assets/database-management.css','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...LPS_ASSET_PATHS,...EXTENSION_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
+},adminFixture?fixturePluginFor:undefined,adminFixture?catalogFixture:undefined);
+const assets=new Set(['/assets/admin-catalog.mjs','/assets/admin-catalog.css','/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/database-management.mjs','/assets/database-management.css','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...LPS_ASSET_PATHS,...EXTENSION_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
    ...(adminFixture?{
     DATABASE_PASSWORD:'fixture-database-admin-password',DATABASE_PLUGIN_ID_DB01:'11111111-1111-4111-8111-111111111111',

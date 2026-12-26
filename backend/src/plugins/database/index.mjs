@@ -1,5 +1,5 @@
 import {bootstrapRegistry,candidateConfiguration,candidateDefinition,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
-import {neonHealthAdapter,neonSchedulerAdapter} from './provider.mjs';
+import {neonAdminParameterAdapter,neonHealthAdapter,neonSchedulerAdapter} from './provider.mjs';
 import {createDatabaseDataPlane} from './data-plane.mjs';
 import {createDatabaseStatePlane} from './state-plane.mjs';
 import {createDatabaseCache,neonCacheAdapter} from './cache.mjs';
@@ -213,6 +213,16 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     validate(){return snapshot();},
     controller:()=>controller,
     jobScheduler,
+    adminParameterStore(){
+      requireState();
+      const port=controlAdapter(neonAdminParameterAdapter(env[stateEntry.binding]),stateCoordinator({}),{
+        read:{name:'parameter.read',tenant:false},write:{name:'parameter.write',tenant:false}
+      });
+      return Object.freeze({
+        read:signal=>tracked(()=>port.read([stateInstance],joinedSignal(signal))),
+        write:(revision,values,signal)=>tracked(()=>port.write([stateInstance,revision,JSON.stringify(values)],joinedSignal(signal)))
+      });
+    },
     start(){if(state==='disposed'||state==='draining')throw fail('DB_PLUGIN_NOT_READY');state='started';return state;},
     // Trusted modules may request the internal data gateway. No external
     // management operation exposes it, and plugin drain closes admission.
