@@ -3,6 +3,7 @@ import {ADMIN_POLICY as P} from '../core/main-core.mjs';
 import {getCookie} from '../google-oauth.mjs';
 import {systemEnvelope} from '../log-contract.mjs';
 import {databasePluginFor} from './database/index.mjs';
+import {adminCatalogOperation,adminCatalogsFor} from './admin-catalog-api.mjs';
 const summaries=new Map(), pendingSummaries=new Map();
 const COOKIE='__Host-cluster-o2-admin';
 const encoder=new TextEncoder();
@@ -22,13 +23,13 @@ const configured=env=>typeof env.DATABASE_PASSWORD==='string'&&encoder.encode(en
 async function macKey(env){return crypto.subtle.importKey('raw',encoder.encode(env.O2_FLOW_KEY),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);}
 async function mac(key,value){return crypto.subtle.sign('HMAC',key,encoder.encode(value))}
 async function sessionHash(key,env,token){return hex(await mac(key,JSON.stringify(['database-session',env.DATABASE_PASSWORD,token])));}
-async function jsonBody(request){
+async function jsonBody(request,maxBytes=P.bodyBytes){
  if(!request.headers.get('Content-Type')?.startsWith('application/json'))throw Error('BAD_INPUT');
  const length=Number(request.headers.get('Content-Length')||0);
- if(length>P.bodyBytes)throw Error('BODY_TOO_LARGE');
+ if(length>maxBytes)throw Error('BODY_TOO_LARGE');
  const reader=request.body?.getReader();if(!reader)throw Error('BAD_INPUT');
  const decoder=new TextDecoder('utf-8',{fatal:true});let size=0,body='';
- try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>P.bodyBytes){await reader.cancel();throw Error('BODY_TOO_LARGE')}body+=decoder.decode(value,{stream:true});}
+ try{for(;;){const {value,done}=await reader.read();if(done)break;size+=value.byteLength;if(size>maxBytes){await reader.cancel();throw Error('BODY_TOO_LARGE')}body+=decoder.decode(value,{stream:true});}
  body+=decoder.decode();const parsed=JSON.parse(body);if(!parsed||Array.isArray(parsed)||typeof parsed!=='object')throw Error('BAD_INPUT');return parsed;}
  finally{reader.releaseLock();}
 }
@@ -93,14 +94,15 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
  pendingSummaries.set(key,result);
  try{return await result;}finally{pendingSummaries.delete(key);}
 }
-export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor){
+export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor,catalogFor=adminCatalogsFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
- if(!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ const catalog=adminCatalogOperation(op);
+ if(!catalog&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');
  let body;
- try{body=await jsonBody(request);}catch(e){return error(e.message==='BODY_TOO_LARGE'?413:400,'INVALID_REQUEST');}
+ if(!catalog)try{body=await jsonBody(request);}catch(e){return error(e.message==='BODY_TOO_LARGE'?413:400,'INVALID_REQUEST');}
  try{
   const key=await macKey(env),token=getCookie(request,COOKIE);
   if(op==='login'){
@@ -117,11 +119,31 @@ export async function databaseAdminRoute(request,env,db,pluginFor=databasePlugin
    try{await audit(db,'DATABASE_LOGIN','SUCCESS')}catch(e){await db.admin.revoke(hash);throw e;}
    return ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars,scrollLookaheadPx:P.scrollLookaheadPx}},{'Set-Cookie':cookie(fresh,P.sessionSeconds)});
   }
-  if(!tokenPattern.test(token||''))return authError();
+  if(!tokenPattern.test(token||'')){if(catalog)await audit(db,'ADMIN_CATALOG_ACCESS','DENIED').catch(()=>{});return authError();}
   const hash=await sessionHash(key,env,token);
   if(op==='session')return await db.admin.valid(hash)?ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars,scrollLookaheadPx:P.scrollLookaheadPx}}):authError();
   if(op==='logout'){
    await db.admin.revoke(hash);await audit(db,'DATABASE_LOGOUT','SUCCESS');return ok({revoked:true},clear);
+  }
+  if(catalog){
+   if(!await db.admin.valid(hash)){await audit(db,'ADMIN_CATALOG_ACCESS','DENIED').catch(()=>{});return authError();}
+   try{body=await jsonBody(request,op==='parameter-import'||op==='parameter-import-preview'?262144:P.bodyBytes);}catch(e){return error(e.message==='BODY_TOO_LARGE'?413:400,'INVALID_REQUEST');}
+   if(catalog.write){
+    await audit(db,catalog.audit,'STARTED');
+    if(!await db.admin.valid(hash))return authError();
+   }
+   try{
+    const result=await catalog.run(catalogFor(env,pluginFor),body,request.signal);
+    if(catalog.audit)await audit(db,catalog.audit,'SUCCESS').catch(()=>console.warn('ADMIN_CATALOG_AUDIT_FAILED'));
+    if(!await db.admin.valid(hash))return authError();
+    return ok(result);
+   }catch(e){
+    await audit(db,catalog.audit||'ADMIN_CATALOG_REQUEST','ERROR').catch(()=>{});
+    if(e.code==='PARAMETER_CONFLICT')return error(409,e.code);
+    if(e.code==='PARAMETER_VALIDATION')return Response.json({status:'ERROR',error:{code:e.code,issues:e.details}},{status:400,headers});
+    if(['CATALOG_INVALID','CATALOG_LIMIT','PARAMETER_FORMAT','PARAMETER_UNKNOWN','PARAMETER_READ_ONLY','PARAMETER_TYPE','PARAMETER_RANGE'].includes(e.code))return error(400,e.code);
+    return error(503,'PARAMETER_STORAGE');
+   }
   }
   if(op.startsWith('management-')){
    if(env.DATABASE_PLUGIN_ENABLED==='0')return error(503,'DB_PLUGIN_DISABLED');

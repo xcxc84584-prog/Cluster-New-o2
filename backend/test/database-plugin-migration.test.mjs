@@ -49,6 +49,16 @@ async function exercise(client,plan){
    assert.equal(Number((await q("SELECT cluster_db_plugin.register_node(1,'DB01',$1) AS v",[other]))[0].v),2);
    const registry=(await q('SELECT cluster_db_plugin.registry_snapshot() AS v'))[0].v;
    assert.equal(registry.version,'2');assert.equal(registry.nodes.length,2);
+   const readParameters=()=>q('SELECT cluster_db_plugin.admin_parameters_read($1) AS state',[plan.instance]).then(rows=>rows[0].state);
+   const writeParameters=(revision,values)=>q('SELECT cluster_db_plugin.admin_parameters_write($1,$2,$3) AS revision',[plan.instance,revision,JSON.stringify(values)]).then(rows=>rows[0].revision);
+   await q('SET ROLE "'+plan.role+'"');
+   try{
+     assert.deepEqual(await readParameters(),{revision:'0',values:{}});
+     assert.equal(await writeParameters('0',{sample:{value:1}}),'1');
+     assert.equal(await writeParameters('0',{sample:{value:2}}),null);
+     assert.deepEqual(await readParameters(),{revision:'1',values:{sample:{value:1}}});
+     await assert.rejects(q('SELECT * FROM cluster_db_plugin.admin_parameter_snapshot'),{code:'42501'});
+   }finally{await q('RESET ROLE');}
    const candidate=crypto.randomUUID();
    const configure=(version,node,instance,lifecycle)=>q('SELECT cluster_db_plugin.configure_candidate($1,$2,$3,$4)::text AS v',[version,node,instance,lifecycle]);
    await assert.rejects(configure(2,'DB02-01',candidate,'REGISTERED'),/REGISTRY_INVALID_NODE/);
