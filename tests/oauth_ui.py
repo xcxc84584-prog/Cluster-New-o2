@@ -549,14 +549,35 @@ def main():
                 toggle=page.get_by_role("switch",name="開放完全權限")
                 expect(toggle).to_be_enabled()
                 expect(toggle).to_have_attribute("aria-checked","false")
-                page.once("dialog",lambda dialog:dialog.dismiss())
-                toggle.click()
-                expect(toggle).to_have_attribute("aria-checked","false")
-                page.once("dialog",lambda dialog:dialog.accept())
-                toggle.click()
-                expect(toggle).to_have_attribute("aria-checked","true")
-                toggle.click()
-                expect(toggle).to_have_attribute("aria-checked","false")
+                # Confirmation follows an asynchronous policy read. Use one
+                # listener and wait for each transition to settle before clicking
+                # again; two once-listeners could handle the same native dialog.
+                permission_decisions=[False,True]
+                permission_dialogs=[]
+                def handle_permission_dialog(dialog):
+                    assert dialog.type=="confirm"
+                    decision=permission_decisions.pop(0)
+                    permission_dialogs.append(decision)
+                    if decision:
+                        dialog.accept()
+                    else:
+                        dialog.dismiss()
+                page.on("dialog",handle_permission_dialog)
+                try:
+                    toggle.click()
+                    expect(toggle).to_be_enabled()
+                    assert permission_dialogs == [False]
+                    expect(toggle).to_have_attribute("aria-checked","false")
+                    toggle.click()
+                    expect(toggle).to_have_attribute("aria-checked","true")
+                    expect(toggle).to_be_enabled()
+                    assert permission_dialogs == [False,True]
+                    toggle.click()
+                    expect(toggle).to_have_attribute("aria-checked","false")
+                    expect(toggle).to_be_enabled()
+                    assert not permission_decisions
+                finally:
+                    page.remove_listener("dialog",handle_permission_dialog)
                 assert page.locator("#settingsMenu").bounding_box()['width'] <= 244
                 assert page.locator("#logout").locator("xpath=..").get_attribute("id")=="settingsMenu"
                 expect(page.locator("#settingsMenu")).to_have_class("open")
