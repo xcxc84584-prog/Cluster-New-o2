@@ -21,7 +21,7 @@ function projectRoom(room) {
     updatedAt: room.updatedAt ?? null,
     kind: room.kind || 'chat',
     messageCount: Array.isArray(room.messages) ? room.messages.length : (room.messageCount ?? null),
-    hasActiveTask: Boolean(room.run?.state === 1 || room.run?.remoteTaskId),
+    hasActiveTask: Boolean(room.run?.state === 0 || (room.run?.remoteTaskId && !room.run?.remoteReplayComplete)),
   };
 }
 

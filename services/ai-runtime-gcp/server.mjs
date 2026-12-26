@@ -37,7 +37,7 @@ export function createStandbyRuntimeServer({
   return http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost');
     if (req.method === 'GET' && url.pathname === '/health') {
-      return send(res, 200, { ok: true, runtimeId: 'google-cloud-run', active: active.size });
+      return send(res, typeof onDispatch==='function'?200:503, { ok: typeof onDispatch==='function', runtimeId: 'google-cloud-run', active: active.size, ...(typeof onDispatch==='function'?{}:{error:{code:'RUNTIME_UNCONFIGURED'}}) });
     }
     const auth = req.headers.authorization || '';
     const presented = auth.startsWith('Bearer ') ? auth.slice(7) : '';
@@ -50,22 +50,26 @@ export function createStandbyRuntimeServer({
     if (url.pathname === '/runtime/v1/dispatch') {
       const { actorId, taskId, roomId } = body || {};
       if (!actorId || !taskId || !roomId) return send(res, 400, { error: { code: 'INVALID_REQUEST' } });
+      if(typeof onDispatch!=='function')return send(res,503,{error:{code:'RUNTIME_UNCONFIGURED'}});
+      const key=JSON.stringify([actorId,taskId]);
+      if(active.has(key))return send(res,202,{accepted:true,runtimeId:'google-cloud-run',taskId,reused:true});
       const ac = new AbortController();
-      active.set(taskId, ac);
+      active.set(key, ac);
       send(res, 202, { accepted: true, runtimeId: 'google-cloud-run', taskId });
       if (typeof onDispatch === 'function') {
         Promise.resolve().then(() => onDispatch({ actorId, taskId, roomId, signal: ac.signal }))
           .catch(() => {})
-          .finally(() => active.delete(taskId));
+          .finally(() => {if(active.get(key)===ac)active.delete(key);});
       } else {
-        active.delete(taskId);
+        active.delete(key);
       }
       return;
     }
     if (url.pathname === '/runtime/v1/cancel') {
       const { actorId, taskId } = body || {};
-      const ac = active.get(taskId);
-      if (ac) { ac.abort(); active.delete(taskId); }
+      const key=JSON.stringify([actorId,taskId]);
+      const ac = active.get(key);
+      if (ac) ac.abort();
       if (typeof onCancel === 'function') {
         try { await onCancel({ actorId, taskId }); } catch {}
       }
@@ -78,6 +82,6 @@ export function createStandbyRuntimeServer({
 if (import.meta.url === `file://${process.argv[1]}`) {
   const port = Number(process.env.PORT || 8080);
   createStandbyRuntimeServer().listen(port, () => {
-    console.log(JSON.stringify({ event: 'GCP_STANDBY_RUNTIME_READY', port }));
+    console.log(JSON.stringify({ event: 'GCP_STANDBY_RUNTIME_UNCONFIGURED', port }));
   });
 }

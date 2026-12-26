@@ -44,7 +44,7 @@ test('stream awaits DB02 permit cleanup before terminal event and retains it und
  const result=response.text().then(v=>{settled=true;return v;});
  try{
   await Promise.race([f.started.promise,result.then(()=>assert.fail('stream closed before permit release'))]);
-  assert.equal(settled,false);assert.equal(f.held.length,1);assert.equal(f.observations[0].serviceId,'openai.responses');
+  assert.equal(settled,false);assert.equal(f.held.length,2);assert.equal(f.observations[0].serviceId,'openai.responses');
  }finally{f.release.resolve();}
  assert.match(await result,/\[DONE\]/);await Promise.all(f.held);assert.deepEqual(f.outcomes,['ok']);
 });

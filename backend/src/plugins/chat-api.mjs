@@ -343,21 +343,28 @@ function buildRuntimeController(env,cfg,options={}){
  });
 }
 const BG_OPS=new Set(['task.submit','task.status','task.events','task.stream','task.pause','task.resume','task.cancel','task.inject']);
-async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease}){
+async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash}){
  const op=body.op;
  const auditBg=(event,status,code=null,httpStatus=null)=>systemEvent(db,actor.id,event,status,{
   task:uuid.test(body.taskId||'')?body.taskId:null,trace:uuid.test(body.taskId||'')?body.taskId:null,
   plugin:'chat-api',chainId:CHAT_POLICY.chainId,category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs',
  });
- if(!repo.isDecoupled&&!options.allowNonDecoupledBg)return err('CHAT_BG_DB02_REQUIRED',503,{stage:'STORAGE',retryable:false,hint:'Enable CHAT_DB02_ENABLED=1 with DB02 v14 schema for background tasks.'});
+ if(!repo.isDecoupled&&!options.allowNonDecoupledBg)return err('CHAT_BG_DB02_REQUIRED',503,{stage:'STORAGE',retryable:false,hint:'Enable CHAT_DB02_ENABLED=1 with DB02 v15 schema for background tasks.'});
  if(op==='task.submit'){
   const validated=validateTaskSubmitRequest({...body,idempotencyKey:body.idempotencyKey??body.requestId});
   if(!validated.ok)return err(validated.code,400,{stage:'REQUEST',retryable:false});
+  if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST',400);
+  // Detached runtime is currently text-only. Do not silently drop a request's
+  // local tool/attachment functionality or persist opaque plugin arguments.
+  if(body.tools===true||body.contexts?.length||body.plugins&&Object.values(body.plugins).some(Boolean)||body.attachments?.length)return err('CHAT_FOREGROUND_REQUIRED',409,{stage:'CAPABILITY',retryable:false});
   const modelMode=body.model||'web';
   const isWeb=modelMode==='web';
   if(!isWeb&&!isByok(modelMode))return err('INVALID_MODEL',400);
   if(body.profileVersion!=null&&body.profileVersion!==PROFILE_VERSION)return err(PROFILE_ERRORS.version,409);
   let profile;try{profile=resolveProfile(body.profileLevel??DEFAULT_PROFILE);}catch{return err(PROFILE_ERRORS.invalid,400);}
+  if(body.messages.length>profile.limits.history||body.messages.some(m=>!m||!['user','assistant'].includes(m.role)||typeof m.content!=='string'||m.tool_calls||m.tool_call_id))return err('CHAT_FOREGROUND_REQUIRED',409,{stage:'CAPABILITY',retryable:false});
+  const messages=body.messages.map(m=>({role:m.role,content:m.content}));
+  if(byteSize(messages)>Math.min(profile.limits.requestBytes,60*1024))return err(PROFILE_ERRORS.request,413);
   const modelId=isWeb?webModel(env):modelMode==='custom'?body.modelId:CHAT_POLICY.models[modelMode];
   if(!validModelId(modelId))return err(isWeb?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',isWeb?503:400);
   let credentialRef=null;
@@ -370,16 +377,20 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    return err('WEB_MODEL_UNAVAILABLE',503,{stage:'CONFIG',retryable:false});
   }
   const quota=isWeb?(actor.kind==='visitor'?cfg.guestDailyTokenLimit:cfg.memberDailyTokenLimit):0;
-  const requestHash=await sha256Hex(JSON.stringify({roomId:body.roomId,model:modelMode,modelId,messages:body.messages,tools:Boolean(body.tools)}));
+  const requestHash=await sha256Hex(JSON.stringify({roomId:body.roomId,model:modelMode,modelId,messages,profileLevel:profile.level,profileVersion:PROFILE_VERSION}));
   const idempotencyKey=typeof body.idempotencyKey==='string'&&body.idempotencyKey.trim()?body.idempotencyKey.trim().slice(0,128):body.requestId;
-  const effectiveLimits={maxOutputTokens:Math.min(profile.limits.outputTokens,CHAT_POLICY.unverifiedOutputCap),maxActiveTasks:cfg.maxActiveTasks};
+  const effectiveLimits={...profile.limits,maxOutputTokens:Math.min(profile.limits.outputTokens,CHAT_POLICY.unverifiedOutputCap),maxActiveTasks:cfg.maxActiveTasks};
   const snapshot={
    ...profileSnapshot({taskId:body.taskId,actorId:actor.id,roomId:body.roomId,modelId,modelMode,profileLevel:profile.level}),
-   messages:body.messages,
-   tools:Boolean(body.tools),
+   messages,
+   tools:false,
+   authSessionHash:sessionHash,
    isWeb,
    dailyQuota:quota,
-   reservedTokens:isWeb?Math.min(profile.limits.outputTokens,CHAT_POLICY.unverifiedOutputCap):0,
+   // Exact input + output reservation is calculated by the runtime before generation.
+   reservedTokens:0,
+   eventBatchSize:cfg.eventBatchSize,
+   streamFlushIntervalMs:cfg.streamFlushIntervalMs,
    effectiveLimits,
   };
   let created;
@@ -387,14 +398,21 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    created=await repo.submitTask({
     actorId:actor.id,taskId:body.taskId,roomId:body.roomId,requestId:body.requestId,operationId:body.requestId,
     idempotencyKey,requestHash,runtimeId:cfg.runtimePrimary,snapshot,credentialRef,
-    ttlMs:Math.min(cfg.hardTaskTtlMs,CHAT_POLICY.maxTaskMs),
+    ttlMs:Math.min(cfg.hardTaskTtlMs,profile.limits.taskMs,CHAT_POLICY.maxTaskMs),
    },request.signal);
   }catch(e){
-   if(e?.code==='CHAT_IDEMPOTENCY_CONFLICT')return err('CHAT_IDEMPOTENCY_CONFLICT',409,{stage:'ADMISSION',retryable:false});
+   if(e?.code==='CHAT_IDEMPOTENCY_CONFLICT'||e?.code==='DUPLICATE_REQUEST')return err(e.code,409,{stage:'ADMISSION',retryable:false});
    return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'STORAGE',retryable:true});
   }
   if(created?.reused){
    const existing=created.task;
+   if(existing?.taskId!==body.taskId||existing?.roomId!==body.roomId)return err('CHAT_IDEMPOTENCY_CONFLICT',409,{stage:'ADMISSION',retryable:false});
+   // A queued durable acceptance may have lost its initial dispatch acknowledgement.
+   // Redispatch the same task only; runtime DB02 claim prevents duplicate execution.
+   if(existing.state==='QUEUED'&&existing.submissionState==='NOT_SUBMITTED'){
+    try{await buildRuntimeController(env,cfg,options).dispatch({actorId:actor.id,taskId:existing.taskId,roomId:existing.roomId},{submissionState:'NOT_SUBMITTED',signal:request.signal});}
+    catch{ return err('RUNTIME_UNAVAILABLE',503,{stage:'RUNTIME_DISPATCH',retryable:true,task_id:existing.taskId,dispatch_state:'UNKNOWN'}); }
+   }
    return Response.json({status:'OK',output:{taskId:existing.taskId,roomId:existing.roomId,status:existing.state,reused:true,runtimeId:existing.runtimeId,lastEventSeq:existing.lastEventSeq,acceptedAt:existing.createdAt}},{status:202,headers});
   }
   const controller=buildRuntimeController(env,cfg,options);
@@ -405,15 +423,22 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
   }catch(e){
    const code=typeof e?.code==='string'?e.code:'RUNTIME_UNAVAILABLE';
    await auditBg('CHAT_BG_TASK_SUBMIT','ERROR',code,503);
-   return err(code,503,{stage:'RUNTIME_DISPATCH',retryable:true,provider_request_submitted:false});
+   return err(code,503,{stage:'RUNTIME_DISPATCH',retryable:true,task_id:body.taskId,dispatch_state:'UNKNOWN'});
   }
  }
  if(!uuid.test(body.taskId||''))return err('INVALID_REQUEST',400);
  if(op==='task.status'){
   let task;try{task=await repo.readTask(actor.id,body.taskId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
   if(!task)return err('CHAT_TASK_NOT_FOUND',404);
-  const {credentialRef:_drop,...safeTask}=task;
-  return json(safeTask);
+  if(body.roomId&&body.roomId!==task.roomId)return err('CHAT_TASK_NOT_FOUND',404);
+  // Do not return internal fences, encrypted credential, session hash, full
+  // private prompt snapshot or opaque checkpoints through the status endpoint.
+  const {taskId,roomId,state,runtimeId,rounds,submissionState,errorCode,lastEventSeq,createdAt,updatedAt,terminalAt}=task;
+  return json({taskId,roomId,state,runtimeId,rounds,submissionState,errorCode,lastEventSeq,createdAt,updatedAt,terminalAt});
+ }
+ if((op==='task.events'||op==='task.stream')&&body.roomId){
+  let task;try{task=await repo.readTask(actor.id,body.taskId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
+  if(!task||task.roomId!==body.roomId)return err('CHAT_TASK_NOT_FOUND',404);
  }
  if(op==='task.events'){
   const afterSeq=Number.isSafeInteger(Number(body.afterSeq))&&Number(body.afterSeq)>=0?Number(body.afterSeq):0;
@@ -467,6 +492,7 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
  if(op==='task.cancel'){
   if(!uuid.test(body.roomId||''))return err('INVALID_REQUEST',400);
   let cancelled;try{cancelled=await repo.cancelChatTask(actor.id,body.taskId,body.roomId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
+  if(!cancelled)return json({cancelled:false});
   try{
    const cf=createCloudflareAgentsRuntimeAdapter(env);
    const gcp=createGoogleCloudRunRuntimeAdapter(env,options.fetcher?{fetcher:options.fetcher}:undefined);
@@ -477,12 +503,12 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
  }
  if(op==='task.pause'||op==='task.resume'||op==='task.inject'){
   let task;try{task=await repo.readTask(actor.id,body.taskId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
-  if(!task)return err('CHAT_TASK_NOT_FOUND',404);
+  if(!task||body.roomId&&task.roomId!==body.roomId)return err('CHAT_TASK_NOT_FOUND',404);
   if(TERMINAL_TASK_STATES.has(task.state))return err('CHAT_TASK_TERMINAL',409);
   if(op==='task.pause'){
    if(task.state==='PAUSED')return json({taskId:task.taskId,state:'PAUSED',idempotent:true});
    if(task.state!=='QUEUED'&&task.state!=='RUNNING')return err('CHAT_TASK_INVALID_STATE',409);
-   return json({taskId:task.taskId,state:task.state,pauseRequested:true});
+   return err('CHAT_BACKGROUND_PAUSE_UNSUPPORTED',409,{stage:'CAPABILITY',retryable:false});
   }
   if(op==='task.resume'){
    if(task.state==='UNKNOWN_OUTCOME')return err('FAILOVER_BLOCKED_UNKNOWN_OUTCOME',409);
@@ -494,17 +520,19 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    }catch(e){return err(e?.code||'RUNTIME_UNAVAILABLE',503);}
   }
   if(typeof body.text!=='string'||!body.text.trim()||byteSize(body.text)>8192)return err('INVALID_REQUEST',400);
-  return json({taskId:task.taskId,accepted:true,queuedForNextRound:true});
+  return err('CHAT_BACKGROUND_INJECT_UNSUPPORTED',409,{stage:'CAPABILITY',retryable:false});
  }
  return err('INVALID_REQUEST',400);
 }
 // A metric is optional, but once dispatched its database permit must be
 // settled. Keep the bounded repository promise alive even if the stream
 // consumer disconnects, and await it before sending the final result.
+function retainDbWork(options,pending){
+ if(typeof options.waitUntil==='function'){try{options.waitUntil(pending);}catch{/* still await on response path */}}
+ return pending;
+}
 async function finishProviderObservation(env, options, observation) {
- const pending=recordChatProviderObservation(env,observation);
- if(typeof options.waitUntil==='function'){try{options.waitUntil(pending);}catch{/* still await on the response path */}}
- await pending;
+ await retainDbWork(options,recordChatProviderObservation(env,observation));
 }
 async function runChatRoute(request,env,db,options={},lease){
  const {fetcher=fetch,onCollabRoundSettled=null,onCollabModelSubmitted=null,onCollabBudgetRequired=null,onCollabImageSubmitted=null,onCollabImageSettled=null}=options;
@@ -520,9 +548,9 @@ async function runChatRoute(request,env,db,options={},lease){
  // Bind a local chat snapshot to the same authenticated actor across tabs.
  if(typeof body.actorId!=='string'||body.actorId!==actor.id)return err('CHAT_ACTOR_MISMATCH',403);
  const repo=options.chatRepository||createChatRepository(env,db,options.databasePluginFactory);
- const cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs});
+ let cfg;try{cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs,requireAuthoritative:body.op==='task.submit'||body.op==='stream'&&body.model==='web'});}catch{return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'CONFIG',retryable:true});}
  const guestLimit=cfg.guestDailyTokenLimit,memberLimit=cfg.memberDailyTokenLimit,upstream=resolveOpenAiUpstream(env);
- if(BG_OPS.has(body.op))return handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease});
+ if(BG_OPS.has(body.op))return handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash});
  if(body.op==='quota'){try{return json({limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await repo.chatUsage(actor.id)),modelId:webModel(env),configured:validKey(webKey(env))&&validModelId(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
  if(body.op==='cancel'){
   if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST');
@@ -923,14 +951,14 @@ async function runChatRoute(request,env,db,options={},lease){
  }catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
  const authoritative=admission.snapshot;
  let settlementPromise=null,modelSubmitted=false;const modelRequestStarted=performance.now();
- const finish=async(outcome,options={})=>{
+ const finish=async(outcome,settlement={})=>{
   if(settlementPromise)return settlementPromise;
   settlementPromise=(async()=>{
-   const done=await repo.finishChatRound({...roundKey,outcome,...options});
-   if(done&&onCollabRoundSettled&&modelSubmitted)await onCollabRoundSettled(outcome,options.usage??null);
+   const done=await repo.finishChatRound({...roundKey,outcome,...settlement});
+   if(done&&onCollabRoundSettled&&modelSubmitted)await onCollabRoundSettled(outcome,settlement.usage??null);
    return done;
   })();
-  return settlementPromise;
+  return retainDbWork(options,settlementPromise);
  };
  const failRound=async(code,status,httpStatus=null,actual=null,diagnostic=null)=>{
   try{await finish(actual===null?'UNKNOWN_OUTCOME':'FAILED',{actual})}catch{}
@@ -955,7 +983,7 @@ async function runChatRoute(request,env,db,options={},lease){
  }
  // DB02 persists the irreversible submission boundary for inline rounds too.
  if(typeof repo.markInlineRoundSubmitted==='function'){
-  try{request.signal.throwIfAborted();await repo.markInlineRoundSubmitted(roundKey,request.signal);}
+  try{request.signal.throwIfAborted();await retainDbWork(options,repo.markInlineRoundSubmitted(roundKey));request.signal.throwIfAborted();}
   catch{return failRound('CHAT_STORAGE_UNAVAILABLE',503,null,0,{stage:'MODEL_ADMISSION',retryable:false,provider_request_submitted:false})}
  }
  try{modelSubmitted=true;if(attachmentAudit)attachmentAudit.dispatched=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}

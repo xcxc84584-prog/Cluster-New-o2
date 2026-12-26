@@ -161,7 +161,7 @@ function makeMemoryDb02Repo() {
         throw Object.assign(Error('RUNTIME_FENCE_REJECTED'), { code: 'RUNTIME_FENCE_REJECTED' });
       }
       row.submissionState = 'SUBMITTED';
-      return { marked: true };
+      return { ok: true, submissionState:'SUBMITTED' };
     },
     finishChatRound: async (a) => {
       const row = tasks.get(tKey(a.actorId, a.taskId));
@@ -170,6 +170,11 @@ function makeMemoryDb02Repo() {
       }
       if (['COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN_OUTCOME'].includes(row.state)) {
         return true;
+      }
+      const list=events.get(tKey(a.actorId,a.taskId));
+      for(const ev of [...(a.events||[]),...(a.events?[{type:'terminal',payload:{status:a.outcome==='COMPLETE'?'COMPLETED':a.outcome}}]:[])]){
+        list.push({taskId:a.taskId,seq:list.length+1,type:ev.type,payload:ev.payload});
+        row.lastEventSeq=String(list.length);
       }
       row.state = a.outcome === 'COMPLETE' ? 'COMPLETED' : a.outcome === 'CANCELLED' ? 'CANCELLED' : a.outcome === 'UNKNOWN_OUTCOME' ? 'UNKNOWN_OUTCOME' : 'FAILED';
       row.credentialRef = null;
@@ -422,14 +427,16 @@ test('S4: model/metering/credential sAPI, AI Gateway validation, Workers AI fail
   const mockCtx = makeMockSqliteStorage();
   const agent = new ChatTaskAgent(mockCtx, { OPENAI_API_KEY: 'sk-fake-key-for-test' }, {
     repository: repo,
+    authorizeTask:async()=>true,
     eventBatchSize: 2,
     modelProvider: {
       id: 'openai',
+      countTokens:async()=>({ok:true,exact:true,inputTokens:5}),
       generateStream: async () => new Response(
         'data: {"choices":[{"delta":{"content":"Hel"}}]}\n\n' +
         'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n' +
         'data: {"choices":[{"delta":{"content":"!"}}]}\n\n' +
-        'data: {"type":"response.completed","response":{"usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}\n\n' +
+        'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":5,"output_tokens":3,"total_tokens":8}}}\n\n' +
         'data: [DONE]\n\n',
         { headers: { 'Content-Type': 'text/event-stream' } },
       ),
@@ -460,6 +467,7 @@ test('S4: model/metering/credential sAPI, AI Gateway validation, Workers AI fail
   let modelCalls = 0;
   const agent2 = new ChatTaskAgent(ctx2, { OPENAI_API_KEY: 'sk-fake' }, {
     repository: repo,
+    authorizeTask:async()=>true,
     modelProvider: { id: 'openai', generateStream: async () => { modelCalls++; throw Error('must not call'); } },
   });
   const r2 = await agent2.onAlarm({ actorId: actorA, taskId: tUnknown });
@@ -577,13 +585,14 @@ test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detach
   const env = { O2_FLOW_KEY: FLOW_KEY, CHAT_DB02_ENABLED: '1' };
   const agent = new ChatTaskAgent(mockCtx, env, {
     repository: repo,
+    authorizeTask:async()=>true,
     modelProvider: {
       id: 'openai',
       generateStream: async ({ apiKey }) => {
         assert.equal(apiKey, 'sk-byok-secret-123456');
         return new Response(
           'data: {"choices":[{"delta":{"content":"Detached OK"}}]}\n\n' +
-          'data: {"type":"response.completed","response":{"usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}\n\n' +
+          'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}\n\n' +
           'data: [DONE]\n\n',
           { headers: { 'Content-Type': 'text/event-stream' } },
         );
@@ -657,12 +666,13 @@ test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detach
   assert.equal(db00Touched, 0);
 
   // Reconciliation helper compares legacy vs target without dual-writing.
-  const rec = await backfillChatUsageSnapshot([actorA.id], { chatUsage: async () => 6 }, repo);
+  assert.equal(await repo.chatUsage(actorA.id),0,'BYOK usage must not charge shared Web quota');
+  const rec = await backfillChatUsageSnapshot([actorA.id], { chatUsage: async () => 0 }, repo);
   assert.equal(rec.matched, 1);
 });
 
 // --- S3 REAL POSTGRESQL 16 ---
-test('S3 real PostgreSQL 16: DB02 v14 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
+test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
   { skip: !process.env.O2_TEST_PG_URL }, async () => {
     const origin = process.env.O2_TEST_PG_URL;
     const admin = new Client({ connectionString: origin });
@@ -690,7 +700,7 @@ test('S3 real PostgreSQL 16: DB02 v14 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 14);
+      assert.equal(Number(ver.rows[0].schema_version), 15);
 
       const ru = new URL(dbUrl);
       ru.username = role;
@@ -772,8 +782,12 @@ test('S3 real PostgreSQL 16: DB02 v14 migration, ACL 42501, 2-conn claim race, s
       });
       assert.equal(begun.decision, 'OK');
       await winner.repo.markSubmitted({ actorId: actor, taskId: task, ownerId: winner.ownerId, leaseEpoch: winner.epoch, round: 1, providerRequestId: 'resp_1' });
-      const f1 = await winner.repo.finishChatRound({ actorId: actor, taskId: task, ownerId: winner.ownerId, leaseEpoch: winner.epoch, round: 1, outcome: 'COMPLETE', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 }, actualTokens: 15 });
+      await assert.rejects(()=>winner.repo.markSubmitted({actorId:actor,taskId:task,ownerId:winner.ownerId,leaseEpoch:winner.epoch,round:1}),{code:'CHAT_ALREADY_SUBMITTED'});
+      const f1 = await winner.repo.finishChatRound({ actorId: actor, taskId: task, ownerId: winner.ownerId, leaseEpoch: winner.epoch, round: 1, outcome: 'COMPLETE', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 }, actualTokens: 15,events:[{type:'usage',payload:{total_tokens:15}}] });
       assert.equal(f1, true);
+      const terminalPage=await winner.repo.readEvents({actorId:actor,taskId:task,afterSeq:5,limit:10});
+      assert.deepEqual(terminalPage.events.map(e=>e.type),['usage','terminal']);
+      assert.equal(terminalPage.events.at(-1).payload.status,'COMPLETED');
       assert.equal(await winner.repo.chatUsage(actor), 15);
       // Second finish MUST NOT double charge.
       await winner.repo.finishChatRound({ actorId: actor, taskId: task, ownerId: winner.ownerId, leaseEpoch: winner.epoch, round: 1, outcome: 'COMPLETE', usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 }, actualTokens: 15 });
@@ -795,6 +809,18 @@ test('S3 real PostgreSQL 16: DB02 v14 migration, ACL 42501, 2-conn claim race, s
       assert.equal(legFinish, true);
       assert.equal(await repo1.chatUsage(actor), 225);
 
+      // Cancel before submission releases an admitted reservation exactly once;
+      // a late mark cannot cross the cancelled fence.
+      const cancelTask=uuid(),cancelOwner=uuid(),cancelOp=uuid();
+      await repo1.submitTask({actorId:actor,taskId:cancelTask,roomId:room,idempotencyKey:uuid(),requestHash:hashU,snapshot:{},ttlMs:60000});
+      const cc=await repo1.claimTask({actorId:actor,taskId:cancelTask,ownerId:cancelOwner,runtimeId:'cf',leaseMs:30000});
+      const cancelFence={actorId:actor,taskId:cancelTask,ownerId:cancelOwner,leaseEpoch:cc.leaseEpoch};
+      assert.equal((await repo1.beginChatRound({...cancelFence,round:1,requestId:cancelOp,operationId:cancelOp,attemptId:uuid(),providerId:'openai',runtimeId:'cf',requestBytes:50,reservedTokens:30,dailyQuota:1000,maxActive:4})).decision,'OK');
+      assert.equal(await repo1.chatUsage(actor),255);
+      assert.equal(await repo1.cancelChatTask(actor,cancelTask,room),true);
+      assert.equal(await repo1.chatUsage(actor),225);
+      await assert.rejects(()=>repo1.markSubmitted({...cancelFence,round:1}),{code:'RUNTIME_FENCE_REJECTED'});
+      assert.deepEqual((await repo1.readEvents({actorId:actor,taskId:cancelTask,afterSeq:0,limit:10})).events.map(e=>e.type),['terminal']);
       // Sweep succeeds cleanly.
       const swept = await repo1.sweepChatTasks(60000);
       assert.equal(typeof swept.quarantined, 'number');

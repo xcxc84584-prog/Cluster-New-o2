@@ -32,7 +32,9 @@ export function createCloudflareAgentsRuntimeAdapter(env = {}) {
         signal,
       });
       if (!res.ok) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE', status: res.status });
-      return res.json();
+      const result=await res.json();
+      if(result?.accepted!==true||result.taskId!==taskId)throw Object.assign(Error('RUNTIME_DISPATCH_UNVERIFIED'),{code:'RUNTIME_DISPATCH_UNVERIFIED'});
+      return result;
     },
     async cancel({ actorId, taskId, signal }) {
       if (!enabled) return { ok: false, code: 'RUNTIME_UNAVAILABLE' };
@@ -92,7 +94,9 @@ export function createGoogleCloudRunRuntimeAdapter(env = {}, { fetcher = globalT
         signal,
       });
       if (!res.ok) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE', status: res.status });
-      return res.json();
+      const result=await res.json();
+      if(result?.accepted!==true||result.taskId!==taskId)throw Object.assign(Error('RUNTIME_DISPATCH_UNVERIFIED'),{code:'RUNTIME_DISPATCH_UNVERIFIED'});
+      return result;
     },
     async cancel({ actorId, taskId, signal }) {
       if (!enabled) return { ok: false, code: 'RUNTIME_UNAVAILABLE' };
@@ -139,6 +143,7 @@ export function createRuntimeFailoverController({
   return Object.freeze({
     currentRuntimeId: () => preferred?.id || null,
     async dispatch(task, { submissionState = SUBMISSION_STATES.NOT_SUBMITTED, activeRuntimeId = null, signal } = {}) {
+      if(submissionState!==SUBMISSION_STATES.NOT_SUBMITTED)throw Object.assign(Error('FAILOVER_BLOCKED_UNKNOWN_OUTCOME'),{code:'FAILOVER_BLOCKED_UNKNOWN_OUTCOME'});
       // Never interrupt a healthy running standby task when primary recovers.
       if (activeRuntimeId && standby && activeRuntimeId === standby.id) {
         return { runtimeId: standby.id, result: await standby.dispatch({ ...task, signal }), switched: false };
