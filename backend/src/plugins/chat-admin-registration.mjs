@@ -60,7 +60,7 @@ export const DEFAULT_CHAT_EFFECTIVE_CONFIG = Object.freeze({
   failoverCooldownMs: 30000,
   bgTaskRetentionMs: 86400000,
   hardRequestBytesCeiling: CHAT_POLICY.maxBodyBytes,
-  hardTaskTtlMs: CHAT_POLICY.taskTtlMs,
+  hardTaskTtlMs: CHAT_POLICY.maxTaskMs,
 });
 
 function clampConfig(values = {}) {
@@ -85,7 +85,7 @@ function clampConfig(values = {}) {
     failoverCooldownMs: pickInt(values['chat.ai.failover_cooldown_ms'], 30000, 5000, 300000),
     bgTaskRetentionMs: pickInt(values['chat.ai.bg_task_retention_ms'], 86400000, 60000, 2592000000),
     hardRequestBytesCeiling: CHAT_POLICY.maxBodyBytes,
-    hardTaskTtlMs: CHAT_POLICY.taskTtlMs,
+    hardTaskTtlMs: CHAT_POLICY.maxTaskMs,
   });
 }
 
@@ -269,7 +269,7 @@ export function ensureChatAdminCatalogs(env, catalogs) {
       id: 'chat.ai.hard_task_ttl_ms', categoryId: 'chat.ai.retention', type: 'duration',
       name: L('硬性任務存活時間上限', 'Hard Task TTL Ceiling', 'Plafond TTL tâche', 'タスク TTL 上限', 'Límite TTL de tarea', 'कठोर कार्य TTL सीमा'),
       unit: L('毫秒', 'ms', 'ms', 'ms', 'ms', 'ms'),
-      defaultValue: CHAT_POLICY.taskTtlMs, currentValue: CHAT_POLICY.taskTtlMs,
+      defaultValue: CHAT_POLICY.maxTaskMs, currentValue: CHAT_POLICY.maxTaskMs,
       mutable: false, exportable: false, applyMode: applyFixed, icon: ICON_PARAM,
     },
     {
@@ -370,6 +370,7 @@ export function recordChatProviderObservation(env, {
     Promise.resolve(repository.recordProviderMetric({
       providerId,
       serviceId,
+      ok: Boolean(ok),
       status: ok ? 'HEALTHY' : 'DEGRADED',
       latencyMs: Number.isFinite(latencyMs) && latencyMs >= 0 ? Math.round(latencyMs) : null,
       errorCode: errorCode || null,

@@ -59,10 +59,10 @@ export function canTransitionTaskState(from, to) {
 export function assertTaskTransition(from, to) {
   if (!canTransitionTaskState(from, to)) {
     const err = Object.assign(Error(`INVALID_TASK_TRANSITION:${from}->${to}`), {
+      ...normalizeAiError('INVALID_REQUEST', { stage: ERROR_STAGES.RUNTIME, submissionState: SUBMISSION_STATES.NOT_SUBMITTED }),
       code: 'INVALID_TASK_TRANSITION',
       from,
       to,
-      ...normalizeAiError('INVALID_REQUEST', { stage: ERROR_STAGES.RUNTIME, submissionState: SUBMISSION_STATES.NOT_SUBMITTED }),
     });
     throw err;
   }

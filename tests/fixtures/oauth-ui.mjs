@@ -1,4 +1,5 @@
 import {createParameterRegistry,createProviderRegistry} from '../../backend/src/plugins/admin-catalogs.mjs';
+import {adminCatalogsFor} from '../../backend/src/plugins/admin-catalog-api.mjs';
 import {createDatabasePlugin} from '../../backend/src/plugins/database/index.mjs';
 import {expectedSchemaVersion} from '../../backend/src/plugins/database/registry.mjs';
 import {ARTIFACT_ASSET_PATHS} from '../../backend/src/artifact-assets.mjs';
@@ -19,7 +20,8 @@ let origin;
 const sessions=new Map();
 const devices=new Map();
 const events=[];
-const adminFixture=process.argv[4]==='database';
+const chatAiAdminFixture=process.argv[4]==='database-chat-ai';
+const adminFixture=process.argv[4]==='database'||chatAiAdminFixture;
 // Notes regression needs the same Google identity across logout/re-login.
 const noteAccounts=process.argv[4]==='notes'?new Map():null;
 const adminSessions=new Set();
@@ -83,8 +85,19 @@ const fixturePluginFor=env=>{
   }
   return fixturePlugin;
 };
-let fixtureCatalogs;
-function catalogFixture(){
+let fixtureCatalogs,memParams={revision:'0',values:{}};
+function catalogFixture(currentEnv){
+ if(chatAiAdminFixture){
+  return adminCatalogsFor(currentEnv,()=>({
+   adminParameterStore:()=>({
+    read:async()=>structuredClone(memParams),
+    write:async(revision,values)=>{
+     if(revision!==memParams.revision)return null;
+     memParams={revision:String(Number(revision)+1),values:structuredClone(values)};return memParams.revision;
+    }
+   })
+  }));
+ }
  if(fixtureCatalogs)return fixtureCatalogs;
  const providers=createProviderRegistry(),providerModule=providers.forModule('fixture');
  providerModule.registerProvider({id:'fixture.provider',name:'Fixture Provider',description:'Provider annotation',icon:{kind:'system',name:'provider'}});

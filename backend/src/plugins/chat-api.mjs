@@ -351,7 +351,7 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
  });
  if(!repo.isDecoupled&&!options.allowNonDecoupledBg)return err('CHAT_BG_DB02_REQUIRED',503,{stage:'STORAGE',retryable:false,hint:'Enable CHAT_DB02_ENABLED=1 with DB02 v14 schema for background tasks.'});
  if(op==='task.submit'){
-  const validated=validateTaskSubmitRequest(body);
+  const validated=validateTaskSubmitRequest({...body,idempotencyKey:body.idempotencyKey??body.requestId});
   if(!validated.ok)return err(validated.code,400,{stage:'REQUEST',retryable:false});
   const modelMode=body.model||'web';
   const isWeb=modelMode==='web';
@@ -387,7 +387,7 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    created=await repo.submitTask({
     actorId:actor.id,taskId:body.taskId,roomId:body.roomId,requestId:body.requestId,operationId:body.requestId,
     idempotencyKey,requestHash,runtimeId:cfg.runtimePrimary,snapshot,credentialRef,
-    expiresAtMs:Date.now()+Math.min(cfg.hardTaskTtlMs,CHAT_POLICY.taskTtlMs),
+    ttlMs:Math.min(cfg.hardTaskTtlMs,CHAT_POLICY.maxTaskMs),
    },request.signal);
   }catch(e){
    if(e?.code==='CHAT_IDEMPOTENCY_CONFLICT')return err('CHAT_IDEMPOTENCY_CONFLICT',409,{stage:'ADMISSION',retryable:false});

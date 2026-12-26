@@ -42,7 +42,11 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
   return Object.freeze({
     backend: 'db02',
     isDecoupled: true,
-    submitTask: (args, signal) => wrap(() => store(signal).submitTask(args, signal)),
+    submitTask: async (args, signal) => {
+      const res = await wrap(() => store(signal).submitTask(args, signal));
+      const reused = res?.reused === true || res?.duplicate === true;
+      return { ...res, reused, task: res?.task || res };
+    },
     claimTask: (args, signal) => wrap(() => store(signal).claimTask(args, signal)),
     renewLease: (args, signal) => wrap(() => store(signal).renewLease(args, signal)),
     checkpointTask: (args, signal) => wrap(() => store(signal).checkpointTask(args, signal)),
@@ -66,7 +70,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
           runtimeId: 'inline-worker',
           snapshot: args.snapshot || {},
           credentialRef: null,
-          expiresAtMs: Date.now() + CHAT_POLICY.taskTtlMs,
+          ttlMs: CHAT_POLICY.maxTaskMs,
         }, signal));
         const ownerId = globalThis.crypto.randomUUID();
         const claim = await wrap(() => store(signal).claimTask({
@@ -74,7 +78,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
           taskId: args.task,
           ownerId,
           runtimeId: 'inline-worker',
-          leaseMs: CHAT_POLICY.taskTtlMs,
+          leaseMs: CHAT_POLICY.maxTaskMs,
         }, signal));
         if (!claim?.claimed) {
           const decision = claim?.reason === 'LEASE_HELD' ? 'AI_TASK_BUSY' : claim?.reason === 'EXPIRED' ? 'AI_TASK_EXPIRED' : (claim?.reason || 'AI_TASK_BUSY');
@@ -100,7 +104,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
         maxActive: args.maxActive || CHAT_POLICY.taskActivePerActor,
       }, signal));
       if (res?.decision === 'OK') {
-        return { decision: 'OK', admissionVersion: 2, snapshot: args.snapshot, remainingMs: CHAT_POLICY.taskTtlMs, recoveredUnknown: 0 };
+        return { decision: 'OK', admissionVersion: 2, snapshot: args.snapshot, remainingMs: CHAT_POLICY.maxTaskMs, recoveredUnknown: 0 };
       }
       return res;
     },
