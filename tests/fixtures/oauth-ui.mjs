@@ -1,4 +1,5 @@
 import {createDatabasePlugin} from '../../backend/src/plugins/database/index.mjs';
+import {expectedSchemaVersion} from '../../backend/src/plugins/database/registry.mjs';
 import {ARTIFACT_ASSET_PATHS} from '../../backend/src/artifact-assets.mjs';
 import {PLUGIN_ASSET_PATHS} from '../../backend/src/plugin-assets.mjs';
 import {CODE_EDITOR_ASSET_PATHS,isCodeMirrorAssetPath} from '../../backend/src/code-editor-assets.mjs';
@@ -72,7 +73,7 @@ const fixturePluginFor=env=>{
     const entries=ids.map((cluster,i)=>({cluster,node:cluster+'-01',binding:'DATABASE_URL_'+(i+2),instance:env['DATABASE_PLUGIN_ID_'+cluster],version:String(i+1)}));
     fixturePlugin=createDatabasePlugin(env,{adapter:secret=>{
       const node=entries.find(n=>env[n.binding]===secret);
-      return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:{DB01:3,DB02:4,DB03:1}[node.cluster]}),
+      return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:expectedSchemaVersion[node.cluster]}),
         registry:async()=>({version:'3',nodes:entries})};
     }});fixturePlugin.start();
   }
