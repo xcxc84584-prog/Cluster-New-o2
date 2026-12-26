@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql'],
  DB03:['001-common.sql']
 });
 const runtimeRoutines=[
@@ -25,7 +25,22 @@ const dataRoutines=[
  'resource_list(uuid,uuid,bigint,uuid,integer)',
  'resource_operation(uuid,uuid,uuid)'
 ];
-const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines]:runtimeRoutines;
+const schedulerRoutines=[
+ 'acquire_permit(uuid,text,uuid,uuid,uuid,text,integer,integer,integer)',
+ 'renew_permit(uuid,uuid,uuid,bigint,integer)',
+ 'release_permit(uuid,uuid,uuid,bigint,text)',
+ 'reconcile_permit(uuid,uuid,uuid,bigint,text)',
+ 'consume_retry_budget(uuid,text,integer)',
+ 'permit_pool_status(uuid,text)',
+ 'enqueue_job(uuid,text,uuid,text,jsonb,integer,integer,integer,integer)',
+ 'claim_job(uuid,text[],uuid,integer)',
+ 'checkpoint_job(uuid,uuid,uuid,bigint,bigint,jsonb,integer)',
+ 'complete_job(uuid,uuid,uuid,bigint,bigint,jsonb)',
+ 'fail_job(uuid,uuid,uuid,bigint,text,integer,boolean)',
+ 'cancel_job(uuid,uuid,text)',
+ 'job_status(uuid,uuid)'
+];
+const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines]:[...runtimeRoutines,...schedulerRoutines];
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {

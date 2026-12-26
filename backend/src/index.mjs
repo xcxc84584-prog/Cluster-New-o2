@@ -67,6 +67,9 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
     async scheduled(_event,env){
       if(!configured(env))return;
       const db=createStore(env);await db.agent.sweep();await db.lps?.sweep?.();await db.sweepChatTasks?.();
+      if(env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0'){
+        try{await (databasePluginFactory||databasePluginFor)(env).runScheduledTick?.();}catch{}
+      }
     },
     async fetch(request,env) {
       const url = new URL(request.url);

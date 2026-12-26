@@ -1,25 +1,34 @@
 import {bootstrapRegistry,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion} from './registry.mjs';
-import {neonHealthAdapter} from './provider.mjs';
+import {neonHealthAdapter,neonSchedulerAdapter} from './provider.mjs';
 import {createDatabaseDataPlane} from './data-plane.mjs';
-import {adaptiveDeadline,probeBudget,PROBE_SAFETY} from './adaptive.mjs';
+import {adaptiveDeadline,probeBudget,PROBE_SAFETY,deriveExecutionPolicy,createAdaptiveController} from './adaptive.mjs';
+import {createPermitCoordinator,createFairQueue,createAdaptiveBatcher,createJobScheduler} from './scheduler.mjs';
 
 const instances=new WeakMap();
 const fail=code=>Object.assign(Error(code),{code});
 const keysOnly=(body,allowed)=>Object.keys(body).every(k=>allowed.includes(k));
 const validRange=(from,to)=>Number.isSafeInteger(from)&&Number.isSafeInteger(to)&&from<to;
 const METRICS=Object.freeze(['latency','requests','errors','timeout']);
+const EXEC_METRICS=Object.freeze(['latency','queueWait','permitLatency','requests','errors','unknown','batchSize','roundTrips']);
 
 // S0 registry is a deny-by-default management operation registry, not a public
 // SQL endpoint. Caller identity is verified by database-admin-api before entry.
-export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now}={}) {
+export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAdapter=neonSchedulerAdapter,jobHandlers={},now=Date.now}={}) {
   let state='initialized';
   const entries=bootstrapRegistry(env), samples=[], running=new Map(), dataOperations=new Set();
   const nodeIds=new Set(entries.map(e=>e.nodeId));
   const budget=probeBudget(env);
+  const execPolicy=deriveExecutionPolicy(env);
+  const controller=createAdaptiveController({policy:execPolicy,now});
+  const fairQueue=createFairQueue({maxDepth:execPolicy.maxQueueDepth,now,onDepthChange:n=>controller.setQueueDepth(n)});
+  const batcher=createAdaptiveBatcher({controller,maxBatchSize:execPolicy.maxBatchSize,now});
+  const schedulerEnabled=env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0';
   const select=(id)=>entries.find(e=>e.nodeId===id);
   function snapshot(){
     return {version:1,scope:'isolate',clusters:entries.map(e=>({id:e.id,role:e.role,nodes:[publicNode(e)]})),
-      features:{writes:false,state:false,backup:false,history:false},metrics:METRICS,probeBudgetMs:budget};
+      features:{writes:false,state:false,backup:false,history:false,scheduler:schedulerEnabled},
+      metrics:METRICS,executionMetrics:EXEC_METRICS,probeBudgetMs:budget,
+      execution:{policy:controller.policy(),profile:controller.profile(),runtime:controller.runtime()}};
   }
   function record(sample){
     samples.push(sample);
@@ -99,24 +108,42 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now
     },
     'metrics':async(body)=>{
       if(!keysOnly(body,['metric','module','cluster','node','from','to'])||
-        !METRICS.includes(body.metric)||body.module!=='health'||!validRange(body.from,body.to)||
+        !validRange(body.from,body.to)||
         !(body.cluster==='all'||entries.some(e=>e.id===body.cluster))||
         !(body.node==='all'||nodeIds.has(body.node))||
         (body.node!=='all'&&body.cluster!=='all'&&select(body.node).id!==body.cluster))throw fail('DB_PLUGIN_INVALID');
+      if(body.module==='execution'){
+        if(!EXEC_METRICS.includes(body.metric))throw fail('DB_PLUGIN_INVALID');
+        return controller.metricsSeries({metric:body.metric,cluster:body.cluster,node:body.node,from:body.from,to:body.to});
+      }
+      if(!METRICS.includes(body.metric)||body.module!=='health')throw fail('DB_PLUGIN_INVALID');
       const selected=samples.filter(s=>s.at>=body.from&&s.at<=body.to&&(body.cluster==='all'||body.cluster===s.cluster)&&(body.node==='all'||body.node===s.node));
       // Raw probe observations only; never pretend this isolate is global history.
       const points=selected.map(s=>({at:s.at,node:s.node,value:body.metric==='latency'?s.durationMs:body.metric==='timeout'?s.timeoutMs:body.metric==='requests'?1:Number(!s.ok)})).sort((a,b)=>a.at-b.at);
       return {version:1,scope:'isolate',module:'health',metric:body.metric,points,unit:['latency','timeout'].includes(body.metric)?'ms':'count',truncated:samples.length===PROBE_SAFETY.maxSamples};
     }
   });
+  function jobScheduler(options={}){
+    return createJobScheduler(env,{adapter:options.adapter||schedulerAdapter,ownerId:options.ownerId,handlers:options.handlers||jobHandlers,now});
+  }
   return Object.freeze({
     init(){return state;},
     validate(){return snapshot();},
+    controller:()=>controller,
+    jobScheduler,
     start(){if(state==='disposed'||state==='draining')throw fail('DB_PLUGIN_NOT_READY');state='started';return state;},
     // Trusted modules may request the internal data gateway. No external
     // management operation exposes it, and plugin drain closes admission.
-    dataPlane(options){
-      const gateway=createDatabaseDataPlane(env,options);
+    dataPlane(options={}){
+      const permitCoordinator=options.permitCoordinator||(schedulerEnabled?createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:options.poolId||'db01.data',now}):null);
+      const gateway=createDatabaseDataPlane(env,{
+        ...options,
+        controller:options.controller||controller,
+        permitCoordinator,
+        fairQueue:options.fairQueue||(permitCoordinator?fairQueue:null),
+        batcher:options.batcher!==undefined?options.batcher:(permitCoordinator?batcher:null),
+        now
+      });
       return Object.freeze({async execute(request,context,execution){
         if(state!=='started')return {version:1,status:'failed',error:{code:'DB_PLUGIN_NOT_READY'}};
         const work=gateway.execute(request,context,execution);
@@ -124,7 +151,20 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now
         try{return await work;}finally{dataOperations.delete(work);}
       }});
     },
-    async drain(){if(state==='disposed')return;state='draining';await Promise.allSettled([...running.values(),...dataOperations]);},
+    async runScheduledTick(options={}){
+      if(state!=='started'||!schedulerEnabled)return {status:'disabled',processed:0,completed:0,retried:0,failed:0};
+      const scheduler=jobScheduler(options);
+      const work=scheduler.runTick({
+        jobTypes:options.jobTypes??null,
+        budgetMs:options.budgetMs??Math.min(5000,execPolicy.operationBudgetMs),
+        maxSteps:options.maxSteps??8,
+        leaseTtlMs:options.leaseTtlMs??Math.min(5000,execPolicy.permitTtlMs),
+        signal:options.signal
+      });
+      dataOperations.add(work);
+      try{return await work;}finally{dataOperations.delete(work);}
+    },
+    async drain(){if(state==='disposed')return;state='draining';fairQueue.drain();await Promise.allSettled([...running.values(),...dataOperations]);},
     async dispose(){await this.drain();samples.length=0;state='disposed';},
     async execute(operation,body, {authorized=false,signal}={}){
       if(!authorized)throw fail('DB_PLUGIN_DENIED');

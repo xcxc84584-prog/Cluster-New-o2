@@ -1,5 +1,5 @@
 // The bootstrap registry is deployment-owned. No runtime mutation or secret disclosure.
-export const expectedSchemaVersion=Object.freeze({DB01:3,DB02:3,DB03:1});
+export const expectedSchemaVersion=Object.freeze({DB01:3,DB02:4,DB03:1});
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export function expectedIdentity(env,entry){
   const value=env['DATABASE_PLUGIN_ID_'+entry.id];
