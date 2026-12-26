@@ -204,7 +204,7 @@ test('embedded PostgreSQL engine: three schema variants and sequential authority
  for(const cluster of ['DB01','DB02','DB03']){
    const db=new PGlite();
    const client={query:async(sql,args)=>{
-     if(!args&&/(?:CREATE (?:SCHEMA|TABLE)|ALTER TABLE) cluster_db_plugin/.test(sql)){await db.exec(sql);return {rows:[]};}
+     if(!args&&/(?:CREATE (?:SCHEMA|TABLE|OR REPLACE FUNCTION)|ALTER TABLE) cluster_db_plugin/.test(sql)){await db.exec(sql);return {rows:[]};}
      return db.query(sql,args);
    }};
    try{
