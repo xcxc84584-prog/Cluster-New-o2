@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql','005-candidate-data-identity.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql'],
  DB03:['001-common.sql','002-sync-journal.sql','003-candidate-journal-identity.sql','004-backup-store.sql','005-backup-overview.sql']
 });
 const runtimeRoutines=[
@@ -63,7 +63,25 @@ const syncSourceRoutines=[
  'sync_status(uuid,text)'
 ];
 const syncTargetRoutines=['sync_apply(uuid,jsonb)'];
-const runtimeFor=cluster=>cluster==='DB03'?[...runtimeRoutines.slice(0,1),...syncTargetRoutines,'backup_overview(uuid)']:cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines,...syncSourceRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines,...syncSourceRoutines,...syncTargetRoutines,'resource_route(uuid,uuid)','admin_parameters_read(uuid)','admin_parameters_write(uuid,bigint,jsonb)'];
+const chatAiRoutines=[
+ 'chat_task_submit(uuid,uuid,uuid,text,text,text,jsonb,text,bigint)',
+ 'chat_task_claim(uuid,uuid,uuid,uuid,text,integer)',
+ 'chat_task_renew_lease(uuid,uuid,uuid,uuid,bigint,integer)',
+ 'chat_task_checkpoint(uuid,uuid,uuid,uuid,bigint,bigint,jsonb,text)',
+ 'chat_task_append_events(uuid,uuid,uuid,uuid,bigint,jsonb)',
+ 'chat_task_begin_round(uuid,uuid,uuid,uuid,bigint,integer,uuid,uuid,uuid,text,text,bigint,bigint,bigint,integer)',
+ 'chat_task_mark_submitted(uuid,uuid,uuid,uuid,bigint,integer,text)',
+ 'chat_task_finish_round(uuid,uuid,uuid,uuid,bigint,integer,text,jsonb,bigint,text)',
+ 'chat_task_transition(uuid,uuid,uuid,uuid,bigint,text,text)',
+ 'chat_task_cancel(uuid,uuid,uuid)',
+ 'chat_task_read(uuid,uuid,uuid)',
+ 'chat_task_events(uuid,uuid,uuid,bigint,integer)',
+ 'chat_task_usage(uuid,uuid)',
+ 'chat_task_sweep(uuid,bigint)',
+ 'chat_provider_metrics_record(uuid,text,boolean,integer,text)',
+ 'chat_provider_metrics_list(uuid)'
+];
+const runtimeFor=cluster=>cluster==='DB03'?[...runtimeRoutines.slice(0,1),...syncTargetRoutines,'backup_overview(uuid)']:cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines,...syncSourceRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines,...syncSourceRoutines,...syncTargetRoutines,...chatAiRoutines,'resource_route(uuid,uuid)','admin_parameters_read(uuid)','admin_parameters_write(uuid,bigint,jsonb)'];
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {
