@@ -18,7 +18,7 @@ import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html'],['/database','/workspace.html']]);
-const STATIC = new Set([...['panel.html','room-replica.mjs','local-task-runtime.mjs','live-queue.mjs','progress-engine.mjs','loading.mjs','thumbnail-worker.mjs','modal-interaction.mjs','viewer-zoom.mjs','artifact-host.mjs','markdown-viewer.mjs','text-viewer.mjs','text-viewer.css','markdown-math-layout.mjs','markdown-viewer.css','pdf-viewer.mjs','pdf-memory.mjs','document-index.mjs','pdf-viewer.css','pdf-render.mjs','pdf-analysis.mjs','pdf-review-page.mjs','linker.mjs','storage.mjs','stream-checkpoint.mjs','history.mjs','history-zip.mjs','history.css','usage-ledger.mjs','attachment-cards.css','attachment-cards.mjs','image-viewer.mjs','image-viewer.css','wps-linker.mjs','markdown-parser/task.mjs','markdown-parser/math.mjs','markdown-parser/fonts/stix-two-math.woff2','markdown-parser/fonts/OFL.txt','markdown-parser/vendor/katex-0.19.1.mjs','markdown-parser/svg.mjs','markdown-parser/diagram.mjs','markdown-parser/diagram-frame.html','markdown-parser/diagram-frame.js','ai-chat-interface/task.mjs','ai-io-processor/input.mjs','ai-io-processor/output.mjs','ai-io-processor/model-attachments.mjs'].map(name=>'/assets/chat/'+name),'/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',
+const STATIC = new Set([...['panel.html','room-replica.mjs','local-task-runtime.mjs','live-queue.mjs','progress-engine.mjs','loading.mjs','thumbnail-worker.mjs','modal-interaction.mjs','viewer-zoom.mjs','artifact-host.mjs','markdown-viewer.mjs','text-viewer.mjs','text-viewer.css','markdown-math-layout.mjs','markdown-viewer.css','pdf-viewer.mjs','pdf-memory.mjs','document-index.mjs','pdf-viewer.css','pdf-render.mjs','pdf-analysis.mjs','pdf-review-page.mjs','linker.mjs','storage.mjs','stream-checkpoint.mjs','history.mjs','history-zip.mjs','history.css','usage-ledger.mjs','attachment-cards.css','attachment-cards.mjs','image-viewer.mjs','image-viewer.css','wps-linker.mjs','markdown-parser/task.mjs','markdown-parser/math.mjs','markdown-parser/fonts/stix-two-math.woff2','markdown-parser/fonts/OFL.txt','markdown-parser/vendor/katex-0.19.1.mjs','markdown-parser/svg.mjs','markdown-parser/diagram.mjs','markdown-parser/diagram-frame.html','markdown-parser/diagram-frame.js','ai-chat-interface/task.mjs','ai-io-processor/input.mjs','ai-io-processor/output.mjs','ai-io-processor/model-attachments.mjs'].map(name=>'/assets/chat/'+name),'/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/database-management.mjs','/assets/database-management.css','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...PLUGIN_ASSET_PATHS,
@@ -61,7 +61,7 @@ async function sessionAction(request,url,db) {
   } catch { return unavailable(); }
 }
 
-export function makeWorker(createStore = storeFor, exchange) {
+export function makeWorker(createStore = storeFor, exchange, databasePluginFactory) {
   const ready = async db => {try{return !!db && await db.ready()}catch{return false}};
   return {
     async scheduled(_event,env){
@@ -79,7 +79,7 @@ export function makeWorker(createStore = storeFor, exchange) {
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
-      if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb());
+      if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb(),databasePluginFactory);
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
       if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
       if(path==='/api/v1/collab')return collabRoute(request,env,openDb());

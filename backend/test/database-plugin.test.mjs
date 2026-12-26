@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createDatabasePlugin} from '../src/plugins/database/index.mjs';
+import {bootstrapRegistry} from '../src/plugins/database/registry.mjs';
+import {neonHealthAdapter} from '../src/plugins/database/provider.mjs';
+import {adaptiveDeadline,probeBudget} from '../src/plugins/database/adaptive.mjs';
+
+const url=(host,user='fixture')=>'postgresql://'+user+':not-real-secret@'+host+'.neon.tech/test';
+const configured=()=>({O2_DATABASE_URL:url('ep-main'),DATABASE_URL_2:url('ep-one'),DATABASE_URL_3:url('ep-two'),DATABASE_URL_4:url('ep-three')});
+const admin={authorized:true};
+test('bootstrap registry is independent and refuses known original/duplicate or invalid endpoints',()=>{
+ const env=configured();env.DATABASE_URL_2=url('ep-main-pooler','other');env.DATABASE_URL_3=url('ep-three-pooler');env.DATABASE_URL_4=url('ep-three');
+ assert.deepEqual(bootstrapRegistry(env).map(e=>e.configuration),['conflict','conflict','conflict']);
+ assert.deepEqual(bootstrapRegistry({DATABASE_URL_3:'https://example.invalid'}).map(e=>e.configuration),['missing','invalid','missing']);
+ assert.equal(bootstrapRegistry({...configured(),DATABASE_URL_2:url('ep-one')+'?sslmode=disable'})[0].configuration,'invalid');
+ assert(!JSON.stringify(bootstrapRegistry(configured())).includes('not-real-secret'));
+});
+test('deny by default, attach lazily, exact role routing and safe public status',async()=>{
+ const calls=[],env=configured();let t=100;
+ const plugin=createDatabasePlugin(env,{now:()=>t,adapter:secret=>({health:async()=>{calls.push(secret);t+=8;}})});
+ assert.equal(plugin.init(),'initialized');
+ await assert.rejects(plugin.execute('overview',{},admin),{code:'DB_PLUGIN_NOT_READY'});
+ assert.equal(plugin.start(),'started');assert.equal(plugin.start(),'started');
+ await assert.rejects(plugin.execute('overview',{}),{code:'DB_PLUGIN_DENIED'});
+ const overview=await plugin.execute('overview',{},admin);
+ assert.equal(calls.length,0);assert.equal(overview.clusters.length,3);
+ assert(overview.clusters.every(c=>c.nodes[0].health==='unknown'&&!c.nodes[0].schemaVerified));
+ for(const body of [{node:'DB00-01'},{node:'DB01-01',sql:'SELECT 1'},{node:42}])
+   await assert.rejects(plugin.execute('probe',body,admin),{code:'DB_PLUGIN_INVALID'});
+ await assert.rejects(plugin.execute('constructor',{},admin),{code:'DB_PLUGIN_INVALID'});
+ const result=await plugin.execute('probe',{node:'DB02-01'},admin);
+ assert.deepEqual(calls,[env.DATABASE_URL_3]);assert.equal(result.health,'healthy');
+ assert.equal(result.schemaVerified,false);assert.equal(result.lifecycle,'REGISTERED');
+ assert(!JSON.stringify(result).includes('not-real-secret'));
+ assert.equal((await plugin.execute('overview',{},admin)).clusters[1].nodes[0].health,'unknown');
+ const metric=await plugin.execute('metrics',{metric:'latency',module:'health',cluster:'DB02',node:'DB02-01',from:0,to:200},admin);
+ assert.deepEqual(metric.points,[{at:108,node:'DB02-01',value:8}]);assert.equal(metric.scope,'isolate');
+ await assert.rejects(plugin.execute('metrics',{metric:'latency',module:'health',cluster:'DB03',node:'DB02-01',from:0,to:200},admin),{code:'DB_PLUGIN_INVALID'});
+ await plugin.dispose();await assert.rejects(plugin.execute('overview',{},admin),{code:'DB_PLUGIN_NOT_READY'});
+});
+test('failed probes do not expose exceptions or silently fall back to another database',async()=>{
+ const calls=[], env=configured();
+ const plugin=createDatabasePlugin(env,{adapter:secret=>({health:async()=>{calls.push(secret);throw Error(secret)}})});
+ plugin.start();
+ const result=await plugin.execute('probe',{node:'DB03-01'},admin);
+ assert.equal(result.health,'unavailable');assert.deepEqual(calls,[env.DATABASE_URL_4]);assert(!JSON.stringify(result).includes('not-real-secret'));
+});
+test('provider sends fixed parameterized read-only query and passes caller signal',async()=>{
+ const controller=new AbortController();const adapter=neonHealthAdapter(url('ep-one'),connection=>{
+  assert.equal(connection,url('ep-one'));
+  return {query:async(sql,values,options)=>{assert.equal(sql,'SELECT 1 AS healthy');assert.deepEqual(values,[]);assert.equal(options.fetchOptions.signal,controller.signal);return [{healthy:1}];}};
+ });
+ await adapter.health(controller.signal);assert.equal(adapter.capabilities.write,false);assert.equal(adapter.capabilities.transaction,false);
+});
+test('learned deadline stays within resource ceiling and reflects tail observations; failure resets probe',()=>{
+ const samples=[10,11,12,40].map(durationMs=>({ok:true,durationMs}));
+ assert.equal(adaptiveDeadline([],300),300);assert.equal(adaptiveDeadline(samples,300),108);
+ assert.equal(adaptiveDeadline(samples,50),50);assert.equal(adaptiveDeadline([...samples,{ok:false}],300),300);
+ assert.equal(probeBudget({DATABASE_PLUGIN_PROBE_BUDGET_MS:'900'}),900);
+ assert.equal(probeBudget({DATABASE_PLUGIN_PROBE_BUDGET_MS:'Infinity'}),null);
+});
+test('only one in-flight probe per node; drain prevents admission and awaits active work',async()=>{
+ let release;const pending=new Promise(resolve=>release=resolve);
+ const plugin=createDatabasePlugin(configured(),{adapter:()=>({health:()=>pending})});plugin.start();
+ const first=plugin.execute('probe',{node:'DB01-01'},admin);
+ await assert.rejects(plugin.execute('probe',{node:'DB01-01'},admin),{code:'DB_PLUGIN_BUSY'});
+ const draining=plugin.drain();
+ await assert.rejects(plugin.execute('probe',{node:'DB02-01'},admin),{code:'DB_PLUGIN_NOT_READY'});
+ release();await first;await draining;await plugin.dispose();
+});
+test('missing configuration and invalid budget never create provider clients',async()=>{
+ const adapter=()=>{throw Error('provider must not be called')};
+ const plugin=createDatabasePlugin({DATABASE_URL_3:url('ep-two'),DATABASE_PLUGIN_PROBE_BUDGET_MS:'bad'},{adapter});plugin.start();
+ assert.equal((await plugin.execute('probe',{node:'DB01-01'},admin)).configuration,'missing');
+ await assert.rejects(plugin.execute('probe',{node:'DB02-01'},admin),{code:'DB_PLUGIN_POLICY_INVALID'});
+});

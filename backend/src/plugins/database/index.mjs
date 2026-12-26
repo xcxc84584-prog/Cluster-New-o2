@@ -1,0 +1,93 @@
+import {bootstrapRegistry,publicNode} from './registry.mjs';
+import {neonHealthAdapter} from './provider.mjs';
+import {adaptiveDeadline,probeBudget,PROBE_SAFETY} from './adaptive.mjs';
+
+const instances=new WeakMap();
+const fail=code=>Object.assign(Error(code),{code});
+const keysOnly=(body,allowed)=>Object.keys(body).every(k=>allowed.includes(k));
+const validRange=(from,to)=>Number.isSafeInteger(from)&&Number.isSafeInteger(to)&&from<to;
+const METRICS=Object.freeze(['latency','requests','errors','timeout']);
+
+// S0 registry is a deny-by-default management operation registry, not a public
+// SQL endpoint. Caller identity is verified by database-admin-api before entry.
+export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now}={}) {
+  let state='initialized';
+  const entries=bootstrapRegistry(env), samples=[], running=new Map();
+  const nodeIds=new Set(entries.map(e=>e.nodeId));
+  const budget=probeBudget(env);
+  const select=(id)=>entries.find(e=>e.nodeId===id);
+  function snapshot(){
+    return {version:1,scope:'isolate',clusters:entries.map(e=>({id:e.id,role:e.role,nodes:[publicNode(e)]})),
+      features:{writes:false,state:false,backup:false,history:false},metrics:METRICS,probeBudgetMs:budget};
+  }
+  function record(sample){
+    samples.push(sample);
+    while(samples.length>PROBE_SAFETY.maxSamples)samples.shift();
+  }
+  async function probe(entry, signal) {
+    const node=publicNode(entry);
+    if(entry.configuration!=='configured')return node;
+    if(budget===null)throw fail('DB_PLUGIN_POLICY_INVALID');
+    if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
+    if(running.has(entry.nodeId))throw fail('DB_PLUGIN_BUSY');
+    const prior=samples.filter(s=>s.node===entry.nodeId);
+    const timeoutMs=adaptiveDeadline(prior,budget);
+    const deadline=AbortSignal.timeout(timeoutMs);
+    const joined=signal?AbortSignal.any([signal,deadline]):deadline;
+    const started=now();
+    const operation=(async()=>{
+      let ok=false;
+      try {
+        await adapter(env[entry.binding]).health(joined);
+        ok=!joined.aborted;
+      } catch { /* provider messages may contain connection details; do not expose */ }
+      if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
+      const observedAt=now(),durationMs=Math.max(0,observedAt-started);
+      const health=ok?'healthy':deadline.aborted?'timeout':'unavailable';
+      record({node:entry.nodeId,cluster:entry.id,at:observedAt,durationMs,timeoutMs,ok});
+      return {...node,health,observedAt,durationMs,timeoutMs};
+    })();
+    running.set(entry.nodeId,operation);
+    try{return await operation;}finally{running.delete(entry.nodeId);}
+  }
+  const operations=Object.freeze({
+    'overview':async(body)=>{
+      if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
+      return snapshot();
+    },
+    'probe':async(body,signal)=>{
+      if(!keysOnly(body,['node'])||typeof body.node!=='string'||!nodeIds.has(body.node))throw fail('DB_PLUGIN_INVALID');
+      return probe(select(body.node),signal);
+    },
+    'metrics':async(body)=>{
+      if(!keysOnly(body,['metric','module','cluster','node','from','to'])||
+        !METRICS.includes(body.metric)||body.module!=='health'||!validRange(body.from,body.to)||
+        !(body.cluster==='all'||entries.some(e=>e.id===body.cluster))||
+        !(body.node==='all'||nodeIds.has(body.node))||
+        (body.node!=='all'&&body.cluster!=='all'&&select(body.node).id!==body.cluster))throw fail('DB_PLUGIN_INVALID');
+      const selected=samples.filter(s=>s.at>=body.from&&s.at<=body.to&&(body.cluster==='all'||body.cluster===s.cluster)&&(body.node==='all'||body.node===s.node));
+      // Raw probe observations only; never pretend this isolate is global history.
+      const points=selected.map(s=>({at:s.at,node:s.node,value:body.metric==='latency'?s.durationMs:body.metric==='timeout'?s.timeoutMs:body.metric==='requests'?1:Number(!s.ok)})).sort((a,b)=>a.at-b.at);
+      return {version:1,scope:'isolate',module:'health',metric:body.metric,points,unit:['latency','timeout'].includes(body.metric)?'ms':'count',truncated:samples.length===PROBE_SAFETY.maxSamples};
+    }
+  });
+  return Object.freeze({
+    init(){return state;},
+    validate(){return snapshot();},
+    start(){if(state==='disposed'||state==='draining')throw fail('DB_PLUGIN_NOT_READY');state='started';return state;},
+    async drain(){if(state==='disposed')return;state='draining';await Promise.allSettled([...running.values()]);},
+    async dispose(){await this.drain();samples.length=0;state='disposed';},
+    async execute(operation,body, {authorized=false,signal}={}){
+      if(!authorized)throw fail('DB_PLUGIN_DENIED');
+      if(state!=='started')throw fail('DB_PLUGIN_NOT_READY');
+      if(!Object.hasOwn(operations,operation)||!body||typeof body!=='object'||Array.isArray(body))throw fail('DB_PLUGIN_INVALID');
+      return operations[operation](body,signal);
+    }
+  });
+}
+
+export function databasePluginFor(env) {
+  let instance=instances.get(env);
+  if(!instance){instance=createDatabasePlugin(env);instance.start();instances.set(env,instance);}
+  return instance;
+}
