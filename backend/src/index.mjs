@@ -153,6 +153,7 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
     }
   };
 }
+export { ChatTaskAgent } from './plugins/cloudflare-chat-agent.mjs';
 export default makeWorker();
 
 

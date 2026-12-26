@@ -37,6 +37,8 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
     }
   };
 
+  const inlineLeases = new Map();
+
   return Object.freeze({
     backend: 'db02',
     isDecoupled: true,
@@ -46,12 +48,83 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
     checkpointTask: (args, signal) => wrap(() => store(signal).checkpointTask(args, signal)),
     appendEvents: (args, signal) => wrap(() => store(signal).appendEvents(args, signal)),
     beginChatRound: async (args, signal) => {
-      const res = await wrap(() => store(signal).beginRound(args, signal));
+      if (args && args.actorId && args.ownerId && args.leaseEpoch !== undefined) {
+        return wrap(() => store(signal).beginRound(args, signal));
+      }
+      const key = `${args.actor}:${args.task}`;
+      let lease = inlineLeases.get(key);
+      if (args.round === 1 || !lease) {
+        const requestHash = await sha256Hex(JSON.stringify({ room: args.room, prior: args.prior, round: args.round }));
+        await wrap(() => store(signal).submitTask({
+          actorId: args.actor,
+          taskId: args.task,
+          roomId: args.room,
+          requestId: args.request,
+          operationId: args.request,
+          idempotencyKey: args.request,
+          requestHash,
+          runtimeId: 'inline-worker',
+          snapshot: args.snapshot || {},
+          credentialRef: null,
+          expiresAtMs: Date.now() + CHAT_POLICY.taskTtlMs,
+        }, signal));
+        const ownerId = globalThis.crypto.randomUUID();
+        const claim = await wrap(() => store(signal).claimTask({
+          actorId: args.actor,
+          taskId: args.task,
+          ownerId,
+          runtimeId: 'inline-worker',
+          leaseMs: CHAT_POLICY.taskTtlMs,
+        }, signal));
+        if (!claim?.claimed) {
+          const decision = claim?.reason === 'LEASE_HELD' ? 'AI_TASK_BUSY' : claim?.reason === 'EXPIRED' ? 'AI_TASK_EXPIRED' : (claim?.reason || 'AI_TASK_BUSY');
+          return { decision };
+        }
+        lease = { ownerId, leaseEpoch: String(claim.leaseEpoch) };
+        inlineLeases.set(key, lease);
+      }
+      const res = await wrap(() => store(signal).beginRound({
+        actorId: args.actor,
+        taskId: args.task,
+        ownerId: lease.ownerId,
+        leaseEpoch: lease.leaseEpoch,
+        round: args.round,
+        requestId: args.request,
+        operationId: args.request,
+        attemptId: globalThis.crypto.randomUUID(),
+        providerId: 'openai',
+        runtimeId: 'inline-worker',
+        requestBytes: args.bytes || 0,
+        reservedTokens: args.reserved || 0,
+        dailyQuota: args.quota || 0,
+        maxActive: args.maxActive || CHAT_POLICY.taskActivePerActor,
+      }, signal));
+      if (res?.decision === 'OK') {
+        return { decision: 'OK', admissionVersion: 2, snapshot: args.snapshot, remainingMs: CHAT_POLICY.taskTtlMs, recoveredUnknown: 0 };
+      }
       return res;
     },
     markSubmitted: (args, signal) => wrap(() => store(signal).markSubmitted(args, signal)),
     finishChatRound: async (args, signal) => {
-      const res = await wrap(() => store(signal).finishRound(args, signal));
+      if (args && args.actorId && args.ownerId && args.leaseEpoch !== undefined) {
+        const res = await wrap(() => store(signal).finishRound(args, signal));
+        return res?.settled === true;
+      }
+      const key = `${args.actor}:${args.task}`;
+      const lease = inlineLeases.get(key);
+      if (!lease) return false;
+      const res = await wrap(() => store(signal).finishRound({
+        actorId: args.actor,
+        taskId: args.task,
+        ownerId: lease.ownerId,
+        leaseEpoch: lease.leaseEpoch,
+        round: args.round,
+        outcome: args.outcome,
+        usage: args.usage ?? null,
+        actualTokens: args.actual ?? null,
+        errorCode: args.outcome === 'FAILED' ? 'FAILED' : null,
+      }, signal));
+      if (args.outcome !== 'READY') inlineLeases.delete(key);
       return res?.settled === true;
     },
     transitionTask: (args, signal) => wrap(() => store(signal).transitionTask(args, signal)),

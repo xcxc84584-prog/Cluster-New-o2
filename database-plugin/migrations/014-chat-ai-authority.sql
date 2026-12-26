@@ -569,7 +569,7 @@ BEGIN
     'terminal', row.state IN ('COMPLETED','FAILED','CANCELLED','UNKNOWN_OUTCOME'),
     'firstSeq', coalesce(min_seq, 0),
     'lastEventSeq', row.last_event_seq::text,
-    'events', CASE WHEN jsonb_array_length(ev) > cap THEN (SELECT jsonb_agg(x) FROM (SELECT x FROM jsonb_array_elements(ev) WITH ORDINALITY t(x, ord) WHERE ord <= cap) s) ELSE ev END,
+    'events', CASE WHEN jsonb_array_length(ev) > cap THEN (SELECT jsonb_agg(x ORDER BY ord) FROM jsonb_array_elements(ev) WITH ORDINALITY t(x, ord) WHERE ord <= cap) ELSE ev END,
     'hasMore', jsonb_array_length(ev) > cap,
     'requiresSnapshot', coalesce(p_after_seq, 0) > 0 AND min_seq IS NOT NULL AND min_seq > coalesce(p_after_seq, 0) + 1
   );
