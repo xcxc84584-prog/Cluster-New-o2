@@ -5,6 +5,7 @@ import {LPS_ASSET_PATHS} from './lps-assets.mjs';
 import {EXTENSION_ASSET_PATHS} from './extension-assets.mjs';
 import {lpsRoute} from './lps-api.mjs';
 import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
+import {databasePluginFor} from './plugins/database/index.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
 import {collabRoute} from './plugins/collab-api.mjs';
 import {systemEvent} from './log-contract.mjs';
@@ -18,7 +19,7 @@ import {enterVisitor,visitorCookies} from './plugins/visitor/task.mjs';
 
 const SESSION_ACTIONS = new Set(['/api/v1/auth/session','/api/v1/auth/logout']);
 const HTML = new Map([['/','/signin.html'],['/signin','/signin.html'],['/cloud/workspace','/workspace.html'],['/database','/workspace.html']]);
-const STATIC = new Set([...['panel.html','room-replica.mjs','local-task-runtime.mjs','live-queue.mjs','progress-engine.mjs','loading.mjs','thumbnail-worker.mjs','modal-interaction.mjs','viewer-zoom.mjs','artifact-host.mjs','markdown-viewer.mjs','text-viewer.mjs','text-viewer.css','markdown-math-layout.mjs','markdown-viewer.css','pdf-viewer.mjs','pdf-memory.mjs','document-index.mjs','pdf-viewer.css','pdf-render.mjs','pdf-analysis.mjs','pdf-review-page.mjs','linker.mjs','storage.mjs','stream-checkpoint.mjs','history.mjs','history-zip.mjs','history.css','usage-ledger.mjs','attachment-cards.css','attachment-cards.mjs','image-viewer.mjs','image-viewer.css','wps-linker.mjs','markdown-parser/task.mjs','markdown-parser/math.mjs','markdown-parser/fonts/stix-two-math.woff2','markdown-parser/fonts/OFL.txt','markdown-parser/vendor/katex-0.19.1.mjs','markdown-parser/svg.mjs','markdown-parser/diagram.mjs','markdown-parser/diagram-frame.html','markdown-parser/diagram-frame.js','ai-chat-interface/task.mjs','ai-io-processor/input.mjs','ai-io-processor/output.mjs','ai-io-processor/model-attachments.mjs'].map(name=>'/assets/chat/'+name),'/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',
+const STATIC = new Set([...['panel.html','room-replica.mjs','local-task-runtime.mjs','live-queue.mjs','progress-engine.mjs','loading.mjs','thumbnail-worker.mjs','modal-interaction.mjs','viewer-zoom.mjs','artifact-host.mjs','markdown-viewer.mjs','text-viewer.mjs','text-viewer.css','markdown-math-layout.mjs','markdown-viewer.css','pdf-viewer.mjs','pdf-memory.mjs','document-index.mjs','pdf-viewer.css','pdf-render.mjs','pdf-analysis.mjs','pdf-review-page.mjs','linker.mjs','storage.mjs','stream-checkpoint.mjs','history.mjs','history-zip.mjs','history.css','usage-ledger.mjs','attachment-cards.css','attachment-cards.mjs','image-viewer.mjs','image-viewer.css','wps-linker.mjs','markdown-parser/task.mjs','markdown-parser/math.mjs','markdown-parser/fonts/stix-two-math.woff2','markdown-parser/fonts/OFL.txt','markdown-parser/vendor/katex-0.19.1.mjs','markdown-parser/svg.mjs','markdown-parser/diagram.mjs','markdown-parser/diagram-frame.html','markdown-parser/diagram-frame.js','ai-chat-interface/task.mjs','ai-io-processor/input.mjs','ai-io-processor/output.mjs','ai-io-processor/model-attachments.mjs'].map(name=>'/assets/chat/'+name),'/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/database-management.mjs','/assets/database-management.css','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',
   ...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(name=>'/assets/permission-registry/'+name),
   ...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(name=>'/assets/command-core/'+name),
   ...PLUGIN_ASSET_PATHS,
@@ -61,12 +62,43 @@ async function sessionAction(request,url,db) {
   } catch { return unavailable(); }
 }
 
-export function makeWorker(createStore = storeFor, exchange) {
+export function makeWorker(createStore = storeFor, exchange, databasePluginFactory) {
   const ready = async db => {try{return !!db && await db.ready()}catch{return false}};
   return {
     async scheduled(_event,env){
-      if(!configured(env))return;
-      const db=createStore(env);await db.agent.sweep();await db.lps?.sweep?.();await db.sweepChatTasks?.();
+      // The existing DB00 sweeps retain their order and error semantics. DB02
+      // is independent: a rejected sweep or disabled DB00 auth must not block it.
+      const original=async()=>{
+        if(!configured(env))return;
+        const db=createStore(env);await db.agent.sweep();await db.lps?.sweep?.();await db.sweepChatTasks?.();
+      };
+      const scheduler=async()=>{
+        if(env.DATABASE_PLUGIN_SCHEDULER_ENABLED!=='1'||env.DATABASE_PLUGIN_ENABLED==='0')return;
+        try{
+          const plugin=(databasePluginFactory||databasePluginFor)(env);
+          const outcome=await plugin.runScheduledTick();
+          if(outcome?.sync&&outcome.sync.status!=='disabled'&&outcome.sync.status!=='busy'){
+            // Safe counts only: never emit source event payloads or endpoints.
+            console.info(JSON.stringify({event:'DB_PLUGIN_SYNC_TICK',status:outcome.sync.status,lanes:(outcome.sync.lanes||[]).map(l=>({
+              source:l.source,consumer:l.consumer,status:l.status,claimed:l.claimed,acked:l.acked,
+              retry:l.retry,poison:l.poison,unknown:l.unknown,backlog:l.backlog,backlogLowerBound:l.backlogLowerBound,poisonBacklog:l.poisonBacklog,poisonLowerBound:l.poisonLowerBound
+            }))}));
+          }
+          if((outcome?.status!=='ok'&&outcome?.status!=='disabled'&&outcome?.status!=='busy')||outcome?.unsupportedTypeCount>0){
+            console.warn(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK',status:
+              ['ok','not_ready','no_handlers','unsupported_handlers','unknown'].includes(outcome?.status)?outcome.status:'unavailable',
+              ...(Number.isSafeInteger(outcome?.unknown)?{unknown:outcome.unknown}:{}),
+              ...(Number.isSafeInteger(outcome?.unsupportedTypeCount)?{unsupportedTypeCount:outcome.unsupportedTypeCount}:{})}));
+          }
+        }catch(err){
+          // Never log a provider message or environment/connection details.
+          const code=['DB_PLUGIN_SCHEDULER_UNAVAILABLE','DB_PLUGIN_DEADLINE','DB_PLUGIN_NOT_READY','JOB_CLAIM_TYPE_MISMATCH','JOB_INPUT_INVALID'].includes(err?.code)?err.code:'DB_PLUGIN_SCHEDULED_FAILED';
+          console.error(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK_FAILED',code}));
+        }
+      };
+      // Keep the DB00 promise rejection observable by the cron infrastructure.
+      const [old]=await Promise.allSettled([original(),scheduler()]);
+      if(old.status==='rejected')throw old.reason;
     },
     async fetch(request,env) {
       const url = new URL(request.url);
@@ -79,7 +111,7 @@ export function makeWorker(createStore = storeFor, exchange) {
           local_gateway_exposed:false});
       }
       if (!cloud) return missing();
-      if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb());
+      if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb(),databasePluginFactory);
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
       if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
       if(path==='/api/v1/collab')return collabRoute(request,env,openDb());

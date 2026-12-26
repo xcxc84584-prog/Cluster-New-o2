@@ -32,6 +32,10 @@
       border:css(border),'control-border':css(controlBorder),hover:css(hover),selected:css(selected),
       pressed:css(pressed),'selected-fg':css(ink),'map-selected':css(surface(.13)),'map-selected-fg':css(ink),'selected-edge':css(accessible(mix(selected,ink,.35),[selected,panel],3)),
       accent:css(accent),error:css(accessible([235,70,85])),
+      'db-healthy':css(accessible([30,170,130])), 'db-unknown':css(accessible([210,150,40])),
+      'db-timeout':css(accessible([210,150,40])), 'db-unavailable':css(accessible([235,70,85])),
+      'db-invalid':css(accessible([235,70,85])), 'db-conflict':css(accessible([235,70,85])),
+      'db-missing':css(accessible(mix(bg,ink,.65))),
       shadow:`rgba(${shade.join(',')},.28)`,scrim:`rgba(${shade.join(',')},.48)`};
     return {vars,scheme:ink===white?'dark':'light',safe:target=>css(accessible(target))};
   }

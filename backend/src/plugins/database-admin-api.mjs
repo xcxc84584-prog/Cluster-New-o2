@@ -2,6 +2,7 @@
 import {ADMIN_POLICY as P} from '../core/main-core.mjs';
 import {getCookie} from '../google-oauth.mjs';
 import {systemEnvelope} from '../log-contract.mjs';
+import {databasePluginFor} from './database/index.mjs';
 const summaries=new Map(), pendingSummaries=new Map();
 const COOKIE='__Host-cluster-o2-admin';
 const encoder=new TextEncoder();
@@ -92,9 +93,9 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
  pendingSummaries.set(key,result);
  try{return await result;}finally{pendingSummaries.delete(key);}
 }
-export async function databaseAdminRoute(request,env,db){
+export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
- if(!['login','session','logout','logs','summary','chain','export'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ if(!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');
@@ -122,6 +123,14 @@ export async function databaseAdminRoute(request,env,db){
   if(op==='logout'){
    await db.admin.revoke(hash);await audit(db,'DATABASE_LOGOUT','SUCCESS');return ok({revoked:true},clear);
   }
+  if(op.startsWith('management-')){
+   if(env.DATABASE_PLUGIN_ENABLED==='0')return error(503,'DB_PLUGIN_DISABLED');
+   if(!await db.admin.valid(hash))return authError();
+   const result=await pluginFor(env).execute(op.slice('management-'.length),body,{authorized:true,signal:request.signal});
+   // A revoked session must not receive a completed probe or metrics response.
+   if(!await db.admin.valid(hash))return authError();
+   return ok(result);
+  }
   const fs=filters(body.filters),and=body.and===true;
   if(op==='summary')return ok({...await readSummary(db,env.O2_ORIGIN,hash,fs,and,filters(body.marks),body.fresh===true),hours:P.statisticsHours});
   const before=cursor(body.before),after=cursor(body.after);
@@ -143,6 +152,9 @@ export async function databaseAdminRoute(request,env,db){
  }catch(e){
   if(e?.code==='28000')return authError();
   if(e?.code==='ADMIN_BUSY')return error(429,'ADMIN_BUSY',{'Retry-After':'1'});
+  if(e?.code==='DB_PLUGIN_INVALID')return error(400,e.code);
+  if(e?.code==='DB_PLUGIN_BUSY')return error(429,e.code);
+  if(e?.code==='DB_PLUGIN_POLICY_INVALID'||e?.code==='DB_PLUGIN_ABORTED'||e?.code==='DB_PLUGIN_NOT_READY')return error(503,e.code);
   if(e.message==='BAD_INPUT')return error(400,'INVALID_REQUEST');
   // Never log request payloads, headers, secrets or database exception contents.
   return error(503,'ADMIN_UNAVAILABLE');

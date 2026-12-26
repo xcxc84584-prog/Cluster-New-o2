@@ -258,6 +258,8 @@ def build(*, pages_only=False, worker_only=False):
                 shutil.copyfile(source, typstout/name)
             shutil.copyfile(ROOT/"ui"/"user-log.js",out/"assets"/"user-log.js")
             shutil.copyfile(ROOT/"ui"/"workspace.js",out/"assets"/"cloud-workspace.js")
+            for name in ("database-management.mjs","database-management.css"):
+                shutil.copyfile(ROOT/"ui"/name,out/"assets"/name)
 
 
 if __name__ == "__main__":

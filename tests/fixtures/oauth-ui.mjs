@@ -1,3 +1,5 @@
+import {createDatabasePlugin} from '../../backend/src/plugins/database/index.mjs';
+import {expectedSchemaVersion} from '../../backend/src/plugins/database/registry.mjs';
 import {ARTIFACT_ASSET_PATHS} from '../../backend/src/artifact-assets.mjs';
 import {PLUGIN_ASSET_PATHS} from '../../backend/src/plugin-assets.mjs';
 import {CODE_EDITOR_ASSET_PATHS,isCodeMirrorAssetPath} from '../../backend/src/code-editor-assets.mjs';
@@ -64,13 +66,26 @@ const store={
   logout:async hash=>{ sessions.delete(hash); },
   recordRejectedSignIn:async({events:batch})=>{ events.push(...batch); }
 };
+let fixturePlugin;
+const fixturePluginFor=env=>{
+  if(!fixturePlugin){
+    const ids=['DB01','DB02','DB03'];
+    const entries=ids.map((cluster,i)=>({cluster,node:cluster+'-01',binding:'DATABASE_URL_'+(i+2),instance:env['DATABASE_PLUGIN_ID_'+cluster],version:String(i+1)}));
+    fixturePlugin=createDatabasePlugin(env,{adapter:secret=>{
+      const node=entries.find(n=>env[n.binding]===secret);
+      return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:expectedSchemaVersion[node.cluster]}),
+        registry:async()=>({version:'3',nodes:entries})};
+    }});fixturePlugin.start();
+  }
+  return fixturePlugin;
+};
 const worker=makeWorker(()=>store,async(code,flow)=>{
   if(code!=='browser-fixture-code'||!flow.verifier) throw Error('fixture mismatch');
   return {sub:'browser-fixture-sub',name:'Browser Fixture'};
-});
-const assets=new Set(['/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...LPS_ASSET_PATHS,...EXTENSION_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
+},adminFixture?fixturePluginFor:undefined);
+const assets=new Set(['/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/database-management.mjs','/assets/database-management.css','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...LPS_ASSET_PATHS,...EXTENSION_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
-   ...(adminFixture?{DATABASE_PASSWORD:'fixture-database-admin-password'}:{}),
+   ...(adminFixture?{DATABASE_PASSWORD:'fixture-database-admin-password',DATABASE_PLUGIN_ID_DB01:'11111111-1111-4111-8111-111111111111',DATABASE_PLUGIN_ID_DB02:'22222222-2222-4222-8222-222222222222',DATABASE_PLUGIN_ID_DB03:'33333333-3333-4333-8333-333333333333',DATABASE_URL_2:'postgresql://test:fixture@ep-db01.neon.tech/fixture',DATABASE_URL_3:'postgresql://test:fixture@ep-db02.neon.tech/fixture',DATABASE_URL_4:'postgresql://test:fixture@ep-db03.neon.tech/fixture'}:{}),
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
   O2_DATABASE_URL:'postgresql://test:fixture@ep-example.neon.tech/fixture',
