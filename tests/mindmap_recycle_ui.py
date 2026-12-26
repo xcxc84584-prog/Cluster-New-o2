@@ -77,13 +77,29 @@ def main():
             # status slot must remain stationary across sparse/empty pages.
             geometry='''e=>{const rect=n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};const h=e.querySelector('header'),f=e.querySelector('.note-recycle-search'),s=e.querySelector('.note-recycle-status'),v=e.querySelector('.note-recycle-list');return [e,h,f,v,s].map(rect)}'''
             baseline=d.evaluate(geometry)
-            d.evaluate('''e=>{window.recycleFrames=[];window.recycleTrack=true;const sample=()=>{if(!window.recycleTrack)return;const rect=n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};window.recycleFrames.push([e,e.querySelector('header'),e.querySelector('.note-recycle-search'),e.querySelector('.note-recycle-list'),e.querySelector('.note-recycle-status')].map(rect));requestAnimationFrame(sample)};sample()}''')
+            d.evaluate('''e=>{
+              window.recycleFrames=[];window.recycleFrameStates=[];window.recycleTrack=true;
+              const sample=()=>{
+                if(!window.recycleTrack)return;
+                const rect=n=>{const r=n.getBoundingClientRect();return [r.x,r.y,r.width,r.height]};
+                const list=e.querySelector('.note-recycle-list');
+                window.recycleFrames.push([e,e.querySelector('header'),e.querySelector('.note-recycle-search'),list,e.querySelector('.note-recycle-status')].map(rect));
+                window.recycleFrameStates.push([e.querySelector('select').value,list.getAttribute('aria-busy')]);
+                requestAnimationFrame(sample);
+              };sample();
+            }''')
             d.locator('select').select_option('nodes')
             expect(d.locator('.note-recycle-status')).to_have_text('沒有符合項目')
             expect(rows).to_have_count(0)
+            # A fast CI browser may complete both transitions within a single
+            # frame. Explicitly require a rendered sample of the empty state.
+            page.wait_for_function("()=>window.recycleFrameStates.some(([category,busy])=>category==='nodes'&&busy==='false')")
             d.locator('select').select_option('notes')
             expect(rows.first).to_be_visible()
             page.wait_for_function("()=>document.querySelector('.note-recycle-list').getAttribute('aria-busy')==='false'")
+            # Require a populated-state frame AFTER the empty-state frame,
+            # not the initial synchronous baseline sample.
+            page.wait_for_function("""()=>{const states=window.recycleFrameStates;const empty=states.findIndex(([category,busy])=>category==='nodes'&&busy==='false');return empty>=0&&states.slice(empty+1).some(([category,busy])=>category==='notes'&&busy==='false')}""")
             frames=page.evaluate('()=>{window.recycleTrack=false;return window.recycleFrames}')
             assert len(frames)>1
             assert all(abs(a-b)<1.1 for frame in frames for x,y in zip(frame,baseline) for a,b in zip(x,y)),(baseline,frames[:3])
