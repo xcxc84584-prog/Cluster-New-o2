@@ -16,3 +16,13 @@ not_found_handling = "none"
 
 [triggers]
 crons = ["*/5 * * * *"]
+
+# ChatTaskAgent is a SQLite-backed Durable Object. Runtime feature flags remain
+# operator-controlled; provisioning the binding alone does not enable background tasks.
+[[durable_objects.bindings]]
+name = "CHAT_TASK_AGENT"
+class_name = "ChatTaskAgent"
+
+[[migrations]]
+tag = "chat-task-agent-v1"
+new_sqlite_classes = ["ChatTaskAgent"]

@@ -81,3 +81,50 @@ export function neonSchedulerAdapter(connectionString, createClient = neon) {
     jobStatus:(params,signal)=>run('jobStatus',params,signal)
   });
 }
+
+const CHAT_AI_SQL=Object.freeze({
+  submitTask:'SELECT cluster_db_plugin.chat_task_submit($1::uuid,$2::uuid,$3::uuid,$4::text,$5::text,$6::text,$7::jsonb,$8::text,$9::bigint) AS value',
+  claimTask:'SELECT cluster_db_plugin.chat_task_claim($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::text,$6::integer) AS value',
+  renewLease:'SELECT cluster_db_plugin.chat_task_renew_lease($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::integer) AS value',
+  checkpointTask:'SELECT cluster_db_plugin.chat_task_checkpoint($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::bigint,$7::jsonb,$8::text) AS value',
+  appendEvents:'SELECT cluster_db_plugin.chat_task_append_events($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::jsonb) AS value',
+  beginRound:'SELECT cluster_db_plugin.chat_task_begin_round($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::integer,$7::uuid,$8::uuid,$9::uuid,$10::text,$11::text,$12::bigint,$13::bigint,$14::bigint,$15::integer) AS value',
+  markSubmitted:'SELECT cluster_db_plugin.chat_task_mark_submitted($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::integer,$7::text) AS value',
+  finishRound:'SELECT cluster_db_plugin.chat_task_finish_round($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::integer,$7::text,$8::jsonb,$9::bigint,$10::text) AS value',
+  transitionTask:'SELECT cluster_db_plugin.chat_task_transition($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5::bigint,$6::text,$7::text) AS value',
+  cancelTask:'SELECT cluster_db_plugin.chat_task_cancel($1::uuid,$2::uuid,$3::uuid) AS value',
+  readTask:'SELECT cluster_db_plugin.chat_task_read($1::uuid,$2::uuid,$3::uuid) AS value',
+  readEvents:'SELECT cluster_db_plugin.chat_task_events($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::integer) AS value',
+  readUsage:'SELECT cluster_db_plugin.chat_task_usage($1::uuid,$2::uuid) AS value',
+  sweep:'SELECT cluster_db_plugin.chat_task_sweep($1::uuid,$2::bigint) AS value',
+  recordProviderMetric:'SELECT cluster_db_plugin.chat_provider_metrics_record($1::uuid,$2::text,$3::boolean,$4::integer,$5::text) AS value',
+  listProviderMetrics:'SELECT cluster_db_plugin.chat_provider_metrics_list($1::uuid) AS value'
+});
+
+// Narrow parameterized SQL adapter for DB02 v14 Chat/AI tasks, events, quota, and provider metrics.
+export function neonChatAiAdapter(connectionString, createClient = neon) {
+  const run=async(key,params,signal)=>{
+    const rows=await createClient(connectionString).query(CHAT_AI_SQL[key],params,{fetchOptions:{signal}});
+    if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
+    return rows[0].value;
+  };
+  return Object.freeze({
+    capabilities:Object.freeze({health:true,transaction:true,write:true,serverCancel:false,cancelSemantics:'client-abort-only'}),
+    submitTask:(params,signal)=>run('submitTask',params,signal),
+    claimTask:(params,signal)=>run('claimTask',params,signal),
+    renewLease:(params,signal)=>run('renewLease',params,signal),
+    checkpointTask:(params,signal)=>run('checkpointTask',params,signal),
+    appendEvents:(params,signal)=>run('appendEvents',params,signal),
+    beginRound:(params,signal)=>run('beginRound',params,signal),
+    markSubmitted:(params,signal)=>run('markSubmitted',params,signal),
+    finishRound:(params,signal)=>run('finishRound',params,signal),
+    transitionTask:(params,signal)=>run('transitionTask',params,signal),
+    cancelTask:(params,signal)=>run('cancelTask',params,signal),
+    readTask:(params,signal)=>run('readTask',params,signal),
+    readEvents:(params,signal)=>run('readEvents',params,signal),
+    readUsage:(params,signal)=>run('readUsage',params,signal),
+    sweep:(params,signal)=>run('sweep',params,signal),
+    recordProviderMetric:(params,signal)=>run('recordProviderMetric',params,signal),
+    listProviderMetrics:(params,signal)=>run('listProviderMetrics',params,signal)
+  });
+}

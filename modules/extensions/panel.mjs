@@ -119,6 +119,7 @@ export async function mountExtensionPanel(host,{
  audit=null,
  getPaletteVars=()=>({}),
  commandCoreHooks=null,
+ chatAiHooks=null,
  onSidebarChange=null,
 }){
  let lang=language;
@@ -247,11 +248,16 @@ export async function mountExtensionPanel(host,{
  consentDialog.addEventListener('cancel',e=>{e.preventDefault();finishConsent(false);});
 
  const registry=createApiRegistry({storage,actorId,audit,authorize:askConsent});
+ let chatAiServices=null;
+ if(typeof chatAiHooks?.createServices==='function'){
+  try{chatAiServices=await chatAiHooks.createServices({actorId,audit});}catch{chatAiServices=null;}
+ }
  const manager=createExtensionManager({
   actorId,
   storage,
   apiRegistry:registry,
   commandCoreHooks,
+  chatAiServices,
   audit,
   authorize:askConsent,
   getPaletteVars,
@@ -266,7 +272,7 @@ export async function mountExtensionPanel(host,{
   node.dataset.kind=kind;
  };
 
- const compIcon=comp=>({Chat:'layers',Storage:'storage',WPS:'terminal',Service:'layers',UI:'layers'}[comp]||'api');
+ const compIcon=comp=>({Chat:'layers',AI:'api',Storage:'storage',WPS:'terminal',Service:'layers',UI:'layers'}[comp]||'api');
 
  function renderStaticLabels(){
   const isApi=activeView==='api';

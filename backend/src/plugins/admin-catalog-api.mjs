@@ -1,5 +1,6 @@
 import {createParameterRegistry,createProviderRegistry} from './admin-catalogs.mjs';
 import {databasePluginFor} from './database/index.mjs';
+import {ensureChatAdminCatalogs} from './chat-admin-registration.mjs';
 
 const catalogs=new WeakMap();
 // System modules receive this port from trusted Worker code. No HTTP endpoint
@@ -13,6 +14,7 @@ export function adminCatalogsFor(env,pluginFor=databasePluginFor){
    write:(revision,values,signal)=>pluginFor(env).adminParameterStore().write(revision,values,signal)
   };
   current=Object.freeze({providers:createProviderRegistry({onError:audit}),parameters:createParameterRegistry({persistence:storage,onError:audit})});
+  ensureChatAdminCatalogs(env,current);
   catalogs.set(env,current);
  }
  return current;

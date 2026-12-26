@@ -2,7 +2,7 @@ import {EXTENSION_POLICY} from '../core/ai-main-core.mjs';
 import {normalizePolicy,encodeHex,decodeHex} from '../permission-registry/index.mjs';
 import {validateExtensionCommands,registerExtensionCommands,unregisterExtensionCommands,getExtensionCommands,UI_COMMANDS} from '../command-core/registry.mjs';
 import {buildNativeFilesZip} from '../chat/history-zip.mjs';
-import {extError,createApiRegistry,registerCoreExtensionApis} from './api-registry.mjs';
+import {extError,createApiRegistry,registerCoreExtensionApis,registerChatAiExtensionApis} from './api-registry.mjs';
 import {parseZipArchive,parseBackupZipArchive,readFolderEntries,normalizePackageFiles,mimeForPath,sha256Hex} from './zip-reader.mjs';
 import {validateExtensionManifest,compareSemver,satisfiesRange} from './manifest.mjs';
 import {bundleExtensionUiHtml,bundleHeadlessRunnerHtml} from './bundler.mjs';
@@ -58,6 +58,7 @@ export function createExtensionManager({
  storage,
  apiRegistry=null,
  commandCoreHooks=null,
+ chatAiServices=null,
  audit=null,
  authorize=null,
  locks=globalThis.navigator?.locks??null,
@@ -281,6 +282,9 @@ export function createExtensionManager({
  // Only register core APIs once when manager owns or initializes the registry.
  if(!registry.getApi('extension.self.info')){
   registerCoreExtensionApis(registry,buildAdapters());
+ }
+ if(chatAiServices&&!registry.getApi('ai.task.submit')){
+  registerChatAiExtensionApis(registry,chatAiServices);
  }
 
  function validateDependencies(manifest,currentModules,ignoreId=null){

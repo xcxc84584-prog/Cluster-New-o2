@@ -252,12 +252,15 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
    if(prevVer.major!==nextVer.major){
     throw extError('API_VERSION_CONFLICT',`API ${spec.id} incompatible major version ${existing.version} -> ${spec.version}`,{existingVersion:existing.version,requestedVersion:spec.version});
    }
+   if(existing.reserved&&!spec.reserved&&nextVer.minor<=prevVer.minor){
+    throw extError('API_VERSION_CONFLICT',`Upgrading reserved slot ${spec.id}@${existing.version} requires a higher minor version`,{existingVersion:existing.version,requestedVersion:spec.version});
+   }
   }
   const frozen=Object.freeze(spec);
   entries.set(spec.id,frozen);
   if(!providerStates.has(spec.providerId))providerStates.set(spec.providerId,spec.providerStatus);
   if(!policies.has(spec.id))policies.set(spec.id,spec.defaultPolicy);
-  notify('register',{id:spec.id,idempotent:false});
+  notify('register',{id:spec.id,idempotent:false,upgraded:Boolean(existing?.reserved&&!spec.reserved)});
   return frozen;
  }
 
@@ -726,6 +729,204 @@ export function registerCoreExtensionApis(registry,adapters={}){
    inputSchema:{type:'object'},
   },
  ];
+ for(const spec of specs)registry.register(spec);
+ return registry;
+}
+
+// PRD 50 §4 formal Chat & AI Capability mAPI registration.
+// Never exposes BYOK raw keys, raw IndexedDB, or provider management endpoints.
+// Sensitive/mutating/paid operations default to deny ('00') or consent ('20').
+export function registerChatAiExtensionApis(registry, adapters = {}) {
+ const d=(zh,en,fr,ja,es,hi)=>({zh,en,fr,ja,es,hi});
+ const requireHostActor=(ctx)=>{
+  if(!ctx?.actorId)throw extError('PERMISSION_DENIED','Authenticated host actor required');
+  return ctx.actorId;
+ };
+ const requireSvc=(key)=>{
+  const fn=adapters[key];
+  if(!fn)throw extError('PROVIDER_UNAVAILABLE',`${key} unavailable`);
+  return fn;
+ };
+ const roomIdProp={type:'string',maxLength:128};
+ const idProp={type:'string',maxLength:128};
+ const specs=[];
+ if(adapters.chatService){
+  specs.push(
+   {
+    id:'chat.room.list',version:'1.0.0',component:'Chat',operations:['R'],defaultPolicy:'00',
+    description:d('列出授權範圍內的聊天室','List authorized chat rooms','Lister les salons autorisés','許可されたチャットルーム一覧','Listar salas autorizadas','अधिकृत चैट रूम सूची'),
+    inputSchema:{type:'object',properties:{limit:{type:'integer'},offset:{type:'integer'}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').listRooms(p||{});},
+   },
+   {
+    id:'chat.room.read',version:'1.0.0',component:'Chat',operations:['R'],defaultPolicy:'00',
+    description:d('讀取單一授權聊天室中繼資料','Read authorized chat room metadata','Lire les métadonnées du salon','許可されたチャットルーム情報取得','Leer metadatos de sala autorizada','अधिकृत चैट रूम विवरण पढ़ें'),
+    inputSchema:{type:'object',required:['roomId'],properties:{roomId:roomIdProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').readRoom(p);},
+   },
+   {
+    id:'chat.room.create',version:'1.0.0',component:'Chat',operations:['W'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('建立新的聊天室','Create a new chat room','Créer un nouveau salon','新しいチャットルームを作成','Crear nueva sala de chat','नया चैट रूम बनाएँ'),
+    inputSchema:{type:'object',properties:{name:{type:'string',maxLength:128},kind:{type:'string',maxLength:32}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').createRoom(p||{});},
+   },
+   {
+    id:'chat.room.update',version:'1.0.0',component:'Chat',operations:['W'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('更新授權聊天室名稱','Update authorized chat room name','Mettre à jour le nom du salon','チャットルーム名を更新','Actualizar nombre de sala','चैट रूम नाम अपडेट करें'),
+    inputSchema:{type:'object',required:['roomId'],properties:{roomId:roomIdProp,name:{type:'string',maxLength:128}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').updateRoom(p);},
+   },
+   {
+    id:'chat.room.delete',version:'1.0.0',component:'Chat',operations:['D'],defaultPolicy:'00',mutating:true,requiresConsent:true,
+    description:d('刪除授權聊天室','Delete authorized chat room','Supprimer le salon autorisé','許可されたチャットルームを削除','Eliminar sala autorizada','अधिकृत चैट रूम हटाएँ'),
+    inputSchema:{type:'object',required:['roomId'],properties:{roomId:roomIdProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').deleteRoom(p);},
+   },
+   {
+    id:'chat.message.list',version:'1.0.0',component:'Chat',operations:['R'],defaultPolicy:'00',
+    description:d('分頁讀取聊天室訊息','List messages in an authorized room','Lister les messages du salon','ルーム内のメッセージを一覧取得','Listar mensajes de la sala','रूम के संदेश सूचीबद्ध करें'),
+    inputSchema:{type:'object',required:['roomId'],properties:{roomId:roomIdProp,limit:{type:'integer'},offset:{type:'integer'}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').listMessages(p);},
+   },
+   {
+    // Upgrades reserved chat.message.read@1.0.0 cleanly via minor version bump.
+    id:'chat.message.read',version:'1.1.0',component:'Chat',operations:['R'],defaultPolicy:'00',reserved:false,
+    description:d('讀取授權範圍內的單筆聊天訊息','Read an authorized chat message','Lire un message de chat autorisé','許可されたチャットメッセージを取得','Leer mensaje de chat autorizado','अधिकृत चैट संदेश पढ़ें'),
+    inputSchema:{type:'object',required:['roomId'],properties:{roomId:roomIdProp,messageId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').readMessage(p);},
+   },
+   {
+    id:'chat.message.send',version:'1.0.0',component:'Chat',operations:['W'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('新增使用者訊息（不直接觸發付費模型）','Append user message without paid inference','Ajouter un message sans appel IA payant','課金推論なしでメッセージを追加','Agregar mensaje sin inferencia paga','सशुल्क मॉडल के बिना संदेश भेजें'),
+    inputSchema:{type:'object',required:['roomId','text'],properties:{roomId:roomIdProp,text:{type:'string',maxLength:32768}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').sendMessage(p);},
+   },
+   {
+    id:'chat.message.update',version:'1.0.0',component:'Chat',operations:['W'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('更新授權訊息內容或收藏狀態','Update authorized message content or favorite','Mettre à jour un message autorisé','許可されたメッセージを更新','Actualizar mensaje autorizado','अधिकृत संदेश अपडेट करें'),
+    inputSchema:{type:'object',required:['roomId','messageId'],properties:{roomId:roomIdProp,messageId:idProp,text:{type:'string',maxLength:32768},favorite:{type:'boolean'}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').updateMessage(p);},
+   },
+   {
+    id:'chat.message.delete',version:'1.0.0',component:'Chat',operations:['D'],defaultPolicy:'00',mutating:true,requiresConsent:true,
+    description:d('刪除授權聊天訊息','Delete authorized chat message','Supprimer le message autorisé','許可されたメッセージを削除','Eliminar mensaje autorizado','अधिकृत संदेश हटाएँ'),
+    inputSchema:{type:'object',required:['roomId','messageId'],properties:{roomId:roomIdProp,messageId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').deleteMessage(p);},
+   },
+   {
+    id:'chat.attachment.list',version:'1.0.0',component:'Chat',operations:['R'],defaultPolicy:'00',
+    description:d('列出聊天室附件中繼資料','List room attachment metadata','Lister les métadonnées des pièces jointes','添付ファイル一覧を取得','Listar metadatos de adjuntos','अटैचमेंट सूची देखें'),
+    inputSchema:{type:'object',required:['roomId'],properties:{roomId:roomIdProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').listAttachments(p);},
+   },
+   {
+    id:'chat.attachment.read',version:'1.0.0',component:'Chat',operations:['R'],defaultPolicy:'00',
+    description:d('分塊讀取授權附件（不含金鑰）','Read authorized attachment chunk','Lire un fragment de pièce jointe','許可された添付データを分割取得','Leer fragmento de adjunto autorizado','अधिकृत अटैचमेंट भाग पढ़ें'),
+    inputSchema:{type:'object',required:['roomId','fileId'],properties:{roomId:roomIdProp,fileId:idProp,offset:{type:'integer'},length:{type:'integer'}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').readAttachment(p);},
+   },
+   {
+    id:'chat.history.export',version:'1.0.0',component:'Chat',operations:['R'],defaultPolicy:'00',requiresConsent:true,
+    description:d('匯出授權聊天歷史（受大小限制）','Export authorized chat history','Exporter l’historique de chat autorisé','許可された履歴をエクスポート','Exportar historial de chat autorizado','अधिकृत चैट इतिहास निर्यात करें'),
+    inputSchema:{type:'object',properties:{roomId:roomIdProp,format:{type:'string',maxLength:32}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').exportHistory(p||{});},
+   },
+   {
+    id:'chat.history.import',version:'1.0.0',component:'Chat',operations:['W'],defaultPolicy:'00',mutating:true,requiresConsent:true,
+    description:d('匯入聊天歷史封裝檔','Import chat history archive','Importer une archive d’historique','チャット履歴をインポート','Importar archivo de historial','चैट इतिहास आयात करें'),
+    inputSchema:{type:'object',properties:{format:{type:'string',maxLength:32},bundleRef:{type:'string',maxLength:128}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('chatService').importHistory(p||{});},
+   },
+  );
+ }
+ if(adapters.aiService){
+  specs.push(
+   {
+    id:'ai.task.submit',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',mutating:true,requiresConsent:true,
+    description:d('非阻塞提交 AI 任務並立即回傳 taskId','Submit AI task asynchronously and return taskId','Soumettre une tâche IA et retourner taskId','AIタスクを非同期送信してtaskIdを返す','Enviar tarea IA y devolver taskId','AI कार्य भेजें और taskId पाएँ'),
+    inputSchema:{type:'object',required:['roomId','idempotencyKey','messages'],properties:{roomId:roomIdProp,idempotencyKey:idProp,model:{type:'string',maxLength:32},modelId:{type:'string',maxLength:128},profileLevel:{type:'string',maxLength:16},messages:{type:'array'},tools:{type:'boolean'},background:{type:'boolean'},backgroundConsent:{type:'boolean'}},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').submitTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.status',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('查詢 AI 任務權威狀態','Get authoritative AI task status','Consulter l’état de la tâche IA','AIタスクの権威状態を取得','Consultar estado de tarea IA','AI कार्य स्थिति देखें'),
+    inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').taskStatus(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.pause',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('於安全邊界暫停 AI 任務','Pause AI task at safe boundary','Mettre en pause la tâche IA','安全な境界でAIタスクを一時停止','Pausar tarea IA','AI कार्य रोकें'),
+    inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').pauseTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.resume',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('自安全檢查點恢復 AI 任務','Resume AI task from safe checkpoint','Reprendre la tâche IA','安全なチェックポイントから再開','Reanudar tarea IA','AI कार्य फिर शुरू करें'),
+    inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').resumeTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.cancel',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('取消指定 AI 任務','Cancel authorized AI task','Annuler la tâche IA','許可されたAIタスクをキャンセル','Cancelar tarea IA','AI कार्य रद्द करें'),
+    inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').cancelTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.inject',version:'1.0.0',component:'AI',operations:['W'],defaultPolicy:'20',mutating:true,requiresConsent:true,
+    description:d('向執行中任務排入去重補充需求','Queue deduplicated follow-up for active task','Injecter une instruction dédupliquée','実行中タスクへ追加指示を投入','Encolar seguimiento deduplicado','सक्रिय कार्य में अनुवर्ती जोड़ें'),
+    inputSchema:{type:'object',required:['taskId','idempotencyKey','text'],properties:{taskId:idProp,idempotencyKey:idProp,text:{type:'string',maxLength:8192}},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').injectTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.events',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('依 cursor 分頁讀取有序任務事件','Read ordered AI task events by cursor','Lire les événements ordonnés par curseur','カーソルでAIタスクイベント取得','Leer eventos ordenados por cursor','कर्सर द्वारा AI कार्य ईवेंट पढ़ें'),
+    inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp,afterSeq:{type:'integer'},limit:{type:'integer'}},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').taskEvents(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.task.result',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('讀取已完成 AI 任務結果與用量','Read AI task final result and usage','Lire le résultat et l’usage IA','AIタスク結果と使用量を取得','Leer resultado y uso de tarea IA','AI कार्य परिणाम और उपयोग पढ़ें'),
+    inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').taskResult(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.model.list',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('列出可用 AI 模型（不含憑證）','List available AI models without credentials','Lister les modèles IA disponibles','利用可能なAIモデル一覧','Listar modelos IA disponibles','उपलब्ध AI मॉडल सूची'),
+    inputSchema:{type:'object',additionalProperties:false},
+    handler:async(_p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').listModels({actorId:ctx.actorId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.model.capabilities',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('查詢模型能力旗標與精確計數支援','Read model capabilities and exact token count flag','Lire les capacités du modèle','モデル能力を取得','Leer capacidades del modelo','मॉडल क्षमताएँ पढ़ें'),
+    inputSchema:{type:'object',required:['modelId'],properties:{modelId:idProp,providerId:idProp},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').modelCapabilities(p,{actorId:ctx.actorId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.model.verify',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',requiresConsent:true,
+    description:d('驗證模型可用性（可能產生少量請求）','Verify model availability (may incur request cost)','Vérifier la disponibilité du modèle','モデルの利用可否を確認','Verificar disponibilidad del modelo','मॉडल उपलब्धता सत्यापित करें'),
+    inputSchema:{type:'object',required:['modelId'],properties:{modelId:idProp,model:{type:'string',maxLength:32}},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').verifyModel(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.profile.resolve',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('解析有效 AI Profile 上限快照','Resolve effective AI profile limits snapshot','Résoudre les limites effectives du profil IA','有効なAIプロファイル上限を取得','Resolver límites efectivos del perfil IA','प्रभावी AI प्रोफ़ाइल सीमाएँ हल करें'),
+    inputSchema:{type:'object',properties:{profileLevel:{type:'string',maxLength:16}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').resolveProfile(p||{},{actorId:ctx.actorId});},
+   },
+   {
+    id:'ai.usage.read',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('讀取本帳號 AI 用量摘要','Read actor AI usage summary','Lire le résumé d’usage IA','アカウントのAI使用量を取得','Leer resumen de uso IA','खाते का AI उपयोग पढ़ें'),
+    inputSchema:{type:'object',properties:{limit:{type:'integer'}},additionalProperties:false},
+    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').readUsage(p||{},{actorId,signal:ctx.signal});},
+   },
+   {
+    id:'ai.quota.read',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
+    description:d('讀取本帳號每日 Token 配額狀態','Read actor daily token quota','Lire le quota quotidien de jetons','日次トークンクォータを取得','Leer cuota diaria de tokens','दैनिक टोकन कोटा पढ़ें'),
+    inputSchema:{type:'object',additionalProperties:false},
+    handler:async(_p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').readQuota({actorId,signal:ctx.signal});},
+   },
+  );
+ }
  for(const spec of specs)registry.register(spec);
  return registry;
 }
