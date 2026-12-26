@@ -97,6 +97,7 @@ const CHAT_AI_SQL=Object.freeze({
   readTask:'SELECT cluster_db_plugin.chat_task_read($1::uuid,$2::uuid,$3::uuid) AS value',
   readEvents:'SELECT cluster_db_plugin.chat_task_events($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::integer) AS value',
   readUsage:'SELECT cluster_db_plugin.chat_task_usage($1::uuid,$2::uuid) AS value',
+  takeDispatches:'SELECT cluster_db_plugin.chat_task_take_dispatches($1::uuid) AS value',
   sweep:'SELECT cluster_db_plugin.chat_task_sweep($1::uuid,$2::bigint) AS value',
   recordProviderMetric:'SELECT cluster_db_plugin.chat_provider_metrics_record($1::uuid,$2::text,$3::boolean,$4::integer,$5::text) AS value',
   listProviderMetrics:'SELECT cluster_db_plugin.chat_provider_metrics_list($1::uuid) AS value'
@@ -125,6 +126,7 @@ export function neonChatAiAdapter(connectionString, createClient = neon) {
     readTask:(params,signal)=>run('readTask',params,signal),
     readEvents:(params,signal)=>run('readEvents',params,signal),
     readUsage:(params,signal)=>run('readUsage',params,signal),
+    takeDispatches:(params,signal)=>run('takeDispatches',params,signal),
     sweep:(params,signal)=>run('sweep',params,signal),
     recordProviderMetric:(params,signal)=>run('recordProviderMetric',params,signal),
     listProviderMetrics:(params,signal)=>run('listProviderMetrics',params,signal)

@@ -1,5 +1,5 @@
 // Chat/AI repository port decoupling Chat/AI business logic from DB00 (PRD 15-19).
-// When CHAT_DB02_ENABLED==='1', ALL Chat/AI operations route strictly to DB02 v15
+// When CHAT_DB02_ENABLED==='1', ALL Chat/AI operations route strictly to DB02
 // and fail closed with CHAT_STORAGE_UNAVAILABLE if DB02 is missing/unhealthy.
 // NEVER falls back to DB00 when DB02 mode is enabled.
 
@@ -184,6 +184,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
       const res = await wrap(() => store(signal).readUsage({ actorId: actor }, signal));
       return Number(res?.usedTokens || 0);
     },
+    takeDispatches: signal => wrap(() => store(signal).takeDispatches(signal)),
     sweepChatTasks: (retentionMs = CHAT_POLICY.taskRetentionMs, signal) => wrap(() => store(signal).sweep({ retentionMs }, signal)),
     recordProviderMetric: (args, signal) => wrap(() => store(signal).recordProviderMetric(args, signal)),
     listProviderMetrics: (signal) => wrap(() => store(signal).listProviderMetrics(signal)),
@@ -203,7 +204,7 @@ export function createLegacyChatRepository(db) {
     cancelChatTask: (actor, task, room) => db.cancelChatTask(actor, task, room),
     sweepChatTasks: () => db.sweepChatTasks?.(),
     chatUsage: (actor) => db.chatUsage(actor),
-    // Background task persistence requires DB02 v15; fail closed honestly on legacy DB00.
+    // Background task persistence requires DB02; fail closed honestly on legacy DB00.
     submitTask: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },
     claimTask: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },
     renewLease: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },

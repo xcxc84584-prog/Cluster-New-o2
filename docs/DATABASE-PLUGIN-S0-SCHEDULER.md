@@ -63,3 +63,9 @@ All prior migration checksums remain unchanged. Only DB02 installs `004-schedule
 
 - **S0.5**: DB02 typed state, session/credential metadata, L1/L2 cache with adaptive TTL & single-flight, and namespace/shard/resource/state indexes.
 - Remaining production gates: real three-DB Neon provisioning/identity/role verification and full S0.10 load/security sign-off.
+
+## DB02 v16 detached Chat recovery
+
+Apply migration 016 with the existing DB02 provisioning command before releasing the Worker. The minute cron reads up to eight initial detached admissions per tick when `CHAT_DB02_ENABLED=1`. It returns only the actor, room and task IDs. Existing detached snapshots are eligible. Inline admissions, expired tasks and previously claimed tasks are excluded. The five-minute maintenance trigger keeps its existing duties.
+
+A lost scheduling acknowledgement leaves the task eligible again after 30 seconds, subject to its original expiry and the next tick. DB02 arbitrates execution leases and the runtime checks the session before accessing the model. The batch limit and cron cadence mean a short-lived task can expire during an outage or backlog. Look for `CHAT_BG_RECOVERY_FAILED` and `CHAT_BG_RECOVERY_DISPATCH_FAILED` in Worker logs. To pause recovery, remove the minute trigger while keeping the five-minute trigger. Rolling back the Worker can leave the additive column, index and function in place. Older Worker schema probes can report a mismatch until the matching release is restored.

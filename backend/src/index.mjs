@@ -6,7 +6,7 @@ import {EXTENSION_ASSET_PATHS} from './extension-assets.mjs';
 import {lpsRoute} from './lps-api.mjs';
 import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
 import {databasePluginFor} from './plugins/database/index.mjs';
-import {chatRoute} from './plugins/chat-api.mjs';
+import {chatRoute,recoverQueuedChatTasks} from './plugins/chat-api.mjs';
 import {createChatRepository} from './plugins/chat-repository.mjs';
 import {adminCatalogsFor} from './plugins/admin-catalog-api.mjs';
 import {CHAT_BG_RETENTION_MAX_MS,getEffectiveChatConfig} from './plugins/chat-admin-registration.mjs';
@@ -69,6 +69,14 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
   const ready = async db => {try{return !!db && await db.ready()}catch{return false}};
   return {
     async scheduled(_event,env){
+      if(_event?.cron==='* * * * *'){
+        if(env.CHAT_DB02_ENABLED!=='1')return;
+        try{
+          await recoverQueuedChatTasks(env,createChatRepository(env,null,databasePluginFactory),()=>
+            getEffectiveChatConfig(env,{catalogs:(adminCatalogFactory||adminCatalogsFor)(env,databasePluginFactory||databasePluginFor),requireAuthoritative:true,fresh:true}));
+        }catch{console.error(JSON.stringify({event:'CHAT_BG_RECOVERY_FAILED',code:'CHAT_STORAGE_UNAVAILABLE'}));}
+        return;
+      }
       // The existing DB00 sweeps retain their order and error semantics. DB02
       // is independent: a rejected sweep or disabled DB00 auth must not block it.
       const original=async()=>{

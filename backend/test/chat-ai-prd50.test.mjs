@@ -59,7 +59,7 @@ import {
   getEffectiveChatConfig,
   recordChatProviderObservation,
 } from '../src/plugins/chat-admin-registration.mjs';
-import { chatRoute } from '../src/plugins/chat-api.mjs';
+import { chatRoute, recoverQueuedChatTasks } from '../src/plugins/chat-api.mjs';
 import { CHAT_POLICY } from '../../modules/core/ai-profile.mjs';
 
 const uuid = () => crypto.randomUUID();
@@ -783,7 +783,7 @@ test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detach
 });
 
 // --- S3 REAL POSTGRESQL 16 ---
-test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
+test('S3 real PostgreSQL 16: DB02 v16 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
   { skip: !process.env.O2_TEST_PG_URL }, async () => {
     const origin = process.env.O2_TEST_PG_URL;
     const admin = new Client({ connectionString: origin });
@@ -811,7 +811,7 @@ test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 15);
+      assert.equal(Number(ver.rows[0].schema_version), 16);
 
       const ru = new URL(dbUrl);
       ru.username = role;
@@ -857,6 +857,57 @@ test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, s
       const subDup = await repo1.submitTask({ actorId: actor, taskId: uuid(), roomId: room, idempotencyKey: idem, requestHash: hashA, snapshot: { model: 'gpt-4o-mini' }, ttlMs: 60000 });
       assert.equal(subDup.reused, true);
       await assert.rejects(() => repo1.submitTask({ actorId: actor, taskId: uuid(), roomId: room, idempotencyKey: idem, requestHash: hashB, snapshot: {}, ttlMs: 60000 }), { code: 'CHAT_IDEMPOTENCY_CONFLICT' });
+
+      // Simulate a worker dying immediately after durable detached admission.
+      const orphan = uuid();
+      await repo1.submitTask({actorId:actor,taskId:orphan,roomId:room,idempotencyKey:uuid(),
+        requestHash:hashA,snapshot:{authSessionHash:hashB,messages:[]},ttlMs:60000});
+      const dispatches = [];
+      const runtimeEnv = {CHAT_CLOUDFLARE_AGENT_ENABLED:'1',CHAT_TASK_AGENT:{
+        idFromName:name=>name,
+        get:name=>({fetch:async (_url, init)=>{
+          assert.equal(name,actor+':'+orphan);
+          const task = JSON.parse(init.body);
+          dispatches.push(task);
+          return Response.json({accepted:true,taskId:task.taskId});
+        }}),
+      }};
+      const recover = repo => recoverQueuedChatTasks(runtimeEnv,repo,async()=>({}));
+      await Promise.all([recover(repo1),recover(repo2)]);
+      assert.deepEqual(dispatches,[{actorId:actor,taskId:orphan,roomId:room}]);
+      // A lost wakeup becomes eligible again. Cancellation wins on later ticks.
+      await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET dispatch_retry_at=now() WHERE task_id=$1",[orphan]);
+      await recover(repo1);
+      assert.equal(dispatches.length,2);
+      await repo2.requestTaskCancellation(actor,orphan,room);
+      await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET dispatch_retry_at=now() WHERE task_id=$1",[orphan]);
+      await recover(repo1);
+      assert.equal(dispatches.length,2);
+
+      // Restart with only DB02 state, then deliver the recovered alarm twice.
+      const detachedActor = uuid(), detachedTask = uuid();
+      const agentStorage = makeMockSqliteStorage();
+      let modelCalls = 0;
+      const agent = new ChatTaskAgent(agentStorage,{OPENAI_API_KEY:'sk-fixture'},{
+        repository:repo2, authorizeTask:async()=>true,
+        modelProvider:{
+          countTokens:async()=>({ok:true,exact:true,inputTokens:4}),
+          generateStream:async()=>{
+            modelCalls++;
+            return new Response('data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}\n\n', {headers:{'Content-Type':'text/event-stream'}});
+          },
+        },
+      });
+      await repo1.submitTask({actorId:detachedActor,taskId:detachedTask,roomId:room,idempotencyKey:uuid(),
+        requestHash:hashB,snapshot:{authSessionHash:hashA,modelId:'fixture',isWeb:true,dailyQuota:10000,
+          messages:[{role:'user',content:'hello'}]},ttlMs:60000});
+      const binding = {idFromName:name=>name,get:()=>({fetch:(url,init)=>agent.fetch(new Request(url,init))})};
+      await recoverQueuedChatTasks({...runtimeEnv,CHAT_TASK_AGENT:binding},repo1,async()=>({}));
+      assert.ok(agentStorage.getAlarmAt());
+      assert.equal((await agent.alarm()).state,'COMPLETED');
+      await agent.onAlarm({actorId:detachedActor,taskId:detachedTask});
+      assert.equal(modelCalls,1);
+      assert.equal(await repo1.chatUsage(detachedActor),6);
 
       // 2-connection concurrent claim race: exactly ONE wins.
       const ownA = uuid(), ownB = uuid();

@@ -350,6 +350,16 @@ function dispatchAcceptedTask(env, cfg, options, actorId, task, policy) {
   ...policy, signal: AbortSignal.timeout(DISPATCH_ACK_TIMEOUT_MS),
  });
 }
+export async function recoverQueuedChatTasks(env, repo, readConfig) {
+ const batch = await repo.takeDispatches();
+ if (!batch.length) return;
+ const cfg = await readConfig();
+ const results = await Promise.allSettled(batch.map(task =>
+  dispatchAcceptedTask(env, cfg, {}, task.actorId, task, {submissionState:'NOT_SUBMITTED'})
+ ));
+ const failed = results.filter(result => result.status === 'rejected').length;
+ if (failed) console.warn(JSON.stringify({event:'CHAT_BG_RECOVERY_DISPATCH_FAILED',failed}));
+}
 const BG_OPS=new Set(['task.submit','task.status','task.events','task.stream','task.pause','task.resume','task.cancel','task.inject']);
 async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash}){
  const op=body.op;
@@ -357,7 +367,7 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
   task:uuid.test(body.taskId||'')?body.taskId:null,trace:uuid.test(body.taskId||'')?body.taskId:null,
   plugin:'chat-api',chainId:CHAT_POLICY.chainId,category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs',
  });
- if(!repo.isDecoupled&&!options.allowNonDecoupledBg)return err('CHAT_BG_DB02_REQUIRED',503,{stage:'STORAGE',retryable:false,hint:'Enable CHAT_DB02_ENABLED=1 with DB02 v15 schema for background tasks.'});
+ if(!repo.isDecoupled&&!options.allowNonDecoupledBg)return err('CHAT_BG_DB02_REQUIRED',503,{stage:'STORAGE',retryable:false,hint:'Enable CHAT_DB02_ENABLED=1 with the current DB02 schema for background tasks.'});
  if(op==='task.submit'){
   const validated=validateTaskSubmitRequest({...body,idempotencyKey:body.idempotencyKey??body.requestId});
   if(!validated.ok)return err(validated.code,400,{stage:'REQUEST',retryable:false});
