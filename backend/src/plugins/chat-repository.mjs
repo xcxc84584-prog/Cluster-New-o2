@@ -1,5 +1,5 @@
 // Chat/AI repository port decoupling Chat/AI business logic from DB00 (PRD 15-19).
-// When CHAT_DB02_ENABLED==='1', ALL Chat/AI operations route strictly to DB02 v14
+// When CHAT_DB02_ENABLED==='1', ALL Chat/AI operations route strictly to DB02 v15
 // and fail closed with CHAT_STORAGE_UNAVAILABLE if DB02 is missing/unhealthy.
 // NEVER falls back to DB00 when DB02 mode is enabled.
 
@@ -31,7 +31,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
         throw fail(err.message);
       }
       if (err?.code === '23505') throw fail('DUPLICATE_REQUEST');
-      if (['CHAT_IDEMPOTENCY_CONFLICT', 'RUNTIME_FENCE_REJECTED', 'CHAT_CHECKPOINT_CONFLICT', 'CHAT_INPUT_INVALID', 'CHAT_TASK_NOT_FOUND'].includes(err?.code)) {
+      if (['CHAT_IDEMPOTENCY_CONFLICT', 'RUNTIME_FENCE_REJECTED', 'CHAT_CHECKPOINT_CONFLICT', 'CHAT_INPUT_INVALID', 'CHAT_TASK_NOT_FOUND', 'CHAT_ALREADY_SUBMITTED'].includes(err?.code)) {
         throw err;
       }
       throw fail('CHAT_STORAGE_UNAVAILABLE');
@@ -132,7 +132,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
     },
     finishChatRound: async (args, signal) => {
       if (args && args.actorId && args.ownerId && args.leaseEpoch !== undefined) {
-        const res = await wrap(() => store(signal).finishRound(args, signal));
+        const res = await wrap(() => args.events ? store(signal).finishRoundEvents(args,signal) : store(signal).finishRound(args, signal));
         return res?.settled === true;
       }
       const key = `${args.actor}:${args.task}`;
@@ -162,7 +162,9 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
       return res?.settled === true;
     },
     transitionTask: (args, signal) => wrap(() => store(signal).transitionTask(args, signal)),
-    cancelChatTask: async (actor, task, _room, signal) => {
+    cancelChatTask: async (actor, task, room, signal) => {
+      const record=await wrap(()=>store(signal).readTask({actorId:actor,taskId:task},signal));
+      if(!record||record.roomId!==room)return false;
       const res = await wrap(() => store(signal).cancelTask({ actorId: actor, taskId: task }, signal));
       return res?.cancelled === true;
     },
@@ -198,7 +200,7 @@ export function createLegacyChatRepository(db) {
     cancelChatTask: (actor, task, room) => db.cancelChatTask(actor, task, room),
     sweepChatTasks: () => db.sweepChatTasks?.(),
     chatUsage: (actor) => db.chatUsage(actor),
-    // Background task persistence requires DB02 v14; fail closed honestly on legacy DB00.
+    // Background task persistence requires DB02 v15; fail closed honestly on legacy DB00.
     submitTask: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },
     claimTask: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },
     renewLease: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },

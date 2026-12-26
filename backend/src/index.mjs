@@ -7,6 +7,8 @@ import {lpsRoute} from './lps-api.mjs';
 import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
 import {databasePluginFor} from './plugins/database/index.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
+import {createChatRepository} from './plugins/chat-repository.mjs';
+import {adminCatalogsFor} from './plugins/admin-catalog-api.mjs';
 import {collabRoute} from './plugins/collab-api.mjs';
 import {systemEvent} from './log-contract.mjs';
 import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
@@ -96,8 +98,13 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
           console.error(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK_FAILED',code}));
         }
       };
+      const chatSweep=async()=>{
+        if(env.CHAT_DB02_ENABLED!=='1')return;
+        try{await createChatRepository(env,null,databasePluginFactory).sweepChatTasks();}
+        catch{console.error(JSON.stringify({event:'CHAT_DB02_SWEEP_FAILED',code:'CHAT_STORAGE_UNAVAILABLE'}));}
+      };
       // Keep the DB00 promise rejection observable by the cron infrastructure.
-      const [old]=await Promise.allSettled([original(),scheduler()]);
+      const [old]=await Promise.allSettled([original(),scheduler().finally(chatSweep)]);
       if(old.status==='rejected')throw old.reason;
     },
     async fetch(request,env,ctx) {
@@ -113,7 +120,7 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
       if (!cloud) return missing();
       if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb(),databasePluginFactory,adminCatalogFactory);
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
-      if(path==='/api/v1/chat')return chatRoute(request,env,openDb(),{...(databasePluginFactory?{databasePluginFactory}:{}),...(typeof ctx?.waitUntil==='function'?{waitUntil:promise=>ctx.waitUntil(promise)}:{})});
+      if(path==='/api/v1/chat')return chatRoute(request,env,openDb(),{...(databasePluginFactory?{databasePluginFactory}:{}),...(env.CHAT_DB02_ENABLED==='1'?{adminCatalogs:(adminCatalogFactory||adminCatalogsFor)(env,databasePluginFactory||databasePluginFor)}:{}),...(typeof ctx?.waitUntil==='function'?{waitUntil:promise=>ctx.waitUntil(promise)}:{})});
       if(path==='/api/v1/collab')return collabRoute(request,env,openDb());
       if(path==='/api/v1/lps'||path.startsWith('/api/v1/lps/device/'))return lpsRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());

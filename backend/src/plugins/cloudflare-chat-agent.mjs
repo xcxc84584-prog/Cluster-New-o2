@@ -11,9 +11,11 @@
 
 import { createSseEventDecoder } from '../../../modules/chat/ai-transport.mjs';
 import { normalizeAiError, ERROR_STAGES, SUBMISSION_STATES } from '../../../modules/chat/ai-error-contract.mjs';
-import { extractExactUsage } from './ai-metering.mjs';
+import { extractExactUsage, computeReservationBudget, validateSettledUsage } from './ai-metering.mjs';
+import { CHAT_POLICY } from '../../../modules/core/ai-profile.mjs';
+import { storeFor } from '../google-store.mjs';
 import { createDb02ChatRepository } from './chat-repository.mjs';
-import { createOpenAiResponsesAdapter } from './ai-model-provider.mjs';
+import { createOpenAiResponsesAdapter, classifyProviderHttpError, classifyTerminalFailure } from './ai-model-provider.mjs';
 import { openTaskCredential } from './ai-credential.mjs';
 
 const SCHEMA_SQL = [
@@ -100,6 +102,7 @@ export class ChatTaskAgent {
   async #handleDispatch(body) {
     const { actorId, taskId, roomId } = body || {};
     if (!actorId || !taskId || !roomId) return jsonRes({ error: { code: 'INVALID_REQUEST' } }, 400);
+    if(this.activeControllers.has(taskId))return jsonRes({accepted:true,runtimeId:this.runtimeId,taskId,reused:true},202);
     const now = (this.deps.now || Date.now)();
     this.#saveLocalTask({ taskId, actorId, roomId, state: 'QUEUED', submissionState: 'NOT_SUBMITTED', now });
     // Arm durable alarm so execution runs completely detached from HTTP lifecycle.
@@ -117,7 +120,6 @@ export class ChatTaskAgent {
     const controller = this.activeControllers.get(taskId);
     if (controller) {
       controller.abort(Object.assign(Error('CANCELLED'), { code: 'CANCELLED' }));
-      this.activeControllers.delete(taskId);
     }
     return jsonRes({ ok: true, taskId, signalled: Boolean(controller) });
   }
@@ -175,158 +177,161 @@ export class ChatTaskAgent {
 
   async onAlarm(explicitTarget = null) {
     await this.onStart();
-    const target = explicitTarget || this.#nextPendingTask();
-    if (!target) return { processed: 0 };
-    const { actorId, taskId } = target;
-    let repository = this.deps.repository || null;
-    if (!repository && this.env?.CHAT_DB02_ENABLED === '1') {
-      try { repository = createDb02ChatRepository(this.env); } catch { repository = null; }
+    const target=explicitTarget||this.#nextPendingTask();
+    if(!target)return {processed:0};
+    const {actorId,taskId}=target;
+    if(this.activeControllers.has(taskId))return {processed:0,reason:'ACTIVE'};
+    const repository=this.deps.repository||(this.env?.CHAT_DB02_ENABLED==='1'?createDb02ChatRepository(this.env):null);
+    const provider=this.deps.modelProvider||createOpenAiResponsesAdapter({env:this.env});
+    const now=this.deps.now||Date.now;
+    if(!repository||!provider)throw Object.assign(Error('RUNTIME_MISCONFIGURED'),{code:'RUNTIME_MISCONFIGURED'});
+    const ownerId=this.deps.ownerId||crypto.randomUUID();
+    // One text-only round is bounded by the model hard maximum (10 minutes).
+    // A 15-minute DB02 fence covers the bounded round plus cleanup, unlike the
+    // former 60s lease that could expire during a perfectly healthy stream.
+    const claim=await repository.claimTask({actorId,taskId,ownerId,runtimeId:this.runtimeId,leaseMs:900000});
+    if(!claim?.claimed){
+      if(['TERMINAL','EXPIRED','UNKNOWN_OUTCOME','NOT_FOUND'].includes(claim?.reason))this.#purgeLocalTask(taskId);
+      else if(typeof this.ctx?.storage?.setAlarm==='function')await this.ctx.storage.setAlarm(now()+60000);
+      return {processed:0,reason:claim?.reason||'UNCLAIMED'};
     }
-    const modelProvider = this.deps.modelProvider || createOpenAiResponsesAdapter({ env: this.env });
-    const now = this.deps.now || Date.now;
-    if (!repository || !modelProvider) return { processed: 0, errorCode: 'RUNTIME_MISCONFIGURED' };
-
-    const ownerId = this.deps.ownerId || globalThis.crypto.randomUUID();
-    const claim = await repository.claimTask({ actorId, taskId, ownerId, runtimeId: this.runtimeId, leaseMs: 60000 });
-    if (!claim?.claimed) {
-      if (claim?.reason === 'TERMINAL' || claim?.reason === 'EXPIRED' || claim?.reason === 'UNKNOWN_OUTCOME') {
-        this.#purgeLocalTask(taskId);
+    const leaseEpoch=String(claim.leaseEpoch),task=claim.task,snap=task.snapshot||{};
+    const round=Math.max(1,(Number(task?.rounds)||0)+1);
+    const operationId=crypto.randomUUID(),requestId=crypto.randomUUID(),attemptId=crypto.randomUUID();
+    const ac=new AbortController();this.activeControllers.set(taskId,ac);
+    this.#saveLocalTask({taskId,actorId,roomId:task.roomId,state:'RUNNING',leaseEpoch,ownerId,submissionState:'NOT_SUBMITTED',attemptId,now:now()});
+    const fence={actorId,taskId,ownerId,leaseEpoch};
+    const batchSize=Math.max(1,Math.min(64,Number(this.deps.eventBatchSize||snap.eventBatchSize)||8));
+    let buffer=[],bufferBytes=0,admitted=false,submitted=false,actual=null,usage=null,settlementStarted=false;
+    const append=(type,payload)=>{const ev={type,payload};buffer.push(ev);bufferBytes+=new TextEncoder().encode(JSON.stringify(ev)).byteLength;};
+    const notify=()=>this.#broadcast({type:'events_available',taskId});
+    const flush=async()=>{
+      while(buffer.length){
+        const chunk=buffer.splice(0,batchSize);
+        await repository.appendEvents({...fence,events:chunk});
+        notify();
       }
-      return { processed: 0, reason: claim?.reason || 'UNCLAIMED' };
-    }
-
-    const leaseEpoch = String(claim.leaseEpoch);
-    const task = claim.task;
-    const round = Math.max(1, (Number(task?.rounds) || 0) + 1);
-    const operationId = globalThis.crypto.randomUUID();
-    const requestId = globalThis.crypto.randomUUID();
-    const attemptId = globalThis.crypto.randomUUID();
-    const abortController = new AbortController();
-    this.activeControllers.set(taskId, abortController);
-    this.#saveLocalTask({ taskId, actorId, roomId: task.roomId, state: 'RUNNING', leaseEpoch, ownerId, submissionState: 'NOT_SUBMITTED', attemptId, now: now() });
-
-    const batchSize = Math.max(1, Math.min(64, this.deps.eventBatchSize || 8));
-    const eventBuffer = [];
-    const flushEvents = async () => {
-      if (!eventBuffer.length) return;
-      const chunk = eventBuffer.splice(0, eventBuffer.length);
-      await repository.appendEvents({ actorId, taskId, ownerId, leaseEpoch, events: chunk });
-      this.#broadcast({ type: 'events_available', taskId });
+      bufferBytes=0;
     };
-
-    try {
-      // Never blindly re-submit a round whose prior submission state is SUBMITTED/UNKNOWN.
-      if (task.submissionState === 'SUBMITTED' || task.submissionState === 'UNKNOWN') {
-        await repository.transitionTask({ actorId, taskId, ownerId, leaseEpoch, toState: 'UNKNOWN_OUTCOME', errorCode: 'FAILOVER_BLOCKED_UNKNOWN_OUTCOME' });
-        eventBuffer.push({ type: 'error', payload: normalizeAiError('FAILOVER_BLOCKED_UNKNOWN_OUTCOME') });
-        await flushEvents();
-        this.#purgeLocalTask(taskId);
-        return { processed: 1, state: 'UNKNOWN_OUTCOME' };
+    const finalize=async(outcome,code=null)=>{
+      settlementStarted=true;
+      if(code)append('error',normalizeAiError(code,{submissionState:submitted?SUBMISSION_STATES.UNKNOWN:SUBMISSION_STATES.NOT_SUBMITTED}));
+      // Only trailing events enter the atomic finish RPC. Earlier deltas
+      // are flushed in bounded batches; SQL itself derives terminal status.
+      while(buffer.length>batchSize){
+        const chunk=buffer.splice(0,batchSize);await repository.appendEvents({...fence,events:chunk});
       }
-
-      const apiKey = claim.credentialRef
-        ? (typeof this.deps.decryptCredential === 'function'
-          ? await this.deps.decryptCredential(claim.credentialRef, { actorId, taskId })
-          : await openTaskCredential(this.env, claim.credentialRef, { actorId, taskId }))
-        : (this.env.OPENAI_API_KEY || this.env.O2_CHAT_WEB_KEY || null);
-      if (!apiKey) {
-        await repository.transitionTask({ actorId, taskId, ownerId, leaseEpoch, toState: 'FAILED', errorCode: 'API_KEY_REQUIRED' });
-        eventBuffer.push({ type: 'error', payload: normalizeAiError('API_KEY_REQUIRED') });
-        await flushEvents();
-        this.#purgeLocalTask(taskId);
-        return { processed: 1, state: 'FAILED' };
+      if(admitted){
+        const done=await repository.finishChatRound({...fence,round,outcome,usage,actualTokens:actual,errorCode:code,events:buffer});
+        if(done!==true)throw Object.assign(Error('CHAT_STORAGE_UNAVAILABLE'),{code:'CHAT_STORAGE_UNAVAILABLE'});
+      }else{
+        // No paid inference and no reservation exists. Publish diagnostic
+        // before transition, as terminal transition invalidates the fence.
+        await flush();
+        await repository.transitionTask({...fence,toState:outcome==='COMPLETE'?'COMPLETED':outcome,errorCode:code});
       }
-
-      const snap = task.snapshot || {};
-      const payload = {
-        model: snap.modelId || this.env.OPENAI_MODEL?.trim() || 'gpt-4o-mini',
-        input: snap.messages || [],
-        max_output_tokens: snap.effectiveLimits?.maxOutputTokens || 1024,
-      };
-      const admitted = await repository.beginChatRound({
-        actorId, taskId, ownerId, leaseEpoch, round, requestId, operationId, attemptId,
-        providerId: modelProvider.id || 'openai', runtimeId: this.runtimeId,
-        requestBytes: new TextEncoder().encode(JSON.stringify(payload)).byteLength,
-        reservedTokens: snap.reservedTokens || 0,
-        dailyQuota: snap.dailyQuota || 100000,
-        maxActive: snap.effectiveLimits?.maxActiveTasks || 4,
-      });
-      if (admitted?.decision !== 'OK') {
-        const code = admitted?.decision || 'AI_TASK_BUSY';
-        await repository.transitionTask({ actorId, taskId, ownerId, leaseEpoch, toState: 'FAILED', errorCode: code });
-        eventBuffer.push({ type: 'error', payload: normalizeAiError(code, { submissionState: SUBMISSION_STATES.NOT_SUBMITTED }) });
-        await flushEvents();
-        this.#purgeLocalTask(taskId);
-        return { processed: 1, state: 'FAILED', errorCode: code };
+      buffer=[];bufferBytes=0;notify();this.#purgeLocalTask(taskId);
+      return {processed:1,state:outcome==='COMPLETE'?'COMPLETED':outcome,...(code?{errorCode:code}:{})};
+    };
+    const error=(code)=>Object.assign(Error(code),{code});
+    const authorize=async()=>{
+      if(typeof this.deps.authorizeTask==='function')return this.deps.authorizeTask({actorId,taskId,snapshot:snap});
+      if(typeof snap.authSessionHash!=='string'||!(/^[a-f0-9]{64}$/).test(snap.authSessionHash))return false;
+      return (await storeFor(this.env).session(snap.authSessionHash))?.id===actorId;
+    };
+    try{
+      if(task.submissionState==='SUBMITTED'||task.submissionState==='UNKNOWN')return await finalize('UNKNOWN_OUTCOME','FAILOVER_BLOCKED_UNKNOWN_OUTCOME');
+      if(round!==1||snap.tools||!Array.isArray(snap.messages)||!snap.messages.length||snap.messages.some(m=>!['user','assistant'].includes(m?.role)||typeof m.content!=='string'))return await finalize('FAILED','CHAT_FOREGROUND_REQUIRED');
+      if(!await authorize())return await finalize('FAILED','AUTH_REQUIRED');
+      const apiKey=snap.isWeb===true?(this.env.OPENAI_API_KEY||this.env.O2_CHAT_WEB_KEY||null):
+        claim.credentialRef?(typeof this.deps.decryptCredential==='function'?await this.deps.decryptCredential(claim.credentialRef,{actorId,taskId}):await openTaskCredential(this.env,claim.credentialRef,{actorId,taskId})):null;
+      if(!apiKey)return await finalize('FAILED','API_KEY_REQUIRED');
+      const maxMs=Math.min(CHAT_POLICY.maxModelMs,Number(snap.effectiveLimits?.modelMs)||CHAT_POLICY.maxModelMs);
+      const expires=Date.parse(task.expiresAt);const remaining=Number.isFinite(expires)?expires-now():maxMs;
+      if(remaining<=0)return await finalize('FAILED','AI_TASK_TIMEOUT');
+      const signal=AbortSignal.any([ac.signal,AbortSignal.timeout(Math.max(1,Math.min(maxMs,remaining)))]);
+      const payload={model:snap.modelId,input:snap.messages,store:false,max_output_tokens:Math.min(CHAT_POLICY.unverifiedOutputCap,Math.max(1,Number(snap.effectiveLimits?.maxOutputTokens)||1024))};
+      let reserved=0,quota=null;
+      if(snap.isWeb===true){
+        quota=Number(snap.dailyQuota);
+        if(!Number.isSafeInteger(quota)||quota<1||typeof provider.countTokens!=='function')return await finalize('FAILED','MODEL_TOKEN_COUNT_UNAVAILABLE');
+        const used=await repository.chatUsage(actorId,signal);
+        const counted=await provider.countTokens({apiKey,payload:{model:payload.model,input:payload.input},signal});
+        if(counted?.ok!==true||counted.exact!==true)return await finalize('FAILED',counted?.code||'MODEL_TOKEN_COUNT_UNAVAILABLE');
+        const budget=computeReservationBudget({exactInputTokens:counted.inputTokens,maxOutputTokens:payload.max_output_tokens,remainingQuota:quota-used});
+        if(!budget.ok)return await finalize('FAILED',budget.code);
+        reserved=budget.reservedTokens;payload.max_output_tokens=budget.outputLimit;
       }
-
-      // Persist SUBMITTED intent BEFORE firing the external paid inference request.
-      await repository.markSubmitted({ actorId, taskId, ownerId, leaseEpoch, round, providerRequestId: null });
-      this.#saveLocalTask({ taskId, actorId, roomId: task.roomId, state: 'RUNNING', leaseEpoch, ownerId, submissionState: 'SUBMITTED', attemptId, now: now() });
-
-      const response = await modelProvider.generateStream({ apiKey, payload, signal: abortController.signal, idempotencyKey: operationId });
-      if (!response?.ok || !response.body) {
-        const norm = normalizeAiError(null, { httpStatus: response?.status || 503, stage: ERROR_STAGES.PROVIDER, submissionState: SUBMISSION_STATES.SUBMITTED });
-        await repository.finishChatRound({ actorId, taskId, ownerId, leaseEpoch, round, outcome: 'FAILED', usage: null, actualTokens: null, errorCode: norm.code });
-        eventBuffer.push({ type: 'error', payload: norm });
-        await flushEvents();
-        this.#purgeLocalTask(taskId);
-        return { processed: 1, state: 'FAILED', errorCode: norm.code };
+      signal.throwIfAborted();
+      const receipt=await repository.beginChatRound({...fence,round,requestId,operationId,attemptId,providerId:provider.id||'openai',runtimeId:this.runtimeId,requestBytes:new TextEncoder().encode(JSON.stringify(payload)).byteLength,reservedTokens:reserved,dailyQuota:quota||0,maxActive:Math.min(CHAT_POLICY.taskActivePerActor,Number(snap.effectiveLimits?.maxActiveTasks)||CHAT_POLICY.taskActivePerActor)});
+      if(receipt?.decision!=='OK')return await finalize('FAILED',receipt?.decision||'AI_TASK_BUSY');
+      admitted=true;
+      if(!await authorize()){actual=0;return await finalize('FAILED','AUTH_REQUIRED');}
+      signal.throwIfAborted();
+      // A mark may have committed even when the ACK was lost. From this
+      // point on use unknown-outcome settlement unless exact receipt exists.
+      submitted=true;
+      const marked=await repository.markSubmitted({...fence,round,providerRequestId:null},signal);
+      if(marked?.ok!==true)throw error('CHAT_STORAGE_UNAVAILABLE');
+      signal.throwIfAborted();
+      this.#saveLocalTask({taskId,actorId,roomId:task.roomId,state:'RUNNING',leaseEpoch,ownerId,submissionState:'SUBMITTED',attemptId,now:now()});
+      const response=await provider.generateStream({apiKey,payload,signal,idempotencyKey:operationId});
+      if(!response?.ok||!response.body){
+        await response?.body?.cancel?.().catch(()=>{});
+        const norm=classifyProviderHttpError(response?.status||503);
+        actual=response?.status>=400&&response.status<500&&response.status!==408?0:null;
+        return await finalize(actual===null?'UNKNOWN_OUTCOME':'FAILED',norm.code);
       }
-
-      const reader = response.body.getReader();
-      let usage = null;
-      let terminalSeen = false;
-      const decoder = createSseEventDecoder({
-        onEvent: (ev) => {
-          const delta = ev?.choices?.[0]?.delta?.content ?? ev?.delta;
-          if (typeof delta === 'string' && delta) {
-            eventBuffer.push({ type: 'delta', payload: { text: delta, round } });
-          }
-          if (ev?.type === 'response.completed' || ev?.choices?.[0]?.finish_reason === 'stop') {
-            terminalSeen = true;
-            if (ev?.response?.usage) usage = extractExactUsage(ev.response.usage);
-          }
-          if (ev?.usage) usage = extractExactUsage(ev.usage);
-        },
-      });
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          decoder.push(value);
-          if (eventBuffer.length >= batchSize) await flushEvents();
+      if(!response.headers?.get('content-type')?.includes('text/event-stream')){await response.body.cancel().catch(()=>{});return await finalize('UNKNOWN_OUTCOME','MODEL_RESPONSE_INVALID');}
+      let terminal=null,received=0,lastFlush=now();
+      const decoder=createSseEventDecoder({onEvent:ev=>{
+        if(terminal)throw error('STREAM_DUPLICATE_TERMINAL');
+        const delta=ev?.choices?.[0]?.delta?.content??(ev?.type==='response.output_text.delta'?ev.delta:null);
+        if(typeof delta==='string'&&delta){
+          // Keep each JSON payload below the DB's 64 KiB event constraint,
+          // even for escaped control characters and multibyte UTF-8.
+          let chunk='';for(const cp of delta){chunk+=cp;if(chunk.length>=8192){append('delta',{text:chunk,round});chunk='';}}
+          if(chunk)append('delta',{text:chunk,round});
         }
-        decoder.finish({ requireDone: !terminalSeen });
-      } finally {
-        try { reader.releaseLock(); } catch {}
+        if(['response.completed','response.failed','response.incomplete'].includes(ev?.type))terminal=ev;
+        if(ev?.type==='response.output_item.added'&&ev?.item?.type==='function_call')throw error('CHAT_FOREGROUND_REQUIRED');
+      }});
+      const reader=response.body.getReader();
+      try{
+        while(true){
+          signal.throwIfAborted();const {done,value}=await reader.read();if(done)break;
+          received+=value.byteLength;if(received>CHAT_POLICY.maxProviderStreamBytes)throw error('AI_STREAM_LIMIT');
+          decoder.push(value);
+          if(buffer.length>=batchSize||bufferBytes>=32768||now()-lastFlush>=Math.max(50,Number(snap.streamFlushIntervalMs)||250)){await flush();lastFlush=now();}
+        }
+        decoder.finish({requireDone:false});
+      }finally{try{await reader.cancel();}catch{}try{reader.releaseLock();}catch{}}
+      if(!terminal)return await finalize('UNKNOWN_OUTCOME','STREAM_INTERRUPTED');
+      usage=extractExactUsage(terminal.response?.usage,received);
+      actual=snap.isWeb===true?(usage.consistent?usage.total_tokens:null):0;
+      if(usage.consistent)append('usage',usage);
+      if(terminal.type!=='response.completed'||terminal.response?.status!=='completed'){
+        const classified=classifyTerminalFailure({terminal,usage});
+        return await finalize(actual===null?'UNKNOWN_OUTCOME':'FAILED',classified.code);
       }
-
-      if (usage) eventBuffer.push({ type: 'usage', payload: usage });
-      const actual = usage?.consistent ? usage.total_tokens : null;
-      const outcome = actual !== null || !snap.isWeb ? 'COMPLETE' : 'UNKNOWN_OUTCOME';
-      await repository.finishChatRound({
-        actorId, taskId, ownerId, leaseEpoch, round, outcome,
-        usage: usage || null, actualTokens: actual,
-        errorCode: outcome === 'UNKNOWN_OUTCOME' ? 'MODEL_USAGE_UNAVAILABLE' : null,
-      });
-      eventBuffer.push({ type: 'terminal', payload: { status: outcome === 'COMPLETE' ? 'COMPLETED' : 'UNKNOWN_OUTCOME', round } });
-      await flushEvents();
-      this.#purgeLocalTask(taskId);
-      return { processed: 1, state: outcome === 'COMPLETE' ? 'COMPLETED' : 'UNKNOWN_OUTCOME' };
-    } catch (err) {
-      const cancelled = abortController.signal.aborted || err?.code === 'CANCELLED';
-      const outcome = cancelled ? 'CANCELLED' : 'UNKNOWN_OUTCOME';
-      const code = cancelled ? 'CANCELLED' : (err?.code || 'UNKNOWN_OUTCOME');
-      try {
-        await repository.finishChatRound({ actorId, taskId, ownerId, leaseEpoch, round, outcome, usage: null, actualTokens: null, errorCode: code });
-        eventBuffer.push({ type: cancelled ? 'terminal' : 'error', payload: normalizeAiError(code, { submissionState: cancelled ? SUBMISSION_STATES.NOT_SUBMITTED : SUBMISSION_STATES.UNKNOWN }) });
-        await flushEvents();
-      } catch { /* DB02 fence or transient error already protects state */ }
-      this.#purgeLocalTask(taskId);
-      return { processed: 1, state: outcome, errorCode: code };
-    } finally {
-      this.activeControllers.delete(taskId);
-    }
+      if(terminal.response?.output?.some(x=>x.type==='function_call'))return await finalize(actual===null?'UNKNOWN_OUTCOME':'FAILED','CHAT_FOREGROUND_REQUIRED');
+      const validation=validateSettledUsage({usage,reservedTokens:reserved,isWeb:snap.isWeb===true});
+      if(!validation.ok)return await finalize(validation.outcome,validation.code);
+      if(usage.output_tokens!==null&&usage.output_tokens>payload.max_output_tokens)return await finalize('FAILED','AI_PROFILE_BUDGET_EXCEEDED');
+      actual=validation.actual;
+      return await finalize('COMPLETE');
+    }catch(err){
+      const code=ac.signal.aborted?'CANCELLED':(typeof err?.code==='string'?err.code:'UNKNOWN_OUTCOME');
+      // Never replay a submitted model. If settlement ACK is ambiguous retain
+      // the local wake; DB02 claim/sweep will fence the old attempt.
+      if(!settlementStarted){
+        try{
+          if(!submitted)actual=0;
+          return await finalize(submitted?'UNKNOWN_OUTCOME':ac.signal.aborted?'CANCELLED':'FAILED',code);
+        }catch{}
+      }
+      if(typeof this.ctx?.storage?.setAlarm==='function')await this.ctx.storage.setAlarm(now()+60000);
+      return {processed:1,state:'UNKNOWN_OUTCOME',errorCode:'CHAT_STORAGE_UNAVAILABLE'};
+    }finally{this.activeControllers.delete(taskId);}
   }
 }

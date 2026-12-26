@@ -188,27 +188,55 @@ export function createChatTransportClient({
     cancelTask: (taskId, s) => callJson({ op: 'task.cancel', taskId }, s),
     injectTask: ({ taskId, idempotencyKey, text }, s) => callJson({ op: 'task.inject', taskId, idempotencyKey, text }, s),
     // Read-only bounded reconnect loop with exponential backoff using afterSeq cursor.
-    async reconnectEvents({ taskId, afterSeq = 0, limit = 100, onEvents = () => {}, onSnapshotNeeded = () => {}, signal: callSignal = signal }) {
+    async reconnectEvents({ taskId, afterSeq = 0, limit = 100, maxPages = 8, onEvents = () => {}, onSnapshotNeeded = () => {}, signal: callSignal = signal }) {
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw makeTransportError('CHAT_EVENT_CURSOR_INVALID');
       let cursor = afterSeq;
-      let attempts = 0;
-      while (!callSignal?.aborted) {
+      let attempts = 0, pages = 0;
+      const cap = Math.max(1, Math.min(32, Number.isSafeInteger(maxPages) ? maxPages : 8));
+      while (!callSignal?.aborted && pages < cap) {
+        let page;
         try {
-          const page = await callJson({ op: 'task.events', taskId, afterSeq: cursor, limit }, callSignal);
+          page = await callJson({ op: 'task.events', taskId, afterSeq: cursor, limit }, callSignal);
           attempts = 0;
-          if (page?.requiresSnapshot) onSnapshotNeeded(page);
-          if (Array.isArray(page?.events) && page.events.length) {
-            onEvents(page.events);
-            cursor = Number.isSafeInteger(page.nextSeq) ? page.nextSeq : cursor;
-          }
-          if (page?.terminal || !page?.hasMore) return { nextSeq: cursor, status: page?.status || null, terminal: Boolean(page?.terminal) };
         } catch (err) {
           if (callSignal?.aborted || attempts >= maxReconnectAttempts) throw err;
           attempts++;
           const delay = Math.min(4000, baseBackoffMs * (2 ** (attempts - 1)));
           await sleep(delay, callSignal);
+          continue;
         }
+        // Validate the whole page before applying any event; a corrupt, foreign,
+        // truncated or missing page cannot advance the persisted transcript.
+        if (page?.taskId !== taskId || !Array.isArray(page.events) || typeof page.hasMore !== 'boolean')
+          throw makeTransportError('CHAT_EVENT_PAGE_INVALID');
+        const next = [];
+        let nextSeq = cursor;
+        let gap = Boolean(page.requiresSnapshot || page.gapDetected);
+        for (const event of page.events) {
+          if (event?.taskId !== taskId || !Number.isSafeInteger(event.seq) || event.seq < 1)
+            throw makeTransportError('CHAT_EVENT_PAGE_INVALID');
+          if (event.seq <= nextSeq) continue;
+          if (event.seq !== nextSeq + 1) gap = true;
+          next.push(event);
+          nextSeq = event.seq;
+        }
+        const authoritativeSeq = Number(page.lastEventSeq ?? page.nextSeq);
+        if (!Number.isSafeInteger(authoritativeSeq) || authoritativeSeq < nextSeq ||
+            (page.hasMore ? !next.length || authoritativeSeq <= nextSeq : authoritativeSeq !== nextSeq)) gap = true;
+        if (gap) {
+          await onSnapshotNeeded(page);
+          return { nextSeq: cursor, status: page.status || null, terminal: false, requiresSnapshot: true, hasMore: false };
+        }
+        if (callSignal?.aborted) break;
+        if (next.length) await onEvents(next);
+        cursor = nextSeq;
+        pages++;
+        // Terminal state describes the task, not the page. Drain remaining
+        // events first, including the final delta, usage and terminal receipt.
+        if (!page.hasMore) return { nextSeq: cursor, status: page.status || null, terminal: Boolean(page.terminal), hasMore: false };
       }
-      return { nextSeq: cursor, status: null, terminal: false };
+      return { nextSeq: cursor, status: null, terminal: false, hasMore: !callSignal?.aborted };
+
     },
   });
 }

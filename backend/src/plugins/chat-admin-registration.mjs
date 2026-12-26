@@ -306,7 +306,7 @@ export function ensureChatAdminCatalogs(env, catalogs) {
   return handle;
 }
 
-export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.now } = {}) {
+export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.now, requireAuthoritative = false } = {}) {
   if (!catalogs?.parameters?.listParameters) return DEFAULT_CHAT_EFFECTIVE_CONFIG;
   ensureChatAdminCatalogs(env, catalogs);
   const ts = now();
@@ -324,6 +324,7 @@ export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.
     configCacheByCatalog.set(catalogs, { loadedAt: ts, config });
     return config;
   } catch {
+    if(requireAuthoritative && (!cached || ts-cached.loadedAt>60000))throw Object.assign(Error('CHAT_STORAGE_UNAVAILABLE'),{code:'CHAT_STORAGE_UNAVAILABLE'});
     return cached?.config || DEFAULT_CHAT_EFFECTIVE_CONFIG;
   }
 }

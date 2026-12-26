@@ -124,7 +124,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,expectedSchemaVersion.DB02]},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
@@ -238,6 +238,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         beginRound:{name:'chat.round.begin',tenant:false},
         markSubmitted:{name:'chat.round.submit',tenant:false},
         finishRound:{name:'chat.round.finish',tenant:false},
+        finishRoundEvents:{name:'chat.round.finish.events',tenant:false},
         transitionTask:{name:'chat.transition',tenant:false},
         cancelTask:{name:'chat.cancel',tenant:false},
         readTask:{name:'chat.read',tenant:false},
@@ -256,6 +257,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         beginRound:(a,s)=>tracked(()=>port.beginRound([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.requestId,a.operationId,a.attemptId,a.providerId||'openai',a.runtimeId??null,String(a.requestBytes??0),String(a.reservedTokens??0),String(a.dailyQuota??0),a.maxActive??4],joinedSignal(s))),
         markSubmitted:(a,s)=>tracked(()=>port.markSubmitted([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.providerRequestId??null],joinedSignal(s))),
         finishRound:(a,s)=>tracked(()=>port.finishRound([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.outcome,a.usage?JSON.stringify(a.usage):null,a.actualTokens===null||a.actualTokens===undefined?null:String(a.actualTokens),a.errorCode??null],joinedSignal(s))),
+        finishRoundEvents:(a,s)=>tracked(()=>port.finishRoundEvents([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.outcome,a.usage?JSON.stringify(a.usage):null,a.actualTokens===null||a.actualTokens===undefined?null:String(a.actualTokens),a.errorCode??null,JSON.stringify(a.events||[])],joinedSignal(s))),
         transitionTask:(a,s)=>tracked(()=>port.transitionTask([stateInstance,a.actorId,a.taskId,a.ownerId??null,a.leaseEpoch===null||a.leaseEpoch===undefined?null:String(a.leaseEpoch),a.toState,a.errorCode??null],joinedSignal(s))),
         cancelTask:(a,s)=>tracked(()=>port.cancelTask([stateInstance,a.actorId,a.taskId],joinedSignal(s))),
         readTask:(a,s)=>tracked(()=>port.readTask([stateInstance,a.actorId,a.taskId],joinedSignal(s))),
