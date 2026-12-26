@@ -385,6 +385,49 @@ async function ensureExtensionWorkspace(){
       return permissionWorkspace.executeWps(command,extra);
      },
     },
+    chatAiHooks:{
+     createServices:async({actorId:scopeActor,audit:extAudit})=>{
+      const [{openChatStore},{createChatService},{createChatTransportClient},{resolveProfile}]=await Promise.all([
+       import('/assets/chat/storage.mjs'),
+       import('/assets/chat/chat-service.mjs'),
+       import('/assets/chat/ai-transport.mjs'),
+       import('/assets/core/ai-profile.mjs'),
+      ]);
+      let cachedStore=null;
+      const getStore=async()=>cachedStore||(cachedStore=await openChatStore(scopeActor));
+      const storeProxy={
+       list:async()=>{const s=await getStore();const rows=await s.summaries();return Array.isArray(rows)?rows.map(r=>({id:r.id,name:r.title||'',updatedAt:r.time??null,hasActiveTask:r.taskStatus==='RUNNING'})):[];},
+       get:async id=>{const s=await getStore();const res=await s.read(id);return res?.room||res||null;},
+       file:async(id,f)=>(await getStore()).file(id,f),
+       save:async room=>{
+        const s=await getStore();
+        const lease=await s.claim?.(room.id,{waitMs:1500});
+        if(!lease)throw Object.assign(Error('CHAT_ROOM_BUSY'),{code:'CHAT_ROOM_BUSY'});
+        try{return await s.save(room,{keepActive:true});}finally{s.release?.(room.id);}
+       },
+       remove:async id=>(await getStore()).remove?.([id],{requireUnclaimed:true}),
+      };
+      const transport=createChatTransportClient({baseUrl:'/api/v1/chat'});
+      const chatService=createChatService({store:storeProxy,actorId:scopeActor,audit:extAudit});
+      const aiService={
+       submitTask:async(payload,{signal})=>transport.submitTask({...payload,model:'web',background:true},signal),
+       taskStatus:async({taskId},{signal})=>transport.taskStatus(taskId,signal),
+       pauseTask:async({taskId},{signal})=>transport.pauseTask(taskId,signal),
+       resumeTask:async({taskId},{signal})=>transport.resumeTask(taskId,signal),
+       cancelTask:async({taskId},{signal})=>transport.cancelTask(taskId,signal),
+       injectTask:async(payload,{signal})=>transport.injectTask(payload,signal),
+       taskEvents:async(payload,{signal})=>transport.taskEvents(payload,signal),
+       taskResult:async({taskId},{signal})=>transport.taskStatus(taskId,signal),
+       listModels:async()=>({models:[{id:'web',provider:'openai',capabilities:{exactTokenCount:true,stream:true,tools:true}}]}),
+       modelCapabilities:async({modelId})=>({modelId,exactTokenCount:modelId==='web',stream:true,tools:true}),
+       verifyModel:async({modelId,model},{signal})=>{const r=await chatRequest({op:'verify',model:model||'web',modelId},signal);const j=await r.json();if(!r.ok)throw Object.assign(Error(j.error?.code||'MODEL_VERIFY_FAILED'),{code:j.error?.code||'MODEL_VERIFY_FAILED'});return j.output;},
+       resolveProfile:async({profileLevel})=>resolveProfile(profileLevel||'L0'),
+       readUsage:async({limit},{signal})=>transport.taskEvents({taskId:'usage-summary',limit:limit||20},signal).catch(()=>({items:[]})),
+       readQuota:async({signal})=>{const r=await chatRequest({op:'quota',model:'web'},signal);const j=await r.json();if(!r.ok)throw Object.assign(Error('QUOTA_UNAVAILABLE'),{code:'QUOTA_UNAVAILABLE'});return j.output;},
+      };
+      return {chatService,aiService};
+     },
+    },
     onSidebarChange:entries=>{if(live())renderExtensionModuleNav(entries);},
    });
    if(!live()){mounted.dispose();return null;}

@@ -1,37 +1,34 @@
 import {CHAT_POLICY,assertRequestSize} from "../../core/ai-profile.mjs";
+import {createSseEventDecoder} from "../ai-transport.mjs";
 const fail=(code,diagnostic=null)=>Object.assign(Error(code),{code,...(diagnostic?{diagnostic}:{})});
 export async function* streamResponse(response,signal){
  if(!response.ok){let code='API_ERROR',diagnostic=null;try{const body=await response.json();code=(typeof body?.error==='string'&&/^[A-Z][A-Z0-9_]{0,63}$/.test(body.error)?body.error:body?.error?.code)||code;diagnostic=body?.error?.diagnostic??null}catch{}if(diagnostic?.network_search_usage){const {network_search_usage,...rest}=diagnostic;yield {networkSearchUsage:network_search_usage};diagnostic=rest;}throw fail(code,diagnostic)}
  if(!response.body)throw fail('EMPTY_STREAM');
- const reader=response.body.getReader(),decoder=new TextDecoder();let buffer='',done=false;
+ const reader=response.body.getReader();
+ const decoder=createSseEventDecoder({maxEventBytes:CHAT_POLICY.maxProviderEventBytes});
  const abort=()=>{void reader.cancel(signal.reason).catch(()=>{})};
  signal?.addEventListener('abort',abort,{once:true});
- const parseLine=raw=>{
-  const line=raw.trim();
-  if(!line.startsWith('data:'))return {done:false,event:null};
-  const data=line.slice(5).trim();
-  if(data==='[DONE]')return {done:true,event:null};
-  if(!data)return {done:false,event:null};
-  let event;
-  try{event=JSON.parse(data)}catch{throw fail('MODEL_STREAM_INVALID_JSON',{stage:'SSE_PARSE',retryable:false,hint:'Received malformed JSON in stream.'})}
-  if(event?.error)throw fail(event.error.code||'PROVIDER_ERROR',event.error.diagnostic??null);
-  return {done:false,event};
+ const remap=e=>{
+  if(e?.code==='STREAM_MALFORMED')return fail('MODEL_STREAM_INVALID_JSON',e.diagnostic??{stage:'SSE_PARSE',retryable:false,hint:'Received malformed JSON in stream.'});
+  if(e?.code==='STREAM_INTERRUPTED')return fail('STREAM_INTERRUPTED',e.diagnostic??{stage:'SSE_STREAM',retryable:true,hint:'Stream ended before completion marker.'});
+  return e;
  };
  try{
-  while(true){signal?.throwIfAborted();const chunk=await reader.read();signal?.throwIfAborted();if(chunk.done)break;
-   buffer+=decoder.decode(chunk.value,{stream:true});if(buffer.length>CHAT_POLICY.maxProviderEventBytes)throw fail('STREAM_LIMIT');
-   let i;while((i=buffer.indexOf('\n'))>=0){const line=buffer.slice(0,i);buffer=buffer.slice(i+1);const parsed=parseLine(line);if(parsed.done){done=true;break}if(parsed.event)yield parsed.event}
-   if(done)break;
+  while(true){
+   signal?.throwIfAborted();
+   const chunk=await reader.read();
+   signal?.throwIfAborted();
+   if(chunk.done)break;
+   let events;
+   try{events=decoder.push(chunk.value);}catch(e){throw remap(e);}
+   for(const event of events)yield event;
+   if(decoder.isDone)break;
   }
-  if(!done){
-   buffer+=decoder.decode();
-   if(buffer.trim()){
-    const parsed=parseLine(buffer);
-    if(parsed.done)done=true;
-    else if(parsed.event)yield parsed.event;
-   }
+  if(!decoder.isDone){
+   let tail;
+   try{tail=decoder.finish({requireDone:true});}catch(e){throw remap(e);}
+   for(const event of tail)yield event;
   }
-  if(!done)throw fail('STREAM_INTERRUPTED',{stage:'SSE_STREAM',retryable:true,hint:'Stream ended before completion marker.'});
  }finally{signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
 export const usageOf=u=>({input:u.prompt_tokens,output:u.completion_tokens,cached:u.prompt_tokens_details?.cached_tokens??null,reasoning:u.output_tokens_details?.reasoning_tokens??null,total:u.total_tokens??null});

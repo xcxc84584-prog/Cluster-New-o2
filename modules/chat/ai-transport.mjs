@@ -1,0 +1,212 @@
+// Transport & hardened SSE framing contract shared by legacy streaming and
+// 4-layer detached background task submit/status/events/control APIs (PRD 10, 40).
+// Pure ESM: safe in browsers, Workers, Durable Objects, and Node.js 22.
+
+import { CHAT_POLICY } from '../core/ai-profile.mjs';
+import { normalizeAiError, ERROR_STAGES, SUBMISSION_STATES } from './ai-error-contract.mjs';
+
+const makeTransportError = (code, hint, submissionState = SUBMISSION_STATES.UNKNOWN) => {
+  const norm = normalizeAiError(code, { stage: ERROR_STAGES.STREAM, submissionState, diagnostic: hint });
+  return Object.assign(Error(norm.code), {
+    code: norm.code,
+    diagnostic: {
+      stage: norm.stage,
+      retryable: norm.retryable,
+      submission_state: norm.submissionState,
+      hint: norm.diagnostic,
+    },
+  });
+};
+
+// Hardened SSE event decoder:
+// - UTF-8 multibyte character splits across chunks (TextDecoder { stream: true })
+// - CRLF / LF line endings and multiline `data:` blocks
+// - Malformed JSON rejection (never swallowed)
+// - Duplicate terminal event rejection
+// - Truncated stream detection (must see [DONE] or explicit finish marker)
+export function createSseEventDecoder({
+  maxEventBytes = CHAT_POLICY.maxProviderEventBytes,
+  onEvent = null,
+  onDone = null,
+  onError = null,
+} = {}) {
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let buffer = '';
+  let dataLines = [];
+  let done = false;
+  let terminalSeen = false;
+  let failed = false;
+
+  const emitError = (err) => {
+    failed = true;
+    if (typeof onError === 'function') onError(err);
+    throw err;
+  };
+
+  const dispatchFrame = (emitted) => {
+    if (!dataLines.length) return;
+    const raw = dataLines.join('\n').trim();
+    dataLines = [];
+    if (!raw) return;
+    if (raw === '[DONE]') {
+      done = true;
+      if (typeof onDone === 'function') onDone();
+      return;
+    }
+    let event;
+    try {
+      event = JSON.parse(raw);
+    } catch {
+      emitError(makeTransportError('STREAM_MALFORMED', 'Received malformed JSON in SSE frame.'));
+    }
+    if (event?.error) {
+      const code = typeof event.error === 'string' ? event.error : (event.error.code || 'MODEL_PROVIDER_FAILED');
+      const err = Object.assign(Error(code), {
+        code,
+        diagnostic: event.error.diagnostic ?? null,
+      });
+      failed = true;
+      if (typeof onError === 'function') onError(err);
+      throw err;
+    }
+    const isTerminal = event?.choices?.[0]?.finish_reason != null || event?.type === 'terminal';
+    if (isTerminal) {
+      if (terminalSeen) {
+        emitError(makeTransportError('STREAM_DUPLICATE_TERMINAL', 'Duplicate terminal event received in stream.', SUBMISSION_STATES.SUBMITTED));
+      }
+      terminalSeen = true;
+    }
+    emitted.push(event);
+    if (typeof onEvent === 'function') onEvent(event);
+  };
+
+  const processLine = (rawLine, emitted) => {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (line === '') {
+      dispatchFrame(emitted);
+      return;
+    }
+    if (line.startsWith(':')) return; // SSE comment / keepalive
+    if (line.startsWith('data:')) {
+      const value = line.slice(5);
+      dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
+    }
+    // Note: ignore event:/id:/retry: metadata lines cleanly without breaking multiline data.
+  };
+
+  return Object.freeze({
+    push(chunk) {
+      if (failed || done) return [];
+      const emitted = [];
+      buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
+      if (buffer.length > maxEventBytes) {
+        emitError(makeTransportError('STREAM_LIMIT', 'SSE buffer exceeded maxProviderEventBytes.'));
+      }
+      let idx;
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 1);
+        processLine(line, emitted);
+        if (done) break;
+      }
+      return emitted;
+    },
+    finish({ requireDone = true } = {}) {
+      if (failed) return [];
+      const emitted = [];
+      if (!done) {
+        buffer += decoder.decode();
+        if (buffer.length > 0) {
+          processLine(buffer, emitted);
+          buffer = '';
+        }
+        if (dataLines.length && !done) {
+          dispatchFrame(emitted);
+        }
+      }
+      if (requireDone && !done) {
+        emitError(makeTransportError('STREAM_INTERRUPTED', 'Stream ended before completion marker.'));
+      }
+      return emitted;
+    },
+    get isDone() { return done; },
+    get hasTerminal() { return terminalSeen; },
+  });
+}
+
+const defaultSleep = (ms, signal) => new Promise((resolve, reject) => {
+  if (signal?.aborted) { reject(signal.reason || Object.assign(Error('CANCELLED'), { code: 'CANCELLED' })); return; }
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, ms);
+  const onAbort = () => { clearTimeout(timer); reject(signal.reason || Object.assign(Error('CANCELLED'), { code: 'CANCELLED' })); };
+  signal?.addEventListener('abort', onAbort, { once: true });
+});
+
+export function createChatTransportClient({
+  fetchImpl = globalThis.fetch,
+  baseUrl = '/api/v1/chat',
+  signal = undefined,
+  sleep = defaultSleep,
+  maxReconnectAttempts = 3,
+  baseBackoffMs = 250,
+} = {}) {
+  const callJson = async (body, callSignal = signal) => {
+    const res = await fetchImpl(baseUrl, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: callSignal,
+    });
+    const json = await res.json().catch(() => null);
+    if (!res.ok) {
+      const errCode = typeof json?.error === 'string' ? json.error : (json?.error?.code || 'API_ERROR');
+      const norm = normalizeAiError(errCode, { httpStatus: res.status, diagnostic: json?.error?.diagnostic?.hint });
+      throw Object.assign(Error(norm.code), { code: norm.code, diagnostic: json?.error?.diagnostic ?? norm, status: res.status });
+    }
+    return json?.output ?? json;
+  };
+
+  return Object.freeze({
+    // Legacy streaming submission (preserves full backward compatibility)
+    async stream(body, callSignal = signal) {
+      return fetchImpl(baseUrl, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...body, op: 'stream' }),
+        signal: callSignal,
+      });
+    },
+    // 4-layer background task operations (Request / Buffer / Response)
+    submitTask: (payload, s) => callJson({ ...payload, op: 'task.submit' }, s),
+    taskStatus: (taskId, s) => callJson({ op: 'task.status', taskId }, s),
+    taskEvents: ({ taskId, afterSeq = 0, limit = 100 }, s) => callJson({ op: 'task.events', taskId, afterSeq, limit }, s),
+    pauseTask: (taskId, s) => callJson({ op: 'task.pause', taskId }, s),
+    resumeTask: (taskId, s) => callJson({ op: 'task.resume', taskId }, s),
+    cancelTask: (taskId, s) => callJson({ op: 'task.cancel', taskId }, s),
+    injectTask: ({ taskId, idempotencyKey, text }, s) => callJson({ op: 'task.inject', taskId, idempotencyKey, text }, s),
+    // Read-only bounded reconnect loop with exponential backoff using afterSeq cursor.
+    async reconnectEvents({ taskId, afterSeq = 0, limit = 100, onEvents = () => {}, onSnapshotNeeded = () => {}, signal: callSignal = signal }) {
+      let cursor = afterSeq;
+      let attempts = 0;
+      while (!callSignal?.aborted) {
+        try {
+          const page = await callJson({ op: 'task.events', taskId, afterSeq: cursor, limit }, callSignal);
+          attempts = 0;
+          if (page?.requiresSnapshot) onSnapshotNeeded(page);
+          if (Array.isArray(page?.events) && page.events.length) {
+            onEvents(page.events);
+            cursor = Number.isSafeInteger(page.nextSeq) ? page.nextSeq : cursor;
+          }
+          if (page?.terminal || !page?.hasMore) return { nextSeq: cursor, status: page?.status || null, terminal: Boolean(page?.terminal) };
+        } catch (err) {
+          if (callSignal?.aborted || attempts >= maxReconnectAttempts) throw err;
+          attempts++;
+          const delay = Math.min(4000, baseBackoffMs * (2 ** (attempts - 1)));
+          await sleep(delay, callSignal);
+        }
+      }
+      return { nextSeq: cursor, status: null, terminal: false };
+    },
+  });
+}

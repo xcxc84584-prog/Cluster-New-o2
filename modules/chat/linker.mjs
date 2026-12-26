@@ -8,9 +8,10 @@ import {invokeWPSTool,describeCall,toolFailure,toolSignature,confirmedToolFailur
 import {createActivityThrottle,normalizeToolActivity} from './tool-activity.mjs';
 import {sanitizeStreamDiagnostic} from '../imagine/stream-diagnostic.mjs';
 import {sanitizeCollabBudgetDiagnostic} from '../core/execution-contract.mjs';
+const clockNow=()=>globalThis.performance?.now?globalThis.performance.now():Date.now();
 export function createChatLinker({request,tool,audit=()=>true}){
- return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null,renewableScope=false,hasLiveInjection=()=>false,drainLiveInjection=async()=>null,onLiveInjectionState=()=>{},isPauseRequested=()=>false,onCollabSync=null}){
-  const source='modules/chat/linker.mjs',started=performance.now(),seen=new Set(),repeats=new Map(),failedTools=new Map(),imageTaskFaults=new Map(),activityThrottle=createActivityThrottle();
+ return Object.freeze({async run({messages,config,signal:userSignal,runId,emit,publish,getOutput,artifact,plugin=null,snapshot=null,resume=null,checkpoint=async()=>{},beforeToolRound=()=>true,readAttachment=null,renewableScope=false,hasLiveInjection=()=>false,drainLiveInjection=async()=>null,onLiveInjectionState=()=>{},isPauseRequested=()=>false,onCollabSync=null,backgroundMode=false,onForegroundToolRequired=null}){
+  const source='modules/chat/linker.mjs',started=clockNow(),seen=new Set(),repeats=new Map(),failedTools=new Map(),imageTaskFaults=new Map(),activityThrottle=createActivityThrottle();
   const limits=snapshot?.effectiveLimits||resolveProfile(config.profileLevel).limits;
   const timer=renewableScope?null:AbortSignal.timeout(snapshot?Math.max(1,remainingMs(snapshot)):limits.taskMs);
   const signal=timer?AbortSignal.any([userSignal,timer]):userSignal;
@@ -45,7 +46,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
   let reviewImage=null,pendingBatchId=null,pendingBatchAcked=false,pendingBatchCount=0;
   const pendingToolRound=resume?.status==='TOOL_READY';
   const receipts=resume?.receipts?.slice()||[];let operation=null,phase='STARTED';
-  const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(performance.now()-started)})};
+  const checkpointState=async(status,extra={})=>{phase=status;return checkpoint({status,operation,receipts:receipts.slice(),meter:{...meter},...extra,elapsedMs:snapshot?Math.max(0,Date.now()-Date.parse(snapshot.createdAt)):Math.round(clockNow()-started)})};
   const safeEmit=event=>{try{emit(event);}catch{}};
   const markBatchState=(batchId,status,errorCode=null,count=null)=>{
    if(!batchId)return;
@@ -87,11 +88,11 @@ export function createChatLinker({request,tool,audit=()=>true}){
     meter.inputTokens=null;meter.outputTokens=null;meter.totalTokens=null;
    }
   };
-  const log=(task,status,error=null,diagnostic=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter},...(diagnostic?{budget_diagnostic:sanitizeCollabBudgetDiagnostic(diagnostic)}:{})},duration_ms:Math.round(performance.now()-started)});
+  const log=(task,status,error=null,diagnostic=null)=>audit({plugin_id:'chat',task_id:task,chain_id:CHAT_POLICY.chainId,chain_run_id:runId,category:'EC',event_type:task==='chain'?(status==='STARTED'?'CHAIN_START':status==='CANCELLED'?'CANCEL':'CHAIN_END'):status==='STARTED'?'TASK_START':'TASK_END',status,error_code:error,message:task+' '+status,attributes:{source,profile_level:snapshot?.profileLevel||config.profileLevel,profile_version:snapshot?.profileVersion,effective_limits:limits,resource_usage:{...meter},...(diagnostic?{budget_diagnostic:sanitizeCollabBudgetDiagnostic(diagnostic)}:{})},duration_ms:Math.round(clockNow()-started)});
   try{
    const resumeInvalid=resume&&(
     !snapshot||
-    !['ROUND_READY','TOOL_READY','PAUSED'].includes(resume.status)||
+    !['ROUND_READY','TOOL_READY','PAUSED','WAITING_FOREGROUND'].includes(resume.status)||
     !Array.isArray(resume.history)||
     !Array.isArray(resume.contexts)||
     resume.contexts.length!==meter.rounds||
@@ -162,8 +163,8 @@ export function createChatLinker({request,tool,audit=()=>true}){
       const next=transient?{...body,pdfReviewImage:transient}:body;
       meter.requestBytes+=byteSize(JSON.stringify({...next,actorId:snapshot?.actorId||''}));return request(next,sig);
      },config,history,toolsAllowed,modelSignal,contexts,snapshot,round+1,plugin?{imagine:true,web:true}:null);
-     let roundUsage=null,roundOutputLimit=null,roundError=null;const modelStarted=performance.now();
-     try{for await(const e of response.events){if(pendingBatchId&&!pendingBatchAcked){pendingBatchAcked=true;markBatchState(pendingBatchId,'ACKNOWLEDGED');}if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit,nativeWebSearch,networkSearchUsage}=response.consume(e);if(networkSearchUsage)await emit({type:'networkSearchUsage',data:networkSearchUsage});if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(nativeWebSearch){if(Number.isSafeInteger(nativeWebSearch.web_search_calls)&&nativeWebSearch.web_search_calls>0)meter.nativeWebSearchCalls=(meter.nativeWebSearchCalls||0)+nativeWebSearch.web_search_calls;emit({type:'nativeWebSearch',data:nativeWebSearch});}if(usage){roundUsage=usage;emit({type:'usage',usage,model,round:meter.rounds});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(performance.now()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
+     let roundUsage=null,roundOutputLimit=null,roundError=null;const modelStarted=clockNow();
+     try{for await(const e of response.events){if(pendingBatchId&&!pendingBatchAcked){pendingBatchAcked=true;markBatchState(pendingBatchId,'ACKNOWLEDGED');}if(e.pdfVisionAvailable===true)supportsReview=true;const {part,usage,model,snapshot:confirmed,requestOutputLimit,nativeWebSearch,networkSearchUsage}=response.consume(e);if(networkSearchUsage)await emit({type:'networkSearchUsage',data:networkSearchUsage});if(requestOutputLimit!==null)roundOutputLimit=requestOutputLimit;if(confirmed)emit({type:'snapshot',snapshot:confirmed});if(part)emit({type:'delta',text:part});if(nativeWebSearch){if(Number.isSafeInteger(nativeWebSearch.web_search_calls)&&nativeWebSearch.web_search_calls>0)meter.nativeWebSearchCalls=(meter.nativeWebSearchCalls||0)+nativeWebSearch.web_search_calls;emit({type:'nativeWebSearch',data:nativeWebSearch});}if(usage){roundUsage=usage;emit({type:'usage',usage,model,round:meter.rounds});audit({plugin_id:'ai-chat-interface',task_id:'provider.usage',chain_run_id:runId,category:'PERF',event_type:'MODEL_USAGE',status:'SUCCESS',message:'Provider usage received.',duration_ms:Math.round(clockNow()-modelStarted),attributes:{source:'modules/chat/ai-chat-interface/task.mjs',unit:'ms',sample_count:1,measurement:'model_stream',request_output_token_limit:roundOutputLimit,input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached,reasoning_tokens:usage.reasoning,total_tokens:usage.total}})}}
      }catch(err){roundError=err;throw err;}finally{if(roundUsage)addUsage(roundUsage);else recordMissingUsage(roundError);}
      const result=response.result();
      if(pendingBatchId){const adopted=pendingBatchId,count=pendingBatchCount||1;pendingBatchId=null;pendingBatchCount=0;pendingBatchAcked=false;markBatchState(adopted,'ADOPTED',null,count);}
@@ -184,6 +185,16 @@ export function createChatLinker({request,tool,audit=()=>true}){
      await checkpointState('TOOL_READY',{history:structuredClone(history),contexts:structuredClone(contexts),supportsReview});
      log('checkpoint','SUCCESS');
      return {paused:true};
+    }
+    if(backgroundMode){
+     const fgRequired=calls.filter(c=>['wps','lps','vli','mcp','artifact_cli','imagine_cli'].includes(c.function?.name)||!plugin);
+     if(fgRequired.length){
+      const pendingCalls=fgRequired.map(c=>({id:c.id,name:c.function?.name||'tool'}));
+      await checkpointState('WAITING_FOREGROUND',{history:structuredClone(history),contexts:structuredClone(contexts),supportsReview,pendingCalls});
+      safeEmit({type:'progress',event:'waiting_foreground',calls:pendingCalls});
+      if(typeof onForegroundToolRequired==='function'){try{await onForegroundToolRequired({runId,calls:pendingCalls});}catch{}}
+      return {paused:true,waitingForeground:true,reason:'WAITING_FOREGROUND',pendingCalls};
+     }
     }
     safeEmit({type:'progress',event:'tools_planned',round:meter.rounds,calls:calls.map(c=>({id:c.id,op:c.function?.name||'tool'}))});
     let pausedDuringTools=false;
@@ -208,7 +219,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
      await checkpointState('TOOL_PENDING');
      let result;
      if(call.function?.name==='artifact_cli'){
-      const started=performance.now(),id=call.id;
+      const started=clockNow(),id=call.id;
       let args;try{args=JSON.parse(call.function.arguments)}catch{}
        const match=typeof args?.command==='string'?args.command.match(/^artifact (md|pdf|text) (create|read-range|read|inspect|write|append|patch|validate|commit|export|delete|compose|render|repair|check|review-page|template)\b/):null;
        const action=match?.[2];
@@ -235,9 +246,9 @@ export function createChatLinker({request,tool,audit=()=>true}){
        }
       }
       const cancelled=result.error?.code==='ARTIFACT_CANCELLED'||signal?.aborted;
-      emitArtifact({intermediate:false,...(cancelled&&match?.[1]==='pdf'?{phase:'PDF_CANCELLED',done:undefined,total:undefined}:{}),state:cancelled?'stopped':result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(performance.now()-started)});
+      emitArtifact({intermediate:false,...(cancelled&&match?.[1]==='pdf'?{phase:'PDF_CANCELLED',done:undefined,total:undefined}:{}),state:cancelled?'stopped':result.status==='SUCCESS'?'done':'error',status:result.status,error:result.error?.code,durationMs:Math.round(clockNow()-started)});
      }else if(route.descriptor?.plugin||route.error?.plugin||call.function?.name==='imagine_cli'||call.function?.name==='web_cli'){
-      const started=performance.now(),id=call.id,d=route.descriptor;
+      const started=clockNow(),id=call.id,d=route.descriptor;
       const pluginName=d?.plugin||route.error?.plugin||(call.function.name==='imagine_cli'?'imagine':'web'),action=d?.action||'run';
       const op=d?.op||'USE';
       const emitPlugin=data=>{
@@ -275,7 +286,7 @@ export function createChatLinker({request,tool,audit=()=>true}){
        if(result?.error?.stage==='PREFLIGHT'||result?.error?.stage==='PROVIDER_RESOLUTION')meter.imaginePreflightFailures=(meter.imaginePreflightFailures||0)+1;
       }
       const cancelled=result?.error?.code==='PLUGIN_CANCELLED'||signal?.aborted;
-      emitPlugin({intermediate:false,state:cancelled?'stopped':result?.status==='SUCCESS'?'done':'error',phase:result?.phase||'DONE',status:result?.status||'ERROR',summary:result?.summary??null,error:result?.error?.code??result?.error_code??null,durationMs:Math.round(performance.now()-started)});
+      emitPlugin({intermediate:false,state:cancelled?'stopped':result?.status==='SUCCESS'?'done':'error',phase:result?.phase||'DONE',status:result?.status||'ERROR',summary:result?.summary??null,error:result?.error?.code??result?.error_code??null,durationMs:Math.round(clockNow()-started)});
       log('plugin',result?.status||'ERROR',result?.error?.code??result?.error_code??null);
      }else if(catalogAction(route.descriptor)&&catalogSeen&&imageTaskFaults.size){
       // The previously authorized catalog already exists in this task's context.
