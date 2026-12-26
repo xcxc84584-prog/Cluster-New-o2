@@ -134,13 +134,23 @@ def main():
                     assert management.locator('.db-scroll').evaluate('e=>e.scrollWidth<=e.clientWidth && e.clientHeight>=50'),(width,height,lang)
             page.set_viewport_size({'width':375,'height':740})
             page.evaluate("()=>{const l=document.querySelector('#lang');l.value='0';l.dispatchEvent(new Event('change'))}")
-            management.locator('.db-tabs button').last.click()
+            # Opening Charts starts an asynchronous all-cluster query. Capture and
+            # finish it before waiting for the next metrics response, otherwise
+            # the endpoint-only waiter below can accidentally capture this request.
+            metrics_url='/api/v1/database/management-metrics'
+            with page.expect_response(lambda r:r.url.endswith(metrics_url)) as initial:
+                management.locator('.db-tabs button').last.click()
+            assert initial.value.ok
+            assert initial.value.request.post_data_json['cluster']=='all'
+            assert initial.value.request.post_data_json['node']=='all'
+            expect(management.locator('.db-chart>svg')).to_be_visible()
             expect(management.locator('.db-overview')).to_be_visible()
             expect(management.locator('.db-filters select')).to_have_count(4)
             expect(management.locator('select[data-db-focus=time] option[value="21600000"]')).to_have_count(1)
             expect(management.locator('select[data-db-focus=time] option[value="2592000000"]')).to_have_count(1)
-            with page.expect_response(lambda r:r.url.endswith('/api/v1/database/management-metrics')) as selected:
+            with page.expect_response(lambda r:r.url.endswith(metrics_url)) as selected:
                 management.locator('select[data-db-focus=clusterNode]').select_option('DB01-01')
+            assert selected.value.ok
             assert selected.value.request.post_data_json['cluster']=='DB01'
             assert selected.value.request.post_data_json['node']=='DB01-01'
             expect(management.locator('.db-chart>svg')).to_be_visible()
