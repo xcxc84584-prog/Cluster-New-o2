@@ -41,7 +41,7 @@ export function boundControlAdapter(adapter,{coordinator,policy,controller,opera
      metrics.confirmedSqlRoundTrips++;outcome='ok';return v;
     }catch(e){
      if(e?.dispatchState==='NOT_SUBMITTED'){metrics.sqlRoundTrips--;metrics.unsubmittedAdapterCalls++;outcome='cancelled_before_dispatch';}
-     else if(e?.code==='P0001'||['40001','40P01','57014','55P03','53300'].includes(e?.code)){metrics.confirmedSqlRoundTrips++;outcome='failed';}
+     else if(e?.code==='P0001'||['23505','40001','40P01','57014','55P03','53300'].includes(e?.code)){metrics.confirmedSqlRoundTrips++;outcome='failed';}
      else metrics.unknownSqlRoundTrips++;
      throw e;
     }

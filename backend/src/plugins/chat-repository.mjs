@@ -30,6 +30,7 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
       if (err?.code === 'P0001' && typeof err.message === 'string' && /^[A-Z0-9_]+$/.test(err.message)) {
         throw fail(err.message);
       }
+      if (err?.code === '23505') throw fail('DUPLICATE_REQUEST');
       if (['CHAT_IDEMPOTENCY_CONFLICT', 'RUNTIME_FENCE_REJECTED', 'CHAT_CHECKPOINT_CONFLICT', 'CHAT_INPUT_INVALID', 'CHAT_TASK_NOT_FOUND'].includes(err?.code)) {
         throw err;
       }
@@ -37,7 +38,12 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
     }
   };
 
+  // This map holds only the current HTTP request's fence. Continuation authority
+  // is durable in DB02, never in isolate-local memory.
   const inlineLeases = new Map();
+  const duplicate = e => e?.code === '23505' || e?.code === 'DUPLICATE_REQUEST';
+  const sameSnapshot = (a,b) => ['taskId','actorId','roomId','modelId','modelMode','profileLevel','profileVersion'].every(k=>a?.[k]===b?.[k]);
+  const terminal = new Set(['COMPLETED','FAILED','CANCELLED','UNKNOWN_OUTCOME']);
 
   return Object.freeze({
     backend: 'db02',
@@ -56,38 +62,45 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
         return wrap(() => store(signal).beginRound(args, signal));
       }
       const key = `${args.actor}:${args.task}`;
-      let lease = inlineLeases.get(key);
-      if (args.round === 1 || !lease) {
+      let lease, snapshot=args.snapshot;
+      if (args.round === 1) {
         const requestHash = await sha256Hex(JSON.stringify({ room: args.room, prior: args.prior, round: args.round }));
-        await wrap(() => store(signal).submitTask({
-          actorId: args.actor,
-          taskId: args.task,
-          roomId: args.room,
-          requestId: args.request,
-          operationId: args.request,
-          idempotencyKey: args.request,
-          requestHash,
-          runtimeId: 'inline-worker',
-          snapshot: args.snapshot || {},
-          credentialRef: null,
-          ttlMs: CHAT_POLICY.maxTaskMs,
-        }, signal));
+        let created;
+        try {
+          created=await wrap(() => store(signal).submitTask({
+            actorId: args.actor, taskId: args.task, roomId: args.room,
+            requestId: args.request, operationId: args.request, idempotencyKey: args.request,
+            requestHash, runtimeId: 'inline-worker', snapshot, credentialRef: null,
+            ttlMs: CHAT_POLICY.maxTaskMs,
+          }, signal));
+        } catch(e) { if(duplicate(e))return {decision:'DUPLICATE_REQUEST'}; throw e; }
+        if(created?.duplicate===true||created?.reused===true)return {decision:'DUPLICATE_REQUEST'};
         const ownerId = globalThis.crypto.randomUUID();
         const claim = await wrap(() => store(signal).claimTask({
-          actorId: args.actor,
-          taskId: args.task,
-          ownerId,
-          runtimeId: 'inline-worker',
+          actorId: args.actor, taskId: args.task, ownerId, runtimeId: 'inline-worker',
           leaseMs: CHAT_POLICY.maxTaskMs,
         }, signal));
         if (!claim?.claimed) {
           const decision = claim?.reason === 'LEASE_HELD' ? 'AI_TASK_BUSY' : claim?.reason === 'EXPIRED' ? 'AI_TASK_EXPIRED' : (claim?.reason || 'AI_TASK_BUSY');
           return { decision };
         }
-        lease = { ownerId, leaseEpoch: String(claim.leaseEpoch) };
-        inlineLeases.set(key, lease);
+        lease = { ownerId, leaseEpoch: String(claim.leaseEpoch), checkpointVersion:String(claim.task?.checkpointVersion??0) };
+      } else {
+        const current=await wrap(()=>store(signal).readTask({actorId:args.actor,taskId:args.task},signal));
+        if(!current||current.roomId!==args.room||current.runtimeId!=='inline-worker'||!sameSnapshot(current.snapshot,args.snapshot))return {decision:'CHAT_TASK_NOT_FOUND'};
+        if(terminal.has(current.state)||Date.parse(current.expiresAt)<=Date.now()||Date.parse(current.leaseUntil)<=Date.now())return {decision:'AI_TASK_EXPIRED'};
+        if(current.state!=='RUNNING'||current.submissionState!=='NOT_SUBMITTED')return {decision:'AI_TASK_BUSY'};
+        if(current.rounds>=args.round)return {decision:'DUPLICATE_REQUEST'};
+        if(current.rounds!==args.round-1||!current.continuationDigest||current.continuationDigest!==args.prior||!current.leaseOwner)return {decision:'INVALID_CONTEXT'};
+        snapshot=current.snapshot;
+        lease={ownerId:current.leaseOwner,leaseEpoch:String(current.leaseEpoch),checkpointVersion:String(current.checkpointVersion)};
+        // Renew under the same fence, not by claiming a new owner. A live
+        // model submission cannot be replayed by a concurrent request.
+        if(Date.parse(current.leaseUntil)-Date.now()<11*60*1000){
+          await wrap(()=>store(signal).renewLease({actorId:args.actor,taskId:args.task,ownerId:lease.ownerId,leaseEpoch:lease.leaseEpoch,leaseMs:CHAT_POLICY.maxTaskMs},signal));
+        }
       }
-      const res = await wrap(() => store(signal).beginRound({
+      let res;try{res = await wrap(() => store(signal).beginRound({
         actorId: args.actor,
         taskId: args.task,
         ownerId: lease.ownerId,
@@ -102,13 +115,21 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
         reservedTokens: args.reserved || 0,
         dailyQuota: args.quota || 0,
         maxActive: args.maxActive || CHAT_POLICY.taskActivePerActor,
-      }, signal));
+      }, signal));}catch(e){if(duplicate(e))return {decision:'DUPLICATE_REQUEST'};throw e;}
       if (res?.decision === 'OK') {
-        return { decision: 'OK', admissionVersion: 2, snapshot: args.snapshot, remainingMs: CHAT_POLICY.maxTaskMs, recoveredUnknown: 0 };
+        inlineLeases.set(key, lease);
+        const deadline=Date.parse(snapshot?.createdAt)+Number(snapshot?.effectiveLimits?.taskMs);
+        return { decision: 'OK', admissionVersion: 2, snapshot, remainingMs: Number.isFinite(deadline)?Math.max(0,deadline-Date.now()):CHAT_POLICY.maxTaskMs, recoveredUnknown: 0 };
       }
       return res;
     },
     markSubmitted: (args, signal) => wrap(() => store(signal).markSubmitted(args, signal)),
+    markInlineRoundSubmitted: async (args, signal) => {
+      const lease=inlineLeases.get(`${args.actor}:${args.task}`);
+      if(!lease)throw fail('RUNTIME_FENCE_REJECTED');
+      const marked=await wrap(()=>store(signal).markSubmitted({actorId:args.actor,taskId:args.task,ownerId:lease.ownerId,leaseEpoch:lease.leaseEpoch,round:args.round},signal));
+      if(marked?.ok!==true)throw fail('CHAT_STORAGE_UNAVAILABLE');
+    },
     finishChatRound: async (args, signal) => {
       if (args && args.actorId && args.ownerId && args.leaseEpoch !== undefined) {
         const res = await wrap(() => store(signal).finishRound(args, signal));
@@ -117,18 +138,27 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
       const key = `${args.actor}:${args.task}`;
       const lease = inlineLeases.get(key);
       if (!lease) return false;
+      // Persist the exact server-generated continuation digest BEFORE making
+      // the round READY. Until settlement the DB02 submission state remains
+      // SUBMITTED, so no other HTTP request can start a continuation early.
+      let checkpointError=null;
+      if(args.outcome==='READY'){
+        try{if(typeof args.next!=='string'||!(/^[a-f0-9]{64}$/).test(args.next))throw fail('INVALID_CONTEXT');
+        await wrap(()=>store(signal).checkpointTask({actorId:args.actor,taskId:args.task,ownerId:lease.ownerId,leaseEpoch:lease.leaseEpoch,expectedVersion:lease.checkpointVersion,checkpoint:null,continuationDigest:args.next},signal));}catch(e){checkpointError=e;}
+      }
       const res = await wrap(() => store(signal).finishRound({
         actorId: args.actor,
         taskId: args.task,
         ownerId: lease.ownerId,
         leaseEpoch: lease.leaseEpoch,
         round: args.round,
-        outcome: args.outcome,
+        outcome: checkpointError?'FAILED':args.outcome,
         usage: args.usage ?? null,
         actualTokens: args.actual ?? null,
-        errorCode: args.outcome === 'FAILED' ? 'FAILED' : null,
+        errorCode: checkpointError?'CHAT_STORAGE_UNAVAILABLE':args.outcome === 'FAILED' ? 'FAILED' : null,
       }, signal));
-      if (args.outcome !== 'READY') inlineLeases.delete(key);
+      inlineLeases.delete(key);
+      if(checkpointError)throw checkpointError;
       return res?.settled === true;
     },
     transitionTask: (args, signal) => wrap(() => store(signal).transitionTask(args, signal)),
