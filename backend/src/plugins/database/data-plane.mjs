@@ -91,6 +91,14 @@ export function neonResourceAdapter(connectionString,createClient=neon){
    lookup:(params,signal)=>run('lookup',params,signal)
  });
 }
+
+export function neonResourceRouteAdapter(connectionString,controlInstance,createClient=neon){
+ return async (tenant,signal)=>{
+   const rows=await createClient(connectionString).query(
+     'SELECT cluster_db_plugin.resource_route($1::uuid,$2::uuid) AS value',[controlInstance,tenant],{fetchOptions:{signal}});
+   return rows?.length===1?rows[0].value:null;
+ };
+}
 function until(promise,signal){
  return new Promise((resolve,reject)=>{
    const aborted=()=>{cleanup();reject(Error('DB_PLUGIN_DEADLINE'));};
@@ -121,6 +129,7 @@ function validReceipt(value,id){
 export function createDatabaseDataPlane(env,{
  authorize,
  adapter=neonResourceAdapter,
+ routeAdapter=neonResourceRouteAdapter,
  controller=null,
  permitCoordinator=null,
  fairQueue=null,
@@ -130,6 +139,10 @@ export function createDatabaseDataPlane(env,{
  now=Date.now
 }={}){
  const entry=bootstrapRegistry(env).find(e=>e.id==='DB01'),instance=expectedIdentity(env,entry),connectionString=env[entry.binding];
+ const control=bootstrapRegistry(env).find(e=>e.id==='DB02'),controlId=expectedIdentity(env,control);
+ const routingEnabled=env.DATABASE_PLUGIN_ROUTING_ENABLED==='1';
+ const resolveRoute=routingEnabled&&control.configuration==='configured'&&controlId?
+   routeAdapter(env[control.binding],controlId):null;
  const maxBudget=Number(env.DATABASE_PLUGIN_OPERATION_BUDGET_MS);
  const ready=env.DATABASE_PLUGIN_DATA_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0'&&
    entry.configuration==='configured'&&!!endpointIdentity(env.O2_DATABASE_URL)&&!!instance&&typeof authorize==='function'&&
@@ -303,6 +316,24 @@ export function createDatabaseDataPlane(env,{
        ctrl.onDispatchStart();
        let itemUnknown=false;
        try{
+         if(resolveRoute){
+           let route;
+           count(it,'adapterCalls');count(it,'sqlRoundTrips');
+           try{
+             route=await until(resolveRoute(it.auth.tenantId,bounded),bounded);
+             count(it,'confirmedSqlRoundTrips');
+           }catch(error){
+             if(error?.code==='P0001')count(it,'confirmedSqlRoundTrips');
+             else{remoteUnknown=true;itemUnknown=true;count(it,'unknownSqlRoundTrips');}
+             finish(it,{status:'failed',code:bounded.aborted?'DB_PLUGIN_DEADLINE':'DB_PLUGIN_ROUTE_UNAVAILABLE'});return;
+           }
+           if(!object(route)||route.namespace!==NAMESPACE||!positiveBigint(route.version)||route.node!==entry.nodeId||route.instance!==instance||
+             !Number.isInteger(route.hash)||!Number.isInteger(route.lower)||!Number.isInteger(route.upper)||
+             route.lower<0||route.upper>65536||route.hash<route.lower||route.hash>=route.upper){
+             finish(it,{status:'failed',code:'DB_PLUGIN_ROUTE_UNAVAILABLE'});return;
+           }
+           it.metrics.routeVersion=route.version;
+         }
          for(let tries=0;tries<maxTries;tries++){
            it.metrics.attempt=tries+1;
            if(bounded.aborted||now()>=deadline){finish(it,deadlineResult());return;}
@@ -432,7 +463,7 @@ export function createDatabaseDataPlane(env,{
    const input=Object.freeze({...request.input});
    const priority=request.priority||op.priorityClass;
    const operationName=request.operation;
-   if(!ready)return failed('DB_PLUGIN_NOT_READY',undefined,op.mode,true);
+   if(!ready||routingEnabled&&(!resolveRoute||!permitCoordinator))return failed('DB_PLUGIN_NOT_READY',undefined,op.mode,true);
    const deadline=Math.min(request.deadlineAt,started+maxBudget);
    if(deadline<=now()||callerSignal?.aborted)return failed('DB_PLUGIN_DEADLINE',undefined,op.mode);
    const initial=AbortSignal.timeout(Math.max(1,Math.floor(deadline-now())));

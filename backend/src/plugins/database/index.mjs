@@ -109,7 +109,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       if(!entry)throw fail('DB_PLUGIN_INVALID');
       const candidate=await operations.registry({},signal,entry.nodeId);
       const config=candidateConfiguration(env,entry);
-      if(!config||config.id!==candidate.instance||candidate.lifecycle!=='VALIDATING')throw fail('DB_PLUGIN_NOT_READY');
+      if(!config||config.id!==candidate.instance||!['VALIDATING','READY','DRAINING'].includes(candidate.lifecycle))throw fail('DB_PLUGIN_NOT_READY');
       return probe({...entry,configuration:'configured'},signal,{...config,lifecycle:candidate.lifecycle});
     },
     'registry':async(body,signal,requestedCandidate)=>{
@@ -142,7 +142,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         const candidates=inventory.map(candidate=>{
           const {cluster,node,binding,lifecycle,version}=candidate??{};
           const definition=candidateDefinition(node);
-          if(!definition||definition.id!==cluster||binding!==definition.binding||candidateIds.has(node)||!['REGISTERED','VALIDATING'].includes(lifecycle)||
+          if(!definition||definition.id!==cluster||binding!==definition.binding||candidateIds.has(node)||!['REGISTERED','VALIDATING','READY','DRAINING','DISABLED'].includes(lifecycle)||
              typeof version!=='string'||!/^\d+$/.test(version)||BigInt(version)>BigInt(snapshot.version))throw fail('DB_PLUGIN_NOT_READY');
           candidateIds.add(node);
           return {cluster,node,binding,lifecycle,version,health:'unknown',schemaVerified:false};

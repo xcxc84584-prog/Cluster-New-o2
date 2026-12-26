@@ -292,7 +292,7 @@ test('plugin exposes module=execution metrics without exposing secrets',async()=
   await plugin.dispose();
 });
 
-test('real PostgreSQL 16: DB02 v4->v8 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
+test('real PostgreSQL 16: DB02 v4->v10 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
   {skip:!process.env.O2_TEST_PG_URL},async()=>{
   const origin=process.env.O2_TEST_PG_URL;
   const admin=new Client({connectionString:origin});await admin.connect();
@@ -346,8 +346,8 @@ test('real PostgreSQL 16: DB02 v4->v8 upgrade, concurrent permits, terminal evid
     )).rows[0].v;
     await db02Owner.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'failed')",[db02Id,oldFailed.permitId,ownerA,oldFailed.token]);
     const db02Plan={cluster:'DB02',node:'DB02-01',instance:db02Id,database:db02Name,owner:ownerName,role,budget:30000};
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,8);
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,8);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,10);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,10);
 
     const oldGrants=(await db02Owner.query("SELECT status FROM cluster_db_plugin.permit_grants WHERE permit_id=ANY($1::uuid[])",[legacyIds])).rows;
     assert.equal(oldGrants.filter(g=>g.status==='QUARANTINED').length,2);

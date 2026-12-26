@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Client} from 'pg';
 import {migrationPlan,provisionDatabase} from '../scripts/database-plugin-migrate.mjs';
+import {applyCandidateLifecycle} from '../scripts/database-plugin-node-lifecycle.mjs';
 
 const id='11111111-1111-4111-8111-111111111111',worker='22222222-2222-4222-8222-222222222222',other='33333333-3333-4333-8333-333333333333';
 const url=(endpoint,role='worker')=>'postgresql://'+role+':fixture@'+endpoint+'.neon.tech/test?sslmode=verify-full';
@@ -68,6 +69,39 @@ async function exercise(client,plan){
      assert.deepEqual(nodes,registry.nodes);
      assert.deepEqual(candidates,[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',instance:candidate,version:'5',lifecycle:'REGISTERED'}]);
    } finally { await q('RESET ROLE'); }
+   const transition=(revision,state,schema=null)=>q('SELECT cluster_db_plugin.transition_candidate($1,$2,$3,$4,$5)::text AS v',[revision,'DB01-02',candidate,state,schema]);
+   assert.equal((await configure(5,'DB01-02',candidate,'VALIDATING'))[0].v,'6');
+   await assert.rejects(transition(5,'READY',5),/REGISTRY_VERSION_CONFLICT/);
+   await assert.rejects(transition(6,'READY',4),/REGISTRY_VALIDATION_REQUIRED/);
+   assert.equal((await transition(6,'READY',5))[0].v,'7');
+   await assert.rejects(configure(7,'DB01-02',candidate,'REGISTERED'),/REGISTRY_INVALID_TRANSITION/);
+   await q("INSERT INTO cluster_db_plugin.sync_sources VALUES ('DB01',$1)",[candidate]);
+   assert.equal((await transition(7,'DRAINING'))[0].v,'8');
+   await assert.rejects(transition(8,'DISABLED'),/REGISTRY_NODE_OWNS_DATA/);
+   await assert.rejects(transition(8,'READY'),/REGISTRY_VALIDATION_REQUIRED/);
+   assert.equal((await transition(8,'READY',5))[0].v,'9');
+   assert.equal((await transition(9,'DRAINING'))[0].v,'10');
+   await q("DELETE FROM cluster_db_plugin.sync_sources WHERE source='DB01'");
+   assert.equal((await transition(10,'DISABLED'))[0].v,'11');
+   await assert.rejects(q("INSERT INTO cluster_db_plugin.sync_sources VALUES ('DB01',$1)",[candidate]),/REGISTRY_NODE_NOT_READY/);
+   const audit=await q('SELECT previous_state,next_state FROM cluster_db_plugin.registry_lifecycle_events ORDER BY version');
+   assert.deepEqual(audit.map(row=>row.next_state),['READY','DRAINING','READY','DRAINING','DISABLED']);
+   const publish=(version,ends)=>q('SELECT cluster_db_plugin.publish_resource_routes($1,$2)::text AS v',[version,ends]);
+   await assert.rejects(publish(0,[32768,32768,65536]),/ROUTE_MAP_INVALID/);
+   assert.equal((await publish(0,[65536]))[0].v,'1');
+   await assert.rejects(publish(0,[32768,65536]),/ROUTE_VERSION_CONFLICT/);
+   await q('SET ROLE "'+plan.role+'"');
+   const route=()=>q('SELECT cluster_db_plugin.resource_route($1,$2) AS v',[plan.instance,worker]).then(rows=>rows[0].v);
+   let initial;
+   try{
+     initial=await route();assert.equal(initial.version,'1');assert.equal(initial.instance,other);
+     assert.equal(initial.node,'DB01-01');
+     await assert.rejects(publish(1,[32768,65536]),{code:'42501'});
+   }finally{await q('RESET ROLE');}
+   assert.equal((await publish(1,[32768,65536]))[0].v,'2');
+   const updated=await route();
+   assert.equal(updated.hash,initial.hash);assert.equal(updated.version,'2');
+   assert.equal(updated.node,initial.node);assert.equal(updated.upper-updated.lower,32768);
  }
  await q("SELECT cluster_db_plugin.register_partition('fixture','a',60000)");
  await q('SET ROLE "'+plan.role+'"');
@@ -143,6 +177,18 @@ test('real PostgreSQL: role-specific migrations, identity, CAS, scoped privilege
        if(cluster==='DB01')await assert.rejects(candidate.query('SELECT cluster_db_plugin.resource_operation($1,$1,$1)',[identity.instance_id]),{code:'42501'});
        if(cluster==='DB02')await assert.rejects(candidate.query('SELECT cluster_db_plugin.registry_snapshot()'),{code:'42501'});
        if(cluster==='DB03')await assert.rejects(candidate.query('SELECT cluster_db_plugin.sync_apply($1,$2)',[identity.instance_id,{}]),{code:'42501'});
+       if(cluster==='DB02'){
+         const control=new Client({connectionString:new URL('/'+database,origin).toString()});
+         await control.connect();
+         try{
+           await control.query("SELECT cluster_db_plugin.configure_candidate(11,'DB02-02',$1,'REGISTERED')",[identity.instance_id]);
+           await control.query("SELECT cluster_db_plugin.configure_candidate(12,'DB02-02',$1,'VALIDATING')",[identity.instance_id]);
+           const transition={control:plan,node:{id:cluster,nodeId:identity.node_id},target:{id:identity.instance_id},
+            candidateDatabase:candidateDb,revision:'13',next:'READY'};
+           await assert.rejects(applyCandidateLifecycle(control,candidate,{...transition,candidateDatabase:database}),{safeCode:'LIFECYCLE_CANDIDATE_NOT_VERIFIED'});
+           assert.deepEqual(await applyCandidateLifecycle(control,candidate,transition),{node:'DB02-02',lifecycle:'READY',revision:'14'});
+         }finally{await control.end();}
+       }
      }finally{await candidate.end();}
    }
  }finally{

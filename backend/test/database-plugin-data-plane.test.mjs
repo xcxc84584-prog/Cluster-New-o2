@@ -50,6 +50,26 @@ test('gateway routes only to captured DB01, snapshots input, passes exact typed 
  assert.equal(response.requestId,request.requestId);assert.equal(response.traceId,request.traceId);
 });
 
+test('the opt-in DB02 route map is read after authorization and before DB01 dispatch',async()=>{
+ const control=id(),calls=[];
+ const e={...env(),DATABASE_PLUGIN_ID_DB02:control,DATABASE_PLUGIN_ROUTING_ENABLED:'1'};
+ const route={namespace:'database.resource',version:'1',hash:1,lower:0,upper:65536,node:'DB01-01',instance:node};
+ let selected=route;
+ const gateway=createDatabaseDataPlane(e,{
+  authorize:async c=>{calls.push('auth');return c;},
+  permitCoordinator:{acquirePermit:async()=>({granted:true,permitId:id(),token:'1'}),releasePermit:async()=>({status:'RELEASED'})},
+  routeAdapter:(connection,instance)=>{assert.equal(connection,e.DATABASE_URL_3);assert.equal(instance,control);
+   return async key=>{calls.push('route');assert.equal(key,tenant);return selected;};},
+  adapter:()=>({read:async()=>{calls.push('read');return record();}})
+ });
+ const response=await gateway.execute(req('resource.read',{resourceId}),context());
+ assert.equal(response.status,'ok');assert.equal(response.meta.routeVersion,'1');assert.equal(response.meta.sqlRoundTrips,2);
+ assert.deepEqual(calls,['auth','auth','route','read']);
+ selected={...route,node:'DB01-02'};
+ const rejected=await gateway.execute(req('resource.read',{resourceId}),context());
+ assert.equal(rejected.error.code,'DB_PLUGIN_ROUTE_UNAVAILABLE');assert.equal(calls.filter(c=>c==='read').length,1);
+});
+
 test('dispatch loss is unknown, no automatic retries; explicit SQL rejection is failed and errors are redacted',async()=>{
  let calls=0;const operation=id(),receipt={operationId:operation,eventId:id(),resource:record()};
  const gateway=createDatabaseDataPlane(env(),{authorize:async c=>c,adapter:()=>({
