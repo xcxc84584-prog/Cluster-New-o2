@@ -110,6 +110,14 @@ test('PostgreSQL backup isolates snapshot, verifies encrypted full and delta cha
   const db02Full=plan('full',second,'DB02');
   assert.equal((await runDatabaseBackup(second.scoped,storage.scoped,db02Full)).records,1);
   assert.equal((await verifyDatabaseBackup(storage.scoped,db02Full)).records,1);
+  await storage.owner.query('SET ROLE '+worker);
+  try{
+   const {rows:[{value}]}=await storage.owner.query('SELECT cluster_db_plugin.backup_overview($1) AS value',[storage.instance]);
+   assert.deepEqual(value.map(item=>[item.source,item.kind,item.pending]),[['DB01','incremental',false],['DB02','full',false]]);
+   assert(!JSON.stringify(value).includes(first.instance));
+   await assert.rejects(storage.owner.query('SELECT cluster_db_plugin.backup_overview($1)',[randomUUID()]),/BACKUP_TARGET_MISMATCH/);
+   await assert.rejects(storage.owner.query('SELECT * FROM cluster_db_plugin.backup_chunks'),{code:'42501'});
+  }finally{await storage.owner.query('RESET ROLE');}
   const {rows:[removed]}=await storage.owner.query("SELECT cluster_db_plugin.backup_prune($1,'DB01',10) AS result",[storage.instance]);
   assert.equal(removed.result,1);
   assert.equal((await verifyDatabaseBackup(storage.scoped,olderFull)).records,1);

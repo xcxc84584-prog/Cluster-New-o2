@@ -71,10 +71,13 @@ const fixturePluginFor=env=>{
   if(!fixturePlugin){
     const ids=['DB01','DB02','DB03'];
     const entries=ids.map((cluster,i)=>({cluster,node:cluster+'-01',binding:'DATABASE_URL_'+(i+2),instance:env['DATABASE_PLUGIN_ID_'+cluster],version:String(i+1)}));
+    const candidates=[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',instance:env.DATABASE_PLUGIN_ID_DB01_NODE_02,version:'3',lifecycle:'VALIDATING'}];
     fixturePlugin=createDatabasePlugin(env,{adapter:secret=>{
-      const node=entries.find(n=>env[n.binding]===secret);
+      const node=[...entries,...candidates].find(n=>env[n.binding]===secret);
       return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:expectedSchemaVersion[node.cluster]}),
-        registry:async()=>({version:'3',nodes:entries})};
+        registry:async()=>({version:'3',nodes:entries,candidates}),
+        backupOverview:async()=>[{source:'DB01',usedBytes:'1024',maxBytes:'1048576',rpoSeconds:3600,pending:true,
+          completedAt:'2026-01-02T01:00:00Z',dueAt:'2026-01-02T02:00:00Z',kind:'full'}]};
     }});fixturePlugin.start();
   }
   return fixturePlugin;
@@ -85,7 +88,13 @@ const worker=makeWorker(()=>store,async(code,flow)=>{
 },adminFixture?fixturePluginFor:undefined);
 const assets=new Set(['/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n),'/signin.html','/workspace.html','/assets/theme.js','/assets/portal.js','/assets/cloud-workspace.js','/assets/database-management.mjs','/assets/database-management.css','/assets/workspace-sidebar.js','/assets/user-log.js','/assets/favicon.svg','/assets/permission-host.mjs','/assets/agent-bridge.mjs','/assets/chat/tool-activity.mjs','/assets/collab/factor.mjs','/assets/collab/native-merge.mjs','/assets/collab/agent-executor.mjs','/assets/collab/autonomous-orchestrator.mjs','/assets/runtime/tree.mjs','/assets/mermaid/mermaid.min.js','/assets/mermaid/LICENSE','/assets/md/document.mjs','/assets/md/write-journal.mjs','/assets/stream/core.mjs','/assets/stream/session.mjs','/assets/stream/storage.mjs','/assets/stream/vendor/sha256.mjs',...['index.mjs','resource-id.mjs','inheritance.mjs','storage.mjs','mounts.mjs','mount-storage.mjs','bridge.mjs','panel.mjs','panel.css'].map(n=>'/assets/permission-registry/'+n),...['registry.mjs','policy.mjs','linker.mjs','index.mjs'].map(n=>'/assets/command-core/'+n),...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,...PLUGIN_ASSET_PATHS,...CODE_EDITOR_ASSET_PATHS,...LPS_ASSET_PATHS,...EXTENSION_ASSET_PATHS,...['index.mjs','panel.mjs','panel.css'].map(n=>'/assets/wps/'+n)]);
 const env={
-   ...(adminFixture?{DATABASE_PASSWORD:'fixture-database-admin-password',DATABASE_PLUGIN_ID_DB01:'11111111-1111-4111-8111-111111111111',DATABASE_PLUGIN_ID_DB02:'22222222-2222-4222-8222-222222222222',DATABASE_PLUGIN_ID_DB03:'33333333-3333-4333-8333-333333333333',DATABASE_URL_2:'postgresql://test:fixture@ep-db01.neon.tech/fixture',DATABASE_URL_3:'postgresql://test:fixture@ep-db02.neon.tech/fixture',DATABASE_URL_4:'postgresql://test:fixture@ep-db03.neon.tech/fixture'}:{}),
+   ...(adminFixture?{
+    DATABASE_PASSWORD:'fixture-database-admin-password',DATABASE_PLUGIN_ID_DB01:'11111111-1111-4111-8111-111111111111',
+    DATABASE_PLUGIN_ID_DB02:'22222222-2222-4222-8222-222222222222',DATABASE_PLUGIN_ID_DB03:'33333333-3333-4333-8333-333333333333',
+    DATABASE_PLUGIN_ID_DB01_NODE_02:'44444444-4444-4444-8444-444444444444',
+    DATABASE_URL_2:'postgresql://test:fixture@ep-db01.neon.tech/fixture',DATABASE_URL_3:'postgresql://test:fixture@ep-db02.neon.tech/fixture',
+    DATABASE_URL_4:'postgresql://test:fixture@ep-db03.neon.tech/fixture',DATABASE_URL_2_NODE_02:'postgresql://test:fixture@ep-db01-candidate.neon.tech/fixture'
+   }:{}),
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',
   O2_DATABASE_URL:'postgresql://test:fixture@ep-example.neon.tech/fixture',
