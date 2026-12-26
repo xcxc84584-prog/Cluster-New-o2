@@ -80,6 +80,8 @@ Parameter handle 支援批次註冊、分類註冊、解除註冊、說明與圖
 
 DB02 v13 的 `013-admin-parameters.sql` 透過既有 Database Plugin 與 `db02.state` permit 保存資料。只有可修改參數需要該持久化路徑，缺少 DB02 配置時會拒絕寫入。DB00 沿用既有管理員驗證與稽核記錄，沒有新增參數資料表。正式 migration 及部署需獨立安排。
 
+Worker 更新後，現有節點的唯讀 Registry 仍可從 DB02 v12 讀取。參數持久化需要 v13，結構探測也會反映 v12 尚未升級。
+
 ## 驗證
 
 - `backend/test/admin-catalogs.test.mjs` 測試內部擁有權、父子關係、圖示驗證、訂閱、敏感資料遮罩、預覽、匯入原子性、版本碰撞、管理員 session 及同源檢查。
