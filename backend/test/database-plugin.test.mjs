@@ -77,20 +77,34 @@ test('missing configuration and invalid budget never create provider clients',as
 
 test('schema verification requires the exact deployment identity, cluster, node and version; registry stays read only',async()=>{
  const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
- const env={...configured(),DATABASE_PLUGIN_ID_DB02:id,DATABASE_PLUGIN_ID_DB01:other};
- let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:7};
+ const candidate='33333333-3333-4333-8333-333333333333';
+ const env={...configured(),DATABASE_PLUGIN_ID_DB02:id,DATABASE_PLUGIN_ID_DB01:other,
+  DATABASE_URL_2_NODE_02:url('ep-candidate'),DATABASE_PLUGIN_ID_DB01_NODE_02:candidate};
+ let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:8};
+ let candidateRow={cluster_id:'DB01',node_id:'DB01-02',instance_id:candidate,schema_version:5},candidateProbes=0;
  const plugin=createDatabasePlugin(env,{adapter:secret=>({
-  health:async()=>{},identity:async()=>row,registry:async expected=>{
-   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,version:7});
-   return {version:'2',nodes:[{cluster:'DB02',node:'DB02-01',binding:'DATABASE_URL_3',instance:id,version:'1'},
-    {cluster:'DB01',node:'DB01-01',binding:'DATABASE_URL_2',instance:id,version:'2'}]};
+  health:async()=>{if(secret===env.DATABASE_URL_2_NODE_02)candidateProbes++;},
+  identity:async()=>secret===env.DATABASE_URL_2_NODE_02?candidateRow:row,registry:async expected=>{
+   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,version:8});
+   return {version:'3',nodes:[{cluster:'DB02',node:'DB02-01',binding:'DATABASE_URL_3',instance:id,version:'1'},
+    {cluster:'DB01',node:'DB01-01',binding:'DATABASE_URL_2',instance:id,version:'2'}],
+    candidates:[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',version:'3',lifecycle:'VALIDATING',instance:candidate}]};
   }
  })});plugin.start();
  let result=await plugin.execute('probe',{node:'DB02-01'},admin);assert.equal(result.schemaVerified,true);assert.equal(result.lifecycle,'REGISTERED');
- row={...row,schema_version:6};result=await plugin.execute('probe',{node:'DB02-01'},admin);
+ row={...row,schema_version:7};result=await plugin.execute('probe',{node:'DB02-01'},admin);
  assert.equal(result.health,'healthy');assert.equal(result.schemaVerified,false);assert.equal(result.schemaStatus,'mismatch');
  const registry=await plugin.execute('registry',{},admin);
- assert.equal(registry.registryVersion,'2');assert.deepEqual(registry.nodes.map(n=>n.configurationMatches),[true,false]);
+ assert.equal(registry.registryVersion,'3');assert.deepEqual(registry.nodes.map(n=>n.configurationMatches),[true,false]);
+ assert.deepEqual(registry.candidates,[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',version:'3',lifecycle:'VALIDATING',health:'unknown',schemaVerified:false}]);
+ assert(!JSON.stringify(registry).includes(candidate));
+ assert.equal((await plugin.execute('probe',{node:'DB01-02'},admin)).schemaVerified,true);
+ candidateRow={...candidateRow,node_id:'DB01-01'};
+ assert.equal((await plugin.execute('probe',{node:'DB01-02'},admin)).schemaStatus,'mismatch');
+ await assert.rejects(plugin.execute('probe',{node:'DB01-03'},admin),{code:'DB_PLUGIN_NOT_READY'});
+ env.DATABASE_URL_2_NODE_02=env.DATABASE_URL_2;
+ await assert.rejects(plugin.execute('probe',{node:'DB01-02'},admin),{code:'DB_PLUGIN_NOT_READY'});
+ assert.equal(candidateProbes,2);
  assert(!JSON.stringify(registry).includes(id));await assert.rejects(plugin.execute('registry',{sql:'UPDATE'},admin),{code:'DB_PLUGIN_INVALID'});
  await assert.rejects(plugin.execute('registry',{}),{code:'DB_PLUGIN_DENIED'});
 });

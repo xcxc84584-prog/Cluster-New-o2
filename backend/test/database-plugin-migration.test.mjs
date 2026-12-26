@@ -20,6 +20,11 @@ test('migration plan is explicit, separate runtime role and direct TLS owner con
   {DATABASE_PLUGIN_MIGRATION_URL:url('ep-data-pooler','owner')},{DATABASE_PLUGIN_MIGRATION_URL:url('ep-data','owner')+'&options=-c%20search_path%3Dpublic'},
   {DATABASE_PLUGIN_MIGRATION_URL:url('ep-data','owner').replace('verify-full','require')},{DATABASE_PLUGIN_MIGRATION_BUDGET_MS:'0'}
  ])assert.throws(()=>migrationPlan({...e,...change}),error=>!!error.safeCode&&!error.message.includes('fixture'));
+ const candidate={...e,DATABASE_PLUGIN_TARGET_NODE:'DB01-02',DATABASE_URL_2_NODE_02:url('ep-candidate'),
+  DATABASE_PLUGIN_ID_DB01_NODE_02:other,DATABASE_PLUGIN_CONFIRM:'DB01-02:'+other,DATABASE_PLUGIN_MIGRATION_URL:url('ep-candidate','owner')};
+ assert.equal(migrationPlan(candidate).node,'DB01-02');
+ assert.throws(()=>migrationPlan({...candidate,DATABASE_URL_2_NODE_02:e.DATABASE_URL_2}),{safeCode:'TARGET_NOT_ISOLATED'});
+ assert.throws(()=>migrationPlan({...candidate,DATABASE_PLUGIN_ID_DB01_NODE_02:id}),{safeCode:'TARGET_NOT_ISOLATED'});
 });
 
 async function exercise(client,plan){
@@ -43,6 +48,26 @@ async function exercise(client,plan){
    assert.equal(Number((await q("SELECT cluster_db_plugin.register_node(1,'DB01',$1) AS v",[other]))[0].v),2);
    const registry=(await q('SELECT cluster_db_plugin.registry_snapshot() AS v'))[0].v;
    assert.equal(registry.version,'2');assert.equal(registry.nodes.length,2);
+   const candidate=crypto.randomUUID();
+   const configure=(version,node,instance,lifecycle)=>q('SELECT cluster_db_plugin.configure_candidate($1,$2,$3,$4)::text AS v',[version,node,instance,lifecycle]);
+   await assert.rejects(configure(2,'DB02-01',candidate,'REGISTERED'),/REGISTRY_INVALID_NODE/);
+   await assert.rejects(configure(2,'DB01-02',plan.instance,'REGISTERED'),/REGISTRY_IDENTITY_CONFLICT/);
+   await assert.rejects(configure(2,'DB01-02',candidate,'VALIDATING'),/REGISTRY_INVALID_TRANSITION/);
+   assert.equal((await configure(2,'DB01-02',candidate,'REGISTERED'))[0].v,'3');
+   await assert.rejects(configure(2,'DB01-03',crypto.randomUUID(),'REGISTERED'),/REGISTRY_VERSION_CONFLICT/);
+   await assert.rejects(q("SELECT cluster_db_plugin.register_node(3,'DB03',$1)",[candidate]),/REGISTRY_IDENTITY_CONFLICT/);
+   assert.equal((await configure(3,'DB01-02',candidate,'VALIDATING'))[0].v,'4');
+   await assert.rejects(configure(4,'DB01-02',crypto.randomUUID(),'REGISTERED'),/REGISTRY_INVALID_TRANSITION/);
+   await assert.rejects(configure(4,'DB01-02',candidate,'READY'),/REGISTRY_INVALID_NODE/);
+   assert.equal((await configure(4,'DB01-02',candidate,'REGISTERED'))[0].v,'5');
+   await q('SET ROLE "'+plan.role+'"');
+   try {
+     await assert.rejects(q('SELECT * FROM cluster_db_plugin.registry_candidates'),{code:'42501'});
+     await assert.rejects(configure(5,'DB01-02',candidate,'REGISTERED'),{code:'42501'});
+     const {nodes,candidates}=(await q('SELECT cluster_db_plugin.registry_snapshot() AS v'))[0].v;
+     assert.deepEqual(nodes,registry.nodes);
+     assert.deepEqual(candidates,[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',instance:candidate,version:'5',lifecycle:'REGISTERED'}]);
+   } finally { await q('RESET ROLE'); }
  }
  await q("SELECT cluster_db_plugin.register_partition('fixture','a',60000)");
  await q('SET ROLE "'+plan.role+'"');
@@ -103,6 +128,22 @@ test('real PostgreSQL: role-specific migrations, identity, CAS, scoped privilege
          }finally{await client.query('ROLLBACK').catch(()=>{});await concurrent.end();}
        }
      }finally{await client.end();}
+     const candidateDb=database+'_candidate';
+     await admin.query('CREATE DATABASE '+candidateDb);created.push(candidateDb);
+     connection.pathname='/'+candidateDb;
+     const candidate=new Client({connectionString:connection.toString()});await candidate.connect();
+     try{
+       const candidatePlan={...plan,database:candidateDb,node:cluster+'-02',instance:crypto.randomUUID()};
+       await provisionDatabase(candidate,candidatePlan);
+       await provisionDatabase(candidate,candidatePlan);
+       await candidate.query('SET ROLE "'+role+'"');
+       const identity=(await candidate.query('SELECT * FROM cluster_db_plugin.identity()')).rows[0];
+       assert.equal(identity.node_id,candidatePlan.node);
+       assert.equal(identity.instance_id,candidatePlan.instance);
+       if(cluster==='DB01')await assert.rejects(candidate.query('SELECT cluster_db_plugin.resource_operation($1,$1,$1)',[identity.instance_id]),{code:'42501'});
+       if(cluster==='DB02')await assert.rejects(candidate.query('SELECT cluster_db_plugin.registry_snapshot()'),{code:'42501'});
+       if(cluster==='DB03')await assert.rejects(candidate.query('SELECT cluster_db_plugin.sync_apply($1,$2)',[identity.instance_id,{}]),{code:'42501'});
+     }finally{await candidate.end();}
    }
  }finally{
    for(const database of created)await admin.query('DROP DATABASE '+database);
@@ -117,7 +158,7 @@ test('embedded PostgreSQL engine: three schema variants and sequential authority
  for(const cluster of ['DB01','DB02','DB03']){
    const db=new PGlite();
    const client={query:async(sql,args)=>{
-     if(!args&&/CREATE (?:SCHEMA|TABLE) cluster_db_plugin/.test(sql)){await db.exec(sql);return {rows:[]};}
+     if(!args&&/(?:CREATE (?:SCHEMA|TABLE)|ALTER TABLE) cluster_db_plugin/.test(sql)){await db.exec(sql);return {rows:[]};}
      return db.query(sql,args);
    }};
    try{

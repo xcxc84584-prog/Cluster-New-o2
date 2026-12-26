@@ -2,15 +2,15 @@ import {Client} from 'pg';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
-import {bootstrapRegistry,endpointIdentity,expectedSchemaVersion} from '../src/plugins/database/registry.mjs';
+import {bootstrapRegistry,candidateConfiguration,candidateDefinition,endpointIdentity,expectedSchemaVersion} from '../src/plugins/database/registry.mjs';
 
 const fail=code=>Object.assign(Error(code),{safeCode:code});
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
- DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql'],
- DB03:['001-common.sql','002-sync-journal.sql']
+ DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql','005-candidate-data-identity.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql'],
+ DB03:['001-common.sql','002-sync-journal.sql','003-candidate-journal-identity.sql']
 });
 const runtimeRoutines=[
  'identity()',
@@ -67,10 +67,13 @@ const runtimeFor=cluster=>cluster==='DB03'?[...runtimeRoutines.slice(0,1),...syn
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {
-  const cluster=env.DATABASE_PLUGIN_TARGET, entry=bootstrapRegistry(env).find(x=>x.id===cluster);
-  const id=env['DATABASE_PLUGIN_ID_'+cluster],migrationUrl=env.DATABASE_PLUGIN_MIGRATION_URL;
-  if(!entry||entry.configuration!=='configured'||!endpointIdentity(env.O2_DATABASE_URL))throw fail('TARGET_NOT_ISOLATED');
-  if(typeof id!=='string'||!UUID.test(id)||env.DATABASE_PLUGIN_CONFIRM!==cluster+':'+id)throw fail('TARGET_CONFIRMATION_REQUIRED');
+  const cluster=env.DATABASE_PLUGIN_TARGET, node=env.DATABASE_PLUGIN_TARGET_NODE;
+  const candidate=node!==undefined&&node!==cluster+'-01';
+  const entry=candidate?candidateDefinition(node):bootstrapRegistry(env).find(x=>x.id===cluster);
+  const configured=candidate&&entry?candidateConfiguration(env,entry):null;
+  const id=candidate?configured?.id:env['DATABASE_PLUGIN_ID_'+cluster],migrationUrl=env.DATABASE_PLUGIN_MIGRATION_URL;
+  if(!entry||entry.id!==cluster||(candidate?!configured:entry.configuration!=='configured')||!endpointIdentity(env.O2_DATABASE_URL))throw fail('TARGET_NOT_ISOLATED');
+  if(typeof id!=='string'||!UUID.test(id)||env.DATABASE_PLUGIN_CONFIRM!==(candidate?entry.nodeId:cluster)+':'+id)throw fail('TARGET_CONFIRMATION_REQUIRED');
   const identities=['DB01','DB02','DB03'].map(c=>env['DATABASE_PLUGIN_ID_'+c]).filter(Boolean);
   if(identities.some(v=>!UUID.test(v))||new Set(identities.map(v=>v.toLowerCase())).size!==identities.length)throw fail('IDENTITY_CONFLICT');
   const endpoint=endpointIdentity(migrationUrl);
@@ -103,6 +106,9 @@ async function migrationFiles(cluster) {
 // migrationPlan first and opens only the validated explicit provisioning URL.
 export async function provisionDatabase(client,plan,{now=Date.now}={}) {
   const started=now(), migrations=await migrationFiles(plan.cluster);
+  const candidate=candidateDefinition(plan.node);
+  if(candidate&&candidate.id!==plan.cluster)throw fail('TARGET_IDENTITY_MISMATCH');
+  const runtimeGrants=candidate?['identity()']:runtimeFor(plan.cluster);
   const deadline=started+plan.budget;
   const remaining=()=>{const ms=Math.floor(deadline-now());if(ms<=0)throw fail('MIGRATION_DEADLINE');return ms;};
   const query=async(sql,args)=>{
@@ -134,7 +140,7 @@ export async function provisionDatabase(client,plan,{now=Date.now}={}) {
       if(existing?.cluster_id!==plan.cluster||existing?.node_id!==plan.node||existing?.instance_id!==plan.instance)throw fail('TARGET_IDENTITY_MISMATCH');
     }else{
       await query(migrations[0].sql);
-      await query('INSERT INTO cluster_db_plugin.node_identity(cluster_id,node_id,instance_id) VALUES($1,$2,$3)',[plan.cluster,plan.node,plan.instance]);
+      if(!candidate)await query('INSERT INTO cluster_db_plugin.node_identity(cluster_id,node_id,instance_id) VALUES($1,$2,$3)',[plan.cluster,plan.node,plan.instance]);
       await query('INSERT INTO cluster_db_plugin.migrations(version,checksum) VALUES($1,$2)',[migrations[0].version,migrations[0].checksum]);
     }
     const ledger=await query('SELECT version,checksum FROM cluster_db_plugin.migrations ORDER BY version');
@@ -143,10 +149,13 @@ export async function provisionDatabase(client,plan,{now=Date.now}={}) {
       await query(migration.sql);
       await query('INSERT INTO cluster_db_plugin.migrations(version,checksum) VALUES($1,$2)',[migration.version,migration.checksum]);
     }
+    if(!identity.installed&&candidate){
+      await query('INSERT INTO cluster_db_plugin.node_identity(cluster_id,node_id,instance_id) VALUES($1,$2,$3)',[plan.cluster,plan.node,plan.instance]);
+    }
     // Explicit functions only; owner-only registration, fencing and assert_fence
     // are deliberately not granted to the runtime identity.
     await query('GRANT USAGE ON SCHEMA cluster_db_plugin TO '+quoted(plan.role));
-    for(const signature of runtimeFor(plan.cluster))await query('GRANT EXECUTE ON FUNCTION cluster_db_plugin.'+signature+' TO '+quoted(plan.role));
+    for(const signature of runtimeGrants)await query('GRANT EXECUTE ON FUNCTION cluster_db_plugin.'+signature+' TO '+quoted(plan.role));
     const [grants]=await query(`
       SELECT NOT has_schema_privilege($1,'cluster_db_plugin','CREATE')
        AND NOT EXISTS(SELECT 1 FROM pg_namespace n CROSS JOIN LATERAL aclexplode(coalesce(n.nspacl,acldefault('n',n.nspowner))) a
@@ -162,7 +171,7 @@ export async function provisionDatabase(client,plan,{now=Date.now}={}) {
          AND NOT ((f.proname||'('||replace(oidvectortypes(f.proargtypes),' ','')||')')=ANY($2::text[])))
        AND NOT EXISTS(SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
          CROSS JOIN LATERAL aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
-         WHERE n.nspname='cluster_db_plugin' AND a.grantee=0) AS private_routines`,[plan.role,runtimeFor(plan.cluster).map(signature=>signature.replaceAll(" ",""))]);
+         WHERE n.nspname='cluster_db_plugin' AND a.grantee=0) AS private_routines`,[plan.role,runtimeGrants.map(signature=>signature.replaceAll(" ",""))]);
     if(!grants.private_tables||!grants.private_routines)throw fail('RUNTIME_PRIVILEGE_CONFLICT');
     // Budget exhaustion/connection loss after COMMIT is an unknown outcome.
     // Re-run the exact same target/identity and verify the ledger, never

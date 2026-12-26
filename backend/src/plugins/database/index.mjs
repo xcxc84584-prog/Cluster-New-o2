@@ -1,4 +1,4 @@
-import {bootstrapRegistry,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
+import {bootstrapRegistry,candidateConfiguration,candidateDefinition,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
 import {neonHealthAdapter,neonSchedulerAdapter} from './provider.mjs';
 import {createDatabaseDataPlane} from './data-plane.mjs';
 import {createDatabaseStatePlane} from './state-plane.mjs';
@@ -63,8 +63,8 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     samples.push(sample);
     while(samples.length>PROBE_SAFETY.maxSamples)samples.shift();
   }
-  async function probe(entry, signal) {
-    const node=publicNode(entry);
+  async function probe(entry, signal, candidate) {
+    const node={...publicNode(entry),...(candidate?{lifecycle:candidate.lifecycle}:null)};
     if(entry.configuration!=='configured')return node;
     if(budget===null)throw fail('DB_PLUGIN_POLICY_INVALID');
     if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
@@ -77,10 +77,10 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     const operation=(async()=>{
       let ok=false,schemaStatus='unverified';
       try {
-        const provider=adapter(env[entry.binding]);
+        const provider=adapter(candidate?.connection??env[entry.binding]);
         await provider.health(joined);
         ok=!joined.aborted;
-        const expected=expectedIdentity(env,entry);
+        const expected=candidate?.id??expectedIdentity(env,entry);
         if(ok&&expected){
           try{
             const row=await provider.identity(joined);
@@ -103,10 +103,16 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       return snapshot();
     },
     'probe':async(body,signal)=>{
-      if(!keysOnly(body,['node'])||typeof body.node!=='string'||!nodeIds.has(body.node))throw fail('DB_PLUGIN_INVALID');
-      return probe(select(body.node),signal);
+      if(!keysOnly(body,['node'])||typeof body.node!=='string')throw fail('DB_PLUGIN_INVALID');
+      if(nodeIds.has(body.node))return probe(select(body.node),signal);
+      const entry=candidateDefinition(body.node);
+      if(!entry)throw fail('DB_PLUGIN_INVALID');
+      const candidate=await operations.registry({},signal,entry.nodeId);
+      const config=candidateConfiguration(env,entry);
+      if(!config||config.id!==candidate.instance||candidate.lifecycle!=='VALIDATING')throw fail('DB_PLUGIN_NOT_READY');
+      return probe({...entry,configuration:'configured'},signal,{...config,lifecycle:candidate.lifecycle});
     },
-    'registry':async(body,signal)=>{
+    'registry':async(body,signal,requestedCandidate)=>{
       if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
       const entry=entries.find(e=>e.id==='DB02'),instance=expectedIdentity(env,entry);
       if(entry.configuration!=='configured'||!instance||budget===null)throw fail('DB_PLUGIN_NOT_READY');
@@ -130,7 +136,23 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
           return {cluster:known.id,node:known.nodeId,binding:known.binding,version:n.version,
             configurationMatches:known.configuration==='configured'&&!!id&&id===n.instance};
         });
-        return {version:1,registryVersion:snapshot.version,nodes};
+        const inventory=snapshot.candidates??[];
+        if(!Array.isArray(inventory)||inventory.length>294)throw fail('DB_PLUGIN_NOT_READY');
+        const candidateIds=new Set();
+        const candidates=inventory.map(candidate=>{
+          const {cluster,node,binding,lifecycle,version}=candidate??{};
+          const definition=candidateDefinition(node);
+          if(!definition||definition.id!==cluster||binding!==definition.binding||candidateIds.has(node)||!['REGISTERED','VALIDATING'].includes(lifecycle)||
+             typeof version!=='string'||!/^\d+$/.test(version)||BigInt(version)>BigInt(snapshot.version))throw fail('DB_PLUGIN_NOT_READY');
+          candidateIds.add(node);
+          return {cluster,node,binding,lifecycle,version,health:'unknown',schemaVerified:false};
+        });
+        if(requestedCandidate){
+          const index=candidates.findIndex(item=>item.node===requestedCandidate);
+          if(index<0)throw fail('DB_PLUGIN_NOT_READY');
+          return {...candidates[index],instance:inventory[index].instance};
+        }
+        return {version:1,registryVersion:snapshot.version,nodes,candidates};
       })();
       running.set(entry.nodeId,operation);
       try{return await operation;}finally{running.delete(entry.nodeId);}

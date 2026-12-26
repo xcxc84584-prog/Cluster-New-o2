@@ -1,6 +1,7 @@
 // The bootstrap registry is deployment-owned. No runtime mutation or secret disclosure.
-export const expectedSchemaVersion=Object.freeze({DB01:4,DB02:7,DB03:2});
+export const expectedSchemaVersion=Object.freeze({DB01:5,DB02:8,DB03:3});
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CANDIDATE=/^(DB0[123])-(0[2-9]|[1-9][0-9])$/;
 export function expectedIdentity(env,entry){
   const value=env['DATABASE_PLUGIN_ID_'+entry.id];
   if(typeof value!=='string'||!UUID.test(value))return null;
@@ -17,6 +18,24 @@ const DEFINITIONS = Object.freeze([
   Object.freeze({id:'DB02',role:'state-index',binding:'DATABASE_URL_3'}),
   Object.freeze({id:'DB03',role:'backup',binding:'DATABASE_URL_4'}),
 ]);
+
+export function candidateDefinition(nodeId){
+ const match=typeof nodeId==='string'&&CANDIDATE.exec(nodeId);
+ if(!match)return null;
+ const definition=DEFINITIONS.find(entry=>entry.id===match[1]);
+ return {...definition,nodeId,binding:`${definition.binding}_NODE_${match[2]}`,identityBinding:`DATABASE_PLUGIN_ID_${match[1]}_NODE_${match[2]}`};
+}
+
+export function candidateConfiguration(env,entry){
+ const connection=env[entry.binding],endpoint=endpointIdentity(connection);
+ const id=typeof env[entry.identityBinding]==='string'&&UUID.test(env[entry.identityBinding])?env[entry.identityBinding].toLowerCase():null;
+ const known=Object.keys(env);
+ const original=endpointIdentity(env.O2_DATABASE_URL);
+ if(!endpoint||!original||!id||endpoint===original)return null;
+ if(known.some(key=>key!==entry.binding&&/^DATABASE_URL_[234](?:_NODE_[0-9]{2})?$/.test(key)&&endpointIdentity(env[key])===endpoint)||
+    known.some(key=>key!==entry.identityBinding&&/^DATABASE_PLUGIN_ID_DB0[123](?:_NODE_[0-9]{2})?$/.test(key)&&String(env[key]).toLowerCase()===id))return null;
+ return {connection,id};
+}
 
 export function endpointIdentity(value) {
   if (typeof value !== 'string' || !value) return null;
