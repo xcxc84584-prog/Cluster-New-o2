@@ -8,9 +8,9 @@ const fail=code=>Object.assign(Error(code),{safeCode:code});
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
- DB01:['001-common.sql','002-authority.sql','003-data-plane.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql'],
- DB03:['001-common.sql']
+ DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql'],
+ DB03:['001-common.sql','002-sync-journal.sql']
 });
 const runtimeRoutines=[
  'identity()',
@@ -57,7 +57,13 @@ const indexRoutines=[
  'index_page(uuid,uuid,text,bigint,uuid,integer)',
  'index_apply(uuid,uuid,text,uuid,bigint,text,boolean)'
 ];
-const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines];
+const syncSourceRoutines=[
+ 'sync_claim(uuid,text,uuid,integer,integer)',
+ 'sync_finish(uuid,text,uuid,uuid,uuid,text,integer,text)',
+ 'sync_status(uuid,text)'
+];
+const syncTargetRoutines=['sync_apply(uuid,jsonb)'];
+const runtimeFor=cluster=>cluster==='DB03'?[...runtimeRoutines.slice(0,1),...syncTargetRoutines]:cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines,...syncSourceRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines,...syncSourceRoutines,...syncTargetRoutines];
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {

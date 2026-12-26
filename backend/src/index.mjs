@@ -77,6 +77,13 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
         try{
           const plugin=(databasePluginFactory||databasePluginFor)(env);
           const outcome=await plugin.runScheduledTick();
+          if(outcome?.sync&&outcome.sync.status!=='disabled'&&outcome.sync.status!=='busy'){
+            // Safe counts only: never emit source event payloads or endpoints.
+            console.info(JSON.stringify({event:'DB_PLUGIN_SYNC_TICK',status:outcome.sync.status,lanes:(outcome.sync.lanes||[]).map(l=>({
+              source:l.source,consumer:l.consumer,status:l.status,claimed:l.claimed,acked:l.acked,
+              retry:l.retry,poison:l.poison,unknown:l.unknown,backlog:l.backlog,backlogLowerBound:l.backlogLowerBound,poisonBacklog:l.poisonBacklog,poisonLowerBound:l.poisonLowerBound
+            }))}));
+          }
           if((outcome?.status!=='ok'&&outcome?.status!=='disabled'&&outcome?.status!=='busy')||outcome?.unsupportedTypeCount>0){
             console.warn(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK',status:
               ['ok','not_ready','no_handlers','unsupported_handlers','unknown'].includes(outcome?.status)?outcome.status:'unavailable',

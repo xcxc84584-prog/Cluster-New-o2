@@ -292,7 +292,7 @@ test('plugin exposes module=execution metrics without exposing secrets',async()=
   await plugin.dispose();
 });
 
-test('real PostgreSQL 16: DB02 v4->v6 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
+test('real PostgreSQL 16: DB02 v4->v7 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
   {skip:!process.env.O2_TEST_PG_URL},async()=>{
   const origin=process.env.O2_TEST_PG_URL;
   const admin=new Client({connectionString:origin});await admin.connect();
@@ -317,7 +317,7 @@ test('real PostgreSQL 16: DB02 v4->v6 upgrade, concurrent permits, terminal evid
     const db03Owner=await open(db03Name);
     const ownerName=(await db02Owner.query('SELECT current_user AS u')).rows[0].u;
 
-    // 1. Simulate existing DB02 v4, then append v5 and v6 + idempotent re-run.
+    // 1. Simulate existing DB02 v4, then append v5 through v7 + idempotent re-run.
     for(const [i,file] of ['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql'].entries()){
       const sql=await readFile(new URL('../../database-plugin/migrations/'+file,import.meta.url),'utf8');
       await db02Owner.query(sql);
@@ -346,8 +346,8 @@ test('real PostgreSQL 16: DB02 v4->v6 upgrade, concurrent permits, terminal evid
     )).rows[0].v;
     await db02Owner.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'failed')",[db02Id,oldFailed.permitId,ownerA,oldFailed.token]);
     const db02Plan={cluster:'DB02',node:'DB02-01',instance:db02Id,database:db02Name,owner:ownerName,role,budget:30000};
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,6);
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,6);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,7);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,7);
 
     const oldGrants=(await db02Owner.query("SELECT status FROM cluster_db_plugin.permit_grants WHERE permit_id=ANY($1::uuid[])",[legacyIds])).rows;
     assert.equal(oldGrants.filter(g=>g.status==='QUARANTINED').length,2);
@@ -358,11 +358,11 @@ test('real PostgreSQL 16: DB02 v4->v6 upgrade, concurrent permits, terminal evid
     // Even the reserve is blocked by legacy over-allocation; the hard cap
     // is not elevated during upgrade. Operator must reconcile both risks.
 
-    // DB01 stays v3 and DB03 stays v1 (strict schema isolation).
+    // DB01 upgrades to v4 and DB03 to v2 (strict schema isolation).
     const db01Plan={cluster:'DB01',node:'DB01-01',instance:db01Id,database:db01Name,owner:ownerName,role,budget:30000};
     const db03Plan={cluster:'DB03',node:'DB03-01',instance:db03Id,database:db03Name,owner:ownerName,role,budget:30000};
-    assert.equal((await provisionDatabase(db01Owner,db01Plan)).version,3);
-    assert.equal((await provisionDatabase(db03Owner,db03Plan)).version,1);
+    assert.equal((await provisionDatabase(db01Owner,db01Plan)).version,4);
+    assert.equal((await provisionDatabase(db03Owner,db03Plan)).version,2);
     assert.equal((await db01Owner.query("SELECT to_regclass('cluster_db_plugin.permit_pools') AS t")).rows[0].t,null);
     assert.equal((await db03Owner.query("SELECT to_regclass('cluster_db_plugin.scheduler_jobs') AS t")).rows[0].t,null);
 

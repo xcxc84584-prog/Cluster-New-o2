@@ -5,6 +5,7 @@ import {createDatabaseStatePlane} from './state-plane.mjs';
 import {createDatabaseCache,neonCacheAdapter} from './cache.mjs';
 import {createIndexPlane,neonIndexAdapter} from './index-plane.mjs';
 import {boundControlAdapter} from './control-budget.mjs';
+import {createSyncEngine} from './sync.mjs';
 import {adaptiveDeadline,probeBudget,PROBE_SAFETY,deriveExecutionPolicy,createAdaptiveController} from './adaptive.mjs';
 import {createPermitCoordinator,createFairQueue,createAdaptiveBatcher,createJobScheduler} from './scheduler.mjs';
 
@@ -17,7 +18,7 @@ const EXEC_METRICS=Object.freeze(['latency','queueWait','permitLatency','request
 
 // S0 registry is a deny-by-default management operation registry, not a public
 // SQL endpoint. Caller identity is verified by database-admin-api before entry.
-export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAdapter=neonSchedulerAdapter,jobHandlers={},now=Date.now}={}) {
+export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAdapter=neonSchedulerAdapter,jobHandlers={},syncAdapter,syncCoordinatorFactory,now=Date.now}={}) {
   let state='initialized',scheduledTick=null;
   const lifecycle=new AbortController();
   const joinedSignal=signal=>signal?AbortSignal.any([signal,lifecycle.signal]):lifecycle.signal;
@@ -30,6 +31,8 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   const batcher=createAdaptiveBatcher({controller,maxBatchSize:execPolicy.maxBatchSize,now});
   const schedulerEnabled=env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0';
   const stateEnabled=schedulerEnabled&&env.DATABASE_PLUGIN_STATE_ENABLED==='1';
+  const syncEnabled=schedulerEnabled&&env.DATABASE_PLUGIN_SYNC_ENABLED==='1';
+  const syncEngine=createSyncEngine(env,{adapter:syncAdapter,coordinatorFactory:syncCoordinatorFactory,controller,now});
   const stateEntry=entries.find(e=>e.id==='DB02');
   const stateInstance=expectedIdentity(env,stateEntry);
   function requireState(){
@@ -226,13 +229,21 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       const budgetCeiling=Math.min(5000,execPolicy.operationBudgetMs);
       const ttlCeiling=Math.min(5000,execPolicy.permitTtlMs);
       const bounded=(value,ceiling)=>Number.isSafeInteger(value)&&value>0?Math.min(value,ceiling):ceiling;
-      const work=scheduler.runTick({
+      const jobWork=scheduler.runTick({
         jobTypes:options.jobTypes??null,
         budgetMs:bounded(options.budgetMs,budgetCeiling),
         maxSteps:bounded(options.maxSteps,8),
         leaseTtlMs:bounded(options.leaseTtlMs,ttlCeiling),
         signal:joinedSignal(options.signal)
       });
+      // Independent sync lanes run even when the job registry has no handler
+      // or a job tick fails. DB00 remains independently scheduled.
+      const work=syncEnabled?Promise.allSettled([
+        jobWork,syncEngine.runTick({budgetMs:bounded(options.budgetMs,budgetCeiling),signal:joinedSignal(options.signal)})
+      ]).then(([job,sync])=>({
+        ...(job.status==='fulfilled'?job.value:idle('unknown')),
+        sync:sync.status==='fulfilled'?sync.value:{status:'unknown',lanes:[]}
+      })):jobWork;
       scheduledTick=work;
       dataOperations.add(work);
       try{return await work;}finally{dataOperations.delete(work);if(scheduledTick===work)scheduledTick=null;}

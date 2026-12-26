@@ -110,7 +110,7 @@ test('real PostgreSQL: v2 upgrade, concurrent idempotency, tenant CAS, lost ACK,
      await control.query('INSERT INTO cluster_db_plugin.migrations(version,checksum) VALUES($1,$2)',[i+1,createHash('sha256').update(sql).digest('hex')]);
    }
    for(const t of [tenant,otherTenant])await control.query("SELECT cluster_db_plugin.register_partition('database.resource',$1,60000)",[t]);
-   const upgrade=await provisionDatabase(control,plan);assert.equal(upgrade.version,3);
+   const upgrade=await provisionDatabase(control,plan);assert.equal(upgrade.version,4);
    assert.deepEqual(await provisionDatabase(control,plan),upgrade);
    assert.equal((await control.query("SELECT to_regclass('cluster_db_plugin.registry_nodes') AS t")).rows[0].t,null);
    first=new Client({connectionString:conn.toString()});second=new Client({connectionString:conn.toString()});

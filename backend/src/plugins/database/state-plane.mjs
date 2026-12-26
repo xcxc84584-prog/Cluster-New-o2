@@ -7,7 +7,7 @@ const bigint=v=>typeof v==='string'&&/^[1-9][0-9]{0,18}$/.test(v)&&BigInt(v)<=92
 const timestamp=v=>Number.isSafeInteger(v)&&v>0&&v<=8640000000000000;
 const keys=(v,allow)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>allow.includes(k));
 const kinds=['session','credential','task'];
-const errors=new Set(['STATE_INPUT_INVALID','STATE_PERMIT_REJECTED','STATE_VERSION_CONFLICT','STATE_OPERATION_CONFLICT','STATE_SECURITY_DEADLINE','STATE_TRANSITION_REJECTED','FENCE_REJECTED','SCHEDULER_TARGET_MISMATCH']);
+const errors=new Set(['STATE_INPUT_INVALID','STATE_PERMIT_REJECTED','STATE_VERSION_CONFLICT','STATE_OPERATION_CONFLICT','STATE_SECURITY_DEADLINE','STATE_TRANSITION_REJECTED','SYNC_OUTBOX_CAPACITY','FENCE_REJECTED','SCHEDULER_TARGET_MISMATCH']);
 const fail=code=>({status:'failed',code});
 const SQL={
  read:'SELECT cluster_db_plugin.state_read($1::uuid,$2::uuid,$3::bigint,$4::text,$5::uuid,$6::uuid,$7::uuid,$8::bigint) AS value',
