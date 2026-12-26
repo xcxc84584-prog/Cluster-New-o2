@@ -22,7 +22,7 @@
 | 001 | 鎖定當前代碼與部署基準 | 部分完成 | 已核對 GitHub main 和本地實作基準、原始碼預期 schema。正式部署版本待核對。 |
 | 002 | 角色及模組依賴圖 | 部分完成 | 下方記錄 Extension 任務、Chat API 與相關服務依賴。完整角色圖待補。 |
 | 003 | DB00 依賴與 SQL 間接引用 | 部分完成 | 已定位 Google 帳戶／Session、訪客、Agent 與 MCP 的 DB00 入口。SQL 間接依賴、ACL 和 cron 尚待核對。 |
-| 004 | 現有 Extension AI mAPI 端到端基線 | 部分完成 | 測試覆蓋 Registry 到實際 Chat route 與執行器，使用模擬供應商和記憶體資料庫。瀏覽器 sandbox 事件鏈待測。 |
+| 004 | 現有 Extension AI mAPI 端到端基線 | 部分完成 | Chromium 測試覆蓋實際 sandbox 至 Chat HTTP 請求；後端整合測試覆蓋 Registry 到 Chat route 與執行器，使用模擬供應商。單一測試串接全鏈仍待驗收。 |
 | 005 | 統一標籤及錯誤分級 | 部分完成 | 沿用既有 Chat transport 的結構化錯誤，新增 Host 拒絕碼。完整分級待驗收。 |
 | 006 | 統一 Trace、因果及操作識別 | 部分完成 | Host 生成 UUID，重送同一 idempotency key 沿用原有識別。跨 Log 因果未驗收。 |
 | 007 | 安全日誌白名單 | 未驗收 | 待逐項核對。 |
@@ -32,7 +32,7 @@
 | 011 | 維持一個 Extension API Registry | 部分完成 | 沿用 Extension API Registry 更新任務接口。Identity／Mount／WPS 的完整整合待實作。 |
 | 012 | sAPI/mAPI/Internal 明確劃分 | 未驗收 | 待逐項核對。 |
 | 013 | actor-scoped 共用服務宿主 | 部分完成 | 抽出 actor-scoped AI Host adapter，接入 workspace 的既有 lazy import。跨頁重建與關閉後恢復待驗收。 |
-| 014 | 修復 Extension→Chat HTTP 入口 | 部分完成 | Extension 經既有 chatRequest 注入可信 actor，Host 生成 UUID，整合測試通過。實際瀏覽器 sandbox 待測。 |
+| 014 | 修復 Extension→Chat HTTP 入口 | 部分完成 | Extension 經既有 chatRequest 注入可信 actor，Host 生成 UUID，Chromium 請求測試及後端整合測試通過。 |
 | 015 | Module 身份及有效授權上下文 | 部分完成 | 目前 Host 根據模組 ID、版本與授權 revision 隔離任務。Worker 端可信 module principal 與 reinstall 撤銷未實作。 |
 | 016 | 獨立模組 workspace 與 responseTarget | 部分完成 | 每個任務使用 Host 生成的獨立 room ID，避免寫入一般聊天房間。持久 workspace 和 exact-room 授權待實作。 |
 | 017 | 統一授權、宣告與實際 capability | 部分完成 | 保留 runtime manifest grant 與 Registry policy，測試覆蓋無 grant 拒絕。獨立費用和 Native FS 授權待實作。 |
@@ -115,7 +115,7 @@
 | 094 | 免費額度與可承受任務量 | 未驗收 | 待逐項核對。 |
 | 095 | 真實資源成本比較 | 未驗收 | 待逐項核對。 |
 | 096 | 安全／租戶／供應商故障矩陣 | 部分完成 | 測過 actor 欄位竄改、grant 拒絕、模組及 revision 隔離；其餘安全矩陣待覆蓋。 |
-| 097 | 跨功能回歸與真實 UI 驗收 | 部分完成 | 已執行 Chat／Extension／Mount／WPS／MCP 定向回歸，完整瀏覽器驗收待完成。 |
+| 097 | 跨功能回歸與真實 UI 驗收 | 部分完成 | 已執行 Chat／Extension／Mount／WPS／MCP 定向回歸。Chromium Extension UI 測試涵蓋五種視窗尺寸和六語。其他瀏覽器驗收待完成。 |
 | 098 | DB 遷移與 rollback package | 未驗收 | 待逐項核對。 |
 | 099 | 十二條規範與 100 項驗收對照 | 部分完成 | 逐項狀態如下。十二條規範的完整驗收證據待補。 |
-| 100 | 完整交付、CI、發布與正式驗證 | 部分完成 | 已在獨立實作分支工作，本地驗證與 PR 狀態另見交付回報。生產變更須經核准。 |
+| 100 | 完整交付、CI、發布與正式驗證 | 部分完成 | 已在獨立實作分支工作，本地建置、Chromium 與 PostgreSQL 16 的定向回歸通過。GitHub CI 與生產驗證另行記錄。 |
