@@ -42,6 +42,13 @@ const strings={
   empty:['沒有樣本','No samples','Aucun échantillon','サンプルなし','Sin muestras','नमूने नहीं'],
   invalidRange:['時間區間無效','Invalid time range','Période invalide','期間が無効','Intervalo inválido','अमान्य समय सीमा'],
   truncated:['僅保留近期樣本','Recent samples only','Échantillons récents','直近のサンプルのみ','Solo muestras recientes','केवल हाल के नमूने'],
+  registry:['Registry','Registry','Registre','レジストリ','Registro','रजिस्ट्री'],
+  registryVersion:['配置版本','Config version','Version de configuration','構成バージョン','Versión de configuración','कॉन्फ़िग संस्करण'],
+  registryMatch:['配置相符','Config matches','Configuration conforme','構成一致','Configuración coincide','कॉन्फ़िग मेल खाता है'],
+  registryMismatch:['配置不符','Config mismatch','Configuration différente','構成不一致','Configuración no coincide','कॉन्फ़िग मेल नहीं'],
+  schemaVerified:['結構已驗證','Schema verified','Schéma vérifié','スキーマ検証済み','Esquema verificado','स्कीमा सत्यापित'],
+  schemaMismatch:['結構身分不符','Schema identity mismatch','Identité de schéma différente','スキーマ識別不一致','Identidad de esquema no coincide','स्कीमा पहचान मेल नहीं'],
+  schemaUnavailable:['結構無法驗證','Schema unavailable','Schéma indisponible','スキーマ検証不可','Esquema no disponible','स्कीमा अनुपलब्ध'],
   schema:['結構尚未驗證','Schema unverified','Schéma non vérifié','スキーマ未検証','Esquema sin verificar','स्कीमा सत्यापित नहीं'],
 };
 const svgNS='http://www.w3.org/2000/svg';
@@ -64,7 +71,7 @@ function ring(nodes,status){
 }
 const localDate=ms=>{const d=new Date(ms);return new Date(ms-d.getTimezoneOffset()*60000).toISOString().slice(0,16)};
 export function mountDatabaseManagement(root,{request,language}){
-  let active='clusters',overview=null,observations=new Map(),controller=null,epoch=0,disposed=false,busy=false,message='',chartResult=null;
+  let active='clusters',overview=null,observations=new Map(),controller=null,epoch=0,disposed=false,busy=false,message='',chartResult=null,registryResult=null;
   const chart={metric:'latency',module:'health',cluster:'all',node:'all',range:'3600000',from:localDate(Date.now()-3600000),to:localDate(Date.now()),type:'line'};
   const tr=k=>strings[k]?.[language()]||k;
   const date=ms=>new Date(ms).toLocaleString(document.documentElement.lang);
@@ -79,7 +86,7 @@ export function mountDatabaseManagement(root,{request,language}){
   async function run(op,body,apply){
     controller?.abort();const c=controller=new AbortController(),id=++epoch;busy=true;message='';render();
     try{const value=await request('management-'+op,body,c.signal);if(!disposed&&id===epoch)apply(value);}
-    catch(e){if(!c.signal.aborted&&!disposed&&id===epoch)message=e.message==='DB_PLUGIN_BUSY'?'busy':e.message==='DB_PLUGIN_POLICY_INVALID'?'policy':e.message==='DB_PLUGIN_DISABLED'?'notReady':'error';}
+    catch(e){if(!c.signal.aborted&&!disposed&&id===epoch)message=e.message==='DB_PLUGIN_BUSY'?'busy':e.message==='DB_PLUGIN_POLICY_INVALID'?'policy':['DB_PLUGIN_DISABLED','DB_PLUGIN_NOT_READY'].includes(e.message)?'notReady':'error';}
     finally{if(!disposed&&id===epoch){busy=false;render();}}
   }
   const refresh=()=>run('overview',{},value=>{overview=value;observations.clear();});
@@ -128,7 +135,10 @@ export function mountDatabaseManagement(root,{request,language}){
         const card=el('div','db-card'),head=el('div','db-cardhead');head.append(ring(cluster.nodes,nodeColor),el('strong','',cluster.id),el('span','muted',tr(cluster.role)));card.append(head);
         for(const node of cluster.nodes){const row=el('div','db-node');const id=el('div','db-node-id');id.append(el('strong','',node.id),el('small','',node.binding));
           const state=el('div','db-node-state');const dot=el('i','db-led');dot.style.background='var(--db-'+nodeColor(node)+')';state.append(dot,el('span','',tr(nodeStatus(node))));
-          const seen=observations.get(node.id);if(seen?.observedAt)state.append(el('small','',date(seen.observedAt)));
+          const seen=observations.get(node.id);if(seen?.observedAt){
+            state.append(el('small','',date(seen.observedAt)));
+            state.append(el('small','',tr(seen.schemaStatus==='verified'?'schemaVerified':seen.schemaStatus==='mismatch'?'schemaMismatch':seen.schemaStatus==='unavailable'?'schemaUnavailable':'schema')));
+          }
           const b=button('probe',()=>run('probe',{node:node.id},value=>observations.set(node.id,value)),'probe');b.dataset.dbFocus=node.id;b.disabled=busy||node.configuration!=='configured';
           row.append(id,state,b);card.append(row);
         }body.append(card);
@@ -136,6 +146,11 @@ export function mountDatabaseManagement(root,{request,language}){
     }else if(active==='scheduling'){
       const card=el('div','db-card');const row=el('div','db-node');row.append(el('span','',tr('budget')),el('strong','',overview?.probeBudgetMs==null?'—':overview.probeBudgetMs+' ms'));card.append(row);
       for(const [id,obs] of observations){const detail=el('div','db-node');detail.append(el('strong','',id),el('span','',obs.timeoutMs==null?'—':obs.timeoutMs+' ms'),el('small','',obs.observedAt?date(obs.observedAt):'—'));card.append(detail);}body.append(card);
+      const registry=el('div','db-card'),head=el('div','db-cardhead');
+      head.append(el('strong','',tr('registry')),el('span','muted',tr('registryVersion')+' · '+(registryResult?.registryVersion??'—')));
+      const read=button('refresh',()=>{registryResult=null;void run('registry',{},value=>registryResult=value);},'refresh');read.disabled=busy;read.style.marginInlineStart='auto';head.append(read);registry.append(head);
+      for(const node of registryResult?.nodes||[]){const detail=el('div','db-node');detail.append(el('strong','',node.node),el('span','',tr(node.configurationMatches?'registryMatch':'registryMismatch')),el('small','',node.version));registry.append(detail);}
+      body.append(registry);
     }else if(active==='charts')renderChart(body);
     else body.append(el('div','db-card db-empty',tr('notReady')));
     const scroll=root.querySelector('.db-scroll')?.scrollTop||0;
@@ -143,5 +158,5 @@ export function mountDatabaseManagement(root,{request,language}){
     if(focused)Array.from(root.querySelectorAll('[data-db-focus]')).find(e=>e.dataset.dbFocus===focused&&!e.disabled)?.focus({preventScroll:true});
   }
   render();void refresh();
-  return {render,dispose(){disposed=true;++epoch;controller?.abort();observations.clear();chartResult=null;root.replaceChildren();}};
+  return {render,dispose(){disposed=true;++epoch;controller?.abort();observations.clear();chartResult=null;registryResult=null;root.replaceChildren();}};
 }

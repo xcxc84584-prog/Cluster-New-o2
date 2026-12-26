@@ -828,6 +828,7 @@ function adminReady(profile){
  render();
 }
 async function initAdmin(){
+ $('databaseManagementNav').classList.add('navitem');
  document.querySelector('#logNav [data-t]').dataset.t='systemScope';
  const list=$('rows');list.tabIndex=0;list.setAttribute('aria-labelledby','logNav');
  list.addEventListener('scroll',()=>{

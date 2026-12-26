@@ -1,11 +1,24 @@
 // The bootstrap registry is deployment-owned. No runtime mutation or secret disclosure.
+export const expectedSchemaVersion=Object.freeze({DB01:2,DB02:3,DB03:1});
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function expectedIdentity(env,entry){
+  const value=env['DATABASE_PLUGIN_ID_'+entry.id];
+  if(typeof value!=='string'||!UUID.test(value))return null;
+  const id=value.toLowerCase();
+  if(['DB01','DB02','DB03'].some(c=>c!==entry.id&&String(env['DATABASE_PLUGIN_ID_'+c]||'').toLowerCase()===id))return null;
+  return id;
+}
+export function matchesIdentity(row,entry,instance){
+  return !!instance&&row?.cluster_id===entry.id&&row?.node_id===entry.nodeId&&
+    row?.instance_id===instance&&row?.schema_version===expectedSchemaVersion[entry.id];
+}
 const DEFINITIONS = Object.freeze([
   Object.freeze({id:'DB01',role:'stateless',binding:'DATABASE_URL_2'}),
   Object.freeze({id:'DB02',role:'state-index',binding:'DATABASE_URL_3'}),
   Object.freeze({id:'DB03',role:'backup',binding:'DATABASE_URL_4'}),
 ]);
 
-function parse(value) {
+export function endpointIdentity(value) {
   if (typeof value !== 'string' || !value) return null;
   try {
     const url = new URL(value);
@@ -19,8 +32,8 @@ function parse(value) {
 }
 
 export function bootstrapRegistry(env) {
-  const original = parse(env.O2_DATABASE_URL);
-  const identities = DEFINITIONS.map(d => parse(env[d.binding]));
+  const original = endpointIdentity(env.O2_DATABASE_URL);
+  const identities = DEFINITIONS.map(d => endpointIdentity(env[d.binding]));
   const entries = DEFINITIONS.map((definition,index) => {
     const identity = identities[index];
     const configured = typeof env[definition.binding] === 'string' && !!env[definition.binding];

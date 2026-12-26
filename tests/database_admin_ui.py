@@ -105,6 +105,7 @@ def main():
             expect(management.locator('.db-node-state').first).to_contain_text('待驗證')
             management.locator('.db-node button').first.click()
             expect(management.locator('.db-node-state').first).to_contain_text('連線正常')
+            expect(management.locator('.db-node-state').first).to_contain_text('結構已驗證')
             management.locator('.db-tabs button').last.click()
             expect(management.locator('.db-chart>svg')).to_be_visible()
             management.get_by_role('button',name='柱狀圖').click()
@@ -118,6 +119,10 @@ def main():
             for color in ('#ffffff','#000000','#6351aa','#ffc15a','#0e6e76'):
                 page.evaluate("""color=>{const bg=document.querySelector('#bg');bg.value=color;bg.dispatchEvent(new Event('input'))}""",color)
                 assert management.locator('.db-chart>svg').is_visible()
+            management.locator('.db-tabs button').nth(1).click()
+            management.locator('.db-cardhead button').click()
+            expect(management.locator('.db-card').last.locator('.db-node')).to_have_count(3)
+            expect(management.locator('.db-cardhead')).to_contain_text('3')
             page.locator('#explorerToggle').click()
             page.locator('#logNav').click()
             page.locator('#explorerToggle').click()

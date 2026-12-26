@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {Client} from 'pg';
+import {migrationPlan,provisionDatabase} from '../scripts/database-plugin-migrate.mjs';
+
+const id='11111111-1111-4111-8111-111111111111',worker='22222222-2222-4222-8222-222222222222',other='33333333-3333-4333-8333-333333333333';
+const url=(endpoint,role='worker')=>'postgresql://'+role+':fixture@'+endpoint+'.neon.tech/test?sslmode=verify-full';
+const environment=()=>({O2_DATABASE_URL:url('ep-main'),DATABASE_URL_2:url('ep-data-pooler'),DATABASE_URL_3:url('ep-state'),
+ DATABASE_URL_4:url('ep-backup'),DATABASE_PLUGIN_TARGET:'DB01',DATABASE_PLUGIN_ID_DB01:id,
+ DATABASE_PLUGIN_CONFIRM:'DB01:'+id,DATABASE_PLUGIN_EXPECTED_DATABASE:'test',DATABASE_PLUGIN_MIGRATION_URL:url('ep-data','owner'),
+ DATABASE_PLUGIN_MIGRATION_BUDGET_MS:'30000'});
+
+test('migration plan is explicit, separate runtime role and direct TLS owner connection; never DB00 or another cluster',()=>{
+ const e=environment(),plan=migrationPlan(e);
+ assert.equal(plan.cluster,'DB01');assert.equal(plan.owner,'owner');assert.equal(plan.role,'worker');assert.equal(plan.instance,id);
+ for(const change of [
+  {DATABASE_PLUGIN_TARGET:'DB00'},{O2_DATABASE_URL:url('ep-data')},{DATABASE_URL_3:url('ep-data')},
+  {DATABASE_PLUGIN_CONFIRM:''},{DATABASE_PLUGIN_ID_DB02:id},{DATABASE_PLUGIN_EXPECTED_DATABASE:'wrong'},
+  {DATABASE_PLUGIN_MIGRATION_URL:url('ep-state','owner')},{DATABASE_PLUGIN_MIGRATION_URL:url('ep-data','worker')},
+  {DATABASE_PLUGIN_MIGRATION_URL:url('ep-data-pooler','owner')},{DATABASE_PLUGIN_MIGRATION_URL:url('ep-data','owner')+'&options=-c%20search_path%3Dpublic'},
+  {DATABASE_PLUGIN_MIGRATION_URL:url('ep-data','owner').replace('verify-full','require')},{DATABASE_PLUGIN_MIGRATION_BUDGET_MS:'0'}
+ ])assert.throws(()=>migrationPlan({...e,...change}),error=>!!error.safeCode&&!error.message.includes('fixture'));
+});
+
+async function exercise(client,plan){
+ const q=async(sql,args)=> (await client.query(sql,args)).rows;
+ const first=await provisionDatabase(client,plan);
+ const second=await provisionDatabase(client,plan);
+ assert.deepEqual(first,second);
+ const identity=(await q('SELECT * FROM cluster_db_plugin.identity()'))[0];
+ assert.equal(identity.cluster_id,plan.cluster);assert.equal(identity.instance_id,plan.instance);
+ assert.equal(Number(identity.schema_version),first.version);
+ await assert.rejects(provisionDatabase(client,{...plan,instance:other}),{safeCode:'TARGET_IDENTITY_MISMATCH'});
+ if(plan.cluster==='DB03'){
+   assert.equal((await q("SELECT to_regclass('cluster_db_plugin.partition_authority') AS t"))[0].t,null);
+   assert.equal((await q("SELECT to_regclass('cluster_db_plugin.registry_nodes') AS t"))[0].t,null);
+   return;
+ }
+ if(plan.cluster==='DB02'){
+   assert.equal(Number((await q("SELECT cluster_db_plugin.register_node(0,'DB02',$1) AS v",[plan.instance]))[0].v),1);
+   await assert.rejects(q("SELECT cluster_db_plugin.register_node(0,'DB01',$1)",[other]),/REGISTRY_VERSION_CONFLICT/);
+   await assert.rejects(q("SELECT cluster_db_plugin.register_node(1,'DB02',$1)",[other]),/REGISTRY_IDENTITY_MISMATCH/);
+   assert.equal(Number((await q("SELECT cluster_db_plugin.register_node(1,'DB01',$1) AS v",[other]))[0].v),2);
+   const registry=(await q('SELECT cluster_db_plugin.registry_snapshot() AS v'))[0].v;
+   assert.equal(registry.version,'2');assert.equal(registry.nodes.length,2);
+ }
+ await q("SELECT cluster_db_plugin.register_partition('fixture','a',60000)");
+ await q('SET ROLE "'+plan.role+'"');
+ try{
+   await assert.rejects(q('SELECT * FROM cluster_db_plugin.partition_authority'),{code:'42501'});
+   await assert.rejects(q("SELECT cluster_db_plugin.register_partition('fixture','b',60000)"),{code:'42501'});
+   const lease=(await q("SELECT * FROM cluster_db_plugin.acquire_lease('fixture','a',1,$1,30000)",[worker]))[0];
+   assert.equal(Number(lease.token),1);
+   await assert.rejects(q("SELECT * FROM cluster_db_plugin.acquire_lease('fixture','a',1,$1,30000)",[other]),/LEASE_REJECTED/);
+   await assert.rejects(q("SELECT cluster_db_plugin.renew_lease('fixture','a',1,$1,1,60001)",[worker]),/LEASE_REJECTED/);
+   await assert.rejects(q("SELECT cluster_db_plugin.assert_fence('fixture','a',1,$1,1)",[worker]),{code:'42501'});
+   assert.equal((await q("SELECT cluster_db_plugin.release_lease('fixture','a',1,$1,1) AS ok",[other]))[0].ok,false);
+   assert.equal((await q("SELECT cluster_db_plugin.release_lease('fixture','a',1,$1,1) AS ok",[worker]))[0].ok,true);
+   const next=(await q("SELECT * FROM cluster_db_plugin.acquire_lease('fixture','a',1,$1,30000)",[other]))[0];
+   assert.equal(Number(next.token),2);
+   await assert.rejects(q("SELECT cluster_db_plugin.renew_lease('fixture','a',1,$1,1,30000)",[worker]),/LEASE_REJECTED/);
+ }finally{await q('RESET ROLE');}
+ await assert.rejects(q("SELECT cluster_db_plugin.assert_fence('fixture','a',1,$1,1)",[worker]),/FENCE_REJECTED/);
+ await q("SELECT cluster_db_plugin.assert_fence('fixture','a',1,$1,2)",[other]);
+ assert.equal(Number((await q("SELECT cluster_db_plugin.fence_partition('fixture','a',1) AS v"))[0].v),2);
+ await assert.rejects(q("SELECT cluster_db_plugin.assert_fence('fixture','a',1,$1,2)",[other]),/FENCE_REJECTED/);
+ await assert.rejects(q("SELECT * FROM cluster_db_plugin.acquire_lease('fixture','a',2,$1,1000)",[worker]),/LEASE_REJECTED/);
+}
+
+test('real PostgreSQL: role-specific migrations, identity, CAS, scoped privileges, transaction lock and legacy guard',
+ {skip:!process.env.O2_TEST_PG_URL},async()=>{
+ const origin=process.env.O2_TEST_PG_URL,admin=new Client({connectionString:origin});
+ await admin.connect();
+ const suffix=crypto.randomUUID().replaceAll('-',''),role='dbp_worker_'+suffix,created=[];
+ try{
+   await admin.query('CREATE ROLE '+role+' LOGIN');
+   for(const cluster of ['DB01','DB02','DB03']){
+     const database='dbp_'+cluster.toLowerCase()+'_'+suffix;await admin.query('CREATE DATABASE '+database);created.push(database);
+     const connection=new URL(origin);connection.pathname='/'+database;
+     const client=new Client({connectionString:connection.toString()});await client.connect();
+     const {rows:[owner]}=await client.query('SELECT current_user AS owner');
+     const plan={cluster,node:cluster+'-01',instance:crypto.randomUUID(),database,owner:owner.owner,role,budget:30000};
+     try{
+       if(cluster==='DB01'){
+         await client.query('CREATE SCHEMA cluster_o2_log');
+         await assert.rejects(provisionDatabase(client,plan),{safeCode:'TARGET_NOT_EMPTY_OR_LEGACY'});
+         assert.equal((await client.query("SELECT to_regnamespace('cluster_db_plugin') AS n")).rows[0].n,null);
+         await client.query('DROP SCHEMA cluster_o2_log');
+       }
+       await exercise(client,plan);
+       if(cluster==='DB01'){
+         const concurrent=new Client({connectionString:connection.toString()});await concurrent.connect();
+         try{
+           await client.query("SELECT cluster_db_plugin.register_partition('fixture','lock',60000)");
+           const lease=(await client.query("SELECT * FROM cluster_db_plugin.acquire_lease('fixture','lock',1,$1,30000)",[worker])).rows[0];
+           await client.query('BEGIN');
+           await client.query("SELECT cluster_db_plugin.assert_fence('fixture','lock',1,$1,$2)",[worker,lease.token]);
+           let fenced=false;
+           const pending=concurrent.query("SELECT cluster_db_plugin.fence_partition('fixture','lock',1)").then(r=>{fenced=true;return r;});
+           await new Promise(r=>setTimeout(r,50));assert.equal(fenced,false);
+           await client.query('COMMIT');await pending;assert.equal(fenced,true);
+           await assert.rejects(client.query("SELECT cluster_db_plugin.assert_fence('fixture','lock',1,$1,$2)",[worker,lease.token]),/FENCE_REJECTED/);
+         }finally{await client.query('ROLLBACK').catch(()=>{});await concurrent.end();}
+       }
+     }finally{await client.end();}
+   }
+ }finally{
+   for(const database of created)await admin.query('DROP DATABASE '+database);
+   await admin.query('DROP ROLE IF EXISTS '+role);await admin.end();
+ }
+});
+
+// Optional embedded engine for local SQL validation (not a committed dependency).
+test('embedded PostgreSQL engine: three schema variants and sequential authority checks',
+ {skip:!process.env.DATABASE_PLUGIN_TEST_PGLITE_MODULE},async()=>{
+ const {PGlite}=await import(process.env.DATABASE_PLUGIN_TEST_PGLITE_MODULE);
+ for(const cluster of ['DB01','DB02','DB03']){
+   const db=new PGlite();
+   const client={query:async(sql,args)=>{
+     if(!args&&/CREATE (?:SCHEMA|TABLE) cluster_db_plugin/.test(sql)){await db.exec(sql);return {rows:[]};}
+     return db.query(sql,args);
+   }};
+   try{
+     await db.exec('CREATE ROLE plugin_worker LOGIN');
+     const {rows:[r]}=await db.query('SELECT current_database() AS database,current_user AS owner');
+     await exercise(client,{...r,cluster,node:cluster+'-01',instance:crypto.randomUUID(),role:'plugin_worker',budget:30000});
+   }finally{await db.close();}
+ }
+});

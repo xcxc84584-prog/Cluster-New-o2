@@ -95,7 +95,7 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
 }
 export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
- if(!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ if(!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');
@@ -154,7 +154,7 @@ export async function databaseAdminRoute(request,env,db,pluginFor=databasePlugin
   if(e?.code==='ADMIN_BUSY')return error(429,'ADMIN_BUSY',{'Retry-After':'1'});
   if(e?.code==='DB_PLUGIN_INVALID')return error(400,e.code);
   if(e?.code==='DB_PLUGIN_BUSY')return error(429,e.code);
-  if(e?.code==='DB_PLUGIN_POLICY_INVALID'||e?.code==='DB_PLUGIN_ABORTED')return error(503,e.code);
+  if(e?.code==='DB_PLUGIN_POLICY_INVALID'||e?.code==='DB_PLUGIN_ABORTED'||e?.code==='DB_PLUGIN_NOT_READY')return error(503,e.code);
   if(e.message==='BAD_INPUT')return error(400,'INVALID_REQUEST');
   // Never log request payloads, headers, secrets or database exception contents.
   return error(503,'ADMIN_UNAVAILABLE');

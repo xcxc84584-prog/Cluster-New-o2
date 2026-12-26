@@ -1,4 +1,4 @@
-import {bootstrapRegistry,publicNode} from './registry.mjs';
+import {bootstrapRegistry,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion} from './registry.mjs';
 import {neonHealthAdapter} from './provider.mjs';
 import {adaptiveDeadline,probeBudget,PROBE_SAFETY} from './adaptive.mjs';
 
@@ -36,16 +36,24 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now
     const joined=signal?AbortSignal.any([signal,deadline]):deadline;
     const started=now();
     const operation=(async()=>{
-      let ok=false;
+      let ok=false,schemaStatus='unverified';
       try {
-        await adapter(env[entry.binding]).health(joined);
+        const provider=adapter(env[entry.binding]);
+        await provider.health(joined);
         ok=!joined.aborted;
+        const expected=expectedIdentity(env,entry);
+        if(ok&&expected){
+          try{
+            const row=await provider.identity(joined);
+            schemaStatus=joined.aborted?'unavailable':matchesIdentity(row,entry,expected)?'verified':'mismatch';
+          }catch{schemaStatus='unavailable';}
+        }
       } catch { /* provider messages may contain connection details; do not expose */ }
       if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
       const observedAt=now(),durationMs=Math.max(0,observedAt-started);
       const health=ok?'healthy':deadline.aborted?'timeout':'unavailable';
       record({node:entry.nodeId,cluster:entry.id,at:observedAt,durationMs,timeoutMs,ok});
-      return {...node,health,observedAt,durationMs,timeoutMs};
+      return {...node,health,schemaStatus,schemaVerified:schemaStatus==='verified',observedAt,durationMs,timeoutMs};
     })();
     running.set(entry.nodeId,operation);
     try{return await operation;}finally{running.delete(entry.nodeId);}
@@ -58,6 +66,35 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,now=Date.now
     'probe':async(body,signal)=>{
       if(!keysOnly(body,['node'])||typeof body.node!=='string'||!nodeIds.has(body.node))throw fail('DB_PLUGIN_INVALID');
       return probe(select(body.node),signal);
+    },
+    'registry':async(body,signal)=>{
+      if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
+      const entry=entries.find(e=>e.id==='DB02'),instance=expectedIdentity(env,entry);
+      if(entry.configuration!=='configured'||!instance||budget===null)throw fail('DB_PLUGIN_NOT_READY');
+      if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
+      if(running.has(entry.nodeId))throw fail('DB_PLUGIN_BUSY');
+      const timeout=AbortSignal.timeout(adaptiveDeadline(samples.filter(s=>s.node===entry.nodeId),budget));
+      const joined=signal?AbortSignal.any([signal,timeout]):timeout;
+      const operation=(async()=>{
+        let snapshot;
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,version:expectedSchemaVersion.DB02},joined);}
+        catch{throw fail('DB_PLUGIN_NOT_READY');}
+        if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
+           !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
+        const seen=new Set();
+        const nodes=snapshot.nodes.map(n=>{
+          const known=entries.find(e=>e.id===n?.cluster);
+          if(!known||seen.has(known.id)||known.nodeId!==n.node||known.binding!==n.binding||
+              typeof n.version!=='string'||!/^\d+$/.test(n.version)||BigInt(n.version)>BigInt(snapshot.version))throw fail('DB_PLUGIN_NOT_READY');
+          seen.add(known.id);
+          const id=expectedIdentity(env,known);
+          return {cluster:known.id,node:known.nodeId,binding:known.binding,version:n.version,
+            configurationMatches:known.configuration==='configured'&&!!id&&id===n.instance};
+        });
+        return {version:1,registryVersion:snapshot.version,nodes};
+      })();
+      running.set(entry.nodeId,operation);
+      try{return await operation;}finally{running.delete(entry.nodeId);}
     },
     'metrics':async(body)=>{
       if(!keysOnly(body,['metric','module','cluster','node','from','to'])||

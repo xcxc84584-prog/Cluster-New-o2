@@ -74,3 +74,23 @@ test('missing configuration and invalid budget never create provider clients',as
  assert.equal((await plugin.execute('probe',{node:'DB01-01'},admin)).configuration,'missing');
  await assert.rejects(plugin.execute('probe',{node:'DB02-01'},admin),{code:'DB_PLUGIN_POLICY_INVALID'});
 });
+
+test('schema verification requires the exact deployment identity, cluster, node and version; registry stays read only',async()=>{
+ const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
+ const env={...configured(),DATABASE_PLUGIN_ID_DB02:id,DATABASE_PLUGIN_ID_DB01:other};
+ let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:3};
+ const plugin=createDatabasePlugin(env,{adapter:secret=>({
+  health:async()=>{},identity:async()=>row,registry:async expected=>{
+   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,version:3});
+   return {version:'2',nodes:[{cluster:'DB02',node:'DB02-01',binding:'DATABASE_URL_3',instance:id,version:'1'},
+    {cluster:'DB01',node:'DB01-01',binding:'DATABASE_URL_2',instance:id,version:'2'}]};
+  }
+ })});plugin.start();
+ let result=await plugin.execute('probe',{node:'DB02-01'},admin);assert.equal(result.schemaVerified,true);assert.equal(result.lifecycle,'REGISTERED');
+ row={...row,schema_version:2};result=await plugin.execute('probe',{node:'DB02-01'},admin);
+ assert.equal(result.health,'healthy');assert.equal(result.schemaVerified,false);assert.equal(result.schemaStatus,'mismatch');
+ const registry=await plugin.execute('registry',{},admin);
+ assert.equal(registry.registryVersion,'2');assert.deepEqual(registry.nodes.map(n=>n.configurationMatches),[true,false]);
+ assert(!JSON.stringify(registry).includes(id));await assert.rejects(plugin.execute('registry',{sql:'UPDATE'},admin),{code:'DB_PLUGIN_INVALID'});
+ await assert.rejects(plugin.execute('registry',{}),{code:'DB_PLUGIN_DENIED'});
+});

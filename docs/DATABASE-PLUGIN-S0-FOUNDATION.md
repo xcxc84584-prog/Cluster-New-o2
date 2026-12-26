@@ -1,6 +1,6 @@
 # Database Plugin V1 — S0 foundation checkpoint
 
-Base: main `838ff6f5ab016fd4a002fa833542e4edef130bba`. Design reference: Database Plugin V1 50 PRD v2 and HTML V12 (visual direction only). This is an incremental, read-only foundation, not the complete 50-PRD release.
+Base: main `838ff6f5ab016fd4a002fa833542e4edef130bba`. Design reference: Database Plugin V1 50 PRD v2 and HTML V12 (visual direction only). This is the historical first checkpoint: an incremental, read-only foundation, not the complete 50-PRD release. For the subsequent isolated migration and authority implementation, see [checkpoint 2](DATABASE-PLUGIN-S0-AUTHORITY.md).
 
 ## Deployment and isolation
 
