@@ -342,6 +342,14 @@ function buildRuntimeController(env,cfg,options={}){
   cooldownMs:cfg.failoverCooldownMs,
  });
 }
+// Bound the runtime acknowledgement independently of the submitting browser.
+const DISPATCH_ACK_TIMEOUT_MS = 10000;
+function dispatchAcceptedTask(env, cfg, options, actorId, task, policy) {
+ const controller = buildRuntimeController(env, cfg, options);
+ return controller.dispatch({actorId, taskId: task.taskId, roomId: task.roomId}, {
+  ...policy, signal: AbortSignal.timeout(DISPATCH_ACK_TIMEOUT_MS),
+ });
+}
 const BG_OPS=new Set(['task.submit','task.status','task.events','task.stream','task.pause','task.resume','task.cancel','task.inject']);
 async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash}){
  const op=body.op;
@@ -414,14 +422,13 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    // A queued durable acceptance may have lost its initial dispatch acknowledgement.
    // Redispatch the same task only; runtime DB02 claim prevents duplicate execution.
    if(existing.state==='QUEUED'&&existing.submissionState==='NOT_SUBMITTED'){
-    try{await buildRuntimeController(env,cfg,options).dispatch({actorId:actor.id,taskId:existing.taskId,roomId:existing.roomId},{submissionState:'NOT_SUBMITTED',signal:request.signal});}
+    try{await dispatchAcceptedTask(env,cfg,options,actor.id,existing,{submissionState:'NOT_SUBMITTED'});}
     catch{ return err('RUNTIME_UNAVAILABLE',503,{stage:'RUNTIME_DISPATCH',retryable:true,task_id:existing.taskId,dispatch_state:'UNKNOWN'}); }
    }
    return Response.json({status:'OK',output:{taskId:existing.taskId,roomId:existing.roomId,status:existing.state,reused:true,runtimeId:existing.runtimeId,lastEventSeq:existing.lastEventSeq,acceptedAt:existing.createdAt}},{status:202,headers});
   }
-  const controller=buildRuntimeController(env,cfg,options);
   try{
-   const dispatched=await controller.dispatch({actorId:actor.id,taskId:body.taskId,roomId:body.roomId},{submissionState:'NOT_SUBMITTED',signal:request.signal});
+   const dispatched=await dispatchAcceptedTask(env,cfg,options,actor.id,body,{submissionState:'NOT_SUBMITTED'});
    await auditBg('CHAT_BG_TASK_SUBMIT','SUCCESS',null,202);
    return Response.json({status:'OK',output:{taskId:body.taskId,roomId:body.roomId,status:created.task?.state||'QUEUED',reused:false,runtimeId:dispatched.runtimeId,switched:dispatched.switched===true,lastEventSeq:created.task?.lastEventSeq||'0',acceptedAt:created.task?.createdAt||Date.now()}},{status:202,headers});
   }catch(e){
@@ -518,11 +525,10 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    return err('CHAT_BACKGROUND_PAUSE_UNSUPPORTED',409,{stage:'CAPABILITY',retryable:false});
   }
   if(op==='task.resume'){
-   if(task.state==='UNKNOWN_OUTCOME')return err('FAILOVER_BLOCKED_UNKNOWN_OUTCOME',409);
+   if(task.state==='UNKNOWN_OUTCOME'||task.submissionState!=='NOT_SUBMITTED')return err('FAILOVER_BLOCKED_UNKNOWN_OUTCOME',409);
    if(task.state!=='PAUSED'&&task.state!=='WAITING_FOREGROUND'&&task.state!=='QUEUED')return err('CHAT_TASK_INVALID_STATE',409);
-   const controller=buildRuntimeController(env,cfg,options);
    try{
-    const d=await controller.dispatch({actorId:actor.id,taskId:task.taskId,roomId:task.roomId},{submissionState:task.submissionState||'NOT_SUBMITTED',activeRuntimeId:task.runtimeId,signal:request.signal});
+    const d=await dispatchAcceptedTask(env,cfg,options,actor.id,task,{submissionState:task.submissionState,activeRuntimeId:task.runtimeId});
     return json({taskId:task.taskId,resumed:true,runtimeId:d.runtimeId});
    }catch(e){return err(e?.code||'RUNTIME_UNAVAILABLE',503);}
   }
@@ -534,12 +540,12 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
 // A metric is optional, but once dispatched its database permit must be
 // settled. Keep the bounded repository promise alive even if the stream
 // consumer disconnects, and await it before sending the final result.
-function retainDbWork(options,pending){
+function retainWorkerWork(options,pending){
  if(typeof options.waitUntil==='function'){try{options.waitUntil(pending);}catch{/* still await on response path */}}
  return pending;
 }
 async function finishProviderObservation(env, options, observation) {
- await retainDbWork(options,recordChatProviderObservation(env,observation));
+ await retainWorkerWork(options,recordChatProviderObservation(env,observation));
 }
 async function runChatRoute(request,env,db,options={},lease){
  const {fetcher=fetch,onCollabRoundSettled=null,onCollabModelSubmitted=null,onCollabBudgetRequired=null,onCollabImageSubmitted=null,onCollabImageSettled=null}=options;
@@ -557,7 +563,13 @@ async function runChatRoute(request,env,db,options={},lease){
  const repo=options.chatRepository||createChatRepository(env,db,options.databasePluginFactory);
  let cfg;try{cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs,requireAuthoritative:body.op==='task.submit'||body.op==='stream'&&body.model==='web'});}catch{return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'CONFIG',retryable:true});}
  const guestLimit=cfg.guestDailyTokenLimit,memberLimit=cfg.memberDailyTokenLimit,upstream=resolveOpenAiUpstream(env);
- if(BG_OPS.has(body.op))return handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash});
+ if(BG_OPS.has(body.op)){
+  const pending=handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash});
+  // Register before the DB acknowledgement so a disconnect during handoff
+  // cannot tear down the Worker while it is scheduling an accepted task.
+  if(body.op==='task.submit'||body.op==='task.resume')return retainWorkerWork(options,pending);
+  return pending;
+ }
  if(body.op==='quota'){try{return json({limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await repo.chatUsage(actor.id)),modelId:webModel(env),configured:validKey(webKey(env))&&validModelId(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
  if(body.op==='cancel'){
   if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST');
@@ -968,7 +980,7 @@ async function runChatRoute(request,env,db,options={},lease){
    if(done&&onCollabRoundSettled&&modelSubmitted)await onCollabRoundSettled(outcome,settlement.usage??null);
    return done;
   })();
-  return retainDbWork(options,settlementPromise);
+  return retainWorkerWork(options,settlementPromise);
  };
  const failRound=async(code,status,httpStatus=null,actual=null,diagnostic=null)=>{
   try{await finish(actual===null?'UNKNOWN_OUTCOME':'FAILED',{actual})}catch{}
@@ -993,7 +1005,7 @@ async function runChatRoute(request,env,db,options={},lease){
  }
  // DB02 persists the irreversible submission boundary for inline rounds too.
  if(typeof repo.markInlineRoundSubmitted==='function'){
-  try{request.signal.throwIfAborted();await retainDbWork(options,repo.markInlineRoundSubmitted(roundKey));request.signal.throwIfAborted();}
+  try{request.signal.throwIfAborted();await retainWorkerWork(options,repo.markInlineRoundSubmitted(roundKey));request.signal.throwIfAborted();}
   catch{return failRound('CHAT_STORAGE_UNAVAILABLE',503,null,0,{stage:'MODEL_ADMISSION',retryable:false,provider_request_submitted:false})}
  }
  try{modelSubmitted=true;if(attachmentAudit)attachmentAudit.dispatched=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}

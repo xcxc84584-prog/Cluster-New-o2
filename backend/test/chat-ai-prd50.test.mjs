@@ -633,6 +633,49 @@ test('Extension AI mAPI submits through authenticated Chat route and reads scope
 });
 
 // --- S6 ---
+test('accepted task dispatch survives caller disconnect on submit, queued replay and resume', async () => {
+  const actorId = uuid(), roomId = uuid(), taskId = uuid(), requestId = uuid();
+  const db = {session: async () => ({id: actorId, kind: 'member'}), recordSystemEvent: async () => {}};
+  const env = {OPENAI_API_KEY: 'sk-fixture', CHAT_DB02_ENABLED: '1'};
+  const repo = makeMemoryDb02Repo();
+  const submit = {op: 'task.submit', taskId, roomId, requestId, model: 'web',
+    messages: [{role: 'user', content: 'hello'}], tools: false};
+  let dispatches = 0;
+  async function call(body) {
+    const client = new AbortController();
+    const req = new Request(makeChatReq('https://cluster.test', actorId,
+      '__Host-cluster-o2=' + 'A'.repeat(43), body), {signal: client.signal});
+    const retained = [];
+    const response = await chatRoute(req, env, db, {
+      chatRepository: repo,
+      waitUntil: promise => retained.push(promise),
+      runtimeController: {async dispatch(task, {signal}) {
+        dispatches++;
+        assert.equal(task.taskId, taskId);
+        assert.ok(retained.length);
+        client.abort();
+        signal.throwIfAborted();
+        return {runtimeId: 'fixture'};
+      }},
+    });
+    await Promise.all(retained);
+    return response;
+  }
+  assert.equal((await call(submit)).status, 202);
+  const replay = await call(submit);
+  assert.equal(replay.status, 202);
+  assert.equal((await replay.json()).output.reused, true);
+  const resume = {op: 'task.resume', roomId, taskId};
+  assert.equal((await call(resume)).status, 200);
+  assert.equal(repo._tasks.size, 1);
+  const row = repo._tasks.values().next().value;
+  for (const state of [null, 'SUBMITTED', 'UNKNOWN']) {
+    row.submissionState = state;
+    assert.equal((await call(resume)).status, 409);
+  }
+  assert.equal(dispatches, 3);
+});
+
 test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detached subscriber disconnect, cursor replay, cancel, cross-actor 404', async () => {
   const origin = 'https://cluster.test';
   const actorA = { id: uuid(), name: 'A', kind: 'member' };
