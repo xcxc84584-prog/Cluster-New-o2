@@ -292,7 +292,7 @@ test('plugin exposes module=execution metrics without exposing secrets',async()=
   await plugin.dispose();
 });
 
-test('real PostgreSQL 16: DB02 v4->v5 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
+test('real PostgreSQL 16: DB02 v4->v6 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
   {skip:!process.env.O2_TEST_PG_URL},async()=>{
   const origin=process.env.O2_TEST_PG_URL;
   const admin=new Client({connectionString:origin});await admin.connect();
@@ -317,7 +317,7 @@ test('real PostgreSQL 16: DB02 v4->v5 upgrade, concurrent permits, terminal evid
     const db03Owner=await open(db03Name);
     const ownerName=(await db02Owner.query('SELECT current_user AS u')).rows[0].u;
 
-    // 1. Simulate existing DB02 v4, then append v5 + idempotent re-run.
+    // 1. Simulate existing DB02 v4, then append v5 and v6 + idempotent re-run.
     for(const [i,file] of ['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql'].entries()){
       const sql=await readFile(new URL('../../database-plugin/migrations/'+file,import.meta.url),'utf8');
       await db02Owner.query(sql);
@@ -346,8 +346,8 @@ test('real PostgreSQL 16: DB02 v4->v5 upgrade, concurrent permits, terminal evid
     )).rows[0].v;
     await db02Owner.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'failed')",[db02Id,oldFailed.permitId,ownerA,oldFailed.token]);
     const db02Plan={cluster:'DB02',node:'DB02-01',instance:db02Id,database:db02Name,owner:ownerName,role,budget:30000};
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,5);
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,5);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,6);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,6);
 
     const oldGrants=(await db02Owner.query("SELECT status FROM cluster_db_plugin.permit_grants WHERE permit_id=ANY($1::uuid[])",[legacyIds])).rows;
     assert.equal(oldGrants.filter(g=>g.status==='QUARANTINED').length,2);

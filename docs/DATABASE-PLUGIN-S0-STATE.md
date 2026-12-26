@@ -1,0 +1,23 @@
+# Database Plugin S0.5 — PRD09–12 checkpoint
+
+Base: PR #130 S0.4.1 (`012c8781e6837e81ac09cb446d00ee3e26cc43be`). This is an internal, default-off foundation, not a production cutover. DB00, user authentication and existing application routing remain unchanged.
+
+| PRD | Implementation | Local acceptance |
+| --- | --- | --- |
+| 09 | Typed DB02 session, credential-reference and task state; existing partition authority/lease fencing, tenant scope, CAS, idempotency ledger and transactional outbox | PostgreSQL typed operations, conflict, tenant separation, exact grant, restricted ACL, receipt and cursor tests |
+| 10 | Authoritative PostgreSQL expiry, renewal and revocation under an immutable security deadline; no cached authorization | Real server clock expiry, invalid renewal, revoked unusable, stale epoch and stale version rejected |
+| 11 | Derived-only cache: versioned, authorization-bound L1/L2/L3 lookup; bounded LRU, shared claim/publish and local singleflight, generation fences, adaptive capacity and opt-in measured L2 bypass | Revision change, concurrent invalidation, isolation, shared claim, overwrite prevention, fallback, disposal and L1 no extra cache requests |
+| 12 | Owner-controlled namespace/shard mapping, versioned tenant resource/state index, generation-aware pagination; staged rebuild with live mutation propagation, atomic activation and bounded pruning | Real PostgreSQL rebuild with interleaved events, stale cursor rejection, binding/namespace and ACL checks |
+
+## Deployment and safety
+
+- DB02-only append-only `database-plugin/migrations/006-state-authority.sql`, expected schema 6. Existing migrations 001–005 are unchanged. DB01/DB03/DB00 are unchanged. Apply only to a dedicated DB02 using the existing owner migration tool and ACL verification. No live database was accessed or migrated.
+- Scheduler and state flags must both be enabled, dedicated DB02 identity must be present, and a trusted caller must provide authorization. New private factories are not available via the admin operation registry. No application session, credential or task consumer is switched over by installing 006. No production features are declared active.
+- The owner must explicitly provision `db02.state` and tenant state partitions. Use a hard cap of at least 2 for ordinary work plus one reserved reconciliation slot. SQL validates the state grant, tenant, lease/fence and instance; state writes and outbox insert are atomic. An absent operation receipt does not prove a rollback or clear quarantine. State outbox cursor is tenant-scoped; do not infer global commit order from allocated sequence IDs.
+- Credential state stores only a UUID reference, never the credential secret or session token. Owner-only rebuild/registry operations are not granted to the runtime role. Index results are non-authoritative; source access must independently authorize. Actual outbox consumers and coordinated rebuild orchestration are later work; no full index population or live migration claimed.
+- L1 is derived data only, validates live authorization/revision on every read. L2 bounded at 2,048 entries and 64 KiB per value, with shared claims and revision/token fences; shared failures degrade to an authorized source lookup. Conditional bypass is opt-in, based on observed source/shared costs, not a fixed assertion of savings. A local cache hit does not imply the authorization check itself is SQL-free.
+- DB02 state, cache and index adapters share one authoritative permit pool rather than independent local caps. Every state or index RPC uses one acquisition, one data RPC and one release; cache miss claim+publish uses up to six DB02 RPCs plus source authorization/read. L1 has no extra *cache* RPC. Unknown ACKs retain possible occupied capacity; no blind replay. Client cancellation is not proof of remote SQL cancellation.
+
+## Verification
+
+Local isolated PostgreSQL 16 + PGlite targeted Database Plugin and admin regression: **59 passed / 0 failed / 0 skipped** (9.96 seconds in the final fixture). Tested ordinary capacity exhaustion and reconciliation reserve while a state mutation grant is quarantined, without clearing the grant on an absent receipt. These are test-fixture timings, not Neon latency or production throughput. Worker asset build and Python build regression (7/7) passed. A pre-existing priority test assumed equal eligibility timestamps; the fixture now injects identical enqueue times and retains its exact priority and minimum pulse-spacing assertions. Broader CI is tracked separately on PR #130. No real Cloudflare/Neon cost, cross-region failover, or application auth migration is claimed.

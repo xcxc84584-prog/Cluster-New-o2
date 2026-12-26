@@ -36,10 +36,14 @@ test('cross-isolate retry pulses are bounded, abortable, and use authority rathe
 });
 
 test('fallback wakes one eligible waiter per pulse with queue ordering and no request storm',async()=>{
-  const q=createFairQueue({maxDepth:3,random:()=>0.5});
   const start=Date.now(),order=[],times=[];
+  // Identical enqueue timestamps make all three eligible at the same pulse.
+  // Earlier eligible work may legitimately run before a later retry deadline.
+  let enqueueing=true;
+  const q=createFairQueue({maxDepth:3,random:()=>0.5,now:()=>enqueueing?start:Date.now()});
   const pending=['maintenance','interactive','normal'].map(priority=>
     q.enqueue({priority,deadlineAt:start+2000,retryAfterHintMs:100}).then(()=>{order.push(priority);times.push(Date.now());}));
+  enqueueing=false;
   await Promise.all(pending);
   assert.deepEqual(order,['interactive','normal','maintenance']);
   // Allow reasonable scheduling jitter but no simultaneous timer burst.

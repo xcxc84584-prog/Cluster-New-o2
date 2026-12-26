@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql'],
  DB03:['001-common.sql']
 });
 const runtimeRoutines=[
@@ -41,7 +41,23 @@ const schedulerRoutines=[
  'cancel_job(uuid,uuid,text)',
  'job_status(uuid,uuid)'
 ];
-const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines]:[...runtimeRoutines,...schedulerRoutines];
+const stateRoutines=[
+ 'state_read(uuid,uuid,bigint,text,uuid,uuid,uuid,bigint)',
+ 'state_mutate(uuid,uuid,bigint,uuid,bigint,uuid,text,uuid,text,bigint,uuid,uuid,text,timestamp with time zone,timestamp with time zone,uuid,uuid,bigint)',
+ 'state_operation(uuid,uuid,bigint,uuid,uuid,uuid,bigint)',
+ 'state_outbox_list(uuid,uuid,bigint,bigint,integer,uuid,uuid,bigint)'
+];
+const cacheRoutines=[
+ 'cache_claim_v6(uuid,uuid,text,bigint,integer)',
+ 'cache_publish_v6(uuid,uuid,text,bigint,uuid,jsonb,integer)',
+ 'cache_invalidate_v6(uuid,uuid,text,bigint)'
+];
+const indexRoutines=[
+ 'index_mapping(uuid,text,text)',
+ 'index_page(uuid,uuid,text,bigint,uuid,integer)',
+ 'index_apply(uuid,uuid,text,uuid,bigint,text,boolean)'
+];
+const runtimeFor=cluster=>cluster==='DB03'?runtimeRoutines.slice(0,1):cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines];
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {
@@ -140,7 +156,7 @@ export async function provisionDatabase(client,plan,{now=Date.now}={}) {
          AND NOT ((f.proname||'('||replace(oidvectortypes(f.proargtypes),' ','')||')')=ANY($2::text[])))
        AND NOT EXISTS(SELECT 1 FROM pg_proc f JOIN pg_namespace n ON n.oid=f.pronamespace
          CROSS JOIN LATERAL aclexplode(coalesce(f.proacl,acldefault('f',f.proowner))) a
-         WHERE n.nspname='cluster_db_plugin' AND a.grantee=0) AS private_routines`,[plan.role,runtimeFor(plan.cluster)]);
+         WHERE n.nspname='cluster_db_plugin' AND a.grantee=0) AS private_routines`,[plan.role,runtimeFor(plan.cluster).map(signature=>signature.replaceAll(" ",""))]);
     if(!grants.private_tables||!grants.private_routines)throw fail('RUNTIME_PRIVILEGE_CONFLICT');
     // Budget exhaustion/connection loss after COMMIT is an unknown outcome.
     // Re-run the exact same target/identity and verify the ledger, never

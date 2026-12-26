@@ -1,6 +1,10 @@
-import {bootstrapRegistry,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion} from './registry.mjs';
+import {bootstrapRegistry,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
 import {neonHealthAdapter,neonSchedulerAdapter} from './provider.mjs';
 import {createDatabaseDataPlane} from './data-plane.mjs';
+import {createDatabaseStatePlane} from './state-plane.mjs';
+import {createDatabaseCache,neonCacheAdapter} from './cache.mjs';
+import {createIndexPlane,neonIndexAdapter} from './index-plane.mjs';
+import {boundControlAdapter} from './control-budget.mjs';
 import {adaptiveDeadline,probeBudget,PROBE_SAFETY,deriveExecutionPolicy,createAdaptiveController} from './adaptive.mjs';
 import {createPermitCoordinator,createFairQueue,createAdaptiveBatcher,createJobScheduler} from './scheduler.mjs';
 
@@ -17,7 +21,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   let state='initialized',scheduledTick=null;
   const lifecycle=new AbortController();
   const joinedSignal=signal=>signal?AbortSignal.any([signal,lifecycle.signal]):lifecycle.signal;
-  const entries=bootstrapRegistry(env), samples=[], running=new Map(), dataOperations=new Set();
+  const entries=bootstrapRegistry(env), samples=[], running=new Map(), dataOperations=new Set(), caches=new Set();
   const nodeIds=new Set(entries.map(e=>e.nodeId));
   const budget=probeBudget(env);
   const execPolicy=deriveExecutionPolicy(env);
@@ -25,6 +29,26 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   const fairQueue=createFairQueue({maxDepth:execPolicy.maxQueueDepth,now,onDepthChange:n=>controller.setQueueDepth(n)});
   const batcher=createAdaptiveBatcher({controller,maxBatchSize:execPolicy.maxBatchSize,now});
   const schedulerEnabled=env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0';
+  const stateEnabled=schedulerEnabled&&env.DATABASE_PLUGIN_STATE_ENABLED==='1';
+  const stateEntry=entries.find(e=>e.id==='DB02');
+  const stateInstance=expectedIdentity(env,stateEntry);
+  function requireState(){
+    if(state!=='started'||!stateEnabled||stateEntry.configuration!=='configured'||!stateInstance||!endpointIdentity(env.O2_DATABASE_URL))
+      throw fail('DB_PLUGIN_STATE_UNAVAILABLE');
+  }
+  function stateCoordinator(options){
+    return options.permitCoordinator||createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:'db02.state',now});
+  }
+  async function tracked(fn){
+    requireState();
+    const work=Promise.resolve().then(fn);dataOperations.add(work);
+    try{return await work;}finally{dataOperations.delete(work);}
+  }
+  // One authority-owned pool covers all data-bearing DB02 operations. Registry
+  // and scheduler control RPCs never recurse through this data pool.
+  function controlAdapter(adapter,coordinator,operations){
+    return boundControlAdapter(adapter,{coordinator,policy:execPolicy,controller,operations,now});
+  }
   const select=(id)=>entries.find(e=>e.nodeId===id);
   function snapshot(){
     return {version:1,scope:'isolate',clusters:entries.map(e=>({id:e.id,role:e.role,nodes:[publicNode(e)]})),
@@ -157,6 +181,43 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         try{return await work;}finally{dataOperations.delete(work);}
       }});
     },
+    // Internal factories, not public /database operation names. No feature
+    // activation or caller migration happens merely by installing schema v6.
+    statePlane(options={}){
+      requireState();
+      const gateway=createDatabaseStatePlane(env,{...options,permitCoordinator:stateCoordinator(options),now,telemetrySink:sample=>{controller.recordPhysical({cluster:"DB02",node:"DB02-01",...sample});options.telemetrySink?.(sample);}});
+      return Object.freeze({async execute(request,context,execution={}){
+        return tracked(()=>gateway.execute(request,context,{...execution,signal:joinedSignal(execution.signal)}));
+      }});
+    },
+    cache(options={}){
+      requireState();
+      if(caches.size>=execPolicy.maxQueueDepth)throw fail('DB_PLUGIN_OVERLOADED');
+      const coordinator=stateCoordinator(options);
+      const adapter=controlAdapter(options.adapter||neonCacheAdapter(env[stateEntry.binding]),coordinator,{
+        claim:{name:'cache.claim'},publish:{name:'cache.publish'},invalidate:{name:'cache.invalidate'}
+      });
+      const impl=createDatabaseCache({...options,enabled:true,instance:stateInstance,adapter,now,signal:lifecycle.signal,
+        budgetMs:Math.min(options.budgetMs??execPolicy.operationBudgetMs,execPolicy.operationBudgetMs)});
+      caches.add(impl);
+      return Object.freeze({
+        read:(request,context,execution={})=>tracked(()=>impl.read(request,context,{...execution,signal:joinedSignal(execution.signal)})),
+        invalidate:(request,context,execution={})=>tracked(()=>impl.invalidate(request,context,{...execution,signal:joinedSignal(execution.signal)})),
+        metrics:impl.metrics,
+        dispose(){impl.dispose();caches.delete(impl);}
+      });
+    },
+    indexPlane(options={}){
+      requireState();
+      const coordinator=stateCoordinator(options);
+      const create=options.adapter||neonIndexAdapter;
+      const adapter=connectionString=>controlAdapter(create(connectionString),coordinator,{
+        mapping:{name:'index.mapping',tenant:false},page:{name:'index.page'},apply:{name:'index.apply'}
+      });
+      const impl=createIndexPlane(env,{...options,adapter});
+      const call=(method,request,context)=>tracked(()=>impl[method]({...request,signal:joinedSignal(request?.signal)},context));
+      return Object.freeze({mapping:(r,c)=>call('mapping',r,c),page:(r,c)=>call('page',r,c),apply:(r,c)=>call('apply',r,c)});
+    },
     async runScheduledTick(options={}){
       const idle=status=>({status,processed:0,completed:0,retried:0,failed:0,unknown:0});
       if(state!=='started'||!schedulerEnabled)return idle('disabled');
@@ -180,6 +241,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       if(state==='disposed')return {status:'drained',pending:0};
       if(!Number.isSafeInteger(budgetMs)||budgetMs<=0)throw fail('DB_PLUGIN_POLICY_INVALID');
       state='draining';fairQueue.drain();
+      for(const cache of caches)cache.dispose();caches.clear();
       const pending=[...running.values(),...dataOperations];
       if(!pending.length)return {status:'drained',pending:0};
       let timeout;
