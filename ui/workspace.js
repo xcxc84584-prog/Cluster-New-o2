@@ -102,7 +102,20 @@ function updateLoading(){let done=0,total=0;for(const j of loadingJobs.values())
 let permissionWorkspace=null,permissionLoading=null,permissionEpoch=0,workspaceViewKey=null;
 let extensionWorkspace=null,extensionLoading=null,extensionEpoch=0,activeExtModuleId=null,extSidebarEntries=[];
 if('scrollRestoration' in history)history.scrollRestoration='manual';
-function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).catch(()=>{});mapStorePromise=null;noteChat=null;$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();$('lpsHost').replaceChildren();extensionEpoch++;extensionWorkspace?.dispose();extensionWorkspace=null;activeExtModuleId=null;extSidebarEntries=[];$('extensionModuleNav')?.replaceChildren();$('extensionModuleWorkspace')?.replaceChildren();}
+function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).catch(()=>{});mapStorePromise=null;noteChat=null;$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionLoading=null;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();$('lpsHost').replaceChildren();extensionEpoch++;extensionWorkspace?.dispose();extensionWorkspace=null;activeExtModuleId=null;extSidebarEntries=[];$('extensionModuleNav')?.replaceChildren();$('extensionModuleWorkspace')?.replaceChildren();}
+const signOutEventKey='cluster-o2:session-signed-out';
+const accountScope=account=>JSON.stringify([account.kind||'google',account.id]);
+function leaveSession(){
+ account=null;
+ closePermissions();
+ location.replace('/signin');
+}
+addEventListener('storage',event=>{
+ if(event.key!==signOutEventKey||!event.newValue||!account||adminMode)return;
+ let signOut;
+ try{signOut=JSON.parse(event.newValue);}catch{return;}
+ if(signOut?.scope===accountScope(account)&&Number.isFinite(signOut.at)&&signOut.at>=performance.timeOrigin)leaveSession();
+});
 let currentPage='logs';
 Object.assign(dict,{adminProvider:['供應商','Providers','Fournisseurs','プロバイダー','Proveedores','प्रदाता'],adminParameter:['參數','Parameters','Paramètres','パラメーター','Parámetros','पैरामीटर']});
 const catalogPages=['provider','parameter'];
@@ -380,17 +393,17 @@ async function ensureExtensionWorkspace(){
     commandCoreHooks:{
      refreshWps:()=>permissionWorkspace?.refreshWps(),
      executeWps:async(command,extra={})=>{
-      if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
-      if(!permissionWorkspace)throw Object.assign(Error('WPS_UNAVAILABLE'),{code:'WPS_UNAVAILABLE'});
-      return permissionWorkspace.executeWps(command,extra);
+      const workspace=await ensurePermissionWorkspace();
+      if(!live()||!workspace)throw Object.assign(Error('WPS_UNAVAILABLE'),{code:'WPS_UNAVAILABLE'});
+      return workspace.executeWps(command,extra);
      },
     },
     chatAiHooks:{
-     createServices:async({actorId:scopeActor,audit:extAudit})=>{
-      const [{openChatStore},{createChatService},{createChatTransportClient},{resolveProfile}]=await Promise.all([
+     createServices:async({actorId:scopeActor,audit:extAudit,pickDocuments,approveDocumentCloud})=>{
+      const [{openChatStore},{createChatService},{createExtensionAiService},{resolveProfile}]=await Promise.all([
        import('/assets/chat/storage.mjs'),
        import('/assets/chat/chat-service.mjs'),
-       import('/assets/chat/ai-transport.mjs'),
+       import('/assets/chat/extension-ai-service.mjs'),
        import('/assets/core/ai-profile.mjs'),
       ]);
       let cachedStore=null;
@@ -407,24 +420,11 @@ async function ensureExtensionWorkspace(){
        },
        remove:async id=>(await getStore()).remove?.([id],{requireUnclaimed:true}),
       };
-      const transport=createChatTransportClient({baseUrl:'/api/v1/chat'});
       const chatService=createChatService({store:storeProxy,actorId:scopeActor,audit:extAudit});
-      const aiService={
-       submitTask:async(payload,{signal})=>transport.submitTask({...payload,model:'web',background:true},signal),
-       taskStatus:async({taskId},{signal})=>transport.taskStatus(taskId,signal),
-       pauseTask:async({taskId},{signal})=>transport.pauseTask(taskId,signal),
-       resumeTask:async({taskId},{signal})=>transport.resumeTask(taskId,signal),
-       cancelTask:async({taskId},{signal})=>transport.cancelTask(taskId,signal),
-       injectTask:async(payload,{signal})=>transport.injectTask(payload,signal),
-       taskEvents:async(payload,{signal})=>transport.taskEvents(payload,signal),
-       taskResult:async({taskId},{signal})=>transport.taskStatus(taskId,signal),
-       listModels:async()=>({models:[{id:'web',provider:'openai',capabilities:{exactTokenCount:true,stream:true,tools:true}}]}),
-       modelCapabilities:async({modelId})=>({modelId,exactTokenCount:modelId==='web',stream:true,tools:true}),
-       verifyModel:async({modelId,model},{signal})=>{const r=await chatRequest({op:'verify',model:model||'web',modelId},signal);const j=await r.json();if(!r.ok)throw Object.assign(Error(j.error?.code||'MODEL_VERIFY_FAILED'),{code:j.error?.code||'MODEL_VERIFY_FAILED'});return j.output;},
-       resolveProfile:async({profileLevel})=>resolveProfile(profileLevel||'L0'),
-       readUsage:async({limit},{signal})=>transport.taskEvents({taskId:'usage-summary',limit:limit||20},signal).catch(()=>({items:[]})),
-       readQuota:async({signal})=>{const r=await chatRequest({op:'quota',model:'web'},signal);const j=await r.json();if(!r.ok)throw Object.assign(Error('QUOTA_UNAVAILABLE'),{code:'QUOTA_UNAVAILABLE'});return j.output;},
-      };
+      const aiService=createExtensionAiService({actorId:scopeActor,resolveProfile,pickDocuments,approveDocumentCloud,request:(body,signal)=>{
+       if(!live())throw Object.assign(Error('PERMISSION_DENIED'),{code:'PERMISSION_DENIED'});
+       return chatRequest(body,signal);
+      }});
       return {chatService,aiService};
      },
     },
@@ -477,38 +477,60 @@ async function hydrateExtensionCliMetadata(){
   collector?.add('EXT_STORAGE_UNAVAILABLE',err?.code||'STORAGE_UNAVAILABLE');
  }
 }
-async function openModule(page,e){
- e.preventDefault();if(!account)return;if(page)switchPage(page);if(page==='wps'&&!extensionWorkspace)void hydrateExtensionCliMetadata();if(permissionWorkspace)return permissionWorkspace;
- // Chat tools and OAuth/focus recovery may arrive while the first caller is
- // loading authority. Join the same promise instead of returning early.
+async function ensurePermissionWorkspace(){
+ if(!account||adminMode)return null;
+ if(permissionWorkspace)return permissionWorkspace;
  if(permissionLoading)return permissionLoading;
- const progress=progressJob(4),epoch=permissionEpoch,owner=account,log=collector;
+ const progress=progressJob(3),epoch=permissionEpoch,owner=account,log=collector;
  const live=()=>epoch===permissionEpoch&&account?.id===owner.id&&account?.kind===owner.kind;
- $('permissionError').hidden=true;$('wpsError').hidden=true;$('lpsError').hidden=true;
  const job=(async()=>{
   try{
-   const {attachPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
+   const {createPermissionWorkspace}=await import('/assets/permission-host.mjs');progress.step();
    if(!live())return null;
-   const attached=await attachPermissionWorkspace($('permissionHost'),{account:owner,language:+$('lang').value,wpsHost:$('wpsHost'),lpsHost:$('lpsHost'),collector:log,executeExtensionCli:async(request,ctx)=>{const ws=await ensureExtensionWorkspace();if(!ws)throw Object.assign(Error('EXTENSION_CLI_UNAVAILABLE'),{code:'EXTENSION_CLI_UNAVAILABLE'});return ws.manager.invokeCli(request,ctx);},verifyPluginSession:async()=>{if(!live())throw Error('SESSION_CLOSED');const session=await api('auth/session');if(!live()||session.id!==owner.id)throw Error('SESSION_CLOSED');return true;},executeArtifact:options=>{
+   const attached=await createPermissionWorkspace({account:owner,language:+$('lang').value,document,collector:log,executeExtensionCli:async(request,ctx)=>{const ws=await ensureExtensionWorkspace();if(!ws)throw Object.assign(Error('EXTENSION_CLI_UNAVAILABLE'),{code:'EXTENSION_CLI_UNAVAILABLE'});return ws.manager.invokeCli(request,ctx);},verifyPluginSession:async()=>{if(!live())throw Error('SESSION_CLOSED');const session=await api('auth/session');if(!live()||session.id!==owner.id)throw Error('SESSION_CLOSED');return true;},executeArtifact:options=>{
     const execute=$('chatFrame').contentWindow?.clusterArtifactWeb;
     if(!live()||typeof execute!=='function'||$('chatWorkspace').dataset.chatState!=='ready')
      return {status:'ERROR',command:null,artifact_id:null,version:null,size:null,sha256:null,error:{code:'ARTIFACT_OPEN_CHAT_FIRST'}};
     return execute(options);
    },onProgress:()=>progress.step(),onEvent:(type,message)=>{if(live())log?.addEvent({plugin_id:'agent-bridge',task_id:'agent.connection',category:'SECURITY',event_type:type,status:/FAILED|DISCONNECTED/.test(type)?'ERROR':'SUCCESS',message,attributes:{source:'ui/agent-bridge.mjs'}})}});
    if(!live()){attached.dispose();return null;}
-   permissionWorkspace=attached;attached.setLanguage(+$('lang').value);if(currentPage==='wps'){attached.refreshWps();if(!extensionWorkspace)void hydrateExtensionCliMetadata();}if(currentPage==='lps')attached.refreshLps();
+   permissionWorkspace=attached;attached.setLanguage(+$('lang').value);
    return attached;
-  }catch{if(live()){log?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');$('permissionError').hidden=false;$('wpsError').hidden=false;$('lpsError').hidden=false;}return null;}
+  }catch{if(live())log?.add('WPS_AGENT_INIT_FAILED','Browser agent initialization failed.');return null;}
   finally{if(permissionLoading===job)permissionLoading=null;progress.finish();}
  })();
  permissionLoading=job;
  return job;
 }
-// OAuth often completes in a different tab. Start the executor on the existing
-// workspace without requiring a navigation to WPS or Permissions.
+async function openModule(page,e){
+ e.preventDefault();
+ if(!account||adminMode)return;
+ switchPage(page);
+ if(page==='wps'&&!extensionWorkspace)void hydrateExtensionCliMetadata();
+ const epoch=permissionEpoch;
+ const errors=['permissionError','wpsError','lpsError'].map($);
+ for(const error of errors)error.hidden=true;
+ try{
+  const workspace=await ensurePermissionWorkspace();
+  if(epoch!==permissionEpoch)return;
+  if(!workspace)throw Error('WPS_UNAVAILABLE');
+  await workspace.mountViews({host:$('permissionHost'),wpsHost:$('wpsHost'),lpsHost:$('lpsHost')});
+  if(epoch!==permissionEpoch)return;
+  if(currentPage==='permissions')workspace.restorePosition();
+  if(currentPage==='wps')workspace.refreshWps();
+  if(currentPage==='lps')workspace.refreshLps();
+ }catch{
+  if(epoch===permissionEpoch)for(const error of errors)error.hidden=false;
+ }
+}
+// Session recovery can resume the existing MCP bridge without opening any view.
 function recoverAgent(){
- if(!account||permissionWorkspace||permissionLoading)return;
- try{if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id])))void openModule(null,{preventDefault(){}});}catch{}
+ if(!account||adminMode)return;
+ try{
+  if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]))){
+   void ensurePermissionWorkspace().then(workspace=>workspace?.startAgent()).catch(()=>{});
+  }
+ }catch{}
 }
 addEventListener('storage',e=>{if(e.key?.startsWith('cluster-o2:oauth-channel:'))recoverAgent();});
 addEventListener('online',recoverAgent);addEventListener('focus',recoverAgent);
@@ -664,7 +686,7 @@ function openChat(retry=false){
      const actor=account?.id;
      if(!actor||detail.actorId!==JSON.stringify([account.kind||'google',actor])||detail.source!=='chat')throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      const verify=async()=>{detail.signal?.throwIfAborted();const session=await api('auth/session');if(account?.id!==actor||session.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});detail.signal?.throwIfAborted();return true;};
-     if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
+     if(!permissionWorkspace)await ensurePermissionWorkspace();
      if(!permissionWorkspace)throw Object.assign(Error('PLUGIN_AUTH_NOT_CONFIGURED'),{code:'PLUGIN_AUTH_NOT_CONFIGURED'});
      return permissionWorkspace.authorizePlugin(detail,verify);
     },
@@ -676,7 +698,7 @@ function openChat(retry=false){
       const session=await api('auth/session');
       if(account?.id!==actor||session.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      };
-     if(!permissionWorkspace)await openModule(null,{preventDefault(){}});
+     if(!permissionWorkspace)await ensurePermissionWorkspace();
      if(!permissionWorkspace)throw Object.assign(Error('ARTIFACT_UNAVAILABLE'),{code:'ARTIFACT_UNAVAILABLE'});
      return permissionWorkspace.authorizeArtifact(detail,verify);
     },
@@ -688,7 +710,7 @@ function openChat(retry=false){
     tool:async(command,signal,onProgress,extra={})=>{
      const actor=account.id;
      const verify=async()=>{signal.throwIfAborted();const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});if(extra.chatAgent?.lease)await extra.chatAgent.verify();signal.throwIfAborted();};
-     await verify();if(!permissionWorkspace)await openModule(null,{preventDefault(){}});if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
+     await verify();if(!permissionWorkspace)await ensurePermissionWorkspace();if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
      return permissionWorkspace.executeChatWps(command,verify,onProgress,{...extra,signal});
     }});
    if(epoch!==chatStartupEpoch)return;
@@ -847,14 +869,33 @@ $('userTab').onclick=()=>{if(adminMode)return;collector?.add('LOG_SCOPE_USER','U
 $('systemTab').onclick=()=>{collector?.add('LOG_SCOPE_SYSTEM','System log opened.');load('system')};
 $('refresh').addEventListener('animationend',()=>$('refresh').classList.remove('refreshing'));
 $('refresh').onclick=()=>{const button=$('refresh');button.classList.remove('refreshing');void button.offsetWidth;button.classList.add('refreshing');collector?.add('LOG_REFRESH','Log refreshed.');load()};
-$('logout').onclick=async()=>{ if(adminMode){try{await adminRequest('logout',{});adminLock();}catch{showStatus('logoutError')}return;} $('logout').disabled=true;try{collector?.add('SIGN_OUT','Sign out requested.');await api('auth/logout');closePermissions();location.replace('/signin')}catch{$('logout').disabled=false;showStatus('logoutError')}};
+$('logout').onclick=async()=>{
+ if(adminMode){try{await adminRequest('logout',{});adminLock();}catch{showStatus('logoutError');}return;}
+ if(!account)return;
+ const scope=accountScope(account);
+ $('logout').disabled=true;
+ try{
+  collector?.add('SIGN_OUT','Sign out requested.');
+  await api('auth/logout');
+ }catch{
+  $('logout').disabled=false;
+  showStatus('logoutError');
+  return;
+ }
+ try{
+  localStorage.setItem(signOutEventKey,JSON.stringify({scope,at:Date.now()}));
+  localStorage.removeItem(signOutEventKey);
+ }catch{/* The server session has already been revoked. */}
+ leaveSession();
+};
+
 (async()=>{if(adminMode){await initAdmin();return;}const progress=progressJob(3);try{
  account=await api('auth/session');progress.step();
  profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;$('lpsNav').hidden=false;$('chatNav').hidden=false;$('notesNav').hidden=false;$('extensionNavGroup').hidden=false;void loadExtensionSidebarMetadata();
  collector=createUserLog(account.id);marksKey='cluster-o2:marks:'+account.id;restoreMarks();filterKey='cluster-o2:filters:'+account.id;try{const saved=JSON.parse(localStorage.getItem(filterKey)||'{}');filterAnd=saved.and===true;filters=Array.isArray(saved.filters)?saved.filters.filter(f=>f&&typeof f.type==='string'&&typeof f.q==='string'):[]}catch{};progress.step();
  // Recycled numeric IDs never access an older generation's local history.
  if(account.kind==='visitor')try{const key='cluster-o2:last-visitor',old=localStorage.getItem(key);if(old&&old!==account.id){localStorage.removeItem('cluster-o2:user-log:'+old);localStorage.removeItem('cluster-o2:marks:'+old);}localStorage.setItem(key,account.id)}catch{}
- collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume='logs';try{resume=localStorage.getItem(workspaceViewKey)}catch{}if(['chat','notes'].includes(resume)){switchPage(resume)}else if(['permissions','wps','lps'].includes(resume)){await openModule(resume,{preventDefault(){}});}else if(['ext-api','ext-modules'].includes(resume)){await openExtensionPage(resume);}else if(localStorage.getItem('cluster-o2:oauth-channel:'+JSON.stringify([account.kind||'google',account.id]))){await openModule(null,{preventDefault(){}});}await load();progress.step();
+ collector.add('WORKSPACE_OPEN','Workspace opened.');$('logout').disabled=false;workspaceViewKey='cluster-o2:workspace-view:'+JSON.stringify([account.kind||'google',account.id]);let resume='logs';try{resume=localStorage.getItem(workspaceViewKey)}catch{}if(['chat','notes'].includes(resume)){switchPage(resume)}else if(['permissions','wps','lps'].includes(resume)){await openModule(resume,{preventDefault(){}});}else if(['ext-api','ext-modules'].includes(resume)){await openExtensionPage(resume);}else{recoverAgent();}await load();progress.step();
 }catch{profileKey='sessionError';showProfile();showStatus('notLoaded');}finally{progress.finish();}})();
 
 

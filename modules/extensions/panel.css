@@ -111,3 +111,5 @@
  .ext-expand{width:28px}
  .ext-contract{margin-inline:6px}
 }
+
+.ext-document-preview{max-height:36vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:var(--fg);margin:0 0 12px}

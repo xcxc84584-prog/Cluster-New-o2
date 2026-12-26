@@ -111,8 +111,87 @@ Object.assign(words,{deleteHistory:['刪除執行紀錄','Delete history','Suppr
 const icons={trash:'M4 7h16 M9 7V4h6v3 M6 7l1 13h10l1-13 M10 10v7 M14 10v7',faq:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01',close:'M6 6l12 12 M18 6L6 18',copy:'M8 8h12v12H8z M16 8V4H4v12h4',save:'M4 3h13l3 3v15H4z M8 3v7h8V3 M8 21v-7h8v7',revoke:'M6 12h12 M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18',tree:'M3 4h6v6H3z M6 10v10h9 M6 14h9 M15 12h6v4h-6z M15 18h6v4h-6z',logs:'M5 3h14v18H5z M8 8h8 M8 12h8 M8 16h5',settings:'M3 6h18 M3 12h18 M3 18h18 M8 3v6 M16 9v6 M10 15v6',terminal:'M3 4h18v16H3z M7 8l4 4-4 4 M14 16h4',folder:'M3 6h7l2 3h9v11H3z',refresh:'M20 8a8 8 0 1 0 0 8 M20 3v5h-5',download:'M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5',AUTO:'M12 3l8 3v6c0 5-8 9-8 9s-8-4-8-9V6z M8 12l3 3 5-6',DENY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M6 6l12 12',QUERY:'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18 M9 9a3 3 0 1 1 4 3l-1 2 M12 17h.01'};
 function icon(k){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');p.setAttribute('d',icons[k]);svg.append(p);return svg;}
 const el=(tag,txt,cls)=>{const x=document.createElement(tag);if(txt!==undefined)x.textContent=txt;if(cls)x.className=cls;return x;};
-export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0}){
- let lang=language,tab='tree',draft,target,pending=[],activeApproval=null,disposed=false;
+// Approval is a trusted host surface. It can be opened while the command
+// manager is unmounted and may serve both the CLI and background claim bridge.
+export function createWpsApproval({document:doc,language=0}){
+ let lang=language,pending=[],activeApproval=null,disposed=false;
+ const t=k=>words[k]?.[lang]||k;
+ const el=(tag,text)=>{const node=doc.createElement(tag);node.textContent=text;return node;};
+ const overlay=doc.createElement('div');
+ overlay.className='wps-panel wps-approval-host';
+ overlay.innerHTML='<dialog data-id="auth" aria-labelledby="wps-approval-title"><div class="wps-bar"><b id="wps-approval-title" data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject" autofocus></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
+ doc.body.append(overlay);
+ const $=id=>overlay.querySelector('[data-id="'+id+'"]');
+ const auth=$('auth');
+ function setLanguage(i){
+  lang=i;
+  overlay.querySelectorAll('[data-word]').forEach(node=>{node.textContent=t(node.dataset.word);});
+  $('rejectX').setAttribute('aria-label',t('close'));
+  $('always').replaceChildren(el('span',t('always')),el('small',t('grant')));
+ }
+ function authorization(detail){
+  if(disposed||pending.length>=16)return Promise.resolve('reject');
+  return new Promise(resolve=>{
+   const item={detail,resolve,timer:null};
+   item.timer=setTimeout(()=>completeApproval(item,'reject'),Math.max(0,detail.deadlineMs));
+   pending.push(item);activateApproval();
+  });
+ }
+ function activateApproval(){
+  if(activeApproval||disposed)return;
+  activeApproval=pending.shift()||null;if(!activeApproval)return;
+  const detail=activeApproval.detail,args=detail.request.args,artifact=detail.kind==='artifact-command',plugin=detail.kind==='plugin-command';
+  $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
+  $('authcmd').textContent=detail.request.command;
+  const rows=plugin?[['source',detail.request.source],['scope',args.resource||'—'],['artifactRoom',args.room||'—']]:artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
+   [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
+  if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
+  if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
+  if(detail.operation)rows.push(['RWXD',detail.operation]);
+  if(detail.request.collabAgentScope){const s=detail.request.collabAgentScope;rows.push(['scope','Collab · '+s.treeId+' / '+s.agentId+' / '+s.fence]);}
+  if(detail.request.action.startsWith('merge.')&&detail.request.action.endsWith('.commit')){
+   rows.push(['approvalData','Session: '+args.session+'\nBase SHA-256: '+(args['if-version']??'—')+'\nTarget SHA-256: '+(args.sha256??'—')+'\nCommit key: '+args['idempotency-key']]);
+  }
+  if(args.executor)rows.push(['executor',args.executor]);
+  if(args.encoding)rows.push(['encoding',args.encoding]);
+  if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
+  $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;return [label,el('dd',v)];}));
+  $('always').hidden=!!detail.onceOnly||!artifact&&detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));$('once').disabled=false;
+  try{
+   const html=doc.documentElement;
+   $('auth').toggleAttribute('data-reserve-gutter',html.clientWidth<doc.defaultView.innerWidth);
+   $('auth').showModal();
+  }catch{finish('reject');}
+ }
+ function completeApproval(item,choice){
+  if(!item)return;
+  clearTimeout(item.timer);
+  if(activeApproval===item){
+   activeApproval=null;if($('auth').open)$('auth').close();item.resolve(choice);
+   setTimeout(activateApproval,0);return;
+  }
+  const index=pending.indexOf(item);
+  if(index>=0){pending.splice(index,1);item.resolve(choice);}
+ }
+ function finish(choice){completeApproval(activeApproval,choice);}
+ function cancelApprovals(){finish('reject');for(const item of [...pending])completeApproval(item,'reject');}
+ $('reject').onclick=$('rejectX').onclick=()=>finish('reject');$('once').onclick=async()=>{
+  const p=activeApproval;if(!p?.detail.requestPermission){finish('once');return;}
+  $('once').disabled=true;
+  try{const result=await p.detail.requestPermission();if(activeApproval===p)finish(result==='granted'?'once':'reject');}
+  catch{if(activeApproval===p)finish('reject');}finally{$('once').disabled=false;}
+ };$('always').onclick=()=>finish('always');auth.oncancel=e=>{e.preventDefault();finish('reject');};
+ auth.onclose=()=>{if(!auth.open)finish('reject');};
+ setLanguage(lang);
+ return Object.freeze({authorization,setLanguage,dispose(){
+  disposed=true;
+  cancelApprovals();
+  overlay.remove();
+ }});
+}
+
+export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,executeArtifact,language=0,approval}){
+ let lang=language,tab='tree',draft,target,disposed=false;
  // Expansion is presentation state, independent of command policy. Scope it to
  // the existing actor-specific browser key. An explicit refresh persists closure.
  const memoryKey=core.policyStorageKey+':tree-expanded-v1';
@@ -131,13 +210,9 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  const statusName=k=>logStatuses[k]?.[lang]||k;
  const desc=c=>commandDescription(c,locale());
  const root=el('div',undefined,'wps-panel');host.append(root);
- root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree" class="wps-tab-pane"><div class="wps-fixed-head"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div></div><div class="wps-scroll-frame" data-id="treeFrame" tabindex="0"><div data-id="tree"></div></div><details class="wps-cli wps-fixed-head"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-cli-payload" data-id="payloadRow" hidden><label for="wps-artifact-content" data-word="artifactContent"></label><textarea id="wps-artifact-content" data-id="payload" rows="4" spellcheck="false"></textarea></div><div class="wps-bar" data-id="mountControls"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" class="wps-tab-pane" hidden><div class="wps-bar wps-fixed-head"><input type="search" data-id="logsearch"><select data-id="filter"></select><button type="button" data-id="deleteHistory" class="wps-history-delete"></button></div><div class="wps-scroll-frame" data-id="logsFrame" tabindex="0"><div data-id="logs"></div></div><dialog data-id="deleteHistoryDialog" class="wps-settings-faq"><h3 data-word="deleteHistory"></h3><p data-id="deleteHistoryMessage"></p><div class="wps-actions"><button type="button" data-id="deleteHistoryCancel" data-word="cancel" autofocus></button><button type="button" data-id="deleteHistoryConfirm" data-word="confirm"></button></div></dialog></section><section data-tab="settings" class="wps-settings-tab" hidden><form data-id="settings" class="wps-settings" aria-labelledby="wps-settings-title"><div class="wps-settings-head"><h3 id="wps-settings-title" data-word="mcp"></h3><div class="wps-settings-auth"><span data-word="authLabel" class="wps-sr"></span><span class="wps-settings-badge" data-word="autoAuth"></span><button type="button" class="wps-setting-control wps-setting-action" data-id="faqOpen" aria-haspopup="dialog" aria-controls="wps-faq-dialog"><span data-word="faq"></span></button></div></div><div class="wps-setting-field"><label for="wps-endpoint">MCP URL</label><div class="wps-setting-urlrow"><input type="text" id="wps-endpoint" data-id="mcpurl" class="wps-url" readonly spellcheck="false"><button type="button" class="wps-setting-control wps-setting-icon" data-id="copyurl"></button></div></div><div class="wps-settings-grid"><div class="wps-setting-field"><label for="wps-session"><span data-word="sessionMinutes"></span> <small>(min)</small></label><div class="wps-setting-entry"><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required></div></div><div class="wps-setting-field"><label for="wps-task"><span data-word="taskSeconds"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required></div></div><div class="wps-setting-field"><label for="wps-json"><span data-word="jsonLimit"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required></div></div><div class="wps-setting-field"><label for="wps-direct"><span data-word="directShort"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required></div></div><div class="wps-setting-field"><label for="wps-timeout"><span data-word="timeoutShort"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required></div></div><div class="wps-setting-field"><span id="wps-parallel-label"><span data-word="parallel"></span> <small>(<span data-word="faqTasksUnit"></span>)</small></span><div class="wps-setting-entry"><input type="text" value="1" readonly aria-labelledby="wps-parallel-label"></div></div></div><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="resetSettings"><span data-word="resetSettings"></span></button><button type="submit" class="wps-setting-control wps-setting-action" data-id="saveSettings"><span data-word="save"></span></button></div></form><div class="wps-agent"><div class="wps-settings-status"><b data-word="deviceAgents"></b><small data-id="agentcount"></small></div><div class="wps-agent-list" data-id="agentlist"></div><p class="wps-sr" data-id="agentstatus" role="status"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="revoke"><span data-word="deviceRevoke"></span></button><button type="button" class="wps-setting-control wps-setting-action" data-id="accountReset"><span data-word="accountReset"></span></button></div></div><dialog data-id="agentConfirm" class="wps-settings-faq" aria-labelledby="wps-agent-confirm-title"><h3 id="wps-agent-confirm-title" data-id="agentConfirmTitle"></h3><p data-id="agentConfirmHelp"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="agentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="agentApply" data-word="confirm"></button></div></dialog><dialog id="wps-faq-dialog" class="wps-settings-faq" data-id="faqDialog" aria-labelledby="wps-faq-title"><div class="wps-faq-head"><h3 id="wps-faq-title" data-word="faq"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="faqClose" autofocus></button></div><div class="wps-faq-list"><details><summary data-word="faqEndpoint"></summary><p data-word="urlHelp"></p></details><details><summary data-word="faqAuthentication"></summary><p data-word="authHelp"></p></details><details><summary data-word="faqLifetimes"></summary><p data-word="sessionHelp"></p><p data-word="taskHelp"></p></details><details><summary data-word="faqCapacity"></summary><p data-word="jsonHelp"></p><p data-word="faqDirectRange"></p><p data-word="explain"></p></details><details><summary data-word="faqExecution"></summary><p data-word="parallelHelp"></p><p data-word="timeoutHelp"></p></details><details><summary data-word="faqConnection"></summary><p data-word="faqConnectionHelp"></p></details></div><button type="button" class="wps-setting-control wps-faq-done" data-id="faqDone" data-word="faqDone"></button></dialog></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><p data-id="consentWarning" hidden></p><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog><dialog data-id="auth" aria-labelledby="wps-approval-title"><div class="wps-bar"><b id="wps-approval-title" data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject" autofocus></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
- // Use the workspace's top layer, not a descendant of its hideable WPS page.
- // The same approval, decisions and command-core checks serve every source.
- const auth=root.querySelector('[data-id="auth"]');
- const overlay=el('div',undefined,'wps-panel wps-approval-host');
- overlay.append(auth);host.ownerDocument.body.append(overlay);
- const $=id=>root.querySelector('[data-id="'+id+'"]')||overlay.querySelector('[data-id="'+id+'"]');
+ root.innerHTML='<nav class="wps-tabs"></nav><section data-tab="tree" class="wps-tab-pane"><div class="wps-fixed-head"><div class="wps-bar"><input data-id="search" type="search"></div><div class="wps-four"><button data-id="refresh"></button><button data-id="unify"></button><button data-id="download"></button><select data-id="state"></select></div></div><div class="wps-scroll-frame" data-id="treeFrame" tabindex="0"><div data-id="tree"></div></div><details class="wps-cli wps-fixed-head"><summary data-word="cli"></summary><form data-id="form"><label data-word="cli" class="wps-sr"></label><textarea data-id="input" rows="2" spellcheck="false" required placeholder="wps direct system status"></textarea><div class="wps-cli-payload" data-id="payloadRow" hidden><label for="wps-artifact-content" data-word="artifactContent"></label><textarea id="wps-artifact-content" data-id="payload" rows="4" spellcheck="false"></textarea></div><div class="wps-bar" data-id="mountControls"><select data-id="mounts"></select><button type="button" data-id="native" data-word="native"></button></div><div class="wps-actions"><button type="submit" data-id="run" data-word="run"></button><button type="button" data-id="cancel" data-word="cancel" hidden></button></div></form><pre data-id="output" role="status" hidden></pre></details></section><section data-tab="logs" class="wps-tab-pane" hidden><div class="wps-bar wps-fixed-head"><input type="search" data-id="logsearch"><select data-id="filter"></select><button type="button" data-id="deleteHistory" class="wps-history-delete"></button></div><div class="wps-scroll-frame" data-id="logsFrame" tabindex="0"><div data-id="logs"></div></div><dialog data-id="deleteHistoryDialog" class="wps-settings-faq"><h3 data-word="deleteHistory"></h3><p data-id="deleteHistoryMessage"></p><div class="wps-actions"><button type="button" data-id="deleteHistoryCancel" data-word="cancel" autofocus></button><button type="button" data-id="deleteHistoryConfirm" data-word="confirm"></button></div></dialog></section><section data-tab="settings" class="wps-settings-tab" hidden><form data-id="settings" class="wps-settings" aria-labelledby="wps-settings-title"><div class="wps-settings-head"><h3 id="wps-settings-title" data-word="mcp"></h3><div class="wps-settings-auth"><span data-word="authLabel" class="wps-sr"></span><span class="wps-settings-badge" data-word="autoAuth"></span><button type="button" class="wps-setting-control wps-setting-action" data-id="faqOpen" aria-haspopup="dialog" aria-controls="wps-faq-dialog"><span data-word="faq"></span></button></div></div><div class="wps-setting-field"><label for="wps-endpoint">MCP URL</label><div class="wps-setting-urlrow"><input type="text" id="wps-endpoint" data-id="mcpurl" class="wps-url" readonly spellcheck="false"><button type="button" class="wps-setting-control wps-setting-icon" data-id="copyurl"></button></div></div><div class="wps-settings-grid"><div class="wps-setting-field"><label for="wps-session"><span data-word="sessionMinutes"></span> <small>(min)</small></label><div class="wps-setting-entry"><input id="wps-session" data-id="session_minutes" type="number" min="5" max="1440" required></div></div><div class="wps-setting-field"><label for="wps-task"><span data-word="taskSeconds"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-task" data-id="task_seconds" type="number" min="30" max="1800" required></div></div><div class="wps-setting-field"><label for="wps-json"><span data-word="jsonLimit"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-json" data-id="json_mib" type="number" min="1" max="8" required></div></div><div class="wps-setting-field"><label for="wps-direct"><span data-word="directShort"></span> <small>(MiB)</small></label><div class="wps-setting-entry"><input id="wps-direct" data-id="limit" type="number" min="1" max="64" required></div></div><div class="wps-setting-field"><label for="wps-timeout"><span data-word="timeoutShort"></span> <small>(sec)</small></label><div class="wps-setting-entry"><input id="wps-timeout" data-id="timeout" type="number" min="1" max="300" required></div></div><div class="wps-setting-field"><span id="wps-parallel-label"><span data-word="parallel"></span> <small>(<span data-word="faqTasksUnit"></span>)</small></span><div class="wps-setting-entry"><input type="text" value="1" readonly aria-labelledby="wps-parallel-label"></div></div></div><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="resetSettings"><span data-word="resetSettings"></span></button><button type="submit" class="wps-setting-control wps-setting-action" data-id="saveSettings"><span data-word="save"></span></button></div></form><div class="wps-agent"><div class="wps-settings-status"><b data-word="deviceAgents"></b><small data-id="agentcount"></small></div><div class="wps-agent-list" data-id="agentlist"></div><p class="wps-sr" data-id="agentstatus" role="status"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control wps-setting-action" data-id="revoke"><span data-word="deviceRevoke"></span></button><button type="button" class="wps-setting-control wps-setting-action" data-id="accountReset"><span data-word="accountReset"></span></button></div></div><dialog data-id="agentConfirm" class="wps-settings-faq" aria-labelledby="wps-agent-confirm-title"><h3 id="wps-agent-confirm-title" data-id="agentConfirmTitle"></h3><p data-id="agentConfirmHelp"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="agentCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control" data-id="agentApply" data-word="confirm"></button></div></dialog><dialog id="wps-faq-dialog" class="wps-settings-faq" data-id="faqDialog" aria-labelledby="wps-faq-title"><div class="wps-faq-head"><h3 id="wps-faq-title" data-word="faq"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="faqClose" autofocus></button></div><div class="wps-faq-list"><details><summary data-word="faqEndpoint"></summary><p data-word="urlHelp"></p></details><details><summary data-word="faqAuthentication"></summary><p data-word="authHelp"></p></details><details><summary data-word="faqLifetimes"></summary><p data-word="sessionHelp"></p><p data-word="taskHelp"></p></details><details><summary data-word="faqCapacity"></summary><p data-word="jsonHelp"></p><p data-word="faqDirectRange"></p><p data-word="explain"></p></details><details><summary data-word="faqExecution"></summary><p data-word="parallelHelp"></p><p data-word="timeoutHelp"></p></details><details><summary data-word="faqConnection"></summary><p data-word="faqConnectionHelp"></p></details></div><button type="button" class="wps-setting-control wps-faq-done" data-id="faqDone" data-word="faqDone"></button></dialog></section><p data-id="notice" role="status"></p><dialog data-id="editor"><div class="wps-bar"><code data-id="editpath"></code><button class="wps-close" data-id="close">×</button></div><div class="wps-choices" data-id="choices"></div><p data-id="consentWarning" hidden></p><div class="wps-actions"><button data-id="cascade" data-word="cascade"></button><button data-id="save" data-word="save"></button></div></dialog>';
+ const ownApproval=approval?null:createWpsApproval({document:host.ownerDocument,language});
+ const $=id=>root.querySelector('[data-id="'+id+'"]');
  function btn(label,fn,glyph){const b=el('button');b.type='button';if(glyph)b.append(icon(glyph));b.append(document.createTextNode(label));b.onclick=fn;return b;}
  const locales=['zh-TW','en','fr','ja','es','hi'];
  const stateText={ARTIFACT_OPEN_CHAT_FIRST:'artifactOpenChat',AGENT_UNAVAILABLE:'agentUnavailable',MOUNT_LOST:'mountUnavailable',BROWSER_PERMISSION_REQUIRED:'writeNotGranted',COMMIT_IN_PROGRESS:'commitInProgress',TASK_ALREADY_CLAIMED:'taskClaimed',granted:'writeGranted',denied:'writeNotGranted',prompt:'writeNotGranted'};
@@ -232,11 +307,12 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   try{const rows=await mounts.list();select('mounts',[['',t('choose')],...rows.map(r=>[r.id,r.name+' · '+r.id])]);}catch{notice('MOUNT_LOST');}
  }
  function localize(){
-  for(const scope of [root,overlay])scope.querySelectorAll('[data-word]').forEach(x=>x.textContent=t(x.dataset.word));
+  root.querySelectorAll('[data-word]').forEach(x=>x.textContent=t(x.dataset.word));
+  ownApproval?.setLanguage(lang);
   root.querySelector('.wps-tabs').replaceChildren(...['tree','logs','settings'].map(k=>{const b=btn(t(k),()=>{tab=k;renderTab();notice('');},k);b.dataset.tab=k;b.title=t(k);return b;}));
   for(const [id,k,glyph] of [['refresh','refresh','refresh'],['unify','unify','settings'],['download','download','download']])labelButton(id,k,glyph);
   for(const id of ['search','logsearch']){$(id).placeholder=t(id);$(id).setAttribute('aria-label',t(id));}
-  for(const id of ['close','rejectX'])$(id).setAttribute('aria-label',t('close'));
+  $('close').setAttribute('aria-label',t('close'));
   $('input').setAttribute('aria-label',t('cli'));$('mounts').setAttribute('aria-label',t('mounted'));
   $('faqClose').setAttribute('aria-label',t('faqClose'));$('copyurl').setAttribute('aria-label',t('copyUrl')+' · MCP URL');$('copyurl').title=t('copyUrl')+' · MCP URL';$('state').setAttribute('aria-label',t('all'));
   select('state',[['',t('all')],...['AUTO','QUERY','DENY'].map(k=>[k,t(k)])]);
@@ -245,59 +321,6 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
   select('filter',[['',t('all')],...Object.keys(logStatuses).map(k=>[k,statusName(k)])]);
   renderTree();renderTab();reloadMounts();showAgent();showNotice();syncInput();
  }
- function authorization(detail){
-  if(disposed||pending.length>=16)return Promise.resolve('reject');
-  return new Promise(resolve=>{
-   const item={detail,resolve,timer:null};
-   item.timer=setTimeout(()=>completeApproval(item,'reject'),Math.max(0,detail.deadlineMs));
-   pending.push(item);activateApproval();
-  });
- }
- function activateApproval(){
-  if(activeApproval||disposed)return;
-  activeApproval=pending.shift()||null;if(!activeApproval)return;
-  const detail=activeApproval.detail,args=detail.request.args,artifact=detail.kind==='artifact-command',plugin=detail.kind==='plugin-command';
-  $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
-  $('authcmd').textContent=detail.request.command;
-  const rows=plugin?[['source',detail.request.source],['scope',args.resource||'—'],['artifactRoom',args.room||'—']]:artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
-   [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
-  if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
-  if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
-  if(detail.operation)rows.push(['RWXD',detail.operation]);
-  if(detail.request.collabAgentScope){const s=detail.request.collabAgentScope;rows.push(['scope','Collab · '+s.treeId+' / '+s.agentId+' / '+s.fence]);}
-  if(detail.request.action.startsWith('merge.')&&detail.request.action.endsWith('.commit')){
-   rows.push(['approvalData','Session: '+args.session+'\nBase SHA-256: '+(args['if-version']??'—')+'\nTarget SHA-256: '+(args.sha256??'—')+'\nCommit key: '+args['idempotency-key']]);
-  }
-  if(args.executor)rows.push(['executor',args.executor]);
-  if(args.encoding)rows.push(['encoding',args.encoding]);
-  if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
-  $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;return [label,el('dd',v)];}));
-  $('always').hidden=!!detail.onceOnly||!artifact&&detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));$('once').disabled=false;
-  try{
-   const doc=host.ownerDocument,html=doc.documentElement;
-   $('auth').toggleAttribute('data-reserve-gutter',html.clientWidth<doc.defaultView.innerWidth);
-   $('auth').showModal();
-  }catch{finish('reject');}
- }
- function completeApproval(item,choice){
-  if(!item)return;
-  clearTimeout(item.timer);
-  if(activeApproval===item){
-   activeApproval=null;if($('auth').open)$('auth').close();item.resolve(choice);
-   setTimeout(activateApproval,0);return;
-  }
-  const index=pending.indexOf(item);
-  if(index>=0){pending.splice(index,1);item.resolve(choice);}
- }
- function finish(choice){completeApproval(activeApproval,choice);}
- function cancelApprovals(){finish('reject');for(const item of [...pending])completeApproval(item,'reject');}
- $('reject').onclick=$('rejectX').onclick=()=>finish('reject');$('once').onclick=async()=>{
-  const p=activeApproval;if(!p?.detail.requestPermission){finish('once');return;}
-  $('once').disabled=true;
-  try{const result=await p.detail.requestPermission();if(activeApproval===p)finish(result==='granted'?'once':'reject');}
-  catch{if(activeApproval===p)finish('reject');}finally{$('once').disabled=false;}
- };$('always').onclick=()=>finish('always');auth.oncancel=e=>{e.preventDefault();finish('reject');};
- auth.onclose=()=>{if(!auth.open)finish('reject');};
  $('close').onclick=()=>$('editor').close();$('save').onclick=()=>save(false);$('cascade').onclick=()=>save(true);
  $('search').oninput=$('state').onchange=()=>runSafe(renderTree);
  $('refresh').onclick=()=>{open.clear();details.clear();rememberTree();$('search').value='';$('state').value='';runSafe(renderTree);};
@@ -430,6 +453,6 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  const policyChanged=e=>{if(e.key===core.policyStorageKey)runSafe(renderTree);};
  window.addEventListener('storage',policyChanged);
  syncInput();localize();
- return Object.freeze({authorization,refreshHistory(){if(tab==='logs')renderLogs();},setLanguage(i){lang=i;localize();},refresh(){reloadMounts();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;window.removeEventListener('storage',policyChanged);artifactRun?.abort();clearTimeout(agentTimer);cancelApprovals();overlay.remove();root.remove();}});
+ return Object.freeze({authorization:(approval??ownApproval).authorization,refreshHistory(){if(tab==='logs')renderLogs();},setLanguage(i){lang=i;localize();},refresh(){reloadMounts();if(tab==='logs')renderLogs();else if(tab==='tree')runSafe(renderTree);},dispose(){disposed=true;window.removeEventListener('storage',policyChanged);artifactRun?.abort();clearTimeout(agentTimer);ownApproval?.dispose();root.remove();}});
 }
 

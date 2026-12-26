@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createParameterRegistry,createProviderRegistry,normalizeCatalogIcon} from '../src/plugins/admin-catalogs.mjs';
+import {adminCatalogOperation,adminCatalogsFor} from '../src/plugins/admin-catalog-api.mjs';
+import {recordChatProviderObservation} from '../src/plugins/chat-admin-registration.mjs';
 import {makeWorker} from '../src/index.mjs';
 
 function memory(){
@@ -84,4 +86,29 @@ test('admin catalog routes enforce live session and origin, expose no registrati
  assert.equal((await call('parameter-list',{},cookie)).status,401);
  assert(events.some(event=>event.event_type==='PARAMETERS_SET'&&event.status==='SUCCESS'));
  assert(!JSON.stringify(events).includes('canary'));
+});
+
+test('provider list and detail read persisted Chat counters from another catalog instance',async()=>{
+ const rows=new Map();
+ const repository={
+  async recordProviderMetric(input){
+   const row=rows.get(input.serviceId)??{serviceId:input.serviceId,requests:0,errors:0,windowStartedAt:10,updatedAt:20};
+   rows.set(input.serviceId,{...row,requests:row.requests+1,errors:row.errors+Number(!input.ok)});
+  },
+ };
+ const plugin=()=>({chatAiStore:()=>({listProviderMetrics:async()=>[...rows.values()]})});
+ const env={CHAT_DB02_ENABLED:'1'};
+ const writer=adminCatalogsFor(env,plugin);
+ const reader=adminCatalogsFor({...env},plugin);
+ await recordChatProviderObservation(env,{serviceId:'openai.responses',ok:true,catalogs:writer,repository});
+ await recordChatProviderObservation(env,{serviceId:'openai.responses',ok:false,catalogs:writer,repository});
+ assert.equal(reader.providers.getService('openai.responses').metrics.find(metric=>metric.id==='success_count').value,null);
+ const list=await adminCatalogOperation('provider-list').run(reader,{});
+ const service=list.items.find(item=>item.id==='openai').services.find(item=>item.id==='openai.responses');
+ assert.equal(service.metrics.find(metric=>metric.id==='latency_ms').value,null);
+ assert.equal(service.metrics.find(metric=>metric.id==='success_count').value,1);
+ const {item}=await adminCatalogOperation('provider-detail').run(reader,{kind:'service',id:service.id});
+ assert.equal(item.metrics.find(metric=>metric.id==='error_count').value,1);
+ const detail=await adminCatalogOperation('provider-detail').run(reader,{kind:'provider',id:'openai'});
+ assert.deepEqual(detail.item,reader.providers.getProvider('openai'));
 });

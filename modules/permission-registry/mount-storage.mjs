@@ -22,6 +22,7 @@ export async function openMountStorage(factory=globalThis.indexedDB){
   }
   return Object.freeze({
     list:actor=>transact('readonly',s=>s.index('actor').getAll(actor)),
+    get:(actor,id)=>transact('readonly',s=>s.get([actor,id])),
     put:row=>transact('readwrite',s=>s.put(row)),
     // Update status only; never resurrect a removed mount or replace its live handle.
     updateState:(actor,id,revision,state)=>new Promise((resolve,reject)=>{

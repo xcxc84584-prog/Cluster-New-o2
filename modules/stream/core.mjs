@@ -4,17 +4,17 @@ export const fail=code=>Object.assign(new Error(code),{code});
 export function route({size,wire=size,limit=policy.threshold,resume=false}){
  return resume||size==null||size>policy.threshold||wire>limit?'STREAM':'DIRECT';
 }
-export async function scan(blob,{verify,progress=()=>{},phase='VERIFYING',consume}){
- const hash=sha256.create();
+export async function scan(blob,{verify,progress=()=>{},phase='VERIFYING',consume,calculateDigest=true}){
+ const hash=calculateDigest?sha256.create():null;
  for(let offset=0;offset<blob.size;offset+=policy.chunkBytes){
   await verify();
   const block=new Uint8Array(await blob.slice(offset,offset+policy.chunkBytes).arrayBuffer());
-  hash.update(block);
+  hash?.update(block);
   await consume?.(block,offset);
   progress(phase,offset+block.length,blob.size);
  }
  await verify();
- return hash.hex();
+ return hash?.hex()??null;
 }
 export function chunkRange(index,size){
  if(!Number.isSafeInteger(index)||index<0||index>=Math.ceil(size/policy.chunkBytes))throw fail('INVALID_RANGE');

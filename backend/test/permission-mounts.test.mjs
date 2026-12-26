@@ -105,3 +105,25 @@ test('manual recovery blocked by activation is retryable, not a lost file',async
  assert.equal((await registry.recover(null)).failed,1);
  assert.equal((await registry.list())[0].state,'recover');
 });
+
+test('mount capability reads use the actor and resource key and retire revoked handles',async()=>{
+ const original={kind:'directory'},replacement={kind:'directory'};
+ const requests=[];
+ let row={actor:'owner',id:'mount',handle:original,handleRevision:'r1',kind:'directory',state:'granted'};
+ const store={
+  async list(){assert.fail('capability lookup must not enumerate mounts');},
+  async get(actor,id){requests.push([actor,id]);return row?.actor===actor&&row.id===id?{...row}:undefined;},
+ };
+ const owner=createMountRegistry({store,actorId:'owner'});
+ const other=createMountRegistry({store,actorId:'other'});
+ assert.equal((await owner.capability('mount')).handle,original);
+ row={...row,handle:{kind:'directory'}};
+ assert.equal((await owner.capability('mount')).handle,original);
+ row={...row,handle:replacement,handleRevision:'r2'};
+ assert.equal((await owner.capability('mount')).handle,replacement);
+ await assert.rejects(other.capability('mount'),{message:'MOUNT_LOST'});
+ row=undefined;
+ await assert.rejects(owner.capability('mount'),{message:'MOUNT_LOST'});
+ assert.throws(()=>owner.requestWrite('mount'),{message:'MOUNT_LOST'});
+ assert.deepEqual(requests,[['owner','mount'],['owner','mount'],['owner','mount'],['other','mount'],['owner','mount']]);
+});

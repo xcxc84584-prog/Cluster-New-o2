@@ -35,6 +35,10 @@ const I18N={
  close:['關閉','Close','Fermer','閉じる','Cerrar','बंद करें'],
  allowOnce:['允許','Allow','Autoriser','許可','Permitir','अनुमति दें'],
  deny:['拒絕','Deny','Refuser','拒否','Denegar','अस्वीकार'],
+ documentPickTitle:['選擇本機文件','Select local documents','Sélectionner des documents locaux','ローカル文書を選択','Seleccionar documentos locales','स्थानीय दस्तावेज़ चुनें'],
+ documentPickDesc:['{mod} 要選擇本機文件。文件保留在本機。','{mod} requests local documents. Files stay on this device.','{mod} demande des documents locaux. Les fichiers restent sur cet appareil.','{mod} がローカル文書を要求しています。ファイルは端末に残ります。','{mod} solicita documentos locales. Los archivos permanecen en este dispositivo.','{mod} स्थानीय दस्तावेज़ माँग रहा है। फ़ाइलें इसी उपकरण पर रहेंगी।'],
+ documentCloudTitle:['送出文件摘錄','Send document excerpts','Envoyer des extraits','文書の抜粋を送信','Enviar fragmentos','दस्तावेज़ के अंश भेजें'],
+ documentCloudDesc:['{mod} 要將以下內容送給雲端模型。請先確認摘錄。','{mod} requests sending the excerpts below to the cloud model. Review them first.','{mod} demande l’envoi des extraits ci-dessous au modèle cloud. Vérifiez-les.','{mod} が以下の抜粋をクラウドモデルに送信します。内容を確認してください。','{mod} solicita enviar los fragmentos al modelo en la nube. Revísalos primero.','{mod} नीचे दिए गए अंश क्लाउड मॉडल को भेजना चाहता है। पहले उनकी समीक्षा करें।'],
  permLegend:['點擊各項依序切換：拒絕（-）→ 詢問（Q）→ 自動（A）。高 4 bits 為 Q 遮罩、低 4 bits 為 A 遮罩；RWXD 權重為 8 / 4 / 2 / 1。','Click to cycle: Deny (-) → Ask (Q) → Auto (A). High nibble is Q mask, low nibble is A mask; RWXD weights 8/4/2/1.','Cliquez pour alterner : Refuser (-) → Demander (Q) → Auto (A). Quartets Q / A ; RWXD = 8/4/2/1.','クリックで切替：拒否(-) → 確認(Q) → 自動(A)。上位 4bit=Q、下位 4bit=A、RWXD=8/4/2/1。','Clic para cambiar: Denegar (-) → Preguntar (Q) → Auto (A). Q/A en 4 bits; RWXD=8/4/2/1.','बदलने के लिए क्लिक करें: अस्वीकार (-) → पूछें (Q) → स्वतः (A)। उच्च=Q, निम्न=A, RWXD=8/4/2/1।'],
  batchDesc:['將同一組 RWXD 權限套用至全部 {n} 項非內部 API（不受搜尋篩選影響）。','Apply this RWXD policy to all {n} non-internal APIs (ignores search filter).','Appliquer cette règle RWXD aux {n} API non internes (hors filtre).','検索結果に関わらず非内部 API 全 {n} 件へ一括適用します。','Aplicar esta política RWXD a las {n} APIs no internas (ignora el filtro).','सभी {n} गैर-आंतरिक APIs पर लागू करें (फ़िल्टर अनदेखा)।'],
  batchWarn:['儲存後將覆寫各 API 的現有權限設定。','Saving overwrites existing per-API policies.','L’enregistrement remplace les règles existantes.','保存すると各 API の個別設定が上書きされます。','Guardar sobrescribe las políticas individuales.','सहेजने से मौजूदा नीतियाँ बदल जाएँगी।'],
@@ -214,6 +218,8 @@ export async function mountExtensionPanel(host,{
  consentDialog.innerHTML=`
   <div class="ext-dialog-head"><h3 id="extConsentTitle"></h3><button type="button" class="ext-close" id="extConsentClose"></button></div>
   <p class="ext-dialog-desc" id="extConsentDesc"></p>
+  <input id="extDocumentFiles" type="file" multiple hidden>
+  <pre id="extDocumentPreview" class="ext-document-preview" hidden></pre>
   <div class="ext-dialog-actions"><button type="button" class="ext-btn" id="extConsentDeny"></button><button type="button" class="ext-btn ext-btn-primary" id="extConsentAllow"></button></div>
  `;
  document.body.append(consentDialog);
@@ -221,28 +227,46 @@ export async function mountExtensionPanel(host,{
  const tr=k=>I18N[k]?.[lang]??I18N[k]?.[1]??k;
 
  let consentResolver=null;
- const askConsent=async({apiId,operation,moduleId})=>{
-  if(consentResolver)return false;
-  q('extConsentTitle').textContent=tr('consentTitle');
-  q('extConsentDesc').textContent=tr('consentDesc')
+ const filesInput=q('extDocumentFiles'),previewBlock=q('extDocumentPreview'),allow=q('extConsentAllow');
+ const askConsent=async({apiId,operation,moduleId,signal,accept,preview})=>{
+  if(consentResolver||signal?.aborted)return false;
+  const mode=accept?'pick':preview?'cloud':null;
+  q('extConsentTitle').textContent=tr(mode==='pick'?'documentPickTitle':mode==='cloud'?'documentCloudTitle':'consentTitle');
+  q('extConsentDesc').textContent=tr(mode==='pick'?'documentPickDesc':mode==='cloud'?'documentCloudDesc':'consentDesc')
    .replace('{mod}',moduleId||'?')
    .replace('{api}',apiId)
    .replace('{op}',operation);
+  filesInput.hidden=mode!=='pick';
+  filesInput.value='';
+  filesInput.accept=accept||'';
+  filesInput.setAttribute('aria-label',tr('documentPickTitle'));
+  previewBlock.hidden=mode!=='cloud';
+  previewBlock.textContent=preview||'';
   q('extConsentDeny').textContent=tr('deny');
-  q('extConsentAllow').textContent=tr('allowOnce');
+  allow.textContent=tr(mode==='cloud'?'documentCloudTitle':'allowOnce');
+  allow.disabled=mode==='pick';
   q('extConsentClose').replaceChildren(svg('close'));
   q('extConsentClose').setAttribute('aria-label',tr('close'));
   return new Promise(resolve=>{
-   consentResolver=resolve;
+   const abort=()=>finishConsent(false);
+   consentResolver=value=>{
+    signal?.removeEventListener('abort',abort);
+    resolve(value);
+   };
+   signal?.addEventListener('abort',abort,{once:true});
    consentDialog.showModal();
   });
  };
  const finishConsent=allowed=>{
+  const result=allowed&&!filesInput.hidden?[...filesInput.files]:allowed;
   const r=consentResolver;consentResolver=null;
+  filesInput.value='';
+  previewBlock.textContent='';
   if(consentDialog.open)consentDialog.close();
-  r?.(allowed);
+  r?.(result);
  };
- q('extConsentAllow').onclick=()=>finishConsent(true);
+ filesInput.onchange=()=>{allow.disabled=!filesInput.files.length;};
+ allow.onclick=()=>finishConsent(true);
  q('extConsentDeny').onclick=()=>finishConsent(false);
  q('extConsentClose').onclick=()=>finishConsent(false);
  consentDialog.addEventListener('cancel',e=>{e.preventDefault();finishConsent(false);});
@@ -250,7 +274,7 @@ export async function mountExtensionPanel(host,{
  const registry=createApiRegistry({storage,actorId,audit,authorize:askConsent});
  let chatAiServices=null;
  if(typeof chatAiHooks?.createServices==='function'){
-  try{chatAiServices=await chatAiHooks.createServices({actorId,audit});}catch{chatAiServices=null;}
+  try{chatAiServices=await chatAiHooks.createServices({actorId,audit,pickDocuments:askConsent,approveDocumentCloud:askConsent});}catch{chatAiServices=null;}
  }
  const manager=createExtensionManager({
   actorId,
@@ -804,6 +828,7 @@ export async function mountExtensionPanel(host,{
   dispose(){
    finishConsent(false);
    consentDialog.remove();
+   chatAiServices?.aiService?.dispose?.();
    unsubMgr();
    unsubReg();
    manager.dispose();
