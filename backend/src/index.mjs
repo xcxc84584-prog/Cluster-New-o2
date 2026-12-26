@@ -9,6 +9,7 @@ import {databasePluginFor} from './plugins/database/index.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
 import {createChatRepository} from './plugins/chat-repository.mjs';
 import {adminCatalogsFor} from './plugins/admin-catalog-api.mjs';
+import {CHAT_BG_RETENTION_MAX_MS,getEffectiveChatConfig} from './plugins/chat-admin-registration.mjs';
 import {collabRoute} from './plugins/collab-api.mjs';
 import {systemEvent} from './log-contract.mjs';
 import {oauthPaths,oauthRoute} from './mcp-oauth.mjs';
@@ -100,8 +101,17 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
       };
       const chatSweep=async()=>{
         if(env.CHAT_DB02_ENABLED!=='1')return;
-        try{await createChatRepository(env,null,databasePluginFactory).sweepChatTasks();}
-        catch{console.error(JSON.stringify({event:'CHAT_DB02_SWEEP_FAILED',code:'CHAT_STORAGE_UNAVAILABLE'}));}
+        try{
+          // This cron is the single DB02 Chat sweep owner. Fresh config is
+          // required for destructive purges; if unavailable, retain terminal
+          // rows for the maximum supported duration while fencing stale tasks.
+          let retentionMs=CHAT_BG_RETENTION_MAX_MS;
+          try{
+            const cfg=await getEffectiveChatConfig(env,{catalogs:(adminCatalogFactory||adminCatalogsFor)(env,databasePluginFactory||databasePluginFor),requireAuthoritative:true,fresh:true});
+            retentionMs=cfg.bgTaskRetentionMs;
+          }catch{console.warn(JSON.stringify({event:'CHAT_DB02_SWEEP_RETENTION',code:'CHAT_STORAGE_UNAVAILABLE',retention:'maximum-safe'}));}
+          await createChatRepository(env,null,databasePluginFactory).sweepChatTasks(retentionMs);
+        }catch{console.error(JSON.stringify({event:'CHAT_DB02_SWEEP_FAILED',code:'CHAT_STORAGE_UNAVAILABLE'}));}
       };
       // Keep the DB00 promise rejection observable by the cron infrastructure.
       const [old]=await Promise.allSettled([original(),scheduler().finally(chatSweep)]);

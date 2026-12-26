@@ -123,6 +123,7 @@ export async function mountExtensionPanel(host,{
  audit=null,
  getPaletteVars=()=>({}),
  commandCoreHooks=null,
+ getPermissionMode=null,
  chatAiHooks=null,
  onSidebarChange=null,
 }){
@@ -271,7 +272,7 @@ export async function mountExtensionPanel(host,{
  q('extConsentClose').onclick=()=>finishConsent(false);
  consentDialog.addEventListener('cancel',e=>{e.preventDefault();finishConsent(false);});
 
- const registry=createApiRegistry({storage,actorId,audit,authorize:askConsent});
+ const registry=createApiRegistry({storage,actorId,audit,authorize:askConsent,getPermissionMode});
  let chatAiServices=null;
  if(typeof chatAiHooks?.createServices==='function'){
   try{chatAiServices=await chatAiHooks.createServices({actorId,audit,pickDocuments:askConsent,approveDocumentCloud:askConsent});}catch{chatAiServices=null;}

@@ -542,10 +542,21 @@ def main():
                 page.locator("#logTools").click()
                 page.keyboard.press("Escape")
                 expect(page.locator("#logTools")).to_be_focused()
-                # Compact mobile menu has just the three requested actions.
+                # Compact mobile menu includes the user-controlled full-permission switch.
                 page.set_viewport_size({"width": 375, "height": 800})
                 page.locator("#settingsToggle").click()
-                expect(page.locator("#settingsMenu .settingRow")).to_have_count(3)
+                expect(page.locator("#settingsMenu .settingRow")).to_have_count(4)
+                toggle=page.get_by_role("switch",name="開放完全權限")
+                expect(toggle).to_be_enabled()
+                expect(toggle).to_have_attribute("aria-checked","false")
+                page.once("dialog",lambda dialog:dialog.dismiss())
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-checked","false")
+                page.once("dialog",lambda dialog:dialog.accept())
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-checked","true")
+                toggle.click()
+                expect(toggle).to_have_attribute("aria-checked","false")
                 assert page.locator("#settingsMenu").bounding_box()['width'] <= 244
                 assert page.locator("#logout").locator("xpath=..").get_attribute("id")=="settingsMenu"
                 expect(page.locator("#settingsMenu")).to_have_class("open")

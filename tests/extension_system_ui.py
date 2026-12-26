@@ -409,6 +409,24 @@ document.getElementById('btnDomProbe').onclick = () => {
                     assert UUID(sent[field]).version == 4
                 assert sent["model"] == "web"
                 assert sent["messages"] == [{"role": "user", "content": "fixture text"}]
+
+                # Paid AI submission retains its separate consent requirement
+                # even when the owner selects X=AUTO in the API policy editor.
+                group.locator("#extApiNav").click()
+                page.locator("#extApiSearch").fill("ai.task.submit")
+                expect(page.locator("#extApiList .ext-entry")).to_have_count(1)
+                page.locator("#extApiList .ext-hex").first.click()
+                expect(page.locator("#extPermHex")).to_have_text("20")
+                cards.nth(2).click()
+                expect(page.locator("#extPermHex")).to_have_text("02")
+                page.locator("#extPermSave").click()
+                mod_entry.click()
+                frame = page.locator("#extensionModuleWorkspace iframe").content_frame
+                frame.locator("#btnTask").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                page.locator("#extConsentDeny").click()
+                expect(frame.locator("#out")).to_contain_text("PERMISSION_DENIED")
+                assert len(task_requests) == 1
                 frame.locator("#btnDocuments").click()
                 expect(page.locator("#extDocumentFiles")).to_be_visible()
                 page.locator("#extDocumentFiles").set_input_files([str(pdf_path), str(csv_path)])

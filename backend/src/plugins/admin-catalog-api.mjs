@@ -2,6 +2,7 @@ import {createParameterRegistry,createProviderRegistry} from './admin-catalogs.m
 import {databasePluginFor} from './database/index.mjs';
 import {createDb02ChatRepository} from './chat-repository.mjs';
 import {ensureChatAdminCatalogs} from './chat-admin-registration.mjs';
+import {registerMainCoreCatalogs} from './admin-system-registration.mjs';
 
 const catalogs=new WeakMap();
 // System modules receive this port from trusted Worker code. No HTTP endpoint
@@ -19,6 +20,7 @@ export function adminCatalogsFor(env,pluginFor=databasePluginFor){
    :null;
   current=Object.freeze({readProviderMetrics,providers:createProviderRegistry({onError:audit}),parameters:createParameterRegistry({persistence:storage,onError:audit})});
   ensureChatAdminCatalogs(env,current);
+  registerMainCoreCatalogs(env,current);
   catalogs.set(env,current);
  }
  return current;
@@ -45,7 +47,8 @@ function observedService(service,observations){
  if(!row)return service;
  const total=Number(row.requests), errors=Number(row.errors);
  if(!Number.isSafeInteger(total)||!Number.isSafeInteger(errors)||total<=0||errors<0||errors>total)return service;
- return {...service,metrics:service.metrics.map(metric=>{
+ if(!Number.isSafeInteger(row.windowStartedAt)||!Number.isSafeInteger(row.updatedAt)||row.windowStartedAt<0||row.updatedAt<row.windowStartedAt)return service;
+ return {...service,updatedAt:row.updatedAt,metadata:{...service.metadata,observation:'persisted-counter-rollup',coverage:'observed-events-only',latencyCoverage:'unverified'},metrics:service.metrics.map(metric=>{
   const value=metric.id==='success_count'?total-errors:metric.id==='error_count'?errors:null;
   return value===null?metric:{...metric,value,updatedAt:row.updatedAt,from:row.windowStartedAt,to:row.updatedAt};
  })};

@@ -367,6 +367,10 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
   if(byteSize(messages)>Math.min(profile.limits.requestBytes,60*1024))return err(PROFILE_ERRORS.request,413);
   const modelId=isWeb?webModel(env):modelMode==='custom'?body.modelId:CHAT_POLICY.models[modelMode];
   if(!validModelId(modelId))return err(isWeb?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',isWeb?503:400);
+  // An explicit Web catalog ID is an expectation, not a routing override.
+  // Reject stale/unknown selections before accepting or billing a task.
+  if(isWeb&&body.modelId!=null&&body.modelId!=='web'&&body.modelId!==modelId)
+   return err('MODEL_MISMATCH',409,{stage:'CONFIG',retryable:false,submissionState:'NOT_SUBMITTED'});
   let credentialRef=null;
   if(isByok(modelMode)){
    if(body.backgroundConsent!==true)return err('BYOK_BACKGROUND_CONSENT_REQUIRED',422,{stage:'CONSENT',retryable:false,hint:'Explicit consent is required to encrypt and store a BYOK key for background execution.'});
@@ -672,6 +676,9 @@ async function runChatRoute(request,env,db,options={},lease){
  if(body.profileVersion!=null&&body.profileVersion!==PROFILE_VERSION)return err(PROFILE_ERRORS.version,409);
  const model=web?webModel(env):body.model==='custom'?body.modelId:CHAT_POLICY.models[body.model],key=web?webKey(env):body.key;
  if(!web&&body.modelId&&body.modelId!==model)return err('MODEL_MISMATCH');
+ // Existing Chat sends an empty ID for the Web alias. An explicit verify
+ // selection, such as the Extension catalog model ID, must match.
+ if(web&&body.op==='verify'&&body.modelId&&body.modelId!=='web'&&body.modelId!==model)return err('MODEL_MISMATCH',409);
  if(!validModelId(model)||!validKey(key))return err(web?'WEB_MODEL_UNAVAILABLE':'INVALID_MODEL_OR_KEY',web?503:400);
  const auth={'Authorization':'Bearer '+key,'Content-Type':'application/json'};
  let admittedTrace=null,attachmentAudit=null;

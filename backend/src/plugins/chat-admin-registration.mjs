@@ -3,7 +3,8 @@
 // duplicate registry is created, and DB0/Neon stays owned by the Database module.
 
 import { CHAT_POLICY } from '../../../modules/core/ai-profile.mjs';
-import { resolveAiGatewayBaseUrl } from './ai-model-provider.mjs';
+import { resolveAiGatewayBaseUrl,createWorkersAiAdapter } from './ai-model-provider.mjs';
+import { configured as googleConfigured } from '../google-store.mjs';
 
 const L = (zhTW, en, fr, ja, es, hi) => Object.freeze({
   'zh-TW': zhTW, en, fr, ja, es, hi,
@@ -15,6 +16,9 @@ const configCacheByCatalog = new WeakMap();
 const metricStateByCatalog = new WeakMap();
 
 const CACHE_TTL_MS = 5000;
+// Match DB02 v15 chat_task_sweep retention bound; safe fallback never purges
+// earlier than a valid configured retention.
+export const CHAT_BG_RETENTION_MAX_MS = 2592000000;
 
 const ICON_AI = Object.freeze({ kind: 'system', name: 'ai' });
 const ICON_PROVIDER = Object.freeze({ kind: 'system', name: 'provider' });
@@ -83,7 +87,7 @@ function clampConfig(values = {}) {
     eventBatchSize: pickInt(values['chat.ai.event_batch_size'], 8, 1, 64),
     failoverErrorThreshold: pickInt(values['chat.ai.failover_error_threshold'], 2, 1, 10),
     failoverCooldownMs: pickInt(values['chat.ai.failover_cooldown_ms'], 30000, 5000, 300000),
-    bgTaskRetentionMs: pickInt(values['chat.ai.bg_task_retention_ms'], 86400000, 60000, 2592000000),
+    bgTaskRetentionMs: pickInt(values['chat.ai.bg_task_retention_ms'], 86400000, 60000, CHAT_BG_RETENTION_MAX_MS),
     hardRequestBytesCeiling: CHAT_POLICY.maxBodyBytes,
     hardTaskTtlMs: CHAT_POLICY.maxTaskMs,
   });
@@ -97,7 +101,7 @@ export function ensureChatAdminCatalogs(env, catalogs) {
   const hasOpenAi = Boolean(env?.OPENAI_API_KEY || env?.O2_CHAT_WEB_KEY);
   const hasCfAgent = env?.CHAT_CLOUDFLARE_AGENT_ENABLED === '1' && Boolean(env?.CHAT_TASK_AGENT?.idFromName && env?.CHAT_TASK_AGENT?.get);
   const hasAiGateway = Boolean(resolveAiGatewayBaseUrl(env?.CHAT_AI_GATEWAY_URL, 'openai'));
-  const hasWorkersAi = env?.CHAT_WORKERS_AI_ENABLED === '1' && Boolean(env?.AI);
+  const hasWorkersAi = createWorkersAiAdapter({env}).capabilities().configured;
   const hasGcpStandby = validGcpConfig(env);
 
   const providers = catalogs.providers.forModule('chat-ai');
@@ -165,21 +169,23 @@ export function ensureChatAdminCatalogs(env, catalogs) {
   providers.registerService('cloudflare', {
     id: 'cloudflare.workers_ai',
     name: L('Workers AI 推理（選用）', 'Workers AI Inference (Optional)', 'Inférence Workers AI (Optionnel)', 'Workers AI 推論（任意）', 'Inferencia Workers AI (Opcional)', 'Workers AI अनुमान (वैकल्पिक)'),
-    status: hasWorkersAi ? 'UNKNOWN' : 'DISABLED',
+    // Binding readiness is not route availability: no production Chat route
+    // selects this optional adapter yet.
+    status: 'DISABLED',
     icon: ICON_SERVICE,
     metrics: emptyMetrics(),
-    metadata: { exactTokenCount: false, optional: true },
+    metadata: { exactTokenCount: false, optional: true, bindingConfigured: hasWorkersAi, productionRoute: false },
   });
 
   providers.registerProvider({
     id: 'google',
-    name: L('Google Cloud Run 備援執行環境', 'Google Cloud Run Standby Runtime', 'Exécution de secours Google Cloud Run', 'Google Cloud Run 予備実行環境', 'Ejecución de respaldo Google Cloud Run', 'Google Cloud Run स्टैंडबाय रनटाइम'),
-    description: L('獨立控制面備援執行環境，直連 DB02 權威狀態', 'Independent control-plane standby runtime connected directly to DB02 authority', 'Plan de contrôle indépendant connecté directement à DB02', 'DB02 権限に直接接続する独立予備ランタイム', 'Plano de control independiente conectado directamente a DB02', 'DB02 से सीधे जुड़ा स्वतंत्र स्टैंडबाय रनटाइम'),
+    name: L('Google OAuth 與 Google Cloud Run', 'Google OAuth & Google Cloud Run', 'Google OAuth et Google Cloud Run', 'Google OAuth と Google Cloud Run', 'Google OAuth y Google Cloud Run', 'Google OAuth और Google Cloud Run'),
+    description: L('登入身份服務與選用備援執行環境', 'Sign-in identity service and optional standby runtime', 'Service d’identité et runtime de secours facultatif', 'ログイン認証と任意の予備ランタイム', 'Servicio de identidad y runtime de respaldo opcional', 'साइन-इन पहचान सेवा और वैकल्पिक स्टैंडबाय रनटाइम'),
     category: L('備援執行環境', 'Standby Runtime', 'Exécution de secours', '予備実行環境', 'Ejecución de respaldo', 'स्टैंडबाय रनटाइम'),
-    status: hasGcpStandby ? 'UNKNOWN' : 'UNCONFIGURED',
+    status: hasGcpStandby || googleConfigured(env??{}) ? 'UNKNOWN' : 'UNCONFIGURED',
     icon: ICON_PROVIDER,
     metrics: emptyMetrics(),
-    metadata: { module: 'chat-ai', runtimeId: 'google-cloud-run', independentControlPlane: true },
+    metadata: { module: 'chat-ai', scope: 'identity-and-runtime' },
   });
   providers.registerService('google', {
     id: 'google.cloud_run_runtime',
@@ -256,7 +262,7 @@ export function ensureChatAdminCatalogs(env, catalogs) {
       id: 'chat.ai.bg_task_retention_ms', categoryId: 'chat.ai.retention', type: 'duration',
       name: L('背景任務保留時間', 'Background Task Retention', 'Rétention des tâches', 'バックグラウンドタスク保持期間', 'Retención de tareas', 'बैकग्राउंड कार्य प्रतिधारण'),
       unit: L('毫秒', 'ms', 'ms', 'ms', 'ms', 'ms'),
-      defaultValue: 86400000, currentValue: 86400000, validation: { min: 60000, max: 2592000000 }, mutable: true, exportable: true, applyMode: applyLive, icon: ICON_PARAM,
+      defaultValue: 86400000, currentValue: 86400000, validation: { min: 60000, max: CHAT_BG_RETENTION_MAX_MS }, mutable: true, exportable: true, applyMode: applyLive, icon: ICON_PARAM,
     },
     {
       id: 'chat.ai.hard_request_bytes_ceiling', categoryId: 'chat.ai.quota', type: 'integer',
@@ -306,12 +312,15 @@ export function ensureChatAdminCatalogs(env, catalogs) {
   return handle;
 }
 
-export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.now, requireAuthoritative = false } = {}) {
-  if (!catalogs?.parameters?.listParameters) return DEFAULT_CHAT_EFFECTIVE_CONFIG;
+export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.now, requireAuthoritative = false, fresh = false } = {}) {
+  if (!catalogs?.parameters?.listParameters) {
+    if(requireAuthoritative&&fresh)throw Object.assign(Error('CHAT_STORAGE_UNAVAILABLE'),{code:'CHAT_STORAGE_UNAVAILABLE'});
+    return DEFAULT_CHAT_EFFECTIVE_CONFIG;
+  }
   ensureChatAdminCatalogs(env, catalogs);
   const ts = now();
   const cached = configCacheByCatalog.get(catalogs);
-  if (cached && ts - cached.loadedAt < CACHE_TTL_MS) return cached.config;
+  if (!fresh && cached && ts - cached.loadedAt < CACHE_TTL_MS) return cached.config;
   try {
     const snap = await catalogs.parameters.listParameters();
     const map = Object.create(null);
@@ -324,7 +333,7 @@ export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.
     configCacheByCatalog.set(catalogs, { loadedAt: ts, config });
     return config;
   } catch {
-    if(requireAuthoritative && (!cached || ts-cached.loadedAt>60000))throw Object.assign(Error('CHAT_STORAGE_UNAVAILABLE'),{code:'CHAT_STORAGE_UNAVAILABLE'});
+    if(requireAuthoritative && (fresh || !cached || ts-cached.loadedAt>60000))throw Object.assign(Error('CHAT_STORAGE_UNAVAILABLE'),{code:'CHAT_STORAGE_UNAVAILABLE'});
     return cached?.config || DEFAULT_CHAT_EFFECTIVE_CONFIG;
   }
 }

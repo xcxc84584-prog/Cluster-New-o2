@@ -105,8 +105,51 @@ if('scrollRestoration' in history)history.scrollRestoration='manual';
 function closePermissions(){closeNotes();mapStorePromise?.then(s=>s.close()).catch(()=>{});mapStorePromise=null;noteChat=null;$('chatFrame').contentWindow?.clusterChatDispose?.();permissionEpoch++;permissionLoading=null;permissionWorkspace?.dispose();permissionWorkspace=null;$('permissionHost').replaceChildren();$('wpsHost').replaceChildren();$('lpsHost').replaceChildren();extensionEpoch++;extensionWorkspace?.dispose();extensionWorkspace=null;activeExtModuleId=null;extSidebarEntries=[];$('extensionModuleNav')?.replaceChildren();$('extensionModuleWorkspace')?.replaceChildren();}
 const signOutEventKey='cluster-o2:session-signed-out';
 const accountScope=account=>JSON.stringify([account.kind||'google',account.id]);
+Object.assign(dict,{
+ fullPermission:['開放完全權限','Full permissions','Autorisations complètes','全権限を許可','Permisos completos','पूर्ण अनुमतियाँ'],
+ fullPermissionConfirm:['啟用後，已授權的普通命令及掛載資料操作可略過一般權限詢問與拒絕。帳號、模組授權、原生檔案、付費及安全限制仍生效。確定啟用？','Enable full permissions? Ordinary command and mounted-resource policies may be bypassed; identity, module grants, native access, billing and safety checks remain enforced.','Activer les autorisations complètes ? Les règles ordinaires peuvent être ignorées ; identité, modules, accès natif, facturation et sécurité restent contrôlés.','全権限を許可しますか？通常の操作規則を省略しますが、本人確認、モジュール、ネイティブアクセス、課金、安全制限は維持します。','¿Activar permisos completos? Se omiten las reglas ordinarias; identidad, módulos, acceso nativo, facturación y seguridad se mantienen.','पूर्ण अनुमतियाँ चालू करें? सामान्य नियम छोड़े जा सकते हैं; पहचान, मॉड्यूल, मूल फ़ाइल पहुँच, भुगतान और सुरक्षा लागू रहेंगे।'],
+ fullPermissionError:['無法更新完全權限，請重試。','Unable to update full permissions.','Impossible de modifier les autorisations.','権限を更新できません。','No se pudieron actualizar los permisos.','अनुमतियाँ अपडेट नहीं हुईं।']
+});
+let fullModePending=false;
+async function permissionPolicyFor(actor){
+ const {createPolicy}=await import('/assets/command-core/policy.mjs');
+ if(!account||adminMode||accountScope(account)!==actor)throw Error('SESSION_CLOSED');
+ return createPolicy({storage:localStorage,actorId:actor});
+}
+async function refreshFullMode(){
+ const button=$('fullPermissionToggle');
+ button.hidden=adminMode||!account;
+ if(button.hidden){button.disabled=true;button.setAttribute('aria-checked','false');return;}
+ const actor=accountScope(account);try{
+  const policy=await permissionPolicyFor(actor),state=policy.read();
+  if(!account||accountScope(account)!==actor)return;
+  button.setAttribute('aria-checked',String(state.fullPermission));
+  button.disabled=fullModePending;
+ }catch{button.disabled=true;button.setAttribute('aria-checked','false');}
+}
+$('fullPermissionToggle').onclick=async event=>{
+ if(!event.isTrusted||adminMode||!account||fullModePending)return;
+ const actor=accountScope(account);fullModePending=true;$('fullPermissionToggle').disabled=true;
+ try{
+  const policy=await permissionPolicyFor(actor),initial=policy.read(),enable=!initial.fullPermission;
+  if(enable&&!window.confirm(tr('fullPermissionConfirm')))return;
+  const session=await api('auth/session');
+  if(!account||accountScope(account)!==actor||account.id!==session.id)throw Error('SESSION_CLOSED');
+  if(!navigator.locks?.request)throw Error('POLICY_UNAVAILABLE');
+  await navigator.locks.request('cluster-o2:wps-policy:'+actor,()=>{
+   if(!account||accountScope(account)!==actor)throw Error('SESSION_CLOSED');
+   const state=policy.setFullPermission(enable,initial.revision);
+   collector?.addEvent({plugin_id:'command-core',task_id:'policy.full-permission',category:'SECURITY',event_type:'FULL_PERMISSION_UPDATED',status:'SUCCESS',message:'User changed full-permission mode.',attributes:{source:'ui/workspace.js',enabled:state.fullPermission,revision:state.revision}});
+  });
+  permissionWorkspace?.refreshWps();
+ }catch{showStatus('fullPermissionError');}
+ finally{fullModePending=false;void refreshFullMode();}
+};
+addEventListener('storage',event=>{if(account&&!adminMode&&event.key==='cluster-o2:commands:'+accountScope(account))void refreshFullMode();});
+
 function leaveSession(){
  account=null;
+ void refreshFullMode();
  closePermissions();
  location.replace('/signin');
 }
@@ -387,6 +430,7 @@ async function ensureExtensionWorkspace(){
    if(!live())return null;
    const mounted=await mountExtensionPanel($('extensionHost'),{
     actorId:actor,
+    getPermissionMode:async()=>{if(!live())throw Error('SESSION_CLOSED');const s=(await permissionPolicyFor(actor)).read();return {enabled:s.fullPermission,revision:s.revision};},
     language:+$('lang').value,
     audit:event=>collector?.addEvent(event),
     getPaletteVars:()=>ClusterPalette.derive($('bg').value).vars,
@@ -776,7 +820,7 @@ $('logToolsRefresh').onclick=()=>{$('logToolsDialog').close();$('refresh').click
 $('reset').addEventListener('click',()=>$('logToolsDialog').close());
 $('legend').onclick=e=>{let d=e.target.closest('[data-delete-mark]'),m=e.target.closest('[data-mark]');if(d){marks.splice(+d.dataset.deleteMark,1);saveMarks();render()}else if(m){let r=marks[+m.dataset.mark];$('type').value=r.type;$('query').value=r.q;$('markColor').value=r.color;page=0;render()}};
 $('languageOpen').onclick=()=>{settingsOpen(false);$('languageDialog').showModal()};$('languageClose').onclick=()=>$('languageDialog').close();
-function settingsOpen(open){const menu=$('settingsMenu'),toggle=$('settingsToggle');if(!open&&menu.contains(document.activeElement))toggle.focus();menu.classList.toggle('open',open);menu.inert=!open;menu.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open))} $('settingsToggle').onclick=()=>settingsOpen(!$('settingsMenu').classList.contains('open'));document.addEventListener('click',e=>{if(!e.target.closest('.settingsWrap'))settingsOpen(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('settingsMenu').classList.contains('open')){settingsOpen(false);$('settingsToggle').focus()}});
+function settingsOpen(open){if(open)void refreshFullMode();const menu=$('settingsMenu'),toggle=$('settingsToggle');if(!open&&menu.contains(document.activeElement))toggle.focus();menu.classList.toggle('open',open);menu.inert=!open;menu.setAttribute('aria-hidden',String(!open));toggle.setAttribute('aria-expanded',String(open))} $('settingsToggle').onclick=()=>settingsOpen(!$('settingsMenu').classList.contains('open'));document.addEventListener('click',e=>{if(!e.target.closest('.settingsWrap'))settingsOpen(false)});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&$('settingsMenu').classList.contains('open')){settingsOpen(false);$('settingsToggle').focus()}});
 // UI state shares the existing workspace local configuration; it is restored before first paint.
 const globalToolbar=$('globalToolbar'),toolbarToggle=$('toolbarToggle');
 let toolbarTransition=0;
@@ -890,7 +934,7 @@ $('logout').onclick=async()=>{
 };
 
 (async()=>{if(adminMode){await initAdmin();return;}const progress=progressJob(3);try{
- account=await api('auth/session');progress.step();
+ account=await api('auth/session');progress.step();void refreshFullMode();
  profileName=account.name;showProfile();$('permissionNav').hidden=false;$('wpsNav').hidden=false;$('lpsNav').hidden=false;$('chatNav').hidden=false;$('notesNav').hidden=false;$('extensionNavGroup').hidden=false;void loadExtensionSidebarMetadata();
  collector=createUserLog(account.id);marksKey='cluster-o2:marks:'+account.id;restoreMarks();filterKey='cluster-o2:filters:'+account.id;try{const saved=JSON.parse(localStorage.getItem(filterKey)||'{}');filterAnd=saved.and===true;filters=Array.isArray(saved.filters)?saved.filters.filter(f=>f&&typeof f.type==='string'&&typeof f.q==='string'):[]}catch{};progress.step();
  // Recycled numeric IDs never access an older generation's local history.

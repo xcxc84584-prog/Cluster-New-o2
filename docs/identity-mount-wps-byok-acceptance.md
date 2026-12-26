@@ -50,7 +50,7 @@
 | 014 | 修復 Extension→Chat HTTP 入口 | 部分完成 | Extension 經既有 chatRequest 注入可信 actor，Host 生成 UUID，Chromium 請求測試及後端整合測試通過。 |
 | 015 | Module 身份及有效授權上下文 | 部分完成 | 目前 Host 根據模組 ID、版本與授權 revision 隔離任務。Worker 端可信 module principal 與 reinstall 撤銷未實作。 |
 | 016 | 獨立模組 workspace 與 responseTarget | 部分完成 | 每個任務使用 Host 生成的獨立 room ID，避免寫入一般聊天房間。持久 workspace 和 exact-room 授權待實作。 |
-| 017 | 統一授權、宣告與實際 capability | 部分完成 | 保留 runtime manifest grant 與 Registry policy，測試覆蓋無 grant 拒絕。獨立費用和 Native FS 授權待實作。 |
+| 017 | 統一授權、宣告與實際 capability | 部分完成 | Registry 不再只以 QUERY 觸發同意：requiresConsent 獨立強制，即使 AUTO 亦須明確同意。模組 grant、schema、internalOnly、provider 狀態、revision 持續校驗。模組 room scope 尚待接通。 |
 | 018 | 任務 mAPI 版本與輸入驗證 | 部分完成 | 驗證純文字及傳輸大小，辨識未綁定的 modelProfileRef。完整 scope/runtimePolicy/responseTarget 待實作。 |
 | 019 | 修正 status/result/cancel/usage 假接線 | 部分完成 | 已接上狀態、結果事件、用量、取消和 Web 目錄，使用模擬供應商測試。帳單 ledger 和完整 ACTIVE 覆蓋待實作。 |
 | 020 | API 清單／多語與可用性一致 | 部分完成 | 已更新 Registry 使用量的六語說明及 schema。測試用實際頭less Module 待加入。 |
@@ -78,14 +78,14 @@
 | 042 | 保留原 WPS Direct/Stream/Collab/MCP | 未驗收 | 待逐項核對。 |
 | 043 | 命令上下文及可控工作區 | 部分完成 | Extension 的可信 actor、模組、grant revision 及操作 ID 傳入 WPS audit。跨宿主任務 workspace 尚未提供。 |
 | 044 | 並行、衝突與受控調度 | 未驗收 | 待逐項核對。 |
-| 045 | 統一 Permission Service | 未驗收 | 待逐項核對。 |
-| 046 | 完全權限模式語義 | 未驗收 | 待逐項核對。 |
-| 047 | 使用者開關、policy revision 與撤銷 | 未驗收 | 待逐項核對。 |
-| 048 | 右上設定 UI 齒輪及長橢圓開關 | 未驗收 | 待逐項核對。 |
-| 049 | WPS Log、命令回報、原生執行邊界 | 未驗收 | 待逐項核對。 |
-| 050 | WPS／權限端到端相容性 | 部分完成 | Chromium OAuth 回歸涵蓋 Chat、Web CLI、MCP 和 Mount 既有入口。完整權限模式及正式部署待驗收。 |
+| 045 | 統一 Permission Service | 部分完成 | CommandCore 共用 policy，WPS Direct/Stream 一般操作與本地 MindMap note scope 使用可信快照；已授權一般 mAPI 使用同 actor/revision。LPS 獨立政策、需要同意及未具模組 room grants 的 Chat API 保持原控制。其他入口及跨宿主待實作。 |
+| 046 | 完全權限模式語義 | 部分完成 | ON 可略過一般 WPS DENY/QUERY 與 RWXD，不變更原規則；仍保留 Native FS、owner-only、非委派 consent、scope、資源上限。Node 實際讀寫、拒絕及回復測試通過；其他安全邊界待逐項驗收。 |
+| 047 | 使用者開關、policy revision 與撤銷 | 部分完成 | 可信設定 UI、actor-scoped policy revision、與命令共用 Web Lock、跨分頁 storage 同步。已執行操作不假裝撤銷；Node 測試驗證 stale revision 拒絕及中途撤銷阻止 commit。實機瀏覽器待 CI。 |
+| 048 | 右上設定 UI 齒輪及長橢圓開關 | 部分完成 | 已在原語言、色盤與登出之間新增六語 switch、著色盤及 reduced-motion；啟用需明確使用者確認。已新增 Chromium DOM/點擊回歸，當前本機 Chromium binary 缺失，待 CI 驗。 |
+| 049 | WPS Log、命令回報、原生執行邊界 | 部分完成 | 原 audit 保留且增加 FULL_PERMISSION_UPDATED；瀏覽器 native grant、scope 與 commit guard 維持。完整 EC/SECURITY/PERF 與跨宿主故障矩陣待驗。 |
+| 050 | WPS／權限端到端相容性 | 部分完成 | 既有 WPS 與 MCP 回歸及完全權限切換 Node 測試通過。真實 UI/其他入口、Cloud Workspace 尚待驗。 |
 | 051 | Module BYOK 契約與模型身份 | 未驗收 | 待逐項核對。 |
-| 052 | 移除強制 Web 並提供可驗證的模型路由 | 部分完成 | 指定未配置模型會回錯誤。Module BYOK 路由尚未接入。 |
+| 052 | 移除強制 Web 並提供可驗證的模型路由 | 部分完成 | 修復 Web modelId 被忽略，明確模型與 Worker 配置不符即 MODEL_MISMATCH，未接通 Module BYOK 仍明確拒絕。無額外每次 quota 查詢。 |
 | 053 | Module-specific credential enrollment | 未驗收 | 待逐項核對。 |
 | 054 | Credential Vault 與 scope／版本約束 | 未驗收 | 待逐項核對。 |
 | 055 | 使用、輪換、撤銷、卸載 | 未驗收 | 待逐項核對。 |
@@ -114,15 +114,15 @@
 | 078 | 本地資源 WAITING_RESOURCE 與恢復 | 未驗收 | 待逐項核對。 |
 | 079 | 節流、恢復及動態 heartbeat | 未驗收 | 待逐項核對。 |
 | 080 | Local/Cloud 真實驗收及備援邊界 | 未驗收 | 待逐項核對。 |
-| 081 | 註冊 Provider／Service catalogue | 未驗收 | 待逐項核對。 |
-| 082 | PR135 空值根因與端到端接線 | 部分完成 | Provider list/detail 已讀取既有 DB02 的持久成功、錯誤計數。模擬雙 catalog 測試通過，延遲與真實部署待驗證。 |
+| 081 | 註冊 Provider／Service catalogue | 部分完成 | 新增 Google OAuth、Browser Native FS/IndexedDB/Web Locks/WPS、Cluster Database Gateway/DB02 服務註冊；未知觀測不造值、Workers AI 未接通不宣稱可用。完整 adapter/service capability 待驗。 |
+| 082 | PR135 空值根因與端到端接線 | 部分完成 | Provider list/detail 接既有 DB02 持久計數。尚未建立所有實際成功、失敗、背景觀測及可信延遲計量。 |
 | 083 | Log 為唯一原始觀測資料 | 未驗收 | 待逐項核對。 |
 | 084 | 增量 Observation Aggregator | 未驗收 | 待逐項核對。 |
 | 085 | 可解釋統計口徑 | 未驗收 | 待逐項核對。 |
 | 086 | Latency、RPS、Usage 及狀態計算 | 未驗收 | 待逐項核對。 |
-| 087 | 管理頁 /database UI 接線 | 部分完成 | 沿用 /database 的顯示欄位與 admin API，提供 DB02 計數和時間範圍。真實 UI 待驗證。 |
-| 088 | 統一參數 Registry 實際生效 | 未驗收 | 待逐項核對。 |
-| 089 | Log 保存／採樣／資源預算 | 未驗收 | 待逐項核對。 |
+| 087 | 管理頁 /database UI 接線 | 部分完成 | 沿 /database Provider/Parameter 授權入口新增實際服務與唯讀參數，測試真實 Worker API；正式 UI 待驗。 |
+| 088 | 統一參數 Registry 實際生效 | 部分完成 | 12 個唯讀實值參數直接引用既有 MainCore/命令契約。chat.ai.bg_task_retention_ms 接入 Worker cron 權威配置；讀取失敗保守延長保留期不提前 purge。其他可調參數待驗。 |
+| 089 | Log 保存／採樣／資源預算 | 部分完成 | 移除重複 DB02 Chat scheduled sweep；配置失敗仍嘗試清理安全終態，保留原本既有 scheduler/state flags。完整事件聚合、保留策略待驗。 |
 | 090 | 觀測驗收：真實調用至管理頁 | 未驗收 | 待逐項核對。 |
 | 091 | 低資源裝置與按需載入 | 未驗收 | 待逐項核對。 |
 | 092 | 演算法及重複請求優化 | 未驗收 | 待逐項核對。 |

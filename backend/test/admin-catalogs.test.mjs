@@ -112,3 +112,37 @@ test('provider list and detail read persisted Chat counters from another catalog
  const detail=await adminCatalogOperation('provider-detail').run(reader,{kind:'provider',id:'openai'});
  assert.deepEqual(detail.item,reader.providers.getProvider('openai'));
 });
+
+test('trusted MainCore provider and parameter catalog reports only configured or unobserved actual services', async () => {
+ const storage=memory(),plugin=()=>({adminParameterStore:()=>storage});
+ const env={O2_ENABLED:'1',O2_ORIGIN:'https://worker.test',O2_FLOW_KEY:'a1'.repeat(32),
+   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'secret-canary',
+   O2_DATABASE_URL:'postgresql://fixture:db-secret@db00.neon.tech/fixture',
+   CHAT_WORKERS_AI_ENABLED:'1',AI:{run:async()=>{throw Error('must not call provider');}},
+   DATABASE_PASSWORD:'fixture-admin-password',ASSETS:{fetch:async()=>new Response('fixture')}};
+ const sessions=new Set();
+ const admin={admit:async()=>true,issue:async key=>(sessions.add(key),true),valid:async key=>sessions.has(key),revoke:async key=>sessions.delete(key)};
+ const worker=makeWorker(()=>({admin,recordSystemEvent:async()=>{}}),undefined,plugin);
+ const call=async(action,body={},cookie='')=>worker.fetch(new Request(env.O2_ORIGIN+'/api/v1/database/'+action,{method:'POST',headers:{Origin:env.O2_ORIGIN,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(body)}),env);
+ const login=await call('login',{password:env.DATABASE_PASSWORD});assert.equal(login.status,200);
+ const cookie=login.headers.get('Set-Cookie').split(';')[0];
+ const query=async(action,body={})=>{const response=await call(action,body,cookie);assert.equal(response.status,200);return (await response.json()).output;};
+ const catalog=adminCatalogsFor(env,plugin),providers=(await query('provider-list')).items;
+ const services=providers.flatMap(p=>p.services);
+ assert.equal(services.find(s=>s.id==='google.oauth').status,'UNKNOWN');
+ for(const id of ['browser.native_fs','browser.indexeddb','browser.web_locks','browser.wps','cluster.db_gateway','cluster.db02_authority']){
+  const s=services.find(s=>s.id===id);assert.ok(s,id);assert(s.metrics.every(m=>m.value===null));
+ }
+ assert.equal(services.find(s=>s.id==='cloudflare.workers_ai').status,'DISABLED');
+ assert.equal(catalog.providers.getService('cloudflare.workers_ai').metadata.bindingConfigured,true);
+ assert.equal(catalog.providers.getService('cloudflare.workers_ai').metadata.productionRoute,false);
+ assert.equal(new Set(services.map(s=>s.id)).size,services.length);
+ const params=await query('parameter-list');
+ const byId=id=>params.items.find(p=>p.id===id);
+ assert.equal(byId('core.identity.visitor_ttl_seconds').currentValue,7*86400);
+ assert.equal(byId('core.wps.command_bytes_ceiling_mib').currentValue,64);
+ assert.equal(byId('core.wps.stream_chunk_bytes').currentValue,2**20);
+ assert.equal(byId('core.identity.visitor_ttl_seconds').mutable,false);
+ assert(!JSON.stringify({providers,params,detail:await query('provider-detail',{kind:'service',id:'google.oauth'})}).includes('secret-canary'));
+ assert(!JSON.stringify({providers,params,detail:await query('provider-detail',{kind:'service',id:'cluster.db_gateway'})}).includes('db-secret'));
+});

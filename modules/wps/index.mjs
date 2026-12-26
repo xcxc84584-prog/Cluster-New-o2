@@ -74,9 +74,13 @@ export function createWps({permissions,mounts,mergeStore,execution}){
    const op=commandFor(request.command).operation;
    const needed=op==='X'?['R','X']:op==='RW'?['R','W']:op&&op.length>1?op.split(''):[op];
    const parentId=(action==='file.create'||action.startsWith('merge.create.'))?path.slice(0,-1).reduce(childId,args.resource):null;
-   const parentPolicy=parentId?await permissions.get(parentId):null;
+   // Only the authenticated CommandCore provides fullPermission and its
+   // revision guard; never accept it via CLI arguments. Read configured rules
+   // for permission.get above, preserve native grants and mount identity.
+   const readPolicy=async resource=>{guard();return context.fullPermission===true?{R:'A',W:'A',X:'A',D:'A'}:permissions.get(resource);};
+   const parentPolicy=parentId?await readPolicy(parentId):null;
    if(parentPolicy&&needed.some(right=>parentPolicy[right]==='-'))throw fail('RWXD_DENIED');
-   const current=await permissions.get(id);const consent=new Set();
+   const current=await readPolicy(id);const consent=new Set();
    for(const right of needed){
     if(current[right]==='-')throw fail('RWXD_DENIED');
     if(current[right]==='Q'){
@@ -86,8 +90,8 @@ export function createWps({permissions,mounts,mergeStore,execution}){
    }
    async function verify({recover=false}={}){
     guard();if(context.verifyRemote)await context.verifyRemote();guard();
-    const p=await permissions.get(id);
-    if(parentId){const parent=await permissions.get(parentId);if(needed.some(right=>parent[right]!==parentPolicy[right]||parent[right]==='-'))throw fail('RWXD_DENIED');}
+    const p=await readPolicy(id);
+    if(parentId){const parent=await readPolicy(parentId);if(needed.some(right=>parent[right]!==parentPolicy[right]||parent[right]==='-'))throw fail('RWXD_DENIED');}
     for(const right of needed)if(p[right]!==current[right]||p[right]==='-'||p[right]==='Q'&&!consent.has(right))throw fail('RWXD_DENIED');
     const now=await cap(args.resource);
     if(now.revision!==initial.revision||now.handle!==root)throw fail('MOUNT_CHANGED');
@@ -225,7 +229,7 @@ export function createWps({permissions,mounts,mergeStore,execution}){
     const entries=[];let total=2;
     for await(const [name,h] of dir.entries()){
      guard();
-     if((await permissions.get(childId(id,name))).R!=='A')continue;
+     if((await readPolicy(childId(id,name))).R!=='A')continue;
      const item={name,kind:h.kind,resource_id:childId(id,name)};
      total+=bytes.encode(JSON.stringify(item)).length+1;size(total);entries.push(item);
     }
