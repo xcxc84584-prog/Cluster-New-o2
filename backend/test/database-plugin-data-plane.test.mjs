@@ -181,7 +181,8 @@ test('plugin lifecycle drains admitted typed data operations and blocks new oper
  const plugin=createDatabasePlugin(env()),operationId=id();
  let release,started;
  const pending=new Promise(resolve=>release=resolve),begin=new Promise(resolve=>started=resolve);
- const gateway=plugin.dataPlane({authorize:async c=>c,adapter:()=>({mutate:()=>{started();return pending;}})});
+ const gateway=plugin.dataPlane({authorize:async c=>c,adapter:()=>({mutate:()=>{started();return pending;}}),
+   permitCoordinator:{ready:true,acquirePermit:async()=>({granted:true,permitId:id(),token:'1'}),releasePermit:async()=>({status:'RELEASED'})}});
  const request=req('resource.create',{resourceId,kind:'note',title:'fixture'},operationId);
  assert.equal((await gateway.execute(request,context())).error.code,'DB_PLUGIN_NOT_READY');
  plugin.start();

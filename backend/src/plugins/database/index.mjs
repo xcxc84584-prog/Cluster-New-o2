@@ -14,7 +14,9 @@ const EXEC_METRICS=Object.freeze(['latency','queueWait','permitLatency','request
 // S0 registry is a deny-by-default management operation registry, not a public
 // SQL endpoint. Caller identity is verified by database-admin-api before entry.
 export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAdapter=neonSchedulerAdapter,jobHandlers={},now=Date.now}={}) {
-  let state='initialized';
+  let state='initialized',scheduledTick=null;
+  const lifecycle=new AbortController();
+  const joinedSignal=signal=>signal?AbortSignal.any([signal,lifecycle.signal]):lifecycle.signal;
   const entries=bootstrapRegistry(env), samples=[], running=new Map(), dataOperations=new Set();
   const nodeIds=new Set(entries.map(e=>e.nodeId));
   const budget=probeBudget(env);
@@ -146,31 +148,63 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       });
       return Object.freeze({async execute(request,context,execution){
         if(state!=='started')return {version:1,status:'failed',error:{code:'DB_PLUGIN_NOT_READY'}};
-        const work=gateway.execute(request,context,execution);
+        // No production gateway may silently execute with only local controls.
+        // Explicit trusted fixture injection remains possible, but without a
+        // configured, available DB02 coordinator admission fails before DB01.
+        if(!permitCoordinator||permitCoordinator.ready===false)return {version:1,status:'failed',error:{code:'DB_PLUGIN_SCHEDULER_UNAVAILABLE'}};
+        const work=gateway.execute(request,context,{...execution,signal:joinedSignal(execution?.signal)});
         dataOperations.add(work);
         try{return await work;}finally{dataOperations.delete(work);}
       }});
     },
     async runScheduledTick(options={}){
-      if(state!=='started'||!schedulerEnabled)return {status:'disabled',processed:0,completed:0,retried:0,failed:0};
+      const idle=status=>({status,processed:0,completed:0,retried:0,failed:0,unknown:0});
+      if(state!=='started'||!schedulerEnabled)return idle('disabled');
+      if(scheduledTick)return idle('busy');
       const scheduler=jobScheduler(options);
+      const budgetCeiling=Math.min(5000,execPolicy.operationBudgetMs);
+      const ttlCeiling=Math.min(5000,execPolicy.permitTtlMs);
+      const bounded=(value,ceiling)=>Number.isSafeInteger(value)&&value>0?Math.min(value,ceiling):ceiling;
       const work=scheduler.runTick({
         jobTypes:options.jobTypes??null,
-        budgetMs:options.budgetMs??Math.min(5000,execPolicy.operationBudgetMs),
-        maxSteps:options.maxSteps??8,
-        leaseTtlMs:options.leaseTtlMs??Math.min(5000,execPolicy.permitTtlMs),
-        signal:options.signal
+        budgetMs:bounded(options.budgetMs,budgetCeiling),
+        maxSteps:bounded(options.maxSteps,8),
+        leaseTtlMs:bounded(options.leaseTtlMs,ttlCeiling),
+        signal:joinedSignal(options.signal)
       });
+      scheduledTick=work;
       dataOperations.add(work);
-      try{return await work;}finally{dataOperations.delete(work);}
+      try{return await work;}finally{dataOperations.delete(work);if(scheduledTick===work)scheduledTick=null;}
     },
-    async drain(){if(state==='disposed')return;state='draining';fairQueue.drain();await Promise.allSettled([...running.values(),...dataOperations]);},
-    async dispose(){await this.drain();samples.length=0;state='disposed';},
+    async drain({budgetMs=Math.min(5000,execPolicy.operationBudgetMs)}={}){
+      if(state==='disposed')return {status:'drained',pending:0};
+      if(!Number.isSafeInteger(budgetMs)||budgetMs<=0)throw fail('DB_PLUGIN_POLICY_INVALID');
+      state='draining';fairQueue.drain();
+      const pending=[...running.values(),...dataOperations];
+      if(!pending.length)return {status:'drained',pending:0};
+      let timeout;
+      try{
+        const settled=await Promise.race([
+          Promise.allSettled(pending).then(()=>true),
+          new Promise(resolve=>{timeout=setTimeout(()=>resolve(false),Math.min(budgetMs,5000,execPolicy.operationBudgetMs));})
+        ]);
+        if(settled)return {status:'drained',pending:0};
+        // Abort remaining local work, but an HTTP client abort is not proof
+        // that remote SQL stopped. Retain draining state and report honestly.
+        lifecycle.abort();
+        return {status:'timed_out',pending:running.size+dataOperations.size};
+      }finally{clearTimeout(timeout);}
+    },
+    async dispose(options){
+      const result=await this.drain(options);
+      if(result.status!=='drained')return result;
+      samples.length=0;state='disposed';return result;
+    },
     async execute(operation,body, {authorized=false,signal}={}){
       if(!authorized)throw fail('DB_PLUGIN_DENIED');
       if(state!=='started')throw fail('DB_PLUGIN_NOT_READY');
       if(!Object.hasOwn(operations,operation)||!body||typeof body!=='object'||Array.isArray(body))throw fail('DB_PLUGIN_INVALID');
-      return operations[operation](body,signal);
+      return operations[operation](body,joinedSignal(signal));
     }
   });
 }

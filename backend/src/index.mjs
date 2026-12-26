@@ -5,6 +5,7 @@ import {LPS_ASSET_PATHS} from './lps-assets.mjs';
 import {EXTENSION_ASSET_PATHS} from './extension-assets.mjs';
 import {lpsRoute} from './lps-api.mjs';
 import {databaseAdminRoute} from './plugins/database-admin-api.mjs';
+import {databasePluginFor} from './plugins/database/index.mjs';
 import {chatRoute} from './plugins/chat-api.mjs';
 import {collabRoute} from './plugins/collab-api.mjs';
 import {systemEvent} from './log-contract.mjs';
@@ -65,11 +66,32 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
   const ready = async db => {try{return !!db && await db.ready()}catch{return false}};
   return {
     async scheduled(_event,env){
-      if(!configured(env))return;
-      const db=createStore(env);await db.agent.sweep();await db.lps?.sweep?.();await db.sweepChatTasks?.();
-      if(env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0'){
-        try{await (databasePluginFactory||databasePluginFor)(env).runScheduledTick?.();}catch{}
-      }
+      // The existing DB00 sweeps retain their order and error semantics. DB02
+      // is independent: a rejected sweep or disabled DB00 auth must not block it.
+      const original=async()=>{
+        if(!configured(env))return;
+        const db=createStore(env);await db.agent.sweep();await db.lps?.sweep?.();await db.sweepChatTasks?.();
+      };
+      const scheduler=async()=>{
+        if(env.DATABASE_PLUGIN_SCHEDULER_ENABLED!=='1'||env.DATABASE_PLUGIN_ENABLED==='0')return;
+        try{
+          const plugin=(databasePluginFactory||databasePluginFor)(env);
+          const outcome=await plugin.runScheduledTick();
+          if((outcome?.status!=='ok'&&outcome?.status!=='disabled'&&outcome?.status!=='busy')||outcome?.unsupportedTypeCount>0){
+            console.warn(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK',status:
+              ['ok','not_ready','no_handlers','unsupported_handlers','unknown'].includes(outcome?.status)?outcome.status:'unavailable',
+              ...(Number.isSafeInteger(outcome?.unknown)?{unknown:outcome.unknown}:{}),
+              ...(Number.isSafeInteger(outcome?.unsupportedTypeCount)?{unsupportedTypeCount:outcome.unsupportedTypeCount}:{})}));
+          }
+        }catch(err){
+          // Never log a provider message or environment/connection details.
+          const code=['DB_PLUGIN_SCHEDULER_UNAVAILABLE','DB_PLUGIN_DEADLINE','DB_PLUGIN_NOT_READY','JOB_CLAIM_TYPE_MISMATCH','JOB_INPUT_INVALID'].includes(err?.code)?err.code:'DB_PLUGIN_SCHEDULED_FAILED';
+          console.error(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK_FAILED',code}));
+        }
+      };
+      // Keep the DB00 promise rejection observable by the cron infrastructure.
+      const [old]=await Promise.allSettled([original(),scheduler()]);
+      if(old.status==='rejected')throw old.reason;
     },
     async fetch(request,env) {
       const url = new URL(request.url);

@@ -78,16 +78,16 @@ test('missing configuration and invalid budget never create provider clients',as
 test('schema verification requires the exact deployment identity, cluster, node and version; registry stays read only',async()=>{
  const id='11111111-1111-4111-8111-111111111111',other='22222222-2222-4222-8222-222222222222';
  const env={...configured(),DATABASE_PLUGIN_ID_DB02:id,DATABASE_PLUGIN_ID_DB01:other};
- let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:4};
+ let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:5};
  const plugin=createDatabasePlugin(env,{adapter:secret=>({
   health:async()=>{},identity:async()=>row,registry:async expected=>{
-   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,version:4});
+   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,version:5});
    return {version:'2',nodes:[{cluster:'DB02',node:'DB02-01',binding:'DATABASE_URL_3',instance:id,version:'1'},
     {cluster:'DB01',node:'DB01-01',binding:'DATABASE_URL_2',instance:id,version:'2'}]};
   }
  })});plugin.start();
  let result=await plugin.execute('probe',{node:'DB02-01'},admin);assert.equal(result.schemaVerified,true);assert.equal(result.lifecycle,'REGISTERED');
- row={...row,schema_version:3};result=await plugin.execute('probe',{node:'DB02-01'},admin);
+ row={...row,schema_version:4};result=await plugin.execute('probe',{node:'DB02-01'},admin);
  assert.equal(result.health,'healthy');assert.equal(result.schemaVerified,false);assert.equal(result.schemaStatus,'mismatch');
  const registry=await plugin.execute('registry',{},admin);
  assert.equal(registry.registryVersion,'2');assert.deepEqual(registry.nodes.map(n=>n.configurationMatches),[true,false]);

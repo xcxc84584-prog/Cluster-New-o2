@@ -26,7 +26,7 @@ export function neonHealthAdapter(connectionString, createClient = neon) {
 }
 
 const SCHEDULER_SQL=Object.freeze({
-  acquirePermit:'SELECT cluster_db_plugin.acquire_permit($1::uuid,$2::text,$3::uuid,$4::uuid,$5::uuid,$6::text,$7::integer,$8::integer,$9::integer) AS value',
+  acquirePermit:'SELECT cluster_db_plugin.acquire_permit_v5($1::uuid,$2::text,$3::uuid,$4::uuid,$5::uuid,$6::text,$7::integer,$8::integer,$9::integer) AS value',
   renewPermit:'SELECT cluster_db_plugin.renew_permit($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::integer) AS value',
   releasePermit:'SELECT cluster_db_plugin.release_permit($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::text) AS value',
   reconcilePermit:'SELECT cluster_db_plugin.reconcile_permit($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::text) AS value',
@@ -41,7 +41,7 @@ const SCHEDULER_SQL=Object.freeze({
   jobStatus:'SELECT cluster_db_plugin.job_status($1::uuid,$2::uuid) AS value'
 });
 
-// Narrow parameterized SQL adapter for DB02 v4 scheduler, permits, retry budget, and durable jobs.
+// Narrow parameterized SQL adapter for DB02 v5 scheduler, permits, retry budget, and durable jobs.
 // No arbitrary SQL is exposed. HTTP transport supports client abort only, not server-side cancel.
 export function neonSchedulerAdapter(connectionString, createClient = neon) {
   const run=async(key,params,signal)=>{

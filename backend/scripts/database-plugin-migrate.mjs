@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql'],
  DB03:['001-common.sql']
 });
 const runtimeRoutines=[
@@ -27,6 +27,7 @@ const dataRoutines=[
 ];
 const schedulerRoutines=[
  'acquire_permit(uuid,text,uuid,uuid,uuid,text,integer,integer,integer)',
+ 'acquire_permit_v5(uuid,text,uuid,uuid,uuid,text,integer,integer,integer)',
  'renew_permit(uuid,uuid,uuid,bigint,integer)',
  'release_permit(uuid,uuid,uuid,bigint,text)',
  'reconcile_permit(uuid,uuid,uuid,bigint,text)',

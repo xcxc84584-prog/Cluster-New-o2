@@ -96,7 +96,7 @@ function quantile(sorted,q){
 }
 
 export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Date.now,random=Math.random}={}) {
-  const samples=[];
+  const samples=[],physicalSamples=[];
   let version=0;
   let updatedAt=0;
   let expiresAt=0;
@@ -116,6 +116,8 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
   let totalUnknown=0;
   let sqlRoundTrips=0;
   let permitRoundTrips=0;
+  let adapterCalls=0,confirmedSqlRoundTrips=0,unknownSqlRoundTrips=0,unsubmittedAdapterCalls=0,permitUnknownAcks=0;
+  let observedQuarantinedPermitUnits=0,possibleQuarantinedPermitUnits=0;
 
   function computeQuantiles(){
     const t=now();
@@ -178,6 +180,9 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
     return Object.freeze({
       activeInflight,
       quarantinedInflight,
+      quarantinedInflightScope:'local-unknown-operations-not-authority',
+      observedQuarantinedPermitUnits,possibleQuarantinedPermitUnits,
+      permitQuarantineScope:'isolate-observed-cumulative-not-current-authority',
       queueDepth,
       circuitState,
       retryAfterMs:circuitState==='open'?Math.max(1,circuitOpenUntil-t):0,
@@ -186,11 +191,15 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
       totalErrors,
       totalUnknown,
       sqlRoundTrips,
-      permitRoundTrips
+      permitRoundTrips,adapterCalls,confirmedSqlRoundTrips,unknownSqlRoundTrips,unsubmittedAdapterCalls,permitUnknownAcks,
+      roundTripSource:'adapter-attempts-not-confirmed-remote-execution'
     });
   }
 
-  function computeDeadlines({requestDeadlineAt,authDeadlineAt,startedAt=now()}={}){
+  // Queue, authority RPC, and execution have disjoint budgets; the total
+  // deadline never moves. HTTP adapters share one transport signal for
+  // connection, statement and transaction (not a server-side SQL timeout).
+  function computeDeadlines({requestDeadlineAt,authDeadlineAt,startedAt=now(),needsPermit=true}={}){
     const effectiveDeadline=Math.min(
       Number.isSafeInteger(requestDeadlineAt)?requestDeadlineAt:startedAt+policy.operationBudgetMs,
       Number.isSafeInteger(authDeadlineAt)?authDeadlineAt:Number.POSITIVE_INFINITY,
@@ -201,20 +210,20 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
       return {ok:false,effectiveDeadline,totalRemainingMs:0,queueBudgetMs:0,permitBudgetMs:0,executionBudgetMs:0,cleanupReserveMs:0};
     }
     const cleanupReserveMs=Math.min(policy.cleanupReserveMs,Math.floor(totalRemaining*0.2));
-    const usable=Math.max(1,totalRemaining-cleanupReserveMs);
-    const learnedExec=learnedExecutionBudgetMs();
-    const executionBudgetMs=Math.max(1,Math.min(usable,learnedExec));
-    const slack=Math.max(0,usable-executionBudgetMs);
-    const queueBudgetMs=Math.floor(slack*0.5);
-    const permitBudgetMs=Math.max(1,Math.min(usable,Math.max(Math.floor(usable*0.25),slack-queueBudgetMs)));
+    const usable=totalRemaining-cleanupReserveMs;
+    if(needsPermit&&usable<2){
+      return {ok:false,effectiveDeadline,totalRemainingMs:totalRemaining,queueBudgetMs:0,permitBudgetMs:0,executionBudgetMs:0,cleanupReserveMs};
+    }
+    // Cold start allocates conservative authority/queue shares, while learned
+    // execution latency leaves more slack for arbitration under load.
+    const permitBudgetMs=needsPermit?Math.max(1,Math.min(usable-1,Math.ceil(usable/4))):0;
+    const queueBase=needsPermit?Math.floor((usable-permitBudgetMs)/3):0;
+    const executionBudgetMs=Math.max(1,Math.min(usable-permitBudgetMs-queueBase,learnedExecutionBudgetMs()));
+    const queueBudgetMs=needsPermit?usable-permitBudgetMs-executionBudgetMs:0;
     return {
-      ok:true,
-      effectiveDeadline,
-      totalRemainingMs:totalRemaining,
-      queueBudgetMs,
-      permitBudgetMs,
-      executionBudgetMs,
-      cleanupReserveMs
+      ok:true,effectiveDeadline,totalRemainingMs:totalRemaining,queueBudgetMs,permitBudgetMs,executionBudgetMs,cleanupReserveMs,
+      connectionBudgetMs:executionBudgetMs,sqlBudgetMs:executionBudgetMs,transactionBudgetMs:executionBudgetMs,
+      executionContract:'combined-http-client-abort'
     };
   }
 
@@ -247,8 +256,7 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
     const prtt=Math.max(0,Number(sample?.permitRoundTrips)||0);
 
     totalRequests++;
-    sqlRoundTrips+=rtt;
-    permitRoundTrips+=prtt;
+    if(!sample?.physicalAccounted)recordPhysical(sample);
     if(!ok)totalErrors++;
     if(outcome==='unknown')totalUnknown++;
 
@@ -307,6 +315,23 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
     }
   }
 
+  function recordPhysical(sample){
+    const rtt=Math.max(0,Number(sample?.sqlRoundTrips)||0);
+    const prtt=Math.max(0,Number(sample?.permitRoundTrips)||0);
+    sqlRoundTrips+=rtt;
+    permitRoundTrips+=prtt;
+    const n=k=>Math.max(0,Number(sample?.[k])||0);
+    adapterCalls+=n('adapterCalls');
+    confirmedSqlRoundTrips+=n('confirmedSqlRoundTrips');
+    unknownSqlRoundTrips+=n('unknownSqlRoundTrips');
+    unsubmittedAdapterCalls+=n('unsubmittedAdapterCalls');
+    permitUnknownAcks+=n('permitUnknownAcks');
+    observedQuarantinedPermitUnits+=n('observedQuarantinedPermitUnits');
+    possibleQuarantinedPermitUnits+=n('possibleQuarantinedPermitUnits');
+    physicalSamples.push({at:now(),cluster:sample?.cluster||'DB01',node:sample?.node||'DB01-01',sqlRoundTrips:rtt,permitRoundTrips:prtt});
+    while(physicalSamples.length>policy.maxSamples)physicalSamples.shift();
+  }
+
   function nextRetryDelayMs(attempt,retryAfterMs=0){
     const exp=Math.min(policy.maxBackoffMs,policy.baseBackoffMs*(2**Math.max(0,attempt)));
     const jittered=Math.max(1,Math.floor(random()*exp));
@@ -314,7 +339,8 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
   }
 
   function metricsSeries({metric,cluster='all',node='all',from,to}={}){
-    const selected=samples.filter(s=>s.at>=from&&s.at<=to&&(cluster==='all'||cluster===s.cluster)&&(node==='all'||node===s.node));
+    const source=metric==='roundTrips'?physicalSamples:samples;
+    const selected=source.filter(s=>s.at>=from&&s.at<=to&&(cluster==='all'||cluster===s.cluster)&&(node==='all'||node===s.node));
     const unit=metric==='latency'||metric==='queueWait'||metric==='permitLatency'?'ms':'count';
     const points=selected.map(s=>({
       at:s.at,
@@ -328,7 +354,7 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
         :metric==='batchSize'?s.batchSize
         :s.sqlRoundTrips+s.permitRoundTrips
     })).sort((a,b)=>a.at-b.at);
-    return {version:1,scope:'isolate',module:'execution',metric,points,unit,truncated:samples.length===policy.maxSamples};
+    return {version:1,scope:'isolate',module:'execution',metric,points,unit,...(metric==='roundTrips'?{countSource:'adapter-attempts-not-confirmed-remote-execution'}:{}),truncated:source.length===policy.maxSamples};
   }
 
   return Object.freeze({
@@ -338,6 +364,7 @@ export function createAdaptiveController({policy=deriveExecutionPolicy(),now=Dat
     computeDeadlines,
     canAdmit,
     recordOutcome,
+    recordPhysical,
     nextRetryDelayMs,
     metricsSeries,
     setQueueDepth(n){queueDepth=Math.max(0,Number(n)||0);},

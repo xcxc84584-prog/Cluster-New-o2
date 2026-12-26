@@ -209,7 +209,7 @@ test('DB02 unavailable fails closed without DB00 fallback; mutations never retry
     permitCoordinator:mockPermit,
     retry:true,
     adapter:()=>({
-      read:async()=>{readAttempts++;if(readAttempts===1)throw Error('transient');return null;},
+      read:async()=>{readAttempts++;if(readAttempts===1)throw Object.assign(Error('transient before HTTP submit'),{dispatchState:'NOT_SUBMITTED'});return null;},
       mutate:async()=>{readAttempts++;throw Error('lost ack');}
     })
   });
@@ -292,7 +292,7 @@ test('plugin exposes module=execution metrics without exposing secrets',async()=
   await plugin.dispose();
 });
 
-test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
+test('real PostgreSQL 16: DB02 v4->v5 upgrade, concurrent permits, terminal evidence, retry budget, jobs CAS, and DB01+DB02 lost-ACK reconcile',
   {skip:!process.env.O2_TEST_PG_URL},async()=>{
   const origin=process.env.O2_TEST_PG_URL;
   const admin=new Client({connectionString:origin});await admin.connect();
@@ -317,8 +317,8 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     const db03Owner=await open(db03Name);
     const ownerName=(await db02Owner.query('SELECT current_user AS u')).rows[0].u;
 
-    // 1. Simulate existing DB02 v3, then upgrade v3 -> v4 + idempotent re-run.
-    for(const [i,file] of ['001-common.sql','002-authority.sql','003-registry.sql'].entries()){
+    // 1. Simulate existing DB02 v4, then append v5 + idempotent re-run.
+    for(const [i,file] of ['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql'].entries()){
       const sql=await readFile(new URL('../../database-plugin/migrations/'+file,import.meta.url),'utf8');
       await db02Owner.query(sql);
       if(i===0)await db02Owner.query("INSERT INTO cluster_db_plugin.node_identity(cluster_id,node_id,instance_id) VALUES('DB02','DB02-01',$1)",[db02Id]);
@@ -326,9 +326,37 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
       await db02Owner.query('INSERT INTO cluster_db_plugin.migrations(version,checksum) VALUES($1,$2)',[i+1,hash]);
     }
     await db02Owner.query("SELECT cluster_db_plugin.register_node(0,'DB02',$1)",[db02Id]);
+    // Demonstrate the v4 defect using its original function before upgrade:
+    // the expired timer grants a second permit for the same operation despite
+    // uncertainty. The appended migration cannot discard either live risk.
+    await db02Owner.query("SELECT cluster_db_plugin.register_permit_pool('db01.legacy','DB01',2,1,5000,10,1,2,600000)");
+    const legacyOp=id();
+    const legacyAcquire=async owner=>(await db02Owner.query(
+      "SELECT cluster_db_plugin.acquire_permit($1,'db01.legacy',$2,$3,$4,'resource.create',1,15,NULL) AS v",[db02Id,owner,tenantA,legacyOp]
+    )).rows[0].v;
+    await assert.rejects(db02Owner.query("SELECT cluster_db_plugin.acquire_permit_v5($1,'db01.legacy',$2,$3,$4,'resource.create',1,15,NULL)",[db02Id,ownerA,tenantA,legacyOp]),{code:'42883'});
+    const old1=await legacyAcquire(ownerA);assert.equal(old1.granted,true);
+    await new Promise(r=>setTimeout(r,40));
+    const old2=await legacyAcquire(ownerB);assert.equal(old2.granted,true);
+    const legacyIds=[old1.permitId,old2.permitId];
+    // A v4 "failed" terminal outcome could mean client transport abort.
+    await db02Owner.query("SELECT cluster_db_plugin.register_permit_pool('db01.legacy_failed','DB01',2,1,5000,10,1,2,600000)");
+    const oldFailed=(await db02Owner.query(
+      "SELECT cluster_db_plugin.acquire_permit($1,'db01.legacy_failed',$2,$3,NULL,'resource.read',1,1000,NULL) AS v",[db02Id,ownerA,tenantA]
+    )).rows[0].v;
+    await db02Owner.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'failed')",[db02Id,oldFailed.permitId,ownerA,oldFailed.token]);
     const db02Plan={cluster:'DB02',node:'DB02-01',instance:db02Id,database:db02Name,owner:ownerName,role,budget:30000};
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,4);
-    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,4);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,5);
+    assert.equal((await provisionDatabase(db02Owner,db02Plan)).version,5);
+
+    const oldGrants=(await db02Owner.query("SELECT status FROM cluster_db_plugin.permit_grants WHERE permit_id=ANY($1::uuid[])",[legacyIds])).rows;
+    assert.equal(oldGrants.filter(g=>g.status==='QUARANTINED').length,2);
+    assert.equal((await db02Owner.query("SELECT status FROM cluster_db_plugin.permit_grants WHERE permit_id=$1",[oldFailed.permitId])).rows[0].status,'QUARANTINED');
+    const oldStatus=(await db02Owner.query("SELECT cluster_db_plugin.permit_pool_status($1,'db01.legacy') AS v",[db02Id])).rows[0].v;
+    assert.equal(oldStatus.quarantinedUnits,2);assert.equal(oldStatus.reconciliationRequired,true);
+    assert.equal((await db02Owner.query("SELECT cluster_db_plugin.acquire_permit_v5($1,'db01.legacy',$2,$3,NULL,'resource.operation',1,1000,1) AS v",[db02Id,ownerA,tenantA])).rows[0].v.granted,false);
+    // Even the reserve is blocked by legacy over-allocation; the hard cap
+    // is not elevated during upgrade. Operator must reconcile both risks.
 
     // DB01 stays v3 and DB03 stays v1 (strict schema isolation).
     const db01Plan={cluster:'DB01',node:'DB01-01',instance:db01Id,database:db01Name,owner:ownerName,role,budget:30000};
@@ -339,7 +367,7 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     assert.equal((await db03Owner.query("SELECT to_regclass('cluster_db_plugin.scheduler_jobs') AS t")).rows[0].t,null);
 
     // Register permit pool & tenant policy as owner.
-    await db02Owner.query("SELECT cluster_db_plugin.register_permit_pool('db01.data','DB01',2,2,5000,300,2,2,600000)");
+    await db02Owner.query("SELECT cluster_db_plugin.register_permit_pool('db01.data','DB01',3,2,5000,300,2,2,600000)");
     await db02Owner.query("SELECT cluster_db_plugin.set_tenant_operation_policy($1,'resource.read','normal',2,1,true)",[tenantB]);
     await db01Owner.query("SELECT cluster_db_plugin.register_partition('database.resource',$1,60000)",[tenantA]);
 
@@ -353,15 +381,19 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     await assert.rejects(w1.query("SELECT cluster_db_plugin.register_permit_pool('x','DB01',1,1,1000,100,1,0,1000)"),{code:'42501'});
     await assert.rejects(w1.query("SELECT cluster_db_plugin.assert_scheduler_target($1)",[db02Id]),{code:'42501'});
     await assert.rejects(w1.query("SELECT cluster_db_plugin.permit_pool_status($1,'db01.data')",[id()]),/SCHEDULER_TARGET_MISMATCH/);
+    await assert.rejects(w1.query("SELECT cluster_db_plugin.claim_job($1,NULL,$2,1000)",[db02Id,ownerA]),/JOB_TYPES_REQUIRED/);
+    await assert.rejects(w1.query("SELECT cluster_db_plugin.claim_job($1,ARRAY[]::text[],$2,1000)",[db02Id,ownerA]),/JOB_TYPES_REQUIRED/);
 
-    // 2. Two independent connections competing against hard_cap=2 never exceed 2.
+    // 2. Hard cap=3, 2 ordinary slots plus 1 reserved reconciliation slot.
     const acq=async(client,owner,opId=null)=>({
       ...(await client.query(
-        "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,$4,'resource.create',1,5000,NULL) AS v",
+        "SELECT cluster_db_plugin.acquire_permit_v5($1,'db01.data',$2,$3,$4,'resource.create',1,5000,NULL) AS v",
         [db02Id,owner,tenantA,opId]
       )).rows[0].v,
       client,owner
     });
+    // Old v4 Worker binary must fail closed after migration.
+    await assert.rejects(w1.query("SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,$4,'resource.create',1,5000,NULL)",[db02Id,ownerA,tenantA,id()]),/SCHEDULER_UPGRADE_REQUIRED/);
     const race=await Promise.all([acq(w1,ownerA,id()),acq(w2,ownerB,id()),acq(w1,ownerA,id())]);
     assert.equal(race.filter(r=>r.granted).length,2);
     const rejected=race.find(r=>!r.granted);
@@ -378,7 +410,7 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
 
     // Tenant batch policy enforced.
     await assert.rejects(w2.query(
-      "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,NULL,'resource.read',2,5000,NULL)",
+      "SELECT cluster_db_plugin.acquire_permit_v5($1,'db01.data',$2,$3,NULL,'resource.read',2,5000,NULL)",
       [db02Id,ownerB,tenantB]
     ),/TENANT_BATCH_LIMIT/);
 
@@ -388,22 +420,69 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     assert.equal(stQ.quarantinedUnits,1);
     assert.equal(stQ.activeUnits,1);
     assert.equal((await acq(w2,ownerB,id())).granted,false);
-    await w1.query("SELECT cluster_db_plugin.reconcile_permit($1,$2,$3,$4,'confirmed_aborted')",[db02Id,gDup.permitId,ownerA,gDup.token]);
+    await assert.rejects(w1.query("SELECT cluster_db_plugin.reconcile_permit($1,$2,$3,$4,'confirmed_aborted')",[db02Id,gDup.permitId,ownerA,gDup.token]),/PERMIT_TERMINATION_EVIDENCE_REQUIRED/);
+    const proofSql="SELECT cluster_db_plugin.confirm_permit_termination($1,$2,$3,$4,$5,$6,$7) AS v";
+    // Restricted runtime cannot attest termination, even with correct grant and hash.
+    const testProof=crypto.createHash('sha256').update('controlled-fixture:no SQL submitted:'+gDup.permitId).digest('hex');
+    const proofArgs=[db02Id,gDup.permitId,ownerA,gDup.token,'server_cancel_confirmed',testProof,'confirmed_aborted'];
+    await assert.rejects(w1.query(proofSql,proofArgs),{code:'42501'});
+    await assert.rejects(w1.query('SELECT * FROM cluster_db_plugin.permit_terminal_evidence'),{code:'42501'});
+    await assert.rejects(db02Owner.query(proofSql,[...proofArgs.slice(0,4),'receipt_absent',testProof,'confirmed_aborted']),/PERMIT_TERMINATION_EVIDENCE_INVALID/);
+    await assert.rejects(db02Owner.query(proofSql,[db02Id,gDup.permitId,ownerB,gDup.token,...proofArgs.slice(4)]),/PERMIT_REJECTED/);
+    assert.equal((await db02Owner.query(proofSql,proofArgs)).rows[0].v.status,'RELEASED');
+    assert.equal((await db02Owner.query(proofSql,proofArgs)).rows[0].v.duplicate,true);
+    await assert.rejects(db02Owner.query(proofSql,[...proofArgs.slice(0,5),'a'.repeat(64),'confirmed_aborted']),/PERMIT_TERMINATION_EVIDENCE_CONFLICT/);
+    assert.equal((await w1.query("SELECT cluster_db_plugin.reconcile_permit($1,$2,$3,$4,'confirmed_aborted') AS v",[db02Id,gDup.permitId,ownerA,gDup.token])).rows[0].v.status,'RELEASED');
     await g2.client.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,g2.permitId,g2.owner,g2.token]);
 
-    // Lease expiry moves ACTIVE -> QUARANTINED instead of freeing immediately.
+    // Simulate a lost acknowledgement/client-side timeout with actual remote SQL
+    // continuing under an independent connection. Hold the grant's entire
+    // ordinary budget after lease AND alert-threshold expiry.
     const shortG=(await w1.query(
-      "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,NULL,'resource.read',2,50,NULL) AS v",
+      "SELECT cluster_db_plugin.acquire_permit_v5($1,'db01.data',$2,$3,NULL,'resource.read',2,50,NULL) AS v",
       [db02Id,ownerA,tenantA]
     )).rows[0].v;
     assert.equal(shortG.granted,true);
-    await new Promise(r=>setTimeout(r,80));
+    const pid=(await d1.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
+    await db01Owner.query('SELECT pg_advisory_lock(987654321)');
+    let remoteSettled=false;
+    const remote=d1.query('SELECT pg_advisory_lock(987654321)').then(r=>{remoteSettled=true;return r;});
+    await Promise.race([remote,new Promise(r=>setTimeout(r,80))]); // client stops waiting, SQL still running
+    assert.equal(remoteSettled,false);
     const blockedAfterExpiry=await acq(w2,ownerB,id());
-    assert.equal(blockedAfterExpiry.granted,false); // quarantined!
+    assert.equal(blockedAfterExpiry.granted,false);
     await new Promise(r=>setTimeout(r,320));
-    const freeAfterQuarantine=await acq(w2,ownerB,id());
-    assert.equal(freeAfterQuarantine.granted,true);
-    await w2.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,freeAfterQuarantine.permitId,ownerB,freeAfterQuarantine.token]);
+    const afterAlert=await acq(w2,ownerB,id());
+    assert.equal(afterAlert.granted,false);
+    const pending=(await db01Owner.query('SELECT state FROM pg_stat_activity WHERE pid=$1',[pid])).rows[0].state;
+    assert.equal(pending,'active');
+    const overdue=(await w2.query("SELECT cluster_db_plugin.permit_pool_status($1,'db01.data') AS v",[db02Id])).rows[0].v;
+    assert.equal(overdue.quarantinedUnits,2);
+    assert.equal(overdue.overdueQuarantinedUnits,2);
+    assert.equal(overdue.reconciliationRequired,true);
+    // Bare "failed" or reconcile claims cannot recover the original grant.
+    assert.equal((await w1.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'failed') AS v",[db02Id,shortG.permitId,ownerA,shortG.token])).rows[0].v.status,'QUARANTINED');
+    await assert.rejects(w1.query("SELECT cluster_db_plugin.reconcile_permit($1,$2,$3,$4,'failed')",[db02Id,shortG.permitId,ownerA,shortG.token]),/PERMIT_TERMINATION_EVIDENCE_REQUIRED/);
+    await assert.rejects(w1.query("SELECT cluster_db_plugin.renew_permit($1,$2,$3,$4,1000)",[db02Id,shortG.permitId,ownerA,shortG.token]),/PERMIT_REJECTED/);
+    // Reconciliation is a distinct single-unit slot *within* hard cap=3.
+    const lookup=async(owner)=> (await w2.query("SELECT cluster_db_plugin.acquire_permit_v5($1,'db01.data',$2,$3,NULL,'resource.operation',1,5000,1) AS v",[db02Id,owner,tenantA])).rows[0].v;
+    const rslot=await lookup(ownerB);
+    assert.equal(rslot.granted,true);assert.equal(rslot.permitClass,'reconciliation');
+    assert.equal(rslot.inUse,3);
+    assert.equal((await lookup(ownerA)).granted,false);
+    const missing=await db01Owner.query("SELECT cluster_db_plugin.resource_operation($1,$2,$3) AS v",[db01Id,tenantA,id()]);
+    assert.equal(missing.rows[0].v,null); // completed lookup, not proof original mutation/read ended
+    await w2.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,rslot.permitId,ownerB,rslot.token]);
+    assert.equal((await acq(w2,ownerB,id())).granted,false);
+    await db01Owner.query('SELECT pg_advisory_unlock(987654321)');
+    await remote;
+    await d1.query('SELECT pg_advisory_unlock(987654321)');
+    assert.equal(remoteSettled,true);
+    const terminalProof=crypto.createHash('sha256').update('fixture completed server response:'+shortG.permitId+':'+pid).digest('hex');
+    await db02Owner.query(proofSql,[db02Id,shortG.permitId,ownerA,shortG.token,'server_terminal_response',terminalProof,'ok']);
+    const freeAfterEvidence=await acq(w2,ownerB,id());
+    assert.equal(freeAfterEvidence.granted,true);
+    await w2.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,freeAfterEvidence.permitId,ownerB,freeAfterEvidence.token]);
 
     // 3. Cross-connection shared retry budget (limit=2).
     const rBud=await Promise.all([
@@ -417,14 +496,24 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     // 4. Durable jobs: idempotency, 2-connection SKIP LOCKED claim, checkpoint CAS, stale fence, expiry recovery, DEAD_LETTER, cancel.
     const env=baseEnv();
     const wrapSched=client=>neonSchedulerAdapter('pg',()=>({query:async(sql,args)=>(await client.query(sql,args)).rows}));
-    const sched1=createJobScheduler(env,{adapter:()=>wrapSched(w1),ownerId:ownerA});
-    const sched2=createJobScheduler(env,{adapter:()=>wrapSched(w2),ownerId:ownerB});
+    const sched1=createJobScheduler(env,{adapter:()=>wrapSched(w1),ownerId:ownerA,handlers:{'sync.test':async()=>{}}});
+    const sched2=createJobScheduler(env,{adapter:()=>wrapSched(w2),ownerId:ownerB,handlers:{'sync.test':async()=>{}}});
     const job=await sched1.enqueue({jobType:'sync.test',tenantId:tenantA,idempotencyKey:'k1',payload:{n:1},maxAttempts:2,maxLeaseMs:500});
     const dup=await sched2.enqueue({jobType:'sync.test',tenantId:tenantA,idempotencyKey:'k1',payload:{n:1},maxAttempts:2,maxLeaseMs:500});
     assert.equal(dup.duplicate,true);assert.equal(dup.jobId,job.jobId);
     await assert.rejects(()=>sched1.enqueue({jobType:'sync.test',tenantId:tenantA,idempotencyKey:'k1',payload:{n:2}}),{code:'JOB_PAYLOAD_CONFLICT'});
 
-    const claims=await Promise.all([sched1.claim({jobTypes:['sync.test'],ttlMs:200}),sched2.claim({jobTypes:['sync.test'],ttlMs:200})]);
+    // Rolling deployments: an unknown job type is durable but invisible to an
+    // older worker. Empty handler registries must not consume its retry budget.
+    const future=await sched1.enqueue({jobType:'future.sync',tenantId:tenantA,idempotencyKey:'k-future',payload:{n:1}});
+    const empty=createJobScheduler(env,{adapter:()=>wrapSched(w1),ownerId:ownerA});
+    assert.equal((await empty.runTick()).status,'no_handlers');
+    assert.equal(await empty.claim({jobTypes:['future.sync'],ttlMs:200}),null);
+    assert.equal((await sched2.runTick({jobTypes:['future.sync']})).status,'unsupported_handlers');
+    assert.equal((await sched1.status({jobId:future.jobId})).status,'PENDING');
+    assert.equal((await sched1.status({jobId:future.jobId})).attempts,0);
+
+    const claims=await Promise.all([sched1.claim({jobTypes:['sync.test','future.sync'],ttlMs:200}),sched2.claim({jobTypes:['sync.test'],ttlMs:200})]);
     assert.equal(claims.filter(Boolean).length,1);
     const won=claims.find(Boolean),winner=won.leaseOwner===ownerA?sched1:sched2,loser=winner===sched1?sched2:sched1;
     const cp=await winner.checkpoint({jobId:won.jobId,token:won.leaseToken,expectedVersion:0,data:{step:1}});
@@ -440,6 +529,8 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     await new Promise(r=>setTimeout(r,300));
     assert.equal(await winner.claim({jobTypes:['sync.test'],ttlMs:250}),null);
     assert.equal((await winner.status({jobId:won.jobId})).status,'DEAD_LETTER');
+    const untouched=await winner.status({jobId:future.jobId});
+    assert.equal(untouched.status,'PENDING');assert.equal(untouched.attempts,0);
 
     const cJob=await sched1.enqueue({jobType:'sync.test',idempotencyKey:'k-cancel',payload:{x:true}});
     assert.equal((await sched1.cancel({jobId:cJob.jobId,reason:'USER_ABORT'})).status,'CANCELLED');
@@ -465,6 +556,12 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     assert.equal(recovered.status,'committed');
     assert.equal(recovered.output.resource.resourceId,lostRes);
     const gRow=(await db02Owner.query("SELECT permit_id,token FROM cluster_db_plugin.permit_grants WHERE operation_id=$1",[lostOp])).rows[0];
+    // Receipt lookup finds committed result; capacity remains isolated until the
+    // authenticated owner verifies the terminal evidence for this exact grant.
+    assert.equal((await permitCoord.poolStatus()).quarantinedUnits,1);
+    await assert.rejects(permitCoord.reconcilePermit({permitId:gRow.permit_id,token:String(gRow.token),reconciledOutcome:'committed'}),{code:'PERMIT_TERMINATION_EVIDENCE_REQUIRED'});
+    const receiptHash=crypto.createHash('sha256').update(JSON.stringify(recovered.output)).digest('hex');
+    await db02Owner.query(proofSql,[db02Id,gRow.permit_id,ownerA,String(gRow.token),'authoritative_operation_terminal',receiptHash,'committed']);
     await permitCoord.reconcilePermit({permitId:gRow.permit_id,token:String(gRow.token),reconciledOutcome:'committed'});
     assert.equal((await permitCoord.poolStatus()).quarantinedUnits,0);
   }finally{

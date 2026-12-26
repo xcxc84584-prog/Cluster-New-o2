@@ -24,11 +24,29 @@ function abortPromise(promise,signal){
  * Bounded priority + weighted-fair tenant queue with aging and instant abort/deadline eviction.
  * Maintenance yields to interactive traffic while aging prevents starvation.
  */
-export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={}) {
+export function createFairQueue({maxDepth=128,now=Date.now,random=Math.random,onDepthChange=null}={}) {
   const waiters=[]; // { priority, tenantId, enqueuedAt, deadlineAt, signal, resolve, reject, cleanup }
   let closed=false;
   let lastServedTenant=null;
   let streak=0;
+  // An isolate cannot observe releases in other isolates. A single bounded,
+  // jittered queue pulse wakes one eligible waiter to re-arbitrate with DB02.
+  // It is never a grant, and is not an independent source of capacity.
+  const MIN_RECHECK_MS=100, MAX_RECHECK_MS=2000;
+  let pulseTimer=null,nextPulseAt=0;
+  const retryDelay=hint=>Math.round(Math.max(MIN_RECHECK_MS,Math.min(MAX_RECHECK_MS,
+    (Number.isFinite(hint)?Math.max(0,hint):MIN_RECHECK_MS)*(0.8+0.4*Math.max(0,Math.min(1,random()))))));
+  function schedulePulse(){
+    clearTimeout(pulseTimer);pulseTimer=null;
+    if(closed||!waiters.length)return;
+    const earliest=Math.min(...waiters.map(w=>w.retryAt));
+    const delay=Math.max(1,Math.ceil(Math.max(earliest,nextPulseAt)-now()));
+    pulseTimer=setTimeout(()=>{
+      pulseTimer=null;nextPulseAt=now()+MIN_RECHECK_MS;
+      const next=pickNext(true);if(next)next.resolve(true);
+      schedulePulse();
+    },delay);
+  }
   const emitDepth=()=>{if(typeof onDepthChange==='function')try{onDepthChange(waiters.length);}catch{}};
 
   function removeWaiter(entry){
@@ -36,6 +54,7 @@ export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={
     if(idx>=0)waiters.splice(idx,1);
     entry.cleanup();
     emitDepth();
+    schedulePulse();
   }
 
   function score(entry,t){
@@ -47,7 +66,7 @@ export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={
     return aged+fairPenalty;
   }
 
-  function pickNext(){
+  function pickNext(eligibleOnly=false){
     const t=now();
     // Sweep expired waiters first.
     for(let i=waiters.length-1;i>=0;i--){
@@ -59,13 +78,15 @@ export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={
       }
     }
     if(!waiters.length){emitDepth();return null;}
-    let bestIdx=0,bestScore=score(waiters[0],t);
-    for(let i=1;i<waiters.length;i++){
+    let bestIdx=-1,bestScore=-Infinity;
+    for(let i=0;i<waiters.length;i++){
+      if(eligibleOnly&&waiters[i].retryAt>t)continue;
       const s=score(waiters[i],t);
-      if(s>bestScore||(s===bestScore&&waiters[i].enqueuedAt<waiters[bestIdx].enqueuedAt)){
+      if(bestIdx===-1||s>bestScore||(s===bestScore&&waiters[i].enqueuedAt<waiters[bestIdx].enqueuedAt)){
         bestIdx=i;bestScore=s;
       }
     }
+    if(bestIdx===-1)return null;
     const chosen=waiters.splice(bestIdx,1)[0];
     chosen.cleanup();
     if(chosen.tenantId&&chosen.tenantId===lastServedTenant)streak++;
@@ -78,7 +99,7 @@ export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={
     depth:()=>waiters.length,
     enqueue({priority='normal',tenantId=null,deadlineAt,signal,retryAfterHintMs=50}={}){
       if(closed)return Promise.reject(fail('DB_PLUGIN_NOT_READY'));
-      if(signal?.aborted||now()>=deadlineAt)return Promise.reject(fail('DB_PLUGIN_DEADLINE'));
+      if(!Number.isFinite(deadlineAt)||signal?.aborted||now()>=deadlineAt)return Promise.reject(fail('DB_PLUGIN_DEADLINE'));
       if(waiters.length>=maxDepth){
         return Promise.reject(fail('DB_PLUGIN_OVERLOADED',{retryAfterMs:Math.max(1,Math.min(5000,retryAfterHintMs*(1+Math.floor(waiters.length/Math.max(1,maxDepth))))) }));
       }
@@ -92,21 +113,21 @@ export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={
           clearTimeout(timer);
           signal?.removeEventListener('abort',onAbort);
         };
-        const entry={priority:PRIORITY_RANK[priority]?priority:'normal',tenantId,enqueuedAt:now(),deadlineAt,signal,resolve,reject,cleanup};
+        const entry={priority:PRIORITY_RANK[priority]?priority:'normal',tenantId,enqueuedAt:now(),retryAt:now()+retryDelay(retryAfterHintMs),deadlineAt,signal,resolve,reject,cleanup};
         const remaining=Math.max(1,Math.floor(deadlineAt-now()));
         timer=setTimeout(onAbort,remaining);
         signal?.addEventListener('abort',onAbort,{once:true});
         waiters.push(entry);
-        emitDepth();
+        emitDepth();schedulePulse();
       });
     },
     releaseNext(){
       const next=pickNext();
       if(next)next.resolve(true);
-      return Boolean(next);
+      schedulePulse();return Boolean(next);
     },
     drain(){
-      closed=true;
+      closed=true;clearTimeout(pulseTimer);pulseTimer=null;
       while(waiters.length){
         const w=waiters.shift();
         w.cleanup();
@@ -123,66 +144,88 @@ export function createFairQueue({maxDepth=128,now=Date.now,onDepthChange=null}={
  * and invokes executeBatch(items) once so ONE authoritative permit covers the group.
  */
 export function createAdaptiveBatcher({controller,maxBatchSize=8,now=Date.now}={}) {
-  const buckets=new Map(); // key -> { items: [], timer }
+  const buckets=new Map();
+  const maxPending=Math.max(1,controller?.policy?.()?.maxQueueDepth??128);
+  const pendingCount=()=>{let n=0;for(const b of buckets.values())n+=b.items.length;return n;};
 
-  async function flushKey(key,executeBatch){
+  async function flushKey(key){
     const bucket=buckets.get(key);
     if(!bucket)return;
     buckets.delete(key);
     clearTimeout(bucket.timer);
-    const items=bucket.items;
-    if(!items.length)return;
+    const entries=bucket.items.filter(e=>{
+      if(e.signal?.aborted||now()>=e.deadlineAt){e.reject(fail('DB_PLUGIN_DEADLINE'));return false;}
+      return true;
+    });
+    if(!entries.length)return;
+    // Every item carries its own deadline and signal; executeBatch may never
+    // derive them from the first submitter or its closure.
     try{
-      const results=await executeBatch(items);
-      for(let i=0;i<items.length;i++){
-        items[i].resolve(results[i]);
-      }
+      const results=await bucket.executeBatch(entries.map(e=>e.item));
+      if(!Array.isArray(results)||results.length!==entries.length)throw fail('DB_PLUGIN_INVALID_BATCH_RESULT');
+      for(let i=0;i<entries.length;i++)entries[i].resolve(results[i]);
     }catch(err){
-      for(const item of items)item.reject(err);
+      for(const e of entries)e.reject(err);
     }
+  }
+  function arm(key,bucket){
+    clearTimeout(bucket.timer);
+    bucket.timer=setTimeout(()=>void flushKey(key),Math.max(0,bucket.flushAt-now()));
   }
 
   return Object.freeze({
-    submit({key,item,deadlineAt,signal,executeBatch}){
+    submit({key,item,deadlineAt=Number.POSITIVE_INFINITY,signal,maxWaitMs=Number.POSITIVE_INFINITY,executeBatch}){
+      if(signal?.aborted||now()>=deadlineAt)return Promise.reject(fail('DB_PLUGIN_DEADLINE'));
+      const scopedItem={...item,signal:signal??item?.signal,deadlineAt};
       const prof=controller?.profile?.();
-      const target=Math.min(maxBatchSize,Math.max(1,prof?.targetBatchSize??1));
-      const windowMs=Math.max(0,Math.min(prof?.batchWindowMs??0,Math.max(0,Math.floor((deadlineAt??now())-now())-1)));
+      // Batches may not inflate the learned concurrency target.
+      const target=Math.min(maxBatchSize,Math.max(1,prof?.targetBatchSize??1),Math.max(1,prof?.targetConcurrency??maxBatchSize));
+      const windowMs=Math.max(0,Math.min(prof?.batchWindowMs??0,maxWaitMs,Math.floor(deadlineAt-now())-1));
       if(target<=1||windowMs<=0){
-        return executeBatch([item]).then(res=>res[0]);
+        // Even a low-traffic passthrough uses the same per-item contract.
+        return Promise.resolve().then(()=>executeBatch([scopedItem])).then(res=>{
+          if(!Array.isArray(res)||res.length!==1)throw fail('DB_PLUGIN_INVALID_BATCH_RESULT');
+          return res[0];
+        });
       }
+      if(pendingCount()>=maxPending)return Promise.reject(fail('DB_PLUGIN_OVERLOADED',{retryAfterMs:Math.max(1,windowMs)}));
       return new Promise((resolve,reject)=>{
         let bucket=buckets.get(key);
         if(!bucket){
-          bucket={items:[],timer:null};
+          bucket={items:[],timer:null,flushAt:now()+windowMs,executeBatch};
           buckets.set(key,bucket);
-          bucket.timer=setTimeout(()=>void flushKey(key,executeBatch),windowMs);
+          arm(key,bucket);
+        }else if(now()+windowMs<bucket.flushAt){
+          bucket.flushAt=now()+windowMs;
+          arm(key,bucket);
         }
-        const entry={...item,resolve,reject};
-        const onAbort=()=>{
-          const idx=bucket.items.indexOf(entry);
-          if(idx>=0){
-            bucket.items.splice(idx,1);
-            reject(fail('DB_PLUGIN_DEADLINE'));
-          }
+        let settled=false;
+        const finish=(fn,v)=>{
+          if(settled)return;
+          settled=true;
+          signal?.removeEventListener('abort',onAbort);
+          fn(v);
         };
-        if(signal?.aborted){reject(fail('DB_PLUGIN_DEADLINE'));return;}
+        const entry={item:scopedItem,deadlineAt,signal,resolve:v=>finish(resolve,v),reject:e=>finish(reject,e)};
+        const onAbort=()=>{
+          // Cancellation after dispatch is handled by that item's execution
+          // signal. Queued cancellation removes only this item.
+          if(buckets.get(key)===bucket){
+            const idx=bucket.items.indexOf(entry);
+            if(idx>=0)bucket.items.splice(idx,1);
+            if(!bucket.items.length){clearTimeout(bucket.timer);buckets.delete(key);}
+          }
+          entry.reject(fail('DB_PLUGIN_DEADLINE'));
+        };
         signal?.addEventListener('abort',onAbort,{once:true});
         bucket.items.push(entry);
-        const origResolve=entry.resolve;
-        const origReject=entry.reject;
-        entry.resolve=v=>{signal?.removeEventListener('abort',onAbort);origResolve(v);};
-        entry.reject=e=>{signal?.removeEventListener('abort',onAbort);origReject(e);};
-        if(bucket.items.length>=target){
-          void flushKey(key,executeBatch);
-        }
+        if(signal?.aborted){onAbort();return;}
+        if(bucket.items.length>=target)void flushKey(key);
       });
     },
-    pendingCount(){
-      let n=0;for(const b of buckets.values())n+=b.items.length;return n;
-    },
-    flushAll(executeBatch){
-      const keys=[...buckets.keys()];
-      return Promise.allSettled(keys.map(k=>flushKey(k,executeBatch)));
+    pendingCount,
+    flushAll(){
+      return Promise.allSettled([...buckets.keys()].map(k=>flushKey(k)));
     }
   });
 }
@@ -231,6 +274,12 @@ export function createPermitCoordinator(env,{adapter=neonSchedulerAdapter,poolId
         );
         const permitMs=Math.max(0,now()-start);
         if(!res||typeof res.granted!=='boolean')throw fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
+        // An ambiguous grant ACK occupies possible capacity, but must not
+        // authorize any data-plane SQL without a valid authoritative identity.
+        if(res.granted && (!uuid(res.permitId)||!positiveBigint(String(res.token))||
+          (res.units!==undefined&&res.units!==units)||
+          (res.leaseUntil!==undefined&&(!Number.isFinite(Date.parse(res.leaseUntil))||Date.parse(res.leaseUntil)<=now()))))
+          throw fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
         return {...res,permitMs,permitRoundTrips:1};
       }catch(err){throw mapError(err);}
     },
@@ -242,9 +291,14 @@ export function createPermitCoordinator(env,{adapter=neonSchedulerAdapter,poolId
     async releasePermit({permitId,token,outcome,signal}={}){
       try{
         const res=await abortPromise(client(signal).releasePermit([instance,uuid(permitId),owner,token,outcome],signal),signal);
+        if(!res||!['RELEASED','QUARANTINED'].includes(res.status)||
+          (res.permitId!==undefined&&uuid(res.permitId)!==uuid(permitId)))
+          throw fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
         return {...res,permitRoundTrips:1};
       }catch(err){throw mapError(err);}
     },
+    // Runtime reconciliation only reads already-attested terminal status.
+    // No result claim/timeout/receipt absence can release quarantined capacity.
     async reconcilePermit({permitId,token,reconciledOutcome,signal}={}){
       if(!positiveBigint(String(token)))throw fail('PERMIT_INPUT_INVALID');
       try{
@@ -271,6 +325,17 @@ export function createPermitCoordinator(env,{adapter=neonSchedulerAdapter,poolId
 export function createJobScheduler(env,{adapter=neonSchedulerAdapter,ownerId=makeUuid(),handlers={},now=Date.now}={}) {
   const {instance,connectionString,ready}=schedulerBinding(env);
   const owner=uuid(ownerId)||makeUuid();
+  // Snapshot the trusted registration capabilities. A null/empty filter in SQL
+  // means "all jobs", and must never be sent by a worker with no handlers.
+  const typeName=v=>typeof v==='string'&&/^[a-z][a-z0-9._-]{0,63}$/.test(v);
+  const registered=new Map(Object.entries(handlers||{}).filter(([type,fn])=>typeName(type)&&typeof fn==='function'));
+  const supported=Object.freeze([...registered.keys()]);
+  function eligible(jobTypes){
+    if(jobTypes==null)return supported;
+    if(!Array.isArray(jobTypes)||jobTypes.some(t=>!typeName(t)))throw fail('JOB_INPUT_INVALID');
+    const wanted=new Set(jobTypes);
+    return supported.filter(t=>wanted.has(t));
+  }
 
   function client(signal){
     if(!ready)throw fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
@@ -294,9 +359,20 @@ export function createJobScheduler(env,{adapter=neonSchedulerAdapter,ownerId=mak
   }
 
   async function claim({jobTypes=null,ttlMs=30000,signal}={}){
+    const types=eligible(jobTypes);
+    if(!types.length)return null; // no claim, no SQL, no attempt consumed
     try{
-      return await abortPromise(client(signal).claimJob([instance,jobTypes,owner,ttlMs],signal),signal);
-    }catch(err){throw mapError(err);}
+      const job=await abortPromise(client(signal).claimJob([instance,types,owner,ttlMs],signal),signal);
+      if(job===null)return null;
+      if(!job||!types.includes(job.jobType)||!registered.has(job.jobType)||job.leaseOwner!==owner||
+         !uuid(job.jobId)||!positiveBigint(job.leaseToken)||
+         typeof job.checkpointVersion!=='string'||!/^\d{1,19}$/.test(job.checkpointVersion)){
+        // An incompatible/malformed authority response is indeterminate. Do not
+        // execute a handler or consume more retries by marking the job failed.
+        throw fail('JOB_CLAIM_TYPE_MISMATCH');
+      }
+      return job;
+    }catch(err){if(err?.code==='JOB_CLAIM_TYPE_MISMATCH')throw err;throw mapError(err);}
   }
 
   async function checkpoint({jobId,token,expectedVersion,data=null,renewMs=null,signal}={}){
@@ -339,42 +415,95 @@ export function createJobScheduler(env,{adapter=neonSchedulerAdapter,ownerId=mak
   }
 
   async function runTick({jobTypes=null,budgetMs=5000,maxSteps=8,leaseTtlMs=5000,signal}={}){
-    if(!ready)return {status:'not_ready',processed:0,completed:0,retried:0,failed:0};
-    const deadline=now()+Math.max(1,budgetMs);
-    let processed=0,completed=0,retried=0,failed=0;
-    const types=Array.isArray(jobTypes)&&jobTypes.length?jobTypes:(Object.keys(handlers).length?Object.keys(handlers):null);
-    while(processed<maxSteps&&now()<deadline&&!signal?.aborted){
+    const summary={status:'ok',processed:0,completed:0,retried:0,failed:0,unknown:0};
+    if(!ready)return {...summary,status:'not_ready'};
+    if(!Number.isSafeInteger(budgetMs)||budgetMs<1||budgetMs>2147483647||
+       !Number.isSafeInteger(maxSteps)||maxSteps<1||
+       !Number.isSafeInteger(leaseTtlMs)||leaseTtlMs<1||leaseTtlMs>2147483647)throw fail('JOB_INPUT_INVALID');
+    if(!supported.length)return {...summary,status:'no_handlers'};
+    const types=eligible(jobTypes);
+    summary.unsupportedTypeCount=Array.isArray(jobTypes)?new Set(jobTypes.filter(t=>!registered.has(t))).size:0;
+    if(!types.length)return {...summary,status:'unsupported_handlers'};
+    const deadline=now()+budgetMs;
+    while(summary.processed<maxSteps&&now()<deadline&&!signal?.aborted){
       const remaining=Math.floor(deadline-now());
       if(remaining<=0)break;
-      const stepSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(remaining)]):AbortSignal.timeout(remaining);
-      const job=await claim({jobTypes:types,ttlMs:Math.max(1,Math.min(leaseTtlMs,remaining)),signal:stepSignal});
+      const claimStarted=now();
+      const tickSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(remaining)]):AbortSignal.timeout(remaining);
+      const ttlMs=Math.max(1,Math.min(leaseTtlMs,remaining));
+      const job=await claim({jobTypes:types,ttlMs,signal:tickSignal});
       if(!job)break;
-      processed++;
-      const handler=handlers[job.jobType];
-      if(typeof handler!=='function'){
-        await failJob({jobId:job.jobId,token:job.leaseToken,errorCode:'JOB_HANDLER_MISSING',backoffMs:0,retryable:false,signal:stepSignal});
-        failed++;
+      summary.processed++;
+      // DB02 is the clock authority, not this Worker. Derive the lease duration
+      // from the two server timestamps, conservatively deduct the local elapsed
+      // claim time, and never let it exceed the original tick budget.
+      const authorityWindow=Date.parse(job.leaseUntil)-Date.parse(job.updatedAt);
+      const workMs=Math.floor(Math.min(ttlMs,authorityWindow)-Math.max(0,now()-claimStarted));
+      if(!Number.isFinite(workMs)||workMs<=0||tickSignal.aborted){
+        summary.unknown++;break; // no safe active lease; leave it to authority
+      }
+      const stepSignal=AbortSignal.any([tickSignal,AbortSignal.timeout(workMs)]);
+      const handler=registered.get(job.jobType);
+      let version=job.checkpointVersion;
+      let out;
+      try{
+        const assertActive=()=>{if(stepSignal.aborted)throw fail('DB_PLUGIN_DEADLINE');};
+        assertActive();
+        // Registration is an idempotent-step contract. The same checkpoint
+        // replay receives the same key after process restart/lease takeover;
+        // handlers must use that key with their target's transactional receipt
+        // or equivalent idempotency mechanism before advancing the checkpoint.
+        out=await abortPromise(handler(job,{
+          signal:stepSignal,
+          effectKey:(label='effect')=>{
+            if(!typeName(label))throw fail('JOB_INPUT_INVALID');
+            assertActive();
+            return job.jobId+':'+version+':'+label;
+          },
+          checkpoint:async(data,ver=version,renewMs=null)=>{
+            assertActive();
+            const cp=await checkpoint({jobId:job.jobId,token:job.leaseToken,expectedVersion:ver,data,renewMs,signal:stepSignal});
+            if(cp?.status!=='RUNNING'||cp.leaseToken!==job.leaseToken||
+               cp.leaseOwner!==owner||!/^\d{1,19}$/.test(cp.checkpointVersion)||
+               BigInt(cp.checkpointVersion)!==BigInt(ver)+1n)throw fail('JOB_CHECKPOINT_OUTCOME_UNKNOWN');
+            version=cp.checkpointVersion;
+            return cp;
+          }
+        }),stepSignal);
+      }catch(err){
+        const code=typeof err?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(err.code)?err.code:'JOB_STEP_FAILED';
+        // An aborted handler can ignore its signal. Do not release/fail the
+        // lease or infer rollback. Checkpoint/lease/transport failures likewise
+        // have no reliable completion evidence. Only the authority may reclaim.
+        if(stepSignal.aborted||typeof err?.retryable!=='boolean'||code.includes('UNKNOWN')||['DB_PLUGIN_DEADLINE','DB_PLUGIN_SCHEDULER_UNAVAILABLE','JOB_LEASE_REJECTED','JOB_CHECKPOINT_CONFLICT'].includes(code)){
+          summary.unknown++;break;
+        }
+        const retryable=err.retryable===true;
+        const backoffMs=Math.min(60000,250*(2**Math.max(0,Number(job.attempts)||1)));
+        try{
+          const settled=await failJob({jobId:job.jobId,token:job.leaseToken,errorCode:code,backoffMs,retryable,signal:stepSignal});
+          if(settled?.status==='PENDING')summary.retried++;
+          else if(['FAILED','DEAD_LETTER'].includes(settled?.status))summary.failed++;
+          else {summary.unknown++;break;}
+        }catch{summary.unknown++;break;}
         continue;
       }
       try{
-        const out=await abortPromise(handler(job,{
-          signal:stepSignal,
-          checkpoint:(data,ver=job.checkpointVersion,renewMs=null)=>checkpoint({jobId:job.jobId,token:job.leaseToken,expectedVersion:ver,data,renewMs,signal:stepSignal})
-        }),stepSignal);
-        const nextVersion=out?.checkpointVersion??job.checkpointVersion;
+        if(stepSignal.aborted)throw fail('DB_PLUGIN_DEADLINE');
+        const nextVersion=out?.checkpointVersion??version;
         const nextData=out?.checkpoint??null;
-        await complete({jobId:job.jobId,token:job.leaseToken,expectedVersion:nextVersion,data:nextData,signal:stepSignal});
-        completed++;
-      }catch(err){
-        const retryable=err?.retryable!==false;
-        const safeCode=typeof err?.code==='string'&&/^[A-Z0-9_]{1,64}$/.test(err.code)?err.code:'JOB_STEP_FAILED';
-        const backoffMs=Math.min(60000,250*(2**Math.max(0,Number(job.attempts)||1)));
-        await failJob({jobId:job.jobId,token:job.leaseToken,errorCode:safeCode,backoffMs,retryable,signal:stepSignal}).catch(()=>{});
-        if(retryable)retried++;else failed++;
+        const settled=await complete({jobId:job.jobId,token:job.leaseToken,expectedVersion:nextVersion,data:nextData,signal:stepSignal});
+        if(settled?.status!=='COMPLETED')throw fail('JOB_COMPLETE_OUTCOME_UNKNOWN');
+        summary.completed++;
+      }catch{
+        // A lost completion ACK must never lead to failJob/retry by this Worker.
+        // The durable authoritative state/lease is the only recovery point.
+        summary.unknown++;break;
       }
     }
-    return {status:'ok',processed,completed,retried,failed};
+    if(summary.unknown)summary.status='unknown';
+    return summary;
   }
 
-  return Object.freeze({ready,ownerId:owner,enqueue,claim,checkpoint,complete,fail:failJob,cancel,status,runTick});
+  return Object.freeze({ready,ownerId:owner,supportedJobTypes:supported,enqueue,claim,checkpoint,complete,fail:failJob,cancel,status,runTick});
 }
