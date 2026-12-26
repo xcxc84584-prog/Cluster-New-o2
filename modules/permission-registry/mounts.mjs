@@ -10,17 +10,26 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
   const remember=row=>live.set(row.id,{handle:row.handle,revision:row.handleRevision});
   const check=()=>{if(!active)throw new Error('REGISTRY_UNAVAILABLE');};
   const publicRow=({id,name,kind,state})=>Object.freeze({id,name,kind,state});
+  function useLiveHandle(row){
+    const cached=live.get(row.id);
+    if(cached&&cached.revision===row.handleRevision)row.handle=cached.handle;
+    else remember(row);
+    return row;
+  }
   const rows=async()=>{
     check();const r=await store.list(actorId);check();
     const ids=new Set(r.map(row=>row.id));
     for(const id of live.keys())if(!ids.has(id))live.delete(id);
-    for(const row of r){
-      const cached=live.get(row.id);
-      if(cached&&cached.revision===row.handleRevision)row.handle=cached.handle;
-      else remember(row);
-    }
-    return r;
+    return r.map(useLiveHandle);
   };
+  async function read(id){
+    check();
+    if(!store.get)return (await rows()).find(row=>row.id===id);
+    const row=await store.get(actorId,id);
+    check();
+    if(!row){live.delete(id);return undefined;}
+    return useLiveHandle(row);
+  }
   async function save(row){check();await store.put(row);check();remember(row);}
   async function setState(row,state){
     check();
@@ -101,7 +110,7 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
     }finally{busy=false;}
   }
   async function children(id){
-    const {root,path}=resourceParts(id);const row=(await rows()).find(r=>r.id===root);
+    const {root,path}=resourceParts(id);const row=await read(root);
     if(!row||row.state!=='granted'||row.kind!=='directory')throw new Error('MOUNT_UNAVAILABLE');
     let dir=row.handle;
     for(const name of path){check();dir=await dir.getDirectoryHandle(name);}
@@ -115,7 +124,7 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
   }
   // Host-only capability access for trusted WPS. Never return handles through the public bridge.
   async function capability(id){
-    const row=(await rows()).find(r=>r.id===id);
+    const row=await read(id);
     if(!row)throw new Error('MOUNT_LOST');
     return Object.freeze({handle:row.handle,revision:row.handleRevision,kind:row.kind});
   }

@@ -13,7 +13,7 @@ const bytes=new TextEncoder();
 const requiredMode=op=>typeof op==='string'&&/[WD]/.test(op)?'readwrite':'read';
 const stamp=f=>[f.size,f.lastModified].join(':');
 // Trusted data-operation verifier. Linker only checks the API contract.
-export function createWps({permissions,mounts,mergeStore}){
+export function createWps({permissions,mounts,mergeStore,execution}){
  async function execute(request,context){
   const {action,args}=request,{guard,settings}=context;
   const max=settings.limitMiB*1048576;
@@ -23,7 +23,7 @@ export function createWps({permissions,mounts,mergeStore}){
   }
   try{
    guard();if(context.verifyRemote)await context.verifyRemote();guard();
-   if(action==='system.status')return {engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
+   if(action==='system.status')return {...(execution?{execution}:{}),engine:'WPS',mode:'DIRECT',settings,capabilities:['read','write','sha256','delete','list','create'],streaming:true,collab:false,localMergeSupported:true,mcpMergeSupported:true,mcpCrudSupported:true,mcpRoomArtifactSupported:true,collabMode:'OWNER_LOCAL_AND_MCP_SESSION',lps:false};
    if(action==='command.list'){
     const scopedCaps=context.chatAgent?.treeId&&Array.isArray(context.chatAgent.capabilities)?new Set(context.chatAgent.capabilities):null;
     const rawCommands=[...COMMANDS,...getExtensionCommands(),...UI_COMMANDS.filter(c=>c.engine==='Plugin'||c.internalOnly||c.id.startsWith('MindMap ')||c.id.startsWith('artifact ')&&!c.chatOnly&&(!/^(artifact pdf (template|reference) )/.test(c.id)||catalogLeaf(c.id)))].filter(c=>{

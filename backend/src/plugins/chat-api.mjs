@@ -491,15 +491,18 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
  }
  if(op==='task.cancel'){
   if(!uuid.test(body.roomId||''))return err('INVALID_REQUEST',400);
-  let cancelled;try{cancelled=await repo.cancelChatTask(actor.id,body.taskId,body.roomId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
-  if(!cancelled)return json({cancelled:false});
-  try{
-   const cf=createCloudflareAgentsRuntimeAdapter(env);
-   const gcp=createGoogleCloudRunRuntimeAdapter(env,options.fetcher?{fetcher:options.fetcher}:undefined);
-   await Promise.allSettled([cf.cancel({actorId:actor.id,taskId:body.taskId}),gcp.cancel({actorId:actor.id,taskId:body.taskId})]);
-  }catch{}
-  await auditBg('CHAT_BG_TASK_CANCEL','SUCCESS',null,200);
-  return json({cancelled});
+  let receipt;try{receipt=await repo.requestTaskCancellation(actor.id,body.taskId,body.roomId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}
+  if(receipt.accepted&&!receipt.idempotent){
+   try{
+    const cf=createCloudflareAgentsRuntimeAdapter(env);
+    const gcp=createGoogleCloudRunRuntimeAdapter(env,options.fetcher?{fetcher:options.fetcher}:undefined);
+    await Promise.allSettled([cf.cancel({actorId:actor.id,taskId:body.taskId}),gcp.cancel({actorId:actor.id,taskId:body.taskId})]);
+   }catch{}
+   await auditBg('CHAT_BG_TASK_CANCEL','SUCCESS',null,200);
+  }
+  // A submitted request can remain CANCELLING until the execution authority
+  // settles it. A dispatch acknowledgement is not a terminal receipt.
+  return json({cancelled:receipt.state==='CANCELLED',cancellationRequested:receipt.accepted,state:receipt.state});
  }
  if(op==='task.pause'||op==='task.resume'||op==='task.inject'){
   let task;try{task=await repo.readTask(actor.id,body.taskId,request.signal);}catch{return err('CHAT_STORAGE_UNAVAILABLE',503);}

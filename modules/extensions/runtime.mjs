@@ -275,7 +275,9 @@ export function createExtensionManager({
    }),
    wpsExecute:async({command},ctx)=>{
     if(typeof commandCoreHooks?.executeWps!=='function')throw extError('PROVIDER_UNAVAILABLE','WPS executor unavailable');
-    return commandCoreHooks.executeWps(command,{signal:ctx.signal});
+    return commandCoreHooks.executeWps(command,{
+     signal:ctx.signal,actorId,moduleId:ctx.moduleId,operationId:ctx.operationId,permissionRevision:ctx.permissionRevision,
+    });
    },
   };
  }

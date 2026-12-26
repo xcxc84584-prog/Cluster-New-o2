@@ -192,12 +192,12 @@ function makeMemoryDb02Repo() {
       if (['COMPLETED', 'FAILED', 'CANCELLED', 'UNKNOWN_OUTCOME'].includes(a.toState)) row.credentialRef = null;
       return { ok: true, state: row.state };
     },
-    cancelChatTask: async (actorId, taskId) => {
+    requestTaskCancellation: async (actorId, taskId, roomId) => {
       const row = tasks.get(tKey(actorId, taskId));
-      if (!row) return false;
+      if (!row || row.roomId !== roomId) return {accepted:false,state:null};
       row.state = row.submissionState === 'SUBMITTED' ? 'CANCELLING' : 'CANCELLED';
       row.credentialRef = null;
-      return true;
+      return {accepted:true,state:row.state};
     },
     readTask: async (actorId, taskId) => {
       const row = tasks.get(tKey(actorId, taskId));
@@ -624,6 +624,12 @@ test('Extension AI mAPI submits through authenticated Chat route and reads scope
   const queued = await dispatch('ai.task.submit', {...payload, idempotencyKey:'request-b'});
   assert.equal((await dispatch('ai.task.cancel', {taskId:queued.taskId})).cancelled, true);
   assert.equal((await dispatch('ai.task.status', {taskId:queued.taskId})).state, 'CANCELLED');
+  const inFlight = await dispatch('ai.task.submit', {...payload, idempotencyKey:'request-c'});
+  const record = [...repo._tasks.values()].find(row => row.taskId === inFlight.taskId);
+  record.submissionState = 'SUBMITTED';
+  assert.deepEqual(await dispatch('ai.task.cancel', {taskId:inFlight.taskId}), {
+    cancelled:false,cancellationRequested:true,state:'CANCELLING',
+  });
 });
 
 // --- S6 ---
@@ -883,6 +889,15 @@ test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, s
       assert.equal(await repo1.chatUsage(actor),225);
       await assert.rejects(()=>repo1.markSubmitted({...cancelFence,round:1}),{code:'RUNTIME_FENCE_REJECTED'});
       assert.deepEqual((await repo1.readEvents({actorId:actor,taskId:cancelTask,afterSeq:0,limit:10})).events.map(e=>e.type),['terminal']);
+      const pendingTask=uuid(),pendingOwner=uuid(),pendingOp=uuid();
+      await repo1.submitTask({actorId:actor,taskId:pendingTask,roomId:room,idempotencyKey:uuid(),requestHash:hashU,snapshot:{},ttlMs:60000});
+      const pending=await repo1.claimTask({actorId:actor,taskId:pendingTask,ownerId:pendingOwner,runtimeId:'cf',leaseMs:30000});
+      const pendingFence={actorId:actor,taskId:pendingTask,ownerId:pendingOwner,leaseEpoch:pending.leaseEpoch};
+      assert.equal((await repo1.beginChatRound({...pendingFence,round:1,requestId:pendingOp,operationId:pendingOp,attemptId:uuid(),providerId:'openai',runtimeId:'cf',requestBytes:50,reservedTokens:30,dailyQuota:1000,maxActive:4})).decision,'OK');
+      await repo1.markSubmitted({...pendingFence,round:1});
+      assert.deepEqual(await repo1.requestTaskCancellation(actor,pendingTask,uuid()),{accepted:false,state:null});
+      assert.deepEqual(await repo1.requestTaskCancellation(actor,pendingTask,room),{accepted:true,state:'CANCELLING',idempotent:false});
+      assert.equal(await repo1.chatUsage(actor),255);
       // Sweep succeeds cleanly.
       const swept = await repo1.sweepChatTasks(60000);
       assert.equal(typeof swept.quarantined, 'number');

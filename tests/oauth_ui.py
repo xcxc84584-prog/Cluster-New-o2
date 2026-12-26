@@ -99,7 +99,32 @@ def main():
                 panel.locator("[data-id=cascade]").click()
                 expect(panel.locator('[data-command="artifact"] .wps-mode')).to_have_text("QUERY")
 
+                mounted=page.evaluate("""async()=>{
+                    const [mounts, mountStore, perms, permissionStore]=await Promise.all([
+                        import('/assets/permission-registry/mounts.mjs'),
+                        import('/assets/permission-registry/mount-storage.mjs'),
+                        import('/assets/permission-registry/index.mjs'),
+                        import('/assets/permission-registry/storage.mjs'),
+                    ]);
+                    const actor=(await (await fetch('/api/v1/auth/session',{method:'POST'})).json()).output;
+                    const actorId=JSON.stringify([actor.kind||'google',actor.id]);
+                    const root=await navigator.storage.getDirectory();
+                    const file=await root.getFileHandle('wps-browser-fixture.txt',{create:true});
+                    const writer=await file.createWritable();
+                    await writer.write('Mounted fixture read without WPS views');
+                    await writer.close();
+                    const store=await mountStore.openMountStorage();
+                    const permissions=await permissionStore.openPermissionStorage();
+                    const registry=mounts.createMountRegistry({store,actorId});
+                    const policy=perms.createPermissionRegistry({store:permissions,actorId});
+                    try{
+                        const mount=await registry.mount(file);
+                        await policy.set(mount.id,{R:'A',W:'-',X:'-',D:'-'});
+                        return mount.id;
+                    }finally{registry.dispose();policy.dispose();store.close();permissions.close();}
+                }""")
                 chat_results=[]
+                chat_outputs=[]
                 def chat_provider(route):
                     body=route.request.post_data_json
                     if body["op"]!="stream":
@@ -109,13 +134,16 @@ def main():
                     if tool:
                         result=json.loads(tool["content"])
                         chat_results.append(result.get("status"))
+                        chat_outputs.append(result)
                         delta={"content":f"Approval completed {len(chat_results)}"}
                         finish="stop"
                     else:
-                        artifact="Markdown" in body["messages"][-1]["content"]
+                        prompt=body["messages"][-1]["content"]
+                        artifact="Markdown" in prompt
+                        wps_command=f"wps direct file read --resource {mounted}" if "mounted fixture" in prompt else "wps direct system status"
                         function={"name":"artifact_cli" if artifact else "wps",
                                   "arguments":json.dumps({"command":"artifact md create --name Notes.md",
-                                                          "content":None} if artifact else {"command":"wps direct system status"})}
+                                                          "content":None} if artifact else {"command":wps_command})}
                         delta={"tool_calls":[{"index":0,"id":"approval-fixture","function":function}]}
                         finish="tool_calls"
                     route.fulfill(content_type="text/event-stream",body="data: "+
@@ -124,6 +152,9 @@ def main():
                 page.route("**/api/v1/chat",chat_provider)
                 page.locator("#explorerToggle").click()
                 page.locator("#chatNav").click(); page.locator('#explorerToggle').click()
+                page.reload()
+                expect(page.locator("body")).to_have_attribute("data-workspace-view","chat")
+                expect(panel).to_have_count(0)
                 page.set_viewport_size({"width":375,"height":760})
                 chat=page.frame_locator("#chatFrame")
                 expect(chat.locator("body")).to_have_attribute("data-ready","true")
@@ -131,6 +162,7 @@ def main():
                 for index,(prompt,cmd,answer) in enumerate([
                     ("Run WPS status","wps direct system status","once"),
                     ("Create a Markdown document","artifact md create","reject"),
+                    ("Read the mounted fixture","wps direct file read","once"),
                 ],1):
                     chat.locator("#msg").fill(prompt)
                     chat.locator("#send").click()
@@ -139,6 +171,7 @@ def main():
                     expect(page.locator("body")).to_have_attribute("data-workspace-view","chat")
                     expect(page.locator("#chatFrame")).to_be_visible()
                     expect(page.locator("#wpsWorkspace")).to_be_hidden()
+                    expect(panel).to_have_count(0)
                     assert page.url==user_url
                     if answer=="reject":
                         page.keyboard.press("Escape")
@@ -147,7 +180,9 @@ def main():
                     expect(approval).to_be_hidden()
                     expect(chat.locator(".msgrow:not(.self) .markdown").last).to_have_text(f"Approval completed {index}")
                     expect(page.locator("body")).to_have_attribute("data-workspace-view","chat")
-                assert chat_results==["SUCCESS","ERROR"],chat_results
+                assert chat_results==["SUCCESS","ERROR","SUCCESS"],chat_results
+                assert chat_outputs[0]["result"]["execution"]["runtime"]=="BROWSER_LOCAL"
+                assert chat_outputs[2]["result"]["text"]=="Mounted fixture read without WPS views"
                 page.unroute("**/api/v1/chat",chat_provider)
                 page.locator("#explorerToggle").click()
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
@@ -587,8 +622,14 @@ def main():
                 expect(page.locator('[data-lang-choice="1"]')).to_have_css("background-color", selected["selected"])
                 page.locator("#languageClose").click()
                 page.locator("#settingsToggle").click()
+                peer=context.new_page()
+                peer.goto(origin + "/cloud/workspace")
+                expect(peer.locator("#profile")).to_contain_text("visitor(1)")
+                page.bring_to_front()
                 page.locator("#logout").click()
                 page.wait_for_url(origin + "/signin")
+                peer.wait_for_url(origin + "/signin",timeout=8000)
+                peer.close()
                 # Language state is saved; select guest by stable selector.
                 page.locator('a[href="#guest"]').click()
                 page.locator("#guest .primaryAction").click()

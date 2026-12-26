@@ -38,6 +38,13 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
     }
   };
 
+  async function requestTaskCancellation(actorId, taskId, roomId, signal) {
+    const record=await wrap(()=>store(signal).readTask({actorId,taskId},signal));
+    if(!record||record.roomId!==roomId)return {accepted:false,state:null};
+    const receipt=await wrap(()=>store(signal).cancelTask({actorId,taskId},signal));
+    return {accepted:receipt?.cancelled===true,state:receipt?.state??null,idempotent:receipt?.idempotent===true};
+  }
+
   // This map holds only the current HTTP request's fence. Continuation authority
   // is durable in DB02, never in isolate-local memory.
   const inlineLeases = new Map();
@@ -162,12 +169,8 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
       return res?.settled === true;
     },
     transitionTask: (args, signal) => wrap(() => store(signal).transitionTask(args, signal)),
-    cancelChatTask: async (actor, task, room, signal) => {
-      const record=await wrap(()=>store(signal).readTask({actorId:actor,taskId:task},signal));
-      if(!record||record.roomId!==room)return false;
-      const res = await wrap(() => store(signal).cancelTask({ actorId: actor, taskId: task }, signal));
-      return res?.cancelled === true;
-    },
+    requestTaskCancellation,
+    cancelChatTask: async (actor, task, room, signal) => (await requestTaskCancellation(actor,task,room,signal)).accepted,
     readTask: (actor, task, signal) => wrap(() => store(signal).readTask({ actorId: actor, taskId: task }, signal)),
     readEvents: (args, signal) => wrap(() => store(signal).readEvents(args, signal)),
     reserveChat: async (actor, id, reserved, limit, signal) => {
