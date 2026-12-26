@@ -339,7 +339,7 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     assert.equal((await db03Owner.query("SELECT to_regclass('cluster_db_plugin.scheduler_jobs') AS t")).rows[0].t,null);
 
     // Register permit pool & tenant policy as owner.
-    await db02Owner.query("SELECT cluster_db_plugin.register_permit_pool('db01.data','DB01',2,2,5000,200,2,2,60000)");
+    await db02Owner.query("SELECT cluster_db_plugin.register_permit_pool('db01.data','DB01',2,2,5000,300,2,2,600000)");
     await db02Owner.query("SELECT cluster_db_plugin.set_tenant_operation_policy($1,'resource.read','normal',2,1,true)",[tenantB]);
     await db01Owner.query("SELECT cluster_db_plugin.register_partition('database.resource',$1,60000)",[tenantA]);
 
@@ -355,10 +355,13 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     await assert.rejects(w1.query("SELECT cluster_db_plugin.permit_pool_status($1,'db01.data')",[id()]),/SCHEDULER_TARGET_MISMATCH/);
 
     // 2. Two independent connections competing against hard_cap=2 never exceed 2.
-    const acq=async(client,owner,opId=null)=>(await client.query(
-      "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,$4,'resource.create',1,5000,NULL) AS v",
-      [db02Id,owner,tenantA,opId]
-    )).rows[0].v;
+    const acq=async(client,owner,opId=null)=>({
+      ...(await client.query(
+        "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,$4,'resource.create',1,5000,NULL) AS v",
+        [db02Id,owner,tenantA,opId]
+      )).rows[0].v,
+      client,owner
+    });
     const race=await Promise.all([acq(w1,ownerA,id()),acq(w2,ownerB,id()),acq(w1,ownerA,id())]);
     assert.equal(race.filter(r=>r.granted).length,2);
     const rejected=race.find(r=>!r.granted);
@@ -368,7 +371,7 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
 
     // Duplicate live operation_id rejected.
     const dupOp=id();
-    await w1.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,g1.permitId,ownerA,g1.token]);
+    await g1.client.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,g1.permitId,g1.owner,g1.token]);
     const gDup=await acq(w1,ownerA,dupOp);
     assert.equal(gDup.granted,true);
     await assert.rejects(acq(w2,ownerB,dupOp),/OPERATION_IN_FLIGHT_OR_QUARANTINED/);
@@ -386,18 +389,18 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     assert.equal(stQ.activeUnits,1);
     assert.equal((await acq(w2,ownerB,id())).granted,false);
     await w1.query("SELECT cluster_db_plugin.reconcile_permit($1,$2,$3,$4,'confirmed_aborted')",[db02Id,gDup.permitId,ownerA,gDup.token]);
-    await w2.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,g2.permitId,ownerB,g2.token]);
+    await g2.client.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,g2.permitId,g2.owner,g2.token]);
 
     // Lease expiry moves ACTIVE -> QUARANTINED instead of freeing immediately.
     const shortG=(await w1.query(
-      "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,NULL,'resource.read',2,40,NULL) AS v",
+      "SELECT cluster_db_plugin.acquire_permit($1,'db01.data',$2,$3,NULL,'resource.read',2,50,NULL) AS v",
       [db02Id,ownerA,tenantA]
     )).rows[0].v;
     assert.equal(shortG.granted,true);
-    await new Promise(r=>setTimeout(r,60));
+    await new Promise(r=>setTimeout(r,80));
     const blockedAfterExpiry=await acq(w2,ownerB,id());
     assert.equal(blockedAfterExpiry.granted,false); // quarantined!
-    await new Promise(r=>setTimeout(r,200));
+    await new Promise(r=>setTimeout(r,320));
     const freeAfterQuarantine=await acq(w2,ownerB,id());
     assert.equal(freeAfterQuarantine.granted,true);
     await w2.query("SELECT cluster_db_plugin.release_permit($1,$2,$3,$4,'ok')",[db02Id,freeAfterQuarantine.permitId,ownerB,freeAfterQuarantine.token]);
@@ -421,7 +424,7 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     assert.equal(dup.duplicate,true);assert.equal(dup.jobId,job.jobId);
     await assert.rejects(()=>sched1.enqueue({jobType:'sync.test',tenantId:tenantA,idempotencyKey:'k1',payload:{n:2}}),{code:'JOB_PAYLOAD_CONFLICT'});
 
-    const claims=await Promise.all([sched1.claim({jobTypes:['sync.test'],ttlMs:80}),sched2.claim({jobTypes:['sync.test'],ttlMs:80})]);
+    const claims=await Promise.all([sched1.claim({jobTypes:['sync.test'],ttlMs:200}),sched2.claim({jobTypes:['sync.test'],ttlMs:200})]);
     assert.equal(claims.filter(Boolean).length,1);
     const won=claims.find(Boolean),winner=won.leaseOwner===ownerA?sched1:sched2,loser=winner===sched1?sched2:sched1;
     const cp=await winner.checkpoint({jobId:won.jobId,token:won.leaseToken,expectedVersion:0,data:{step:1}});
@@ -429,13 +432,13 @@ test('real PostgreSQL 16: DB02 v3->v4 upgrade, concurrent permits, quarantine, r
     await assert.rejects(()=>winner.checkpoint({jobId:won.jobId,token:won.leaseToken,expectedVersion:0,data:{step:2}}),{code:'JOB_CHECKPOINT_CONFLICT'});
 
     // Wait for lease expiry, reclaim on loser, stale winner fenced!
-    await new Promise(r=>setTimeout(r,100));
-    const reclaimed=await loser.claim({jobTypes:['sync.test'],ttlMs:500});
+    await new Promise(r=>setTimeout(r,240));
+    const reclaimed=await loser.claim({jobTypes:['sync.test'],ttlMs:250});
     assert.equal(reclaimed.jobId,won.jobId);assert.equal(reclaimed.attempts,2);
     await assert.rejects(()=>winner.complete({jobId:won.jobId,token:won.leaseToken,expectedVersion:1}),{code:'JOB_LEASE_REJECTED'});
     // Second expiry pushes attempts>=maxAttempts -> DEAD_LETTER.
-    await new Promise(r=>setTimeout(r,520));
-    assert.equal(await winner.claim({jobTypes:['sync.test'],ttlMs:500}),null);
+    await new Promise(r=>setTimeout(r,300));
+    assert.equal(await winner.claim({jobTypes:['sync.test'],ttlMs:250}),null);
     assert.equal((await winner.status({jobId:won.jobId})).status,'DEAD_LETTER');
 
     const cJob=await sched1.enqueue({jobType:'sync.test',idempotencyKey:'k-cancel',payload:{x:true}});
