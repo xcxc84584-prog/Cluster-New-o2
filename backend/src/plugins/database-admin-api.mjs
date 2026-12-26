@@ -95,7 +95,7 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
 }
 export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
- if(!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ if(!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');

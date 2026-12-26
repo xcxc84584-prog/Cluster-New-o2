@@ -145,7 +145,9 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
           if(!definition||definition.id!==cluster||binding!==definition.binding||candidateIds.has(node)||!['REGISTERED','VALIDATING','READY','DRAINING','DISABLED'].includes(lifecycle)||
              typeof version!=='string'||!/^\d+$/.test(version)||BigInt(version)>BigInt(snapshot.version))throw fail('DB_PLUGIN_NOT_READY');
           candidateIds.add(node);
-          return {cluster,node,binding,lifecycle,version,health:'unknown',schemaVerified:false};
+          const configured=candidateConfiguration(env,definition);
+          const configuration=typeof env[binding]!=='string'||!env[binding]?'missing':configured?.id===candidate.instance?'configured':'invalid';
+          return {cluster,node,binding,lifecycle,version,configuration,health:'unknown',schemaVerified:false};
         });
         if(requestedCandidate){
           const index=candidates.findIndex(item=>item.node===requestedCandidate);
@@ -157,12 +159,41 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       running.set(entry.nodeId,operation);
       try{return await operation;}finally{running.delete(entry.nodeId);}
     },
+    'backups':async(body,signal)=>{
+      if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
+      const entry=entries.find(e=>e.id==='DB03'),instance=expectedIdentity(env,entry);
+      if(entry.configuration!=='configured'||!instance||budget===null)throw fail('DB_PLUGIN_NOT_READY');
+      if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
+      if(running.has(entry.nodeId))throw fail('DB_PLUGIN_BUSY');
+      const deadline=AbortSignal.timeout(adaptiveDeadline(samples.filter(s=>s.node===entry.nodeId),budget));
+      const joined=signal?AbortSignal.any([signal,deadline]):deadline;
+      const operation=(async()=>{
+        try{
+          const rows=await adapter(env[entry.binding]).backupOverview(instance,joined);
+          if(joined.aborted||!Array.isArray(rows)||rows.length>2)throw fail('DB_PLUGIN_NOT_READY');
+          const seen=new Set();
+          return {version:1,sources:rows.map(row=>{
+            const {source,usedBytes,maxBytes,rpoSeconds,pending,completedAt,kind,dueAt}=row??{};
+            const decimal=v=>typeof v==='string'&&/^\d{1,19}$/.test(v);
+            const timestamp=v=>v===null||typeof v==='string'&&Number.isFinite(Date.parse(v));
+            if(!['DB01','DB02'].includes(source)||seen.has(source)||!decimal(usedBytes)||!decimal(maxBytes)||
+              !Number.isSafeInteger(rpoSeconds)||rpoSeconds<=0||typeof pending!=='boolean'||!timestamp(completedAt)||!timestamp(dueAt)||
+              !(completedAt===null?kind===null:['full','incremental','differential'].includes(kind)))throw fail('DB_PLUGIN_NOT_READY');
+            seen.add(source);
+            return {source,usedBytes,maxBytes,rpoSeconds,pending,completedAt,kind,dueAt};
+          })};
+        }catch{throw fail('DB_PLUGIN_NOT_READY');}
+      })();
+      running.set(entry.nodeId,operation);
+      try{return await operation;}finally{running.delete(entry.nodeId);}
+    },
     'metrics':async(body)=>{
+      const candidate=candidateDefinition(body.node),observedCandidate=candidate&&samples.some(sample=>sample.node===body.node);
       if(!keysOnly(body,['metric','module','cluster','node','from','to'])||
         !validRange(body.from,body.to)||
         !(body.cluster==='all'||entries.some(e=>e.id===body.cluster))||
-        !(body.node==='all'||nodeIds.has(body.node))||
-        (body.node!=='all'&&body.cluster!=='all'&&select(body.node).id!==body.cluster))throw fail('DB_PLUGIN_INVALID');
+        !(body.node==='all'||nodeIds.has(body.node)||body.module==='health'&&observedCandidate)||
+        (body.node!=='all'&&body.cluster!=='all'&&(candidate||select(body.node)).id!==body.cluster))throw fail('DB_PLUGIN_INVALID');
       if(body.module==='execution'){
         if(!EXEC_METRICS.includes(body.metric))throw fail('DB_PLUGIN_INVALID');
         return controller.metricsSeries({metric:body.metric,cluster:body.cluster,node:body.node,from:body.from,to:body.to});

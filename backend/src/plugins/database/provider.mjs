@@ -15,6 +15,10 @@ export function neonHealthAdapter(connectionString, createClient = neon) {
       const rows=await client.query('SELECT cluster_id,node_id,instance_id::text,schema_version FROM cluster_db_plugin.identity()',[],{fetchOptions:{signal}});
       return rows?.length===1?rows[0]:null;
     },
+    async backupOverview(instance,signal){
+      const rows=await createClient(connectionString).query('SELECT cluster_db_plugin.backup_overview($1::uuid) AS snapshot',[instance],{fetchOptions:{signal}});
+      return rows?.length===1?rows[0].snapshot:null;
+    },
     async registry(expected,signal){
       const client=createClient(connectionString);
       const rows=await client.query(

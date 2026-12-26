@@ -76,6 +76,7 @@ test('database management is behind existing admin session and returns no creden
  const {call}=makeFixture();
  const testEnv={DATABASE_URL_2:'postgresql://fixture:secret-only@ep-two.neon.tech/test'};
  assert.equal((await call('management-overview',{},'',{env:testEnv})).status,401);
+ assert.equal((await call('management-backups')).status,401);
  const login=await call('login',{password}),cookie=login.headers.get('Set-Cookie').split(';')[0];
  const response=await call('management-overview',{},cookie,{env:testEnv});
  assert.equal(response.status,200);
@@ -85,6 +86,8 @@ test('database management is behind existing admin session and returns no creden
  assert.equal((await call('management-probe',{node:'DB00-01'},cookie,{env:testEnv})).status,400);
  assert.equal((await call('management-probe',{node:'DB02-01'},cookie,{env:testEnv})).status,200);
  assert.equal((await call('management-overview',{},cookie,{headers:{Origin:'https://foreign.test'}})).status,403);
+ assert.equal((await call('management-backups',{},cookie,{headers:{Origin:'https://foreign.test'}})).status,403);
+ assert.equal((await call('management-backups',{sql:'SELECT 1'},cookie)).status,400);
  assert.equal((await call('management-overview',{},cookie,{env:{DATABASE_PLUGIN_ENABLED:'0'}})).status,503);
  assert.equal((await call('management-resource-mutate',{operation:'resource.create'},cookie)).status,404);
  await call('logout',{},cookie);
