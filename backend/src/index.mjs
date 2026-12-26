@@ -113,7 +113,7 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
       if (!cloud) return missing();
       if(path.startsWith('/api/v1/database/'))return databaseAdminRoute(request,env,openDb(),databasePluginFactory,adminCatalogFactory);
       if(oauthPaths.has(path))return oauthRoute(request,env,openDb());
-      if(path==='/api/v1/chat')return chatRoute(request,env,openDb());
+      if(path==='/api/v1/chat')return chatRoute(request,env,openDb(),databasePluginFactory?{databasePluginFactory}:undefined);
       if(path==='/api/v1/collab')return collabRoute(request,env,openDb());
       if(path==='/api/v1/lps'||path.startsWith('/api/v1/lps/device/'))return lpsRoute(request,env,openDb());
       if(path==='/mcp'||path==='/api/v1/agent')return agentRoute(request,env,openDb());

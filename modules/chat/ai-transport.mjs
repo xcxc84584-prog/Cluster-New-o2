@@ -37,8 +37,9 @@ export function createSseEventDecoder({
   let terminalSeen = false;
   let failed = false;
 
-  const emitError = (err) => {
+  const emitError = (err, priorEvents = null) => {
     failed = true;
+    if (priorEvents?.length) err.priorEvents = priorEvents.slice();
     if (typeof onError === 'function') onError(err);
     throw err;
   };
@@ -57,7 +58,7 @@ export function createSseEventDecoder({
     try {
       event = JSON.parse(raw);
     } catch {
-      emitError(makeTransportError('STREAM_MALFORMED', 'Received malformed JSON in SSE frame.'));
+      emitError(makeTransportError('STREAM_MALFORMED', 'Received malformed JSON in SSE frame.'), emitted);
     }
     if (event?.error) {
       const code = typeof event.error === 'string' ? event.error : (event.error.code || 'MODEL_PROVIDER_FAILED');
@@ -65,6 +66,7 @@ export function createSseEventDecoder({
         code,
         diagnostic: event.error.diagnostic ?? null,
       });
+      if (emitted.length) err.priorEvents = emitted.slice();
       failed = true;
       if (typeof onError === 'function') onError(err);
       throw err;
@@ -72,7 +74,7 @@ export function createSseEventDecoder({
     const isTerminal = event?.choices?.[0]?.finish_reason != null || event?.type === 'terminal';
     if (isTerminal) {
       if (terminalSeen) {
-        emitError(makeTransportError('STREAM_DUPLICATE_TERMINAL', 'Duplicate terminal event received in stream.', SUBMISSION_STATES.SUBMITTED));
+        emitError(makeTransportError('STREAM_DUPLICATE_TERMINAL', 'Duplicate terminal event received in stream.', SUBMISSION_STATES.SUBMITTED), emitted);
       }
       terminalSeen = true;
     }

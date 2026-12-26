@@ -20,13 +20,13 @@ export async function* streamResponse(response,signal){
    signal?.throwIfAborted();
    if(chunk.done)break;
    let events;
-   try{events=decoder.push(chunk.value);}catch(e){throw remap(e);}
+   try{events=decoder.push(chunk.value);}catch(e){if(Array.isArray(e?.priorEvents))for(const event of e.priorEvents)yield event;throw remap(e);}
    for(const event of events)yield event;
    if(decoder.isDone)break;
   }
   if(!decoder.isDone){
    let tail;
-   try{tail=decoder.finish({requireDone:true});}catch(e){throw remap(e);}
+   try{tail=decoder.finish({requireDone:true});}catch(e){if(Array.isArray(e?.priorEvents))for(const event of e.priorEvents)yield event;throw remap(e);}
    for(const event of tail)yield event;
   }
  }finally{signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});reader.releaseLock()}
