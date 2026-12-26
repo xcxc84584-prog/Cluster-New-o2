@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import zipfile
+from uuid import UUID
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright, expect
@@ -38,7 +39,7 @@ def main():
                 "name": {"zh": "示範面板", "en": "Demo Panel"},
                 "version": "1.0.0",
                 "description": {"zh": "獨立沙箱擴充", "en": "Sandboxed extension"},
-                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read"],
+                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read", "ai.task.submit"],
                 "capabilities": {
                     "sidebar": {"title": {"zh": "示範面板", "en": "Demo Panel"}, "icon": "layers", "entry": "index.html"},
                     "cli": [{"action": "hello", "handler": "cli.mjs", "description": "Hello CLI", "optional": ["name"]}],
@@ -49,6 +50,7 @@ def main():
 <body>
 <h1 id="extTitle">Extension Sandbox Ready</h1>
 <pre id="out">IDLE</pre>
+<button id="btnTask" type="button">TASK</button>
 <button id="btnInfo" type="button">INFO</button>
 <button id="btnWrite" type="button">WRITE</button>
 <button id="btnDenied" type="button">DENIED</button>
@@ -58,6 +60,15 @@ def main():
             ("app.css", "body{margin:16px;font-family:system-ui,sans-serif}h1{font-size:20px}"),
             ("app.js", """
 const out = document.getElementById('out');
+document.getElementById('btnTask').onclick = async () => {
+  try {
+    const result = await window.ClusterExtension.invoke('ai.task.submit', {
+      roomId: 'fixture-room', idempotencyKey: 'fixture-request',
+      messages: [{ role: 'user', content: 'fixture text' }],
+    });
+    out.textContent = JSON.stringify(result);
+  } catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
+};
 document.getElementById('btnInfo').onclick = async () => {
   try { out.textContent = JSON.stringify(await window.ClusterExtension.selfInfo()); }
   catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
@@ -303,6 +314,45 @@ document.getElementById('btnDomProbe').onclick = () => {
                 expect(page.locator("#extConsentDialog")).to_be_visible()
                 page.locator("#extConsentAllow").click()
                 expect(frame.locator("#out")).to_contain_text('"saved":true')
+
+                # The sandbox submits through the workspace's authenticated Chat transport.
+                group.locator("#extApiNav").click()
+                page.locator("#extApiSearch").fill("ai.task.submit")
+                expect(page.locator("#extApiList .ext-entry")).to_have_count(1)
+                page.locator("#extApiList .ext-hex").first.click()
+                cards.nth(0).click()
+                cards.nth(2).click()
+                expect(page.locator("#extPermHex")).to_have_text("20")
+                page.locator("#extPermSave").click()
+
+                task_requests = []
+
+                def stub_chat(route):
+                    body = route.request.post_data_json
+                    if body.get("op") != "task.submit":
+                        route.fallback()
+                        return
+                    task_requests.append(body)
+                    route.fulfill(status=202, json={
+                        "status": "OK",
+                        "output": {"taskId": body["taskId"], "roomId": body["roomId"], "status": "QUEUED"},
+                    })
+
+                page.route("**/api/v1/chat", stub_chat)
+                mod_entry.click()
+                frame = page.locator("#extensionModuleWorkspace iframe").content_frame
+                frame.locator("#btnTask").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                page.locator("#extConsentAllow").click()
+                expect(frame.locator("#out")).to_contain_text('"status":"QUEUED"')
+                assert len(task_requests) == 1
+                sent = task_requests[0]
+                assert sent["actorId"]
+                for field in ("taskId", "requestId", "roomId"):
+                    assert UUID(sent[field]).version == 4
+                assert sent["model"] == "web"
+                assert sent["messages"] == [{"role": "user", "content": "fixture text"}]
+                page.unroute("**/api/v1/chat", stub_chat)
 
                 # Cross-tab live policy revocation (Tab B sets storage.local.write to 00; Tab A fails without reload).
                 page_b = context.new_page()

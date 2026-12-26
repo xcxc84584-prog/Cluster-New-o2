@@ -23,6 +23,7 @@ import {
   createSseEventDecoder,
   createChatTransportClient,
 } from '../../modules/chat/ai-transport.mjs';
+import { createExtensionAiService } from '../../modules/chat/extension-ai-service.mjs';
 import { createChatService } from '../../modules/chat/chat-service.mjs';
 import { createApiRegistry, registerCoreExtensionApis, registerChatAiExtensionApis } from '../../modules/extensions/api-registry.mjs';
 import { createChatLinker } from '../../modules/chat/linker.mjs';
@@ -562,6 +563,67 @@ test('S5: /database catalogs register OpenAI/Cloudflare/Google without duplicate
   recordChatProviderObservation(fakeEnv, { serviceId: 'openai.responses', ok: true, latencyMs: 42.5, catalogs });
   assert.equal(catalogs.providers.getService('openai.responses').status, 'HEALTHY');
   assert.equal(catalogs.providers.getService('openai.responses').metrics.find(m => m.id === 'latency_ms').value, 42.5);
+});
+
+test('Extension AI mAPI submits through authenticated Chat route and reads scoped task events', async () => {
+  const origin = 'https://cluster.test';
+  const actorId = uuid();
+  const cookie = '__Host-cluster-o2=' + 'A'.repeat(43);
+  const db = {session:async () => ({id:actorId, kind:'member'}), recordSystemEvent:async () => {}};
+  const repo = makeMemoryDb02Repo();
+  const env = {OPENAI_API_KEY:'sk-fixture', CHAT_DB02_ENABLED:'1'};
+  const provider = {
+    id:'openai',
+    countTokens:async () => ({ok:true, exact:true, inputTokens:4}),
+    generateStream:async () => new Response(
+      'data: {"type":"response.output_text.delta","delta":"Host task result"}\n\n' +
+      'data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}\n\n',
+      {headers:{'Content-Type':'text/event-stream'}},
+    ),
+  };
+  const agent = new ChatTaskAgent(makeMockSqliteStorage(), env, {
+    repository:repo, authorizeTask:async () => true, modelProvider:provider,
+  });
+  const runtimeController = {
+    async dispatch(task) {
+      await agent.fetch(new Request('https://chat-task-agent.internal/dispatch', {
+        method:'POST', body:JSON.stringify(task),
+      }));
+      return {runtimeId:'cloudflare-agents'};
+    },
+  };
+  const request = (body, signal) => chatRoute(
+    new Request(makeChatReq(origin, actorId, cookie, body), {signal}),
+    env, db, {chatRepository:repo, runtimeController},
+  );
+  const service = createExtensionAiService({actorId, request});
+  const registry = createApiRegistry({actorId, authorize:async () => true});
+  registerChatAiExtensionApis(registry, {aiService:service});
+  const grantedApis = ['ai.task.submit','ai.task.status','ai.task.cancel','ai.task.result','ai.usage.read'];
+  for (const api of grantedApis) await registry.setApiPolicy(api, 'F0');
+  const ctx = {actorId, moduleId:'fixture.a', version:'1.0.0', permissionRevision:1, grantedApis};
+  const payload = {roomId:uuid(), idempotencyKey:'request-a', messages:[{role:'user', content:'hi'}]};
+  const dispatch = (api, body, context = ctx) => registry.dispatch(api, body, context);
+
+  await assert.rejects(dispatch('ai.task.submit', payload, {...ctx, grantedApis:[]}), {code:'MODULE_PERMISSION_NOT_GRANTED'});
+  await assert.rejects(dispatch('ai.task.submit', {...payload, actorId:'forged'}), {code:'INVALID_REQUEST'});
+  await assert.rejects(dispatch('ai.task.submit', {...payload, modelProfileRef:'unbound'}), {code:'MODULE_MODEL_NOT_CONFIGURED'});
+  const submitted = await dispatch('ai.task.submit', payload);
+  assert.notEqual(submitted.roomId, payload.roomId);
+  assert.equal(submitted.taskId, (await dispatch('ai.task.submit', payload)).taskId);
+  const body = {taskId:submitted.taskId};
+  await assert.rejects(dispatch('ai.task.status', body, {...ctx, moduleId:'fixture.b'}), {code:'CHAT_TASK_NOT_FOUND'});
+  await assert.rejects(dispatch('ai.task.result', body, {...ctx, permissionRevision:2}), {code:'CHAT_TASK_NOT_FOUND'});
+  assert.equal((await dispatch('ai.task.result', body)).available, false);
+
+  await agent.alarm();
+  const result = await dispatch('ai.task.result', body);
+  assert.deepEqual(result, {taskId:submitted.taskId, state:'COMPLETED', available:true, text:'Host task result', usage:{totalTokens:6}});
+  assert.deepEqual((await dispatch('ai.usage.read', body)).items[0].usage, {totalTokens:6});
+
+  const queued = await dispatch('ai.task.submit', {...payload, idempotencyKey:'request-b'});
+  assert.equal((await dispatch('ai.task.cancel', {taskId:queued.taskId})).cancelled, true);
+  assert.equal((await dispatch('ai.task.status', {taskId:queued.taskId})).state, 'CANCELLED');
 });
 
 // --- S6 ---

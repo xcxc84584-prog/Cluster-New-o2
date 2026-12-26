@@ -1,0 +1,121 @@
+# Identity、Mount、WPS 與 Module BYOK 驗收紀錄
+
+本次使用 GitHub `main` 的 `598a852afe1d04af3b161629c41f3fee2c38a7f1`（2026-12-27）。Database Plugin 原始碼要求 DB01 v5、DB02 v15、DB03 v5。這些是原始碼預期版本，正式部署的 Worker、Pages、旗標與 schema 尚未核實。
+
+## 已接通的入口
+
+- Extension Bridge 的 `handleBridgeCall` 從可信 runtime 加入 actor、模組 ID、安裝版本與授權 revision，交由現有 API Registry 進行 grant 和 policy 檢查。
+- `ui/workspace.js` 延遲載入 `createExtensionAiService`，透過同一個登入帳戶的 `chatRequest` 向 Worker 提交純文字 Web 任務。舊版 `roomId` 只用作 Host 重送命名空間。實際任務房間由 Host 分配。
+- `chat-api.mjs` 驗證請求來源與 Session 後，使用既有任務 Repository 和 Runtime。結果由事件游標讀取，缺少用量事件以 `null` 表示。API 目前在同一個 Host 生命週期內管理任務綁定，重載後的持久恢復仍待實作。
+- 管理員 `provider-list` 和 `provider-detail` 透過現有 Chat Repository 讀取 DB02 已落地的成功及錯誤計數。v14 SQL 把無延遲資料寫成零，此次先保留原本的延遲欄位，待可信取樣上線後再進行跨 isolate 延遲投影。
+
+## DB00 查核起點
+
+`db/001_google.sql`、`db/002_google_audit.sql`、`db/004_visitor_device.sql`、`db/005_agent_session.sql`、`db/006_mcp_oauth.sql` 與 `db/007_agent_devices.sql` 定義現行身份及授權資料。入口包括 `backend/src/index.mjs` 的 `sessionAction`、`backend/src/google-store.mjs`、`backend/src/plugins/visitor/task.mjs` 及 `backend/src/agent-store.mjs`。Collab runtime 仍透過 `cluster_o2_agent.owner_active` 驗證擁有者，此依賴也應納入未來切換演練。
+
+## 逐項驗收
+
+「部分完成」表示有原始碼、核對結果或本地測試，但尚未滿足該項全部驗收條件。「未驗收」表示本輪尚無可採計的驗收證據。
+
+| PRD | 項目 | 狀態 | 證據及缺口 |
+| --- | --- | --- | --- |
+| 001 | 鎖定當前代碼與部署基準 | 部分完成 | 已核對 GitHub main 和本地實作基準、原始碼預期 schema。正式部署版本待核對。 |
+| 002 | 角色及模組依賴圖 | 部分完成 | 下方記錄 Extension 任務、Chat API 與相關服務依賴。完整角色圖待補。 |
+| 003 | DB00 依賴與 SQL 間接引用 | 部分完成 | 已定位 Google 帳戶／Session、訪客、Agent 與 MCP 的 DB00 入口。SQL 間接依賴、ACL 和 cron 尚待核對。 |
+| 004 | 現有 Extension AI mAPI 端到端基線 | 部分完成 | 測試覆蓋 Registry 到實際 Chat route 與執行器，使用模擬供應商和記憶體資料庫。瀏覽器 sandbox 事件鏈待測。 |
+| 005 | 統一標籤及錯誤分級 | 部分完成 | 沿用既有 Chat transport 的結構化錯誤，新增 Host 拒絕碼。完整分級待驗收。 |
+| 006 | 統一 Trace、因果及操作識別 | 部分完成 | Host 生成 UUID，重送同一 idempotency key 沿用原有識別。跨 Log 因果未驗收。 |
+| 007 | 安全日誌白名單 | 未驗收 | 待逐項核對。 |
+| 008 | 日誌與效能採樣基準 | 未驗收 | 待逐項核對。 |
+| 009 | 已完成／未完成能力清單 | 未驗收 | 待逐項核對。 |
+| 010 | 重複功能與 I/O 消除基線 | 未驗收 | 待逐項核對。 |
+| 011 | 維持一個 Extension API Registry | 部分完成 | 沿用 Extension API Registry 更新任務接口。Identity／Mount／WPS 的完整整合待實作。 |
+| 012 | sAPI/mAPI/Internal 明確劃分 | 未驗收 | 待逐項核對。 |
+| 013 | actor-scoped 共用服務宿主 | 部分完成 | 抽出 actor-scoped AI Host adapter，接入 workspace 的既有 lazy import。跨頁重建與關閉後恢復待驗收。 |
+| 014 | 修復 Extension→Chat HTTP 入口 | 部分完成 | Extension 經既有 chatRequest 注入可信 actor，Host 生成 UUID，整合測試通過。實際瀏覽器 sandbox 待測。 |
+| 015 | Module 身份及有效授權上下文 | 部分完成 | 目前 Host 根據模組 ID、版本與授權 revision 隔離任務。Worker 端可信 module principal 與 reinstall 撤銷未實作。 |
+| 016 | 獨立模組 workspace 與 responseTarget | 部分完成 | 每個任務使用 Host 生成的獨立 room ID，避免寫入一般聊天房間。持久 workspace 和 exact-room 授權待實作。 |
+| 017 | 統一授權、宣告與實際 capability | 部分完成 | 保留 runtime manifest grant 與 Registry policy，測試覆蓋無 grant 拒絕。獨立費用和 Native FS 授權待實作。 |
+| 018 | 任務 mAPI 版本與輸入驗證 | 部分完成 | 驗證純文字及傳輸大小，辨識未綁定的 modelProfileRef。完整 scope/runtimePolicy/responseTarget 待實作。 |
+| 019 | 修正 status/result/cancel/usage 假接線 | 部分完成 | 已接上狀態、結果事件、用量、取消和 Web 目錄，使用模擬供應商測試。帳單 ledger 和完整 ACTIVE 覆蓋待實作。 |
+| 020 | API 清單／多語與可用性一致 | 部分完成 | 已更新 Registry 使用量的六語說明及 schema。測試用實際頭less Module 待加入。 |
+| 021 | Cluster principal 與 Provider account 分離 | 未驗收 | 待逐項核對。 |
+| 022 | Google OAuth Adapter | 未驗收 | 待逐項核對。 |
+| 023 | 通用 Session sAPI | 未驗收 | 待逐項核對。 |
+| 024 | Visitor 身份與裝置關聯 | 未驗收 | 待逐項核對。 |
+| 025 | MCP OAuth 共用身份而保持協議 | 未驗收 | 待逐項核對。 |
+| 026 | 身份、權限、掛載生命週期一致 | 未驗收 | 待逐項核對。 |
+| 027 | DB00 範圍與目標 DB 分類 | 未驗收 | 待逐項核對。 |
+| 028 | 可演練的增量遷移計畫 | 未驗收 | 待逐項核對。 |
+| 029 | 切換、原子一致性與回滾 | 未驗收 | 待逐項核對。 |
+| 030 | 身份功能正式回歸 | 未驗收 | 待逐項核對。 |
+| 031 | Mount Service 最小封裝 | 未驗收 | 待逐項核對。 |
+| 032 | Resource ID 與 Handle adapter 分離 | 未驗收 | 待逐項核對。 |
+| 033 | 多維 Mount 可用性 | 未驗收 | 待逐項核對。 |
+| 034 | Handle 版本與並發恢復 | 未驗收 | 待逐項核對。 |
+| 035 | Native picker 與使用者授權 | 未驗收 | 待逐項核對。 |
+| 036 | 啟用 Mount mAPI reserved 入口 | 未驗收 | 待逐項核對。 |
+| 037 | 檔案流式讀寫與一致性 | 未驗收 | 待逐項核對。 |
+| 038 | 多視窗共享與 Mount 狀態記憶 | 未驗收 | 待逐項核對。 |
+| 039 | Cloud 資源依賴宣告 | 未驗收 | 待逐項核對。 |
+| 040 | Mount 回歸與效能測試 | 未驗收 | 待逐項核對。 |
+| 041 | Command Service 與 UI 脫鉤 | 未驗收 | 待逐項核對。 |
+| 042 | 保留原 WPS Direct/Stream/Collab/MCP | 未驗收 | 待逐項核對。 |
+| 043 | 命令上下文及可控工作區 | 未驗收 | 待逐項核對。 |
+| 044 | 並行、衝突與受控調度 | 未驗收 | 待逐項核對。 |
+| 045 | 統一 Permission Service | 未驗收 | 待逐項核對。 |
+| 046 | 完全權限模式語義 | 未驗收 | 待逐項核對。 |
+| 047 | 使用者開關、policy revision 與撤銷 | 未驗收 | 待逐項核對。 |
+| 048 | 右上設定 UI 齒輪及長橢圓開關 | 未驗收 | 待逐項核對。 |
+| 049 | WPS Log、命令回報、原生執行邊界 | 未驗收 | 待逐項核對。 |
+| 050 | WPS／權限端到端相容性 | 未驗收 | 待逐項核對。 |
+| 051 | Module BYOK 契約與模型身份 | 未驗收 | 待逐項核對。 |
+| 052 | 移除強制 Web 並提供可驗證的模型路由 | 部分完成 | 指定未配置模型會回錯誤。Module BYOK 路由尚未接入。 |
+| 053 | Module-specific credential enrollment | 未驗收 | 待逐項核對。 |
+| 054 | Credential Vault 與 scope／版本約束 | 未驗收 | 待逐項核對。 |
+| 055 | 使用、輪換、撤銷、卸載 | 未驗收 | 待逐項核對。 |
+| 056 | Provider／Endpoint 安全綁定 | 未驗收 | 待逐項核對。 |
+| 057 | Model Provider sAPI 共用 | 未驗收 | 待逐項核對。 |
+| 058 | 模型能力驗證與 Preflight | 未驗收 | 待逐項核對。 |
+| 059 | 費用授權與分離計量 | 未驗收 | 待逐項核對。 |
+| 060 | Module BYOK 真實最小驗收模組 | 未驗收 | 待逐項核對。 |
+| 061 | 抽出通用 Task Execution Service | 未驗收 | 待逐項核對。 |
+| 062 | 統一 task request normalization 與 policy snapshot | 未驗收 | 待逐項核對。 |
+| 063 | 通用 submit/dispatch／非阻塞 | 未驗收 | 待逐項核對。 |
+| 064 | 保留工具調用、Source Scope 與能力限制 | 未驗收 | 待逐項核對。 |
+| 065 | Task 所有權與 actor/module 事件讀取 | 部分完成 | Host 驗證本地 assignment，Worker 驗證帳戶與 room。跨重啟的 Worker 模組所有權待實作。 |
+| 066 | 共享 exact Token meter、預算與未知 | 未驗收 | 待逐項核對。 |
+| 067 | 模組帳單與歷史審計 | 未驗收 | 待逐項核對。 |
+| 068 | Durable event buffer 與結果提交 | 部分完成 | 復用現有持久事件並驗證頁面完整性，結果大小有上限。模組持久結果提交待實作。 |
+| 069 | 顯式 pause/resume/cancel/injection 合同 | 部分完成 | 取消經授權綁定房間執行，其他未支援控制回明確錯誤。完整控制指令待實作。 |
+| 070 | 回應層統一與串接任務 | 未驗收 | 待逐項核對。 |
+| 071 | Runtime Dispatcher 單一契約 | 未驗收 | 待逐項核對。 |
+| 072 | Local First 執行與頁面／模組生命周期脫鉤 | 未驗收 | 待逐項核對。 |
+| 073 | 以能力與 lease 判斷 Local 可用性 | 未驗收 | 待逐項核對。 |
+| 074 | 必要 snapshot 及 checkpoint 最小保存 | 未驗收 | 待逐項核對。 |
+| 075 | Single active execution authority | 未驗收 | 待逐項核對。 |
+| 076 | 伺服器端按需持有串流 | 未驗收 | 待逐項核對。 |
+| 077 | 雲端安全接管與 retry 邊界 | 未驗收 | 待逐項核對。 |
+| 078 | 本地資源 WAITING_RESOURCE 與恢復 | 未驗收 | 待逐項核對。 |
+| 079 | 節流、恢復及動態 heartbeat | 未驗收 | 待逐項核對。 |
+| 080 | Local/Cloud 真實驗收及備援邊界 | 未驗收 | 待逐項核對。 |
+| 081 | 註冊 Provider／Service catalogue | 未驗收 | 待逐項核對。 |
+| 082 | PR135 空值根因與端到端接線 | 部分完成 | Provider list/detail 已讀取既有 DB02 的持久成功、錯誤計數。模擬雙 catalog 測試通過，延遲與真實部署待驗證。 |
+| 083 | Log 為唯一原始觀測資料 | 未驗收 | 待逐項核對。 |
+| 084 | 增量 Observation Aggregator | 未驗收 | 待逐項核對。 |
+| 085 | 可解釋統計口徑 | 未驗收 | 待逐項核對。 |
+| 086 | Latency、RPS、Usage 及狀態計算 | 未驗收 | 待逐項核對。 |
+| 087 | 管理頁 /database UI 接線 | 部分完成 | 沿用 /database 的顯示欄位與 admin API，提供 DB02 計數和時間範圍。真實 UI 待驗證。 |
+| 088 | 統一參數 Registry 實際生效 | 未驗收 | 待逐項核對。 |
+| 089 | Log 保存／採樣／資源預算 | 未驗收 | 待逐項核對。 |
+| 090 | 觀測驗收：真實調用至管理頁 | 未驗收 | 待逐項核對。 |
+| 091 | 低資源裝置與按需載入 | 未驗收 | 待逐項核對。 |
+| 092 | 演算法及重複請求優化 | 未驗收 | 待逐項核對。 |
+| 093 | 並行、公平性、背壓及資源限制 | 未驗收 | 待逐項核對。 |
+| 094 | 免費額度與可承受任務量 | 未驗收 | 待逐項核對。 |
+| 095 | 真實資源成本比較 | 未驗收 | 待逐項核對。 |
+| 096 | 安全／租戶／供應商故障矩陣 | 部分完成 | 測過 actor 欄位竄改、grant 拒絕、模組及 revision 隔離；其餘安全矩陣待覆蓋。 |
+| 097 | 跨功能回歸與真實 UI 驗收 | 部分完成 | 已執行 Chat／Extension／Mount／WPS／MCP 定向回歸，完整瀏覽器驗收待完成。 |
+| 098 | DB 遷移與 rollback package | 未驗收 | 待逐項核對。 |
+| 099 | 十二條規範與 100 項驗收對照 | 部分完成 | 逐項狀態如下。十二條規範的完整驗收證據待補。 |
+| 100 | 完整交付、CI、發布與正式驗證 | 部分完成 | 已在獨立實作分支工作，本地驗證與 PR 狀態另見交付回報。生產變更須經核准。 |

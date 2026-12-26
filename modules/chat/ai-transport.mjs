@@ -181,14 +181,14 @@ export function createChatTransportClient({
     },
     // 4-layer background task operations (Request / Buffer / Response)
     submitTask: (payload, s) => callJson({ ...payload, op: 'task.submit' }, s),
-    taskStatus: (taskId, s) => callJson({ op: 'task.status', taskId }, s),
-    taskEvents: ({ taskId, afterSeq = 0, limit = 100 }, s) => callJson({ op: 'task.events', taskId, afterSeq, limit }, s),
+    taskStatus: (taskId, s, roomId) => callJson({ op: 'task.status', taskId, roomId }, s),
+    taskEvents: ({ taskId, roomId, afterSeq = 0, limit = 100 }, s) => callJson({ op: 'task.events', taskId, roomId, afterSeq, limit }, s),
     pauseTask: (taskId, s) => callJson({ op: 'task.pause', taskId }, s),
     resumeTask: (taskId, s) => callJson({ op: 'task.resume', taskId }, s),
-    cancelTask: (taskId, s) => callJson({ op: 'task.cancel', taskId }, s),
+    cancelTask: (taskId, s, roomId) => callJson({ op: 'task.cancel', taskId, roomId }, s),
     injectTask: ({ taskId, idempotencyKey, text }, s) => callJson({ op: 'task.inject', taskId, idempotencyKey, text }, s),
     // Read-only bounded reconnect loop with exponential backoff using afterSeq cursor.
-    async reconnectEvents({ taskId, afterSeq = 0, limit = 100, maxPages = 8, onEvents = () => {}, onSnapshotNeeded = () => {}, signal: callSignal = signal }) {
+    async reconnectEvents({ taskId, roomId, afterSeq = 0, limit = 100, maxPages = 8, onEvents = () => {}, onSnapshotNeeded = () => {}, signal: callSignal = signal }) {
       if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw makeTransportError('CHAT_EVENT_CURSOR_INVALID');
       let cursor = afterSeq;
       let attempts = 0, pages = 0;
@@ -196,7 +196,7 @@ export function createChatTransportClient({
       while (!callSignal?.aborted && pages < cap) {
         let page;
         try {
-          page = await callJson({ op: 'task.events', taskId, afterSeq: cursor, limit }, callSignal);
+          page = await callJson({ op: 'task.events', taskId, roomId, afterSeq: cursor, limit }, callSignal);
           attempts = 0;
         } catch (err) {
           if (callSignal?.aborted || attempts >= maxReconnectAttempts) throw err;

@@ -533,7 +533,8 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
   }
   const ledgerKey=`${ctx.moduleId||'host'}:${apiId}:${operationId}`;
   const prevOp=operationLedger.get(ledgerKey);
-  if(prevOp?.status==='COMMITTED'){
+  const replayScope=JSON.stringify([auditCtx.sessionId,auditCtx.version,auditCtx.permissionRevision]);
+  if(prevOp?.status==='COMMITTED'&&prevOp.replayScope===replayScope){
    emitAudit('EXT_API_DISPATCH','SUCCESS',apiId,auditCtx,null,performance.now()-started,'IDEMPOTENT_REPLAY');
    return prevOp.result;
   }
@@ -574,7 +575,7 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
     try{validateSchemaValue(spec.outputSchema,result,'$result');}
     catch(err){throw extError('INVALID_RESPONSE',err.message,err.details);}
    }
-   recordLedger(ledgerKey,{status:'COMMITTED',outcome:'COMMITTED',result,updatedAt:Date.now()});
+   recordLedger(ledgerKey,{status:'COMMITTED',outcome:'COMMITTED',result,replayScope,updatedAt:Date.now()});
    emitAudit('EXT_API_DISPATCH','SUCCESS',apiId,auditCtx,null,performance.now()-started,'OK');
    return result;
   }catch(err){
@@ -844,50 +845,50 @@ export function registerChatAiExtensionApis(registry, adapters = {}) {
    {
     id:'ai.task.submit',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',mutating:true,requiresConsent:true,
     description:d('非阻塞提交 AI 任務並立即回傳 taskId','Submit AI task asynchronously and return taskId','Soumettre une tâche IA et retourner taskId','AIタスクを非同期送信してtaskIdを返す','Enviar tarea IA y devolver taskId','AI कार्य भेजें और taskId पाएँ'),
-    inputSchema:{type:'object',required:['roomId','idempotencyKey','messages'],properties:{roomId:roomIdProp,idempotencyKey:idProp,model:{type:'string',maxLength:32},modelId:{type:'string',maxLength:128},profileLevel:{type:'string',maxLength:16},messages:{type:'array'},tools:{type:'boolean'},background:{type:'boolean'},backgroundConsent:{type:'boolean'}},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').submitTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    inputSchema:{type:'object',required:['roomId','idempotencyKey','messages'],properties:{roomId:roomIdProp,idempotencyKey:idProp,model:{type:'string',maxLength:32},modelId:{type:'string',maxLength:128},modelProfileRef:idProp,profileLevel:{type:'string',maxLength:16},messages:{type:'array'},tools:{type:'boolean'},background:{type:'boolean'},backgroundConsent:{type:'boolean'}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').submitTask(p,ctx);},
    },
    {
     id:'ai.task.status',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
     description:d('查詢 AI 任務權威狀態','Get authoritative AI task status','Consulter l’état de la tâche IA','AIタスクの権威状態を取得','Consultar estado de tarea IA','AI कार्य स्थिति देखें'),
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').taskStatus(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').taskStatus(p,ctx);},
    },
    {
     id:'ai.task.pause',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'20',mutating:true,requiresConsent:true,
     description:d('於安全邊界暫停 AI 任務','Pause AI task at safe boundary','Mettre en pause la tâche IA','安全な境界でAIタスクを一時停止','Pausar tarea IA','AI कार्य रोकें'),
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').pauseTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').pauseTask(p,ctx);},
    },
    {
     id:'ai.task.resume',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'20',mutating:true,requiresConsent:true,
     description:d('自安全檢查點恢復 AI 任務','Resume AI task from safe checkpoint','Reprendre la tâche IA','安全なチェックポイントから再開','Reanudar tarea IA','AI कार्य फिर शुरू करें'),
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').resumeTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').resumeTask(p,ctx);},
    },
    {
     id:'ai.task.cancel',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'20',mutating:true,requiresConsent:true,
     description:d('取消指定 AI 任務','Cancel authorized AI task','Annuler la tâche IA','許可されたAIタスクをキャンセル','Cancelar tarea IA','AI कार्य रद्द करें'),
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').cancelTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').cancelTask(p,ctx);},
    },
    {
     id:'ai.task.inject',version:'1.0.0',component:'AI',operations:['W'],defaultPolicy:'20',mutating:true,requiresConsent:true,
     description:d('向執行中任務排入去重補充需求','Queue deduplicated follow-up for active task','Injecter une instruction dédupliquée','実行中タスクへ追加指示を投入','Encolar seguimiento deduplicado','सक्रिय कार्य में अनुवर्ती जोड़ें'),
     inputSchema:{type:'object',required:['taskId','idempotencyKey','text'],properties:{taskId:idProp,idempotencyKey:idProp,text:{type:'string',maxLength:8192}},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').injectTask(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').injectTask(p,ctx);},
    },
    {
     id:'ai.task.events',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
     description:d('依 cursor 分頁讀取有序任務事件','Read ordered AI task events by cursor','Lire les événements ordonnés par curseur','カーソルでAIタスクイベント取得','Leer eventos ordenados por cursor','कर्सर द्वारा AI कार्य ईवेंट पढ़ें'),
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp,afterSeq:{type:'integer'},limit:{type:'integer'}},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').taskEvents(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').taskEvents(p,ctx);},
    },
    {
     id:'ai.task.result',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
     description:d('讀取已完成 AI 任務結果與用量','Read AI task final result and usage','Lire le résultat et l’usage IA','AIタスク結果と使用量を取得','Leer resultado y uso de tarea IA','AI कार्य परिणाम और उपयोग पढ़ें'),
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').taskResult(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').taskResult(p,ctx);},
    },
    {
     id:'ai.model.list',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
@@ -905,7 +906,7 @@ export function registerChatAiExtensionApis(registry, adapters = {}) {
     id:'ai.model.verify',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',requiresConsent:true,
     description:d('驗證模型可用性（可能產生少量請求）','Verify model availability (may incur request cost)','Vérifier la disponibilité du modèle','モデルの利用可否を確認','Verificar disponibilidad del modelo','मॉडल उपलब्धता सत्यापित करें'),
     inputSchema:{type:'object',required:['modelId'],properties:{modelId:idProp,model:{type:'string',maxLength:32}},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').verifyModel(p,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').verifyModel(p,ctx);},
    },
    {
     id:'ai.profile.resolve',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
@@ -915,15 +916,15 @@ export function registerChatAiExtensionApis(registry, adapters = {}) {
    },
    {
     id:'ai.usage.read',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
-    description:d('讀取本帳號 AI 用量摘要','Read actor AI usage summary','Lire le résumé d’usage IA','アカウントのAI使用量を取得','Leer resumen de uso IA','खाते का AI उपयोग पढ़ें'),
-    inputSchema:{type:'object',properties:{limit:{type:'integer'}},additionalProperties:false},
-    handler:async(p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').readUsage(p||{},{actorId,signal:ctx.signal});},
+    description:d('讀取模組 AI 任務用量','Read module AI task usage','Lire l’usage des tâches IA du module','モジュールのAIタスク使用量を取得','Leer uso de tareas IA del módulo','मॉड्यूल के AI कार्य का उपयोग पढ़ें'),
+    inputSchema:{type:'object',properties:{taskId:idProp,limit:{type:'integer'}},additionalProperties:false},
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').readUsage(p||{},ctx);},
    },
    {
     id:'ai.quota.read',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
     description:d('讀取本帳號每日 Token 配額狀態','Read actor daily token quota','Lire le quota quotidien de jetons','日次トークンクォータを取得','Leer cuota diaria de tokens','दैनिक टोकन कोटा पढ़ें'),
     inputSchema:{type:'object',additionalProperties:false},
-    handler:async(_p,ctx)=>{const actorId=requireHostActor(ctx);return requireSvc('aiService').readQuota({actorId,signal:ctx.signal});},
+    handler:async(_p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').readQuota(ctx);},
    },
   );
  }

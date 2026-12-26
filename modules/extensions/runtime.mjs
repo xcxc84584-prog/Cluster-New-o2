@@ -168,6 +168,7 @@ export function createExtensionManager({
   globalInflight++;
   try{
    return await registry.dispatch(api,payload??{},{
+    actorId,
     moduleId:sessionObj.moduleId,
     version:sessionObj.version,
     sessionId:sessionObj.sessionId,
