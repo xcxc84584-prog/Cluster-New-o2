@@ -835,3 +835,21 @@ test('Hardening: reverse-dependency guard, cascade disable, rollback pendingPerm
   mgr.dispose();
  }
 });
+
+test('full permission overrides ordinary granted module policies, never grants APIs or skips explicit consent',async()=>{
+ let mode={enabled:false,revision:0},consents=0,reads=0;
+ const registry=createApiRegistry({actorId:'actor',getPermissionMode:async()=>mode,authorize:async()=>{consents++;return false}});
+ registerCoreExtensionApis(registry,{storageRead:async()=>{reads++;return {value:1}}});
+ registry.register({id:'ai.task.submit',version:'1.1.0',providerId:'core',component:'AI',operations:['X'],requiresConsent:true,defaultPolicy:'02',handler:async()=>{throw Error('MUST_NOT_SUBMIT')}});
+ await registry.setApiPolicy('storage.local.read','00');
+ const ctx={actorId:'actor',moduleId:'fixture.a',grantedApis:['storage.local.read','ai.task.submit']};
+ await assert.rejects(()=>registry.dispatch('storage.local.read',{key:'x'},ctx),{code:'PERMISSION_DENIED'});
+ mode={enabled:true,revision:1};
+ assert.equal((await registry.dispatch('storage.local.read',{key:'x'},ctx)).value,1);
+ await assert.rejects(()=>registry.dispatch('storage.local.read',{key:'x'},{...ctx,grantedApis:[]}),{code:'MODULE_PERMISSION_NOT_GRANTED'});
+ await assert.rejects(()=>registry.dispatch('ai.task.submit',{},ctx),{code:'PERMISSION_DENIED'});
+ assert.equal(consents,1);
+ mode={enabled:false,revision:2};
+ await assert.rejects(()=>registry.dispatch('storage.local.read',{key:'x'},ctx),{code:'PERMISSION_DENIED'});
+ assert.equal(reads,1);
+});

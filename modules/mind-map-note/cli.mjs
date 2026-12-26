@@ -24,10 +24,11 @@ export function createMindMapApi({actorId,registry}){
   const chat=async()=>chats||(chats=await openChatStore(actorId));
   const verify=async()=>{context.signal?.throwIfAborted();await context.verify();context.guard()};
   const lock=fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actorId,fn);
+  const accessPolicy=async resource=>{await verify();return context.fullPermission===true&&resource.startsWith('mindmap:')?{R:'A',W:'A',X:'A',D:'A'}:registry.get(resource);};
   const grant=async(resource,rights)=>{
-   const before=await registry.get(resource);
+   const before=await accessPolicy(resource);
    for(const right of rights){if(before[right]==='-')throw fail('RWXD_DENIED');if(before[right]==='Q'&&!await context.approve(right,resource))throw fail('RWXD_DENIED')}
-   return async()=>{await verify();const policy=await registry.get(resource);for(const right of rights)if(policy[right]!==before[right]||policy[right]==='-')throw fail('RWXD_DENIED')};
+   return async()=>{await verify();const policy=await accessPolicy(resource);for(const right of rights)if(policy[right]!==before[right]||policy[right]==='-')throw fail('RWXD_DENIED')};
   };
   async function graphFor(id){
    const row=await readProject(db,actorId,id);if(!row)throw fail('NOTE_NOT_FOUND');
@@ -41,7 +42,7 @@ export function createMindMapApi({actorId,registry}){
     const r=await listSlice(db,actorId,{anchor,limit:integer(a.limit,20,1,20)}),notes=[];
     // List only automatically readable notes. QUERY notes require targeting
     // their ID directly, otherwise enumeration could disclose their names.
-    for(const n of r.rows){await verify();if((await registry.get(noteResource(n.id))).R==='A')notes.push({id:n.id,name:n.name,revision:n.revision||0})}
+    for(const n of r.rows){await verify();if((await accessPolicy(noteResource(n.id))).R==='A')notes.push({id:n.id,name:n.name,revision:n.revision||0})}
     return {notes,next:r.more?JSON.stringify(r.anchor):null};
    }
    if(op==='permission.unify'){

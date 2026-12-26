@@ -348,11 +348,11 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       // or a job tick fails. DB00 remains independently scheduled.
       const tasks=[jobWork];
       if(syncEnabled)tasks.push(syncEngine.runTick({budgetMs:bounded(options.budgetMs,budgetCeiling),signal:joinedSignal(options.signal)}));
-      if(stateEnabled&&env.CHAT_DB02_ENABLED==='1')tasks.push(this.chatAiStore(options).sweep({},joinedSignal(options.signal)));
-      const work=tasks.length===1?jobWork:Promise.allSettled(tasks).then(([job,second,third])=>({
+      // Chat expiry/retention is independently scheduled by the Worker using
+      // the authoritative admin retention parameter; do not sweep again here.
+      const work=tasks.length===1?jobWork:Promise.allSettled(tasks).then(([job,second])=>({
         ...(job.status==='fulfilled'?job.value:idle('unknown')),
-        ...(syncEnabled?{sync:second?.status==='fulfilled'?second.value:{status:'unknown',lanes:[]}}:{}),
-        ...(stateEnabled&&env.CHAT_DB02_ENABLED==='1'?{chatSweep:(syncEnabled?third:second)?.status==='fulfilled'?(syncEnabled?third:second).value:{status:'unknown'}}:{})
+        ...(syncEnabled?{sync:second?.status==='fulfilled'?second.value:{status:'unknown',lanes:[]}}:{})
       }));
       scheduledTick=work;
       dataOperations.add(work);

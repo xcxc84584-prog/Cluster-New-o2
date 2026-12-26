@@ -1,7 +1,7 @@
 import {NATIVE_MERGE_ENABLED} from '../collab/native-merge.mjs';
 import {createFactorService} from '../collab/factor.mjs';
 import {parse,fail,UI_COMMANDS,commandFor,registeredCommandFor} from './registry.mjs';
-import {createPolicy} from './policy.mjs';
+import {createPolicy,fullModeDelegable} from './policy.mjs';
 import {parseArtifactCommand,mcpArtifactCatalog} from '../artifact/cli.mjs';
 import {parsePluginCommand} from '../plugin-core/gateway.mjs';
 import {createChatPlugins} from '../chat/plugin-host.mjs';
@@ -125,6 +125,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      safeAudit({...event('STARTED'),event_type:'COMMAND_APPROVED',category:'SECURITY',message:'Command approval accepted.',attributes:{source:'modules/command-core/index.mjs',decision}});
     }
     const authorizedRevision=snapshot.revision;
+    const fullPermission=snapshot.fullPermission===true&&fullModeDelegable(request.command);
     const guard=()=>{check();const s=policy.read();if(s.revision!==authorizedRevision||policy.effective(request.command,s)==='DENY'||(!approvedOnce&&!policy.allowed(request,s)))throw fail('POLICY_CHANGED');};
     guard();
     if(request.engine==='Extension'){
@@ -136,7 +137,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
      if(typeof mindMapApi!=='function')throw fail('MINDMAP_UNAVAILABLE');
      if(agentSession&&!claimedRemote)throw fail('MINDMAP_SESSION_REQUIRED');
      const verify=async()=>{guard();if(verifyRemote)await verifyRemote();guard()};
-     const result=await mindMapApi(request,{owner,guard,verify,approve:async(operation,resource)=>{
+     const result=await mindMapApi(request,{owner,guard,verify,fullPermission,approve:async(operation,resource)=>{
       await verify();const decision=await approve({kind:'resource',onceOnly:true,request:{...request,args:{resource}},operation,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});await verify();return decision==='once';
      },signal:task.controller.signal,markMutation(){mutating=true;task.mutation=true}});
      if(!mutating)await verify();return result;
@@ -212,13 +213,13 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
       treeId:chatAgent?.treeId||null,traceId:scopedAgent?chatAgent.traceId:request.args['trace-id']||chatAgent?.traceId||id,
       remoteTask,taskId:id,guard,approve,
       signal:task.controller.signal,onProgress,onPhase,
-      resolveWpsPermission:cmd=>{try{return policy.effective(cmd);}catch{return 'QUERY';}},
+      resolveWpsPermission:cmd=>{try{return policy.effective(cmd,{...policy.read(),fullPermission:false});}catch{return 'QUERY';}},
      });
      if(op==='execute'&&result?.mutating){mutating=true;task.mutation=true;}
      if(!mutating)guard();
      return result;
     }
-    const invoke=()=>linker.invoke(request,{actorId,catalogCompact:Boolean(chatAgent||owner===false&&!agentSession&&!remoteTask),policyRevision:authorizedRevision,chatAgent,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
+    const invoke=()=>linker.invoke(request,{actorId,catalogCompact:Boolean(chatAgent||owner===false&&!agentSession&&!remoteTask),policyRevision:authorizedRevision,fullPermission,chatAgent,progress:(phase,done,total)=>onProgress?.({phase,done,total,operationId:id}),guard,settings,verifyRemote,approve:async detail=>{
      guard();
      if(detail.kind!=='browser'){
       const choice=await approve({...detail,id,actorId,agentSession,request,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});guard();return choice==='once';

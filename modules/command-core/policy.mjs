@@ -5,12 +5,21 @@ const modes=['AUTO','QUERY','DENY'];
 const recognizedRule=id=>getAllNodes().includes(id)||isExtensionCommandId(id)||/^artifact(?: [a-z0-9_-]+){0,2}$/.test(id);
 const recognizedGrant=id=>Boolean(registeredCommandFor(id))||isExtensionCommandId(id)||/^artifact(?: [a-z0-9_-]+){2}$/.test(id);
 const explicitConsentAuto=id=>registeredCommandFor(id)?.requiresConsent===true;
+// Full mode is only discretionary. Explicit consent / owner-only / native
+// execution and credential workflows must retain their original policy.
+export function fullModeDelegable(id){
+ const spec=registeredCommandFor(canonical(id));
+ return Boolean(spec&&!spec.requiresConsent&&!spec.action?.startsWith('system.lps.')&&
+  !spec.action?.startsWith('runtime.')&&!spec.action?.startsWith('factor.')&&
+  !spec.action?.startsWith('remoteArtifact.')&&!spec.action?.startsWith('merge.')&&
+  !spec.action?.startsWith('agent.')&&!spec.action?.startsWith('mindmap.permission.'));
+}
 const validSettings=s=>s&&Object.keys(DEFAULTS).every(k=>Number.isInteger(s[k])&&s[k]>=1&&s[k]<=LIMITS[k]);
 export function createPolicy({storage,actorId}){
  const key='cluster-o2:commands:'+actorId;
  function read(){
   let raw;try{raw=storage.getItem(key);}catch{throw fail('POLICY_UNAVAILABLE');}
-  if(raw===null)return {schema:4,revision:0,rules:{},grants:[],consentAuto:[],settings:{...DEFAULTS}};
+  if(raw===null)return {schema:4,revision:0,fullPermission:false,rules:{},grants:[],consentAuto:[],settings:{...DEFAULTS}};
   try{
    const s=JSON.parse(raw);
    // V3 keys are remapped in memory, then atomically persisted on next policy edit.
@@ -23,6 +32,8 @@ export function createPolicy({storage,actorId}){
    }else if(s.schema!==4)throw Error();
    if(!Number.isSafeInteger(s.revision)||s.revision<0||!s.rules||Array.isArray(s.rules)||Object.entries(s.rules).some(([k,v])=>!recognizedRule(k)||!modes.includes(v))||!Array.isArray(s.grants)||s.grants.some(g=>!recognizedGrant(g.command)||typeof g.scope!=='string')||!validSettings(s.settings))throw Error();
    // Old leaf AUTO rules were ignored for consent commands. Never activate them on upgrade.
+   if(s.fullPermission===undefined)s.fullPermission=false;
+   if(typeof s.fullPermission!=='boolean')throw Error();
    if(s.consentAuto===undefined)s.consentAuto=[];
    if(!Array.isArray(s.consentAuto)||new Set(s.consentAuto).size!==s.consentAuto.length||s.consentAuto.some(id=>typeof id!=='string'||!explicitConsentAuto(id)||s.rules[id]!=='AUTO'))throw Error();
    return s;
@@ -31,6 +42,7 @@ export function createPolicy({storage,actorId}){
  function update(fn){const s=read();fn(s);s.revision++;try{storage.setItem(key,JSON.stringify(s));}catch{throw fail('POLICY_UNAVAILABLE');}return s;}
  function effective(id,s=read()){
   id=canonical(id);if(!getAllNodes().includes(id))throw fail('UNKNOWN_COMMAND');
+  if(s.fullPermission===true&&fullModeDelegable(id))return 'AUTO';
   const a=lineage(id).map(k=>s.rules[k]).filter(Boolean);
   if(a.includes('DENY'))return 'DENY';
   if(registeredCommandFor(id)?.engine==='Plugin'&&registeredCommandFor(id).requiresConsent)return 'QUERY';
@@ -55,5 +67,12 @@ export function createPolicy({storage,actorId}){
    }});
  }
  function settings(s){if(!validSettings(s))throw fail('INVALID_ARGUMENT');return update(v=>{v.settings={limitMiB:s.limitMiB,timeoutSec:s.timeoutSec};});}
- return Object.freeze({read,effective,allowed,setRule,grant,settings,key});
+ // Only the trusted settings UI writes this field under the same policy lock.
+ // Never rewrite grants, RWXD or command rules. Revision fences live operations.
+ function setFullPermission(enabled,expectedRevision){
+  if(typeof enabled!=='boolean')throw fail('INVALID_ARGUMENT');
+  const s=read();if(s.revision!==expectedRevision)throw fail('POLICY_CHANGED');
+  return s.fullPermission===enabled?s:update(v=>{if(v.revision!==expectedRevision)throw fail('POLICY_CHANGED');v.fullPermission=enabled;});
+ }
+ return Object.freeze({read,effective,allowed,setRule,grant,settings,setFullPermission,key});
 }

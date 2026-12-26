@@ -170,3 +170,34 @@ test('completion lost ACK and aborted handler do not fail or blindly retry the a
     assert.equal(g.calls.some(c=>c[0]==='fail'),false);
   }finally{clearTimeout(timer);release?.();}
 });
+
+test('DB02 cron sweeps once with freshly registered retention value even when DB00 or job scheduler fails',async t=>{
+ const calls=[],logs=[];
+ t.mock.method(console,'error',v=>logs.push(JSON.parse(v)));
+ t.mock.method(console,'warn',v=>logs.push(JSON.parse(v)));
+ let readFails=false,desired=3456789;
+ const state={revision:'1',values:{}};
+ const memory={
+  async read(){if(readFails)throw Error('private canary');return {
+   revision:state.revision, values:{'chat.ai.bg_task_retention_ms':{moduleId:'chat-ai',type:'duration',value:desired,modifiedAt:1}}
+  };},
+  async write(){throw Error('unexpected write');}
+ };
+ const plugin=()=>({
+  runScheduledTick:async()=>{calls.push('scheduler');throw Error('private failure');},
+  adminParameterStore:()=>memory,
+  chatAiStore:()=>({sweep:async({retentionMs})=>{calls.push(retentionMs);return {purged:0,quarantined:0};}})
+ });
+ const worker=makeWorker(()=>({agent:{sweep:async()=>{calls.push('old');throw Error('old failure');}}}),undefined,plugin);
+ const e={...env(),CHAT_DB02_ENABLED:'1',DATABASE_PLUGIN_STATE_ENABLED:'1'};
+ await assert.rejects(worker.scheduled({},e),/old failure/);
+ assert.deepEqual(calls,['old','scheduler',desired]);
+ calls.length=0;desired=9876543;
+ await worker.scheduled({}, {...e,O2_FLOW_KEY:undefined,DATABASE_PLUGIN_SCHEDULER_ENABLED:'0'});
+ assert.deepEqual(calls,[desired]); // auth not a background DB02 prerequisite; scheduler-disabled fallback retains.
+ calls.length=0;readFails=true;
+ await assert.rejects(worker.scheduled({},e),/old failure/);
+ assert.deepEqual(calls,['old','scheduler',2592000000]);
+ assert(logs.some(l=>l.event==='CHAT_DB02_SWEEP_RETENTION'&&l.retention==='maximum-safe'));
+ assert(!JSON.stringify(logs).includes('private'));
+});

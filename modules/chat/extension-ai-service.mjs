@@ -71,7 +71,24 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
     const response = await request({op:'quota', model:'web'}, signal);
     const json = await response.json();
     if (!response.ok) fail(json.error?.code || 'QUOTA_UNAVAILABLE');
+    if (!json.output || typeof json.output.configured !== 'boolean') fail('QUOTA_UNAVAILABLE');
     return json.output;
+  }
+
+  // "web" is the legacy alias for the server's configured model, never a
+  // BYOK profile. Concrete model IDs must be sent to the Worker for an
+  // authoritative check rather than racing a second, potentially stale
+  // catalog/quota lookup before submitting (or silently dropping the ID).
+  async function listModels(ctx) {
+    const quota = await readQuota(ctx);
+    return {models:quota.configured && typeof quota.modelId === 'string' && quota.modelId
+      ? [{id:'web', modelId:quota.modelId, provider:'openai'}] : []};
+  }
+
+  function concreteWebModel(modelId) {
+    if (modelId === undefined || modelId === 'web') return undefined;
+    if (typeof modelId !== 'string' || !modelId || modelId.length > 128) fail('MODULE_MODEL_NOT_CONFIGURED');
+    return modelId;
   }
 
   return Object.freeze({
@@ -82,12 +99,13 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
 
     async submitTask(payload, ctx) {
       requireModule(ctx);
-      if (payload.modelProfileRef || (payload.model && payload.model !== 'web')) fail('MODULE_MODEL_NOT_CONFIGURED');
+      if (payload.modelProfileRef !== undefined || (payload.model !== undefined && payload.model !== 'web')) fail('MODULE_MODEL_NOT_CONFIGURED');
       if (payload.documentMode === 'local') fail('AI_DOCUMENT_LOCAL_MODEL_UNAVAILABLE');
       if (payload.tools === true || payload.background === false) fail('CHAT_FOREGROUND_REQUIRED');
       if (!Array.isArray(payload.messages) || !payload.messages.length || payload.messages.length > 200 ||
           payload.messages.some(message => !message || !['user', 'assistant'].includes(message.role) ||
             typeof message.content !== 'string' || Object.keys(message).some(key => !['role', 'content'].includes(key)))) fail('INVALID_MESSAGES');
+      const modelId = concreteWebModel(payload.modelId);
       const {profileLevel} = payload;
       let messages = payload.messages;
       const selections = payload.documents;
@@ -105,6 +123,8 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
         for (const {documentId} of selections) documents.verify(documentId, ctx);
       }
       if (encoder.encode(JSON.stringify(messages)).length > MAX_REQUEST_BYTES) fail('AI_REQUEST_SIZE_LIMIT');
+      await ctx.revalidateAccess?.();
+      requireModule(ctx);
       const now = Date.now();
       for (const [id, binding] of tasks) {
         if (binding.expiresAt <= now) {
@@ -125,7 +145,7 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
       }
       const accepted = await transport.submitTask({
         taskId:binding.taskId, roomId:binding.roomId, requestId:binding.requestId,
-        idempotencyKey:binding.requestId, messages, profileLevel, model:'web', background:true,
+        idempotencyKey:binding.requestId, messages, profileLevel, model:'web', ...(modelId ? {modelId} : {}), background:true,
       }, ctx.signal);
       binding.accepted = true;
       return accepted;
@@ -159,20 +179,23 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
       }
       return {items};
     },
-    async listModels(ctx) {
-      const quota = await readQuota(ctx);
-      return {models:quota.configured ? [{id:'web', modelId:quota.modelId, provider:'openai'}] : []};
-    },
-    async modelCapabilities({modelId}, ctx) {
-      const {models} = await this.listModels(ctx);
+    listModels,
+    async modelCapabilities({modelId, providerId}, ctx) {
+      if (providerId !== undefined && providerId !== 'openai') fail('MODULE_MODEL_NOT_CONFIGURED');
+      const {models} = await listModels(ctx);
       if (!models.some(model => model.id === modelId || model.modelId === modelId)) fail('MODULE_MODEL_NOT_CONFIGURED');
       return {modelId, tools:false, exactTokenCount:null, stream:null};
     },
-    async verifyModel({model}, {signal}) {
-      if (model && model !== 'web') fail('MODULE_MODEL_NOT_CONFIGURED');
-      const response = await request({op:'verify', model:'web'}, signal);
+    async verifyModel({model, modelId}, ctx) {
+      if (model !== undefined && model !== 'web') fail('MODULE_MODEL_NOT_CONFIGURED');
+      if (typeof modelId !== 'string' || !modelId) fail('MODULE_MODEL_NOT_CONFIGURED');
+      const expected = concreteWebModel(modelId);
+      await ctx.revalidateAccess?.();
+      requireModule(ctx);
+      const response = await request({op:'verify', model:'web', ...(expected ? {modelId:expected} : {})}, ctx.signal);
       const json = await response.json();
       if (!response.ok) fail(json.error?.code || 'MODEL_VERIFY_FAILED');
+      if (!json.output?.modelId || (expected && json.output.modelId !== expected)) fail('MODEL_MISMATCH');
       return json.output;
     },
     resolveProfile({profileLevel}) {return resolveProfile(profileLevel || 'L0');},

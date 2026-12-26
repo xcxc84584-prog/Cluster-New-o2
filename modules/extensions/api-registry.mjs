@@ -133,7 +133,7 @@ const LOCALES=['zh','en','fr','ja','es','hi'];
  * Declarative, incrementally extensible API Registry (PRD-09..PRD-16).
  * New APIs register their contract + handler directly; no central switch/case.
  */
-export function createApiRegistry({storage=null,actorId='',audit=null,authorize=null,authorizer=null,defaultTimeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}={}){
+export function createApiRegistry({storage=null,actorId='',audit=null,authorize=null,authorizer=null,getPermissionMode=null,defaultTimeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}={}){
  const entries=new Map();
  const policies=new Map();
  const providerStates=new Map();
@@ -141,6 +141,18 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
  const operationLedger=new Map();
  let policyRevision=0;
  let liveAuthorizer=typeof authorizer==='function'?authorizer:null;
+ // Only trusted host snapshots, not sandbox payloads. Until resource grants
+ // exist, never broaden Chat-room APIs or cross-module service invocations.
+ const fullEligible=spec=>!spec.internalOnly&&!spec.requiresConsent&&(
+  spec.id==='extension.self.info'||spec.id.startsWith('ui.')||spec.id.startsWith('storage.local.')||
+  spec.id.startsWith('wps.command.')||spec.id==='service.registry.list'||
+  /^(ai\.task\.(status|events|result)|ai\.usage\.read|ai\.quota\.read|ai\.model\.(list|capabilities)|ai\.profile\.resolve)$/.test(spec.id));
+ async function readPermissionMode(){
+  if(typeof getPermissionMode!=='function')return {enabled:false,revision:0};
+  const value=await getPermissionMode();
+  if(typeof value?.enabled!=='boolean'||!Number.isSafeInteger(value.revision)||value.revision<0)throw extError('POLICY_UNAVAILABLE','Invalid host permission state');
+  return value;
+ }
 
  const notify=(event,detail)=>{for(const fn of listeners)try{fn(event,detail)}catch{}};
  const emitAudit=(eventType,status,apiId,ctx={},errorCode=null,durationMs=0,reasonCode=null)=>{
@@ -490,9 +502,13 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
     }
    }
   }
+  let modeSnapshot=null,authorizedPolicy=null;
   if(!ctx.internal){
+   modeSnapshot=await readPermissionMode();
    let policy;
-   if(storage&&typeof storage.getApiPolicy==='function'){
+   const full=modeSnapshot.enabled&&fullEligible(spec);
+   if(full)policy={R:'A',W:'A',X:'A',D:'A'};
+   if(!full&&storage&&typeof storage.getApiPolicy==='function'){
     try{
      const stored=await storage.getApiPolicy(actorId,apiId);
      if(stored?.policy){
@@ -507,13 +523,14 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
     }
    }
    if(!policy)policy=getEffectivePolicy(apiId);
+   authorizedPolicy=policy;
    for(const op of spec.operations){
     const mode=policy[op];
     if(mode==='-'){
      emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'PERMISSION_DENIED',performance.now()-started,'POLICY_DENIED');
      throw extError('PERMISSION_DENIED',`Permission ${op} denied for ${apiId}`);
     }
-    if(mode==='Q'&&!ctx.consentApproved){
+    if((mode==='Q'||spec.requiresConsent)&&!ctx.consentApproved){
      if(typeof authorize!=='function'){
       emitAudit('EXT_API_DENIED','DENIED',apiId,auditCtx,'CONSENT_REQUIRED',performance.now()-started,'CONSENT_REQUIRED');
       throw extError('CONSENT_REQUIRED',`User consent required for ${apiId} (${op})`);
@@ -558,12 +575,15 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
     if(current?.moduleInstallation!==auditCtx.moduleInstallation)
      throw extError('SESSION_REVOKED','Module installation changed');
    }
-   const stored=await storage?.getApiPolicy?.(actorId,apiId);
-   const policy=stored?.policy?toPolicyObject(stored.policy):getEffectivePolicy(apiId);
-   if(spec.operations.some(op=>policy[op]==='-'))throw extError('PERMISSION_DENIED','API permission revoked');
+   const currentMode=await readPermissionMode();
+   if(currentMode.revision!==modeSnapshot.revision||currentMode.enabled!==modeSnapshot.enabled)throw extError('POLICY_CHANGED','Host permission mode changed');
+   const full=currentMode.enabled&&fullEligible(spec);
+   const stored=full?null:await storage?.getApiPolicy?.(actorId,apiId);
+   const policy=full?{R:'A',W:'A',X:'A',D:'A'}:stored?.policy?toPolicyObject(stored.policy):getEffectivePolicy(apiId);
+   if(spec.operations.some(op=>policy[op]==='-'||policy[op]!==authorizedPolicy[op]))throw extError('PERMISSION_DENIED','API permission revoked');
    controller.signal.throwIfAborted();
   };
-  const handlerPromise=Promise.resolve().then(()=>spec.handler(payload,{...auditCtx,signal:controller.signal,apiId,revalidateAccess}));
+  const handlerPromise=Promise.resolve().then(async()=>{await revalidateAccess();return spec.handler(payload,{...auditCtx,signal:controller.signal,apiId,revalidateAccess});});
   handlerPromise.then(res=>{
    if(timedOut&&isMutating){
     recordLedger(ledgerKey,{status:'LATE_COMMITTED',outcome:'LATE_COMMITTED',result:res,updatedAt:Date.now()});

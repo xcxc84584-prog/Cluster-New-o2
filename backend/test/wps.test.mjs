@@ -195,3 +195,27 @@ test('mounted Markdown DELETE validates content hash even when size and timestam
  assert.equal((await f.core.execute(base+hash)).status,'SUCCESS');
  assert.equal(f.exists,false);
 });
+
+test('full-permission mode skips discretionary command and mounted RWXD only, restores rules and fences commit',async()=>{
+ const f=fixture(),cmd='wps file read --resource root --path test.txt';
+ const p=createPolicy({storage:f.store,actorId:'actor'});
+ assert.equal(p.read().fullPermission,false);
+ await f.core.setRule('wps','DENY',true);f.rights(policy('-'));
+ const old=p.read();assert.equal((await f.core.execute(cmd)).error,'COMMAND_DENIED');
+ p.setFullPermission(true,old.revision);
+ assert.deepEqual(p.read().rules,old.rules);
+ assert.equal((await f.core.execute(cmd)).result.text,'hello');
+ assert.equal(f.requests.length,0);
+ f.native('prompt');assert.equal((await f.core.execute(cmd)).error,'BROWSER_PERMISSION_REQUIRED');
+ f.native('granted');assert.equal((await f.core.execute('wps file read --resource missing')).error,'MOUNT_LOST');
+ assert.equal(p.effective('wps collab runtime create'),'DENY');
+ const other=createPolicy({storage:f.store,actorId:'other'});
+ assert.equal(other.read().fullPermission,false);
+ f.beforeWrite(()=>p.setFullPermission(false,p.read().revision));
+ const write=await f.core.execute('wps file write --resource root --path test.txt --data changed');
+ assert.notEqual(write.status,'SUCCESS');assert.equal(f.body,'hello');assert.equal(f.abort,1);
+ assert.equal(p.read().fullPermission,false);
+ assert.equal((await f.core.execute(cmd)).error,'COMMAND_DENIED');
+ assert.deepEqual(p.read().rules,old.rules);
+ assert.throws(()=>p.setFullPermission(true,old.revision),{code:'POLICY_CHANGED'});
+});
