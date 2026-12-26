@@ -498,6 +498,14 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
  }
  return err('INVALID_REQUEST',400);
 }
+// A metric is optional, but once dispatched its database permit must be
+// settled. Keep the bounded repository promise alive even if the stream
+// consumer disconnects, and await it before sending the final result.
+async function finishProviderObservation(env, options, observation) {
+ const pending=recordChatProviderObservation(env,observation);
+ if(typeof options.waitUntil==='function'){try{options.waitUntil(pending);}catch{/* still await on the response path */}}
+ await pending;
+}
 async function runChatRoute(request,env,db,options={},lease){
  const {fetcher=fetch,onCollabRoundSettled=null,onCollabModelSubmitted=null,onCollabBudgetRequired=null,onCollabImageSubmitted=null,onCollabImageSettled=null}=options;
  let collabBudget=options.collabBudget??null;
@@ -750,7 +758,7 @@ async function runChatRoute(request,env,db,options={},lease){
     capabilities.responsesApi=probeSig.aborted||e?.name==='TimeoutError'?'MODEL_CONNECTION_TIMEOUT':'MODEL_CONNECTION_FAILED';
    }
   }
-  recordChatProviderObservation(env,{serviceId:'openai.verify',ok:true,catalogs:options.adminCatalogs,repository:repo});
+  await finishProviderObservation(env,options,{serviceId:'openai.verify',ok:true,catalogs:options.adminCatalogs,repository:repo});
   await audit('SUCCESS',null,r.status);return json({modelId:model,quota,capabilities});
  }
  if(body.op!=='stream'||!uuid.test(body.requestId||'')||typeof body.tools!=='boolean')return err('INVALID_REQUEST');
@@ -1065,12 +1073,13 @@ async function runChatRoute(request,env,db,options={},lease){
    const next=calls.length?await digest(JSON.stringify([...contexts,items])):null;
    if(!await finish(calls.length?'READY':'COMPLETE',{calls:calls.length,next,usage,actual})){await sendError('UNKNOWN_OUTCOME','UNKNOWN_OUTCOME',usage,actual);return}
   }catch{await sendError('CHAT_STORAGE_UNAVAILABLE','UNKNOWN_OUTCOME',usage,actual);return}
+  await finishProviderObservation(env,options,{serviceId:'openai.responses',ok:true,latencyMs:performance.now()-modelRequestStarted,catalogs:options.adminCatalogs,repository:repo});
   const tool_calls=calls.map((i,index)=>({index,id:i.call_id,type:'function',function:{name:i.name,arguments:i.arguments}}));
   const receipt=inlineSearchReceipt('SUCCESS');if(receipt)emit(controller,{networkSearchUsage:receipt});
   const nativeWeb=normalizeOpenAiNativeOutput(r.output||[],{provider:'openai'});
   const hasNativeWeb=nativeWeb.web_search_calls>0||nativeWeb.citations.length>0||nativeWeb.sources.length>0;
   emit(controller,{model:r.model||model,choices:[{delta:tool_calls.length?{tool_calls}:{},finish_reason:tool_calls.length?'tool_calls':'stop'}],...(tool_calls.length?{providerItems:items}:{}),...(hasNativeWeb?{nativeWebSearch:{...nativeWeb,cost_estimate:null,billing_unit:'search_call'}}:{})});
-  recordChatProviderObservation(env,{serviceId:'openai.responses',ok:true,latencyMs:performance.now()-modelRequestStarted,catalogs:options.adminCatalogs,repository:repo});
+
   await audit('SUCCESS',null,response.status,admission.recoveredUnknown>0?{stage:'ADMISSION',admission_schema_version:admission.admissionVersion,recovered_unknown:admission.recoveredUnknown}:null);controller.enqueue(encoder.encode('data: [DONE]\n\n'));
  }});
  // A downstream disconnect does not guarantee TransformStream.flush runs.
