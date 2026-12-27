@@ -1,6 +1,7 @@
 // PDF.js is pinned and served locally. Palette affects display only, not the Blob.
 import {createDocumentIndex} from './document-index.mjs';
 import {createPdfMemoryManager} from './pdf-memory.mjs';
+import {createViewerReadSession} from './viewer-shell.mjs';
 import {viewerZoom} from "./viewer-zoom.mjs";
 import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 export const isPdfFile=f=>/\.pdf$/i.test(f?.name||'')&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=STORAGE_POLICY.attachmentUploadBytes;
@@ -46,7 +47,7 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
  for(const [k,i] of [['settings',0],['download',1],['close',2],['prev',3],['next',4]]){
   const image=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');image.setAttribute('viewBox','0 0 24 24');image.setAttribute('aria-hidden','true');p.setAttribute('d',glyphs[i]);image.append(p);e(k).append(image);
  }
- let lang=language,doc,task,lib,file,generation=0,observer,resizeObserver,searchSeq=0,searchTimer,scrollFrame,rows=[],active=1,visible=new Set(),rendering=false,matches=[],matchIndex=-1,layoutWidth=0;
+ let lang=language,doc,task,lib,file,sourceSession,pendingLoad,generation=0,observer,resizeObserver,searchSeq=0,searchTimer,scrollFrame,rows=[],active=1,visible=new Set(),rendering=false,matches=[],matchIndex=-1,layoutWidth=0;
  let palette=false;try{palette=localStorage.getItem('cluster-pdf-palette')==='true'}catch{}
  e('palette').checked=palette;
  const t=i=>(messages[lang]||messages.en)[i];
@@ -59,9 +60,9 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
  function jump(n){if(!Number.isInteger(n)||n<1||n>rows.length)return;setPage(n);if(document.activeElement!==e('page'))e('page').value=String(n);rows[n-1].el.scrollIntoView({block:'start',behavior:'instant'});}
  e('page').oninput=()=>jump(Number(e('page').value));e('page').onblur=()=>{e('page').value=String(active)};
  function release(row){memory.release(row);row.blocked=false;row.job?.cancel();row.textLayer?.cancel();row.job=null;row.textLayer=null;if(row.canvas){row.canvas.width=row.canvas.height=0;row.canvas=null}row.el.replaceChildren();row.surface=null;row.done=false;}
- function clear(){searchCancel?.abort();documentIndex=null;pinching=false;zoom.reset();clearTimeout(zoomTimer);renderScale=1;generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
+ function clear(){pendingLoad?.abort();pendingLoad=null;sourceSession?.close();sourceSession=null;searchCancel?.abort();documentIndex=null;pinching=false;zoom.reset();clearTimeout(zoomTimer);renderScale=1;generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
  function close(){clear();if(dialog.open)dialog.close();}
- e('close').onclick=close;dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
+ e('close').onclick=close;dialog.addEventListener('close',()=>{if(!dialog.open&&file)clear()});dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
  e('download').onclick=()=>{if(file)Promise.resolve(download(file)).catch(()=>e('status').textContent=t(9))};
  function scroll(){cancelAnimationFrame(scrollFrame);scrollFrame=requestAnimationFrame(()=>{const mid=reader.getBoundingClientRect().top+reader.clientHeight*.4;let lo=0,hi=rows.length-1;while(lo<hi){const m=(lo+hi)>>1;if(rows[m].el.getBoundingClientRect().bottom<mid)lo=m+1;else hi=m}if(rows.length&&lo+1!==active){setPage(lo+1);for(const row of visible)row.blocked=false;void pump()}})}
  reader.addEventListener('scroll',scroll,{passive:true});
@@ -116,16 +117,33 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    }
   }finally{rendering=false;if(doc&&[...visible].some(r=>!r.done&&!r.failed&&!r.blocked))void pump()}
  }
- async function open(descriptor){
+ async function open(descriptor,{alive=()=>true,signal}={}){
+  const cancelled={status:'CANCELLED'};
+  if(!alive()||signal?.aborted)return cancelled;
   clear();file=descriptor;const token=generation;e('name').textContent=file.name;e('size').textContent=(file.size/1024).toFixed(1)+' KiB';e('page').value='1';e('total').textContent='/ —';e('query').value='';e('count').textContent='';e('status').textContent=t(8);e('panel').hidden=true;active=1;dialog.showModal();updatePalette();
+  const current=()=>token===generation&&dialog.open&&alive()&&!signal?.aborted;
+  const abort=()=>{if(token===generation)close();};
+  signal?.addEventListener('abort',abort,{once:true});
+  function cancelLoad(){abort();return cancelled;}
+  // PDF.js destroy() does not always settle the original loading promise
+  // when a custom range transport rejects. Own the lifecycle independently.
+  const load=new AbortController();pendingLoad=load;
+  let rejectLoad;
+  const interrupted=new Promise((_,reject)=>{rejectLoad=reject;});
+  void interrupted.catch(()=>{});
+  const onInterrupted=()=>rejectLoad(Error('VIEWER_SESSION_CLOSED'));
+  load.signal.addEventListener('abort',onInterrupted,{once:true});
+  const timer=setTimeout(()=>rejectLoad(Error('PDF_OPEN_TIMEOUT')),RENDER_POLICY.pdfOpenTimeoutMs);
+  const wait=value=>Promise.race([value,interrupted]);
   try{
    const range=getRange?.(descriptor);
-   const [loaded,blob]=await Promise.all([engine(),range?null:getBlob(descriptor)]);if(token!==generation)return;lib=loaded;
-   const read=range??(async(begin,end)=>new Uint8Array(await blob.slice(begin,end).arrayBuffer()));
+   const [loaded,blob]=await wait(Promise.all([engine(),range?null:getBlob(descriptor)]));if(!current())return cancelLoad();lib=loaded;
+   sourceSession=createViewerReadSession(descriptor.size,range??(async(begin,end)=>new Uint8Array(await blob.slice(begin,end).arrayBuffer())),{alive:()=>dialog.open&&alive()});
+   const {read}=sourceSession;
    const dir=new URL('../pdfjs/',import.meta.url).href;lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
-   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){Promise.resolve().then(()=>read(begin,end)).then(b=>{if(b.byteLength!==end-begin)throw Error('PDF_RANGE_SIZE');if(token===generation)this.onDataRange(begin,b)}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(descriptor.size,new Uint8Array(0),false);
+   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){Promise.resolve().then(()=>read(begin,end)).then(b=>{if(token===generation)this.onDataRange(begin,b)}).catch(error=>{if(token===generation){rejectLoad(error);e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(descriptor.size,new Uint8Array(0),false);
    task=lib.getDocument({range:transport,disableStream:true,disableAutoFetch:true,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/',wasmUrl:dir+'wasm/',iccUrl:dir+'iccs/'});
-   const pdf=await task.promise;if(token!==generation)return;doc=pdf;const first=await doc.getPage(1);if(token!==generation)return;const v=first.getViewport({scale:1});first.cleanup();
+   const pdf=await wait(task.promise);if(!current())return cancelLoad();doc=pdf;const first=await wait(doc.getPage(1));if(!current()){first.cleanup();return cancelLoad();}const v=first.getViewport({scale:1});first.cleanup();
    let persist;try{persist=indexStore?.()}catch{}
    documentIndex=createDocumentIndex({size:descriptor.size,read,store:persist,adapter:{id:'pdf',count:pdf.numPages,async text(n,signal){
     const page=await pdf.getPage(n);try{
@@ -138,7 +156,15 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    pages.append(fragment);e('total').textContent='/ '+doc.numPages;e('status').textContent='';
    const lookup=new Map(rows.map(r=>[r.el,r]));observer=new IntersectionObserver(entries=>{for(const entry of entries){const row=lookup.get(entry.target);if(entry.isIntersecting)visible.add(row);else{visible.delete(row);release(row)}}for(const row of visible)row.blocked=false;void pump()},{root:reader,rootMargin:memory.profile.marginPx+'px 0px'});for(const row of rows)observer.observe(row.el);
    layoutWidth=reader.clientWidth;resizeObserver=new ResizeObserver(()=>{if(reader.clientWidth===layoutWidth)return;layoutWidth=reader.clientWidth;refreshVisible()});resizeObserver.observe(reader);reader.scrollTo(0,0);
-  }catch{if(token===generation)e('status').textContent=t(9)}
+   return {status:'READY'};
+  }catch{
+   if(!current())return cancelLoad();
+   clear();
+   // Keep the interactive error row and the original download available.
+   file=descriptor;
+   e('status').textContent=t(9);
+   return {status:'FAILED'};
+  }finally{clearTimeout(timer);load.signal.removeEventListener('abort',onInterrupted);if(pendingLoad===load)pendingLoad=null;signal?.removeEventListener('abort',abort)}
  }
  function next(delta){if(!matches.length){jump(active+delta);return}matchIndex=(matchIndex+delta+matches.length)%matches.length;jump(matches[matchIndex]);e('count').textContent=(matchIndex+1)+'/'+matches.length}
  e('prev').onclick=()=>next(-1);e('next').onclick=()=>next(1);
@@ -155,5 +181,5 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    }catch{if(seq===searchSeq&&!signal.aborted)e('count').textContent=t(9)}
   },250);
  };
- localize();return {open,close,setLanguage:localize,dispose(){close();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
+ localize();return {open,close,getDialog:()=>dialog,setLanguage:localize,dispose(){close();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
 }

@@ -64,6 +64,7 @@ def main():
                         description: i === 0 ? 'Alpha search keyword' : `Local command entry #${i+1}`,
                         permission: i % 3 === 0 ? 'AUTO' : i % 3 === 1 ? 'QUERY' : 'DENY',
                         inherited_from: 'wps file read',
+                        ...(i===1?{executable:'node',fixed_args:['-v'],arg_schema:{}}:{}),
                         registered_at: new Date().toISOString(),
                         registered_by: actorKey,
                         revision: 1,
@@ -235,6 +236,28 @@ def main():
                 expect(pair_dlg).to_be_hidden()
                 expect(device_row.locator(".lps-device-badge")).to_have_text("在線")
                 assert abs(mcp_card.bounding_box()["y"] - mcp_top) <= 1
+
+                # Existing permission dialog: owner reviews exact definition and
+                # selects an already paired device before authorizing a command.
+                page.locator('#lpsHost .wps-tabs button[data-tab="commands"]').click()
+                page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode').click()
+                expect(perm_dialog.locator('[data-id="relayDefinition"]')).to_contain_text('"executable": "node"')
+                selector = perm_dialog.locator('[data-id="relayDevice"]')
+                expect(selector.locator('option')).to_have_count(2)
+                selector.select_option(index=1)
+                expect(perm_dialog.locator('[data-id="relayEnroll"]')).to_be_enabled()
+                device_id = selector.input_value()
+                perm_dialog.locator('[data-id="relayEnroll"]').click()
+                expect(perm_dialog).to_be_hidden()
+                authority = page.evaluate("""async deviceId => (await (await fetch('/api/v1/lps',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'authority.get',device_id:deviceId,command_id:'root_cmd_02'})})).json()).output""", device_id)
+                assert authority["permission"] == "QUERY" and authority["revision"] == 1 and "definition_cipher" not in authority
+                page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode').click()
+                perm_dialog.get_by_role("button", name="DENY").click()
+                perm_dialog.locator('[data-id="permSave"]').click()
+                expect(page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode')).to_have_text("DENY")
+                denied = page.evaluate("""async deviceId => (await (await fetch('/api/v1/lps',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'authority.get',device_id:deviceId,command_id:'root_cmd_02'})})).json()).output""", device_id)
+                assert denied["permission"] == "DENY" and denied["generation"] != authority["generation"]
+                page.locator('#lpsHost .wps-tabs button[data-tab="settings"]').click()
 
                 # V10 layout check (PRD-41) across 375px, 768px, 1280px with 6 devices scrolling independently.
                 for idx in range(5):

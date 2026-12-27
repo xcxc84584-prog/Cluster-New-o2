@@ -176,8 +176,8 @@ export async function mountPermissionPanel(host,{registry,mounts,language=0,pick
      const openable=typeof openFile==='function'&&r.kind==='file'&&r.state==='granted'&&(!canOpenFile||canOpenFile(r));
      if(openable){
       n.label.setAttribute('role','button');n.label.tabIndex=0;n.label.style.cursor='pointer';
-      n.label.onclick=()=>{if(!busy)void openFile(n.data);};
-      n.label.onkeydown=e=>{if(!busy&&(e.key==='Enter'||e.key===' ')){e.preventDefault();void openFile(n.data);}};
+      n.label.onclick=()=>{if(!busy)void run(()=>openFile(n.data));};
+      n.label.onkeydown=e=>{if(!busy&&(e.key==='Enter'||e.key===' ')){e.preventDefault();void run(()=>openFile(n.data));}};
      }else if(n.label.hasAttribute('role')){
       n.label.removeAttribute('role');n.label.removeAttribute('tabindex');n.label.style.cursor='';
       n.label.onclick=null;n.label.onkeydown=null;

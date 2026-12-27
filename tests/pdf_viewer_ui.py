@@ -164,6 +164,29 @@ def main():
         expect(page.locator('[data-p=count]')).to_have_text('1/1')
         page.locator('[data-p=close]').click()
         expect(page.locator('.pdfv')).not_to_be_visible()
+        outcomes = page.evaluate('''async () => {
+          const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
+          const file={name:'broken.pdf',size:64};
+          const openOnce=async options=>{
+            const reader=createPdfViewer({...options,download:async()=>{}});
+            try{return (await reader.open(file)).status;}
+            finally{reader.dispose();}
+          };
+          const broken=await openOnce({getBlob:async()=>new Blob([new Uint8Array(64)])});
+          const denied=await openOnce({getRange:()=>async()=>{throw Error('READ_DENIED')}});
+          const engine=await openOnce({getBlob:async()=>new Blob(),engine:async()=>{throw Error('ENGINE_FAILED')}});
+          const controller=new AbortController();
+          const delayed=Promise.withResolvers();
+          const reader=createPdfViewer({getBlob:async()=>new Blob(),engine:()=>delayed.promise,download:async()=>{}});
+          const pending=reader.open(file,{signal:controller.signal});
+          controller.abort();
+          // Abort must settle even if the engine never resolves.
+          const closed=(await pending).status;
+          const open=reader.getDialog().open;
+          reader.dispose();
+          return {broken,denied,engine,closed,open};
+        }''')
+        assert outcomes == {'broken':'FAILED','denied':'FAILED','engine':'FAILED','closed':'CANCELLED','open':False}
         repair = page.evaluate('''async ([bad,fixed,joined])=>{
           const {analyzePdf}=await import('/assets/chat/pdf-analysis.mjs');
           const {assessPdfRepair}=await import('/assets/artifact/pdf-quality.mjs');

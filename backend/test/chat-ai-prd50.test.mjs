@@ -532,8 +532,11 @@ test('S5: /database catalogs register OpenAI/Cloudflare/Google without duplicate
   ensureChatAdminCatalogs(fakeEnv, catalogs); // idempotent second call
   const providers = catalogs.providers.listProviders();
   const ids = providers.map(p => p.id);
-  assert.deepEqual(ids.sort(), ['browser-native', 'cloudflare', 'cluster-db-gateway', 'google', 'openai']);
+  assert.deepEqual(ids.sort(), ['browser-native', 'cloudflare', 'cluster-db-gateway', 'google', 'openai', 'windows-native']);
   assert.equal(ids.includes('neon'), false);
+  assert.equal(catalogs.providers.getService('cluster.lps_relay').status,'UNCONFIGURED');
+  assert.equal(catalogs.providers.getService('cluster.lps_relay').metadata.authority,'OWNER_STORE_UNVERIFIED');
+  assert.equal(catalogs.providers.getService('windows.powershell').status,'UNKNOWN');
   // Before observation, metrics are null (not fabricated 0).
   const oa = providers.find(p => p.id === 'openai');
   assert.equal(oa.metrics[0].value, null);

@@ -670,7 +670,7 @@ test('T23: PostgreSQL 16 DB022/DB023 repair migrations, round admission, idempot
    await a.query(sql001);
    await a.query(sql001);
   });
-  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','008_chat_quota.sql','009_ai_profile.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','021_collab_renewable_time.sql','022_collab_repair.sql','023_chat_round_admission.sql']){
+  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','008_chat_quota.sql','009_ai_profile.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','021_collab_renewable_time.sql','022_collab_repair.sql','023_chat_round_admission.sql','024_lps_command_authority.sql']){
    const sql=fs.readFileSync(path.join(rootDir,'db',p),'utf8');
    await a.query(sql);
    await a.query(sql); // idempotency check

@@ -144,10 +144,11 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
  let liveAuthorizer=typeof authorizer==='function'?authorizer:null;
  // Only trusted host snapshots, not sandbox payloads. Until resource grants
  // exist, never broaden Chat-room APIs or cross-module service invocations.
- const fullEligible=spec=>!spec.internalOnly&&!spec.requiresConsent&&(
+ const viewerFileApis=new Set(['viewer.open','viewer.edit','viewer.close']);
+ const fullEligible=spec=>!spec.internalOnly&&(viewerFileApis.has(spec.id)||!spec.requiresConsent&&(
   spec.id==='extension.self.info'||spec.id.startsWith('ui.')||spec.id.startsWith('storage.local.')||
   spec.id.startsWith('wps.command.')||spec.id==='service.registry.list'||
-  /^(ai\.task\.(status|events|result)|ai\.usage\.read|ai\.quota\.read|ai\.model\.(list|capabilities)|ai\.profile\.resolve)$/.test(spec.id));
+  /^(ai\.task\.(status|events|result)|ai\.usage\.read|ai\.quota\.read|ai\.model\.(list|capabilities)|ai\.profile\.resolve)$/.test(spec.id)));
  async function readPermissionMode(){
   if(typeof getPermissionMode!=='function')return {enabled:false,revision:0};
   const value=await getPermissionMode();
@@ -584,7 +585,7 @@ export function createApiRegistry({storage=null,actorId='',audit=null,authorize=
    if(spec.operations.some(op=>policy[op]==='-'||policy[op]!==authorizedPolicy[op]))throw extError('PERMISSION_DENIED','API permission revoked');
    controller.signal.throwIfAborted();
   };
-  const handlerPromise=Promise.resolve().then(async()=>{await revalidateAccess();return spec.handler(payload,{...auditCtx,signal:controller.signal,apiId,revalidateAccess});});
+  const handlerPromise=Promise.resolve().then(async()=>{await revalidateAccess();return spec.handler(payload,{...auditCtx,signal:controller.signal,apiId,revalidateAccess,fullPermission:modeSnapshot?.enabled===true&&fullEligible(spec)});});
   handlerPromise.then(res=>{
    if(timedOut&&isMutating){
     recordLedger(ledgerKey,{status:'LATE_COMMITTED',outcome:'LATE_COMMITTED',result:res,updatedAt:Date.now()});
@@ -661,7 +662,30 @@ const d=(zh,en,fr,ja,es,hi)=>({zh,en,fr,ja,es,hi});
  * Registers V1 minimal core APIs plus reserved future extension stubs (PRD-16).
  */
 export function registerCoreExtensionApis(registry,adapters={}){
+ const viewerSpec=(id,operations,description,inputSchema,outputSchema)=>{
+  const resourceAccess=id==='viewer.open'||id==='viewer.edit';
+  return {
+   id,component:'Viewer',version:'1.0.0',operations,description,inputSchema,outputSchema,
+   defaultPolicy:resourceAccess?'00':operations[0]==='R'?'08':'02',
+   requiresConsent:resourceAccess,
+   handler:async(payload,ctx)=>{
+    if(!adapters.viewer)throw extError('PROVIDER_UNAVAILABLE','Viewer host unavailable');
+    return adapters.viewer(id,payload,ctx);
+   },
+  };
+ };
+ const text={type:'string',minLength:1,maxLength:1024};
+ const short={type:'string',minLength:1,maxLength:64};
+ const object=(required,properties)=>({type:'object',required,properties,additionalProperties:false});
+ const viewerDescriptor=object(['id','editable'],{id:short,editable:{type:'boolean'}});
+ const opened=object(['sessionId','viewerId','editable'],{sessionId:short,viewerId:short,editable:{type:'boolean'}});
  const specs=[
+  viewerSpec('viewer.list',['R'],d('列出內建檢視器','List built-in viewers','Lister les visionneuses intégrées','内蔵ビューアを一覧表示','Listar visores integrados','अंतर्निहित व्यूअर की सूची'),object([],{}),object(['viewers'],{viewers:{type:'array',items:viewerDescriptor}})),
+  viewerSpec('viewer.resolve',['R'],d('依檔案資訊判定檢視器','Resolve a viewer from file metadata','Choisir une visionneuse selon les métadonnées','ファイル情報からビューアを選択','Elegir visor según los metadatos','फ़ाइल जानकारी से व्यूअर चुनें'),object(['name','size'],{name:text,size:{type:'integer',minimum:0,maximum:Number.MAX_SAFE_INTEGER}}),object(['viewer'],{viewer:{type:['object','null'],required:viewerDescriptor.required,properties:viewerDescriptor.properties,additionalProperties:false}})),
+  viewerSpec('viewer.capabilities',['R'],d('查詢檢視器能力','Get viewer capabilities','Consulter les capacités de la visionneuse','ビューアの機能を取得','Consultar capacidades del visor','व्यूअर की क्षमताएँ देखें'),object(['viewerId'],{viewerId:short}),viewerDescriptor),
+  viewerSpec('viewer.open',['R'],d('開啟掛載文件的唯讀檢視器','Open a mounted file in a read-only viewer','Ouvrir un fichier monté en lecture seule','マウント済みファイルを読み取り専用で開く','Abrir un archivo montado en modo de solo lectura','माउंट की गई फ़ाइल केवल पढ़ने के लिए खोलें'),object(['resourceId'],{resourceId:text}),opened),
+  viewerSpec('viewer.edit',['W'],d('開啟掛載文字文件編輯器','Open the editor for a mounted text file','Ouvrir un fichier texte monté dans l’éditeur','マウント済みテキストを編集する','Editar un archivo de texto montado','माउंट की गई टेक्स्ट फ़ाइल संपादित करें'),object(['resourceId'],{resourceId:text}),opened),
+  viewerSpec('viewer.close',['X'],d('關閉本模組的檢視器工作階段','Close this module’s viewer session','Fermer la session de visionneuse du module','このモジュールのビューアを閉じる','Cerrar la sesión del visor del módulo','इस मॉड्यूल का व्यूअर सत्र बंद करें'),object(['sessionId'],{sessionId:short}),object(['closed'],{closed:{type:'boolean'}})),
   {
    id:'extension.self.info',version:'1.0.0',component:'UI',operations:['R'],defaultPolicy:'08',
    description:d('讀取目前模組基本資訊與狀態','Read current module metadata and status','Lire les informations du module courant','現在のモジュール情報を取得','Leer información del módulo actual','वर्तमान मॉड्यूल जानकारी पढ़ें'),

@@ -1,6 +1,6 @@
 import {prepareTextMerge} from '../collab/native-merge.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
-import {COMMANDS,UI_COMMANDS,getExtensionCommands,commandFor,usage,fail} from '../command-core/registry.mjs';
+import {COMMANDS,UI_COMMANDS,getExtensionCommands,canonical,commandFor,usage,fail} from '../command-core/registry.mjs';
 import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
 import {resumeMarkdownWrite} from '../md/write-journal.mjs';
 import {scan,route,digest,readMountedSnapshot} from '../stream/core.mjs';
@@ -42,10 +42,11 @@ export function createWps({permissions,mounts,mergeStore,execution}){
      ...(['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
      ...(c.id.startsWith('wps collab remote-')?{mcpClaimOnly:true,requiresConsent:true}:{}),
      ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{}),
+     ...(c.engine==='Extension'?{displayPath:c.displayPath,runtime:'BROWSER_HOST_REQUIRED',mcpSupported:false,requiresConsent:c.requiresConsent,rwxd:c.rwxd,required:c.required,optional:c.optional,description:c.description}:{}),
      ...(c.engine==='Plugin'?{commandId:c.commandId,plugin:c.plugin,capability:c.capability,requiresProvider:c.requiresProvider,asyncPhase:c.asyncPhase,rwxd:c.rwxd,requiresConsent:c.requiresConsent,sources:c.sources,mcpSupported:c.sources.mcp,required:c.required,optional:c.optional,description:c.description}:{}),
      ...(c.id.startsWith('artifact ')?{mcpSupported:true,via:'wps collab remote-artifact '+(catalogLeaf(c.id)??'run'),roomScoped:true,...(catalogLeaf(c.id)==='template-read'?{accountScoped:true,mountedTemplateAccess:false}:{})}:{})
     }));
-    const root=args.root?.trim().toLowerCase(),query=args.query?.trim().toLowerCase();
+    const root=canonical(args.root?.trim().toLowerCase()),query=args.query?.trim().toLowerCase();
     if(root&&root.length>120||query&&query.length>256)throw fail('INVALID_ARGUMENT');
     const filtered=commands.filter(c=>(!root||c.command.toLowerCase()===root||c.command.toLowerCase().startsWith(root+' '))&&(!query||[c.command,c.usage,...Object.values(c.description||{})].some(v=>v.toLowerCase().includes(query))));
     const paging=args.offset!==undefined||args.limit!==undefined||Boolean(root||query);
@@ -54,12 +55,13 @@ export function createWps({permissions,mounts,mergeStore,execution}){
     if(!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1&&paging||paging&&limit>100)throw fail('INVALID_ARGUMENT');
     const selected=filtered.slice(offset,offset+limit);
     const scopeTag=scopedCaps?'agent:'+[...scopedCaps].sort().join(''):'full';
-    const catalogRevision='cat-v1:'+String(context.policyRevision??0)+':'+scopeTag+':'+commands.length;
-    const roots=compact?[...new Set(commands.map(c=>c.command.split(' ',2).join(' ')))]:undefined;
+    const extensionRevision=digest(bytes.encode(JSON.stringify(commands.filter(c=>c.runtime==='BROWSER_HOST_REQUIRED'))));
+    const catalogRevision='cat-v1:'+String(context.policyRevision??0)+':'+scopeTag+':'+commands.length+':'+extensionRevision;
+    const roots=compact?[...new Set(commands.map(c=>(c.displayPath??c.command).split(' ',2).join(' ')))]:undefined;
     // AI sees a minimal discovery index with all authorized command names,
     // revision and roots, and fetches full usage/flags only via filtered queries.
     // Human CLI / MCP exports retain the complete catalog.
-    return {commands:compact?selected.map(c=>({command:c.command,...(c.mcpClaimOnly?{mcpClaimOnly:true}:{}),...(c.ownerOnly?{ownerOnly:true}:{}),...(c.requiresConsent?{requiresConsent:true}:{}),...(c.agentScoped?{agentScoped:true}:{})})):selected,
+    return {commands:compact?selected.map(c=>({command:c.command,...(c.mcpClaimOnly?{mcpClaimOnly:true}:{}),...(c.ownerOnly?{ownerOnly:true}:{}),...(c.requiresConsent?{requiresConsent:true}:{}),...(c.agentScoped?{agentScoped:true}:{}),...(c.runtime?{displayPath:c.displayPath,runtime:c.runtime,mcpSupported:false}:{})})):selected,
      catalogRevision,
      ...(roots?{roots}:{}),
      ...(paging?{total:filtered.length,offset,nextOffset:offset+selected.length<filtered.length?offset+selected.length:null,hint:'Use wps direct command list --root "imagine" --query "generate" --limit 30 --offset 0 to discover details.'}:compact?{total:filtered.length,compact:true,hint:'Use wps direct command list --root "<root>" --query "<term>" --limit 30 --offset 0 to fetch full usage and flags.'}:{})};

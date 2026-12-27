@@ -386,11 +386,21 @@ test('S3: LPS end-to-end receipts, signature tamper detection, terminal dedup, 4
  const store=createLpsCommandStore({storage:makeStorage(),actorId});
  store.register({id:'ps_proc',name:'Proc',executable:'Get-Process',executionKind:'powershell_cmdlet'});
  store.setPermission('ps_proc','AUTO');
+ const approved=store.inspect('ps_proc');
+ env.LPS_RELAY_COMMANDS_JSON=JSON.stringify([{actorId,deviceId:regRes.output.device_id,revision:approved.revision,permission:'AUTO',nonIdempotent:false,definition:approved}]);
  const gw=createLpsGateway({store,client,actorId,pollIntervalMs:10});
 
  // Enqueue through gateway with Collab trace/agent metadata
  const execPromise=gw('execute',{id:'ps_proc','operation-id':'op-vnext-1','trace-id':'trace-vnext-1','agent-id':'sub-vnext-1'},{actorId});
- await new Promise(r=>setTimeout(r,20));
+ // Wait for actual queue admission, not a fixed 20ms timing guess.
+ const admissionDeadline=Date.now()+3000;
+ let queued=null;
+ while(!queued&&Date.now()<admissionDeadline){
+  try{queued=await client.getTaskByOperation({deviceId:devBound.device_id,operationId:'op-vnext-1'});}
+  catch(error){if(error.code!=='TASK_NOT_FOUND')throw error;}
+  if(!queued)await new Promise(r=>setTimeout(r,10));
+ }
+ assert.equal(queued?.state,'QUEUED');
  // Claim via combined heartbeat (include_task=true)
  const hb=await (await lpsRoute(new Request(origin+'/api/v1/lps/device/heartbeat',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${devToken}`},body:JSON.stringify({active_sessions:0,active_task_ids:[],include_task:true})}),env,db)).json();
  assert.equal(hb.output.task.trace_id,'trace-vnext-1');
@@ -488,7 +498,7 @@ test('S6: PostgreSQL 16 migration 020 idempotency, AUTONOMOUS >16 agents, renew_
    await a.query(sql001);
    await a.query(sql001);
   });
-  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql']){
+  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','024_lps_command_authority.sql']){
    const sql=fs.readFileSync(path.join(rootDir,'db',p),'utf8');
    await a.query(sql);
    await a.query(sql);

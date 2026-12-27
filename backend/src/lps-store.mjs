@@ -15,8 +15,42 @@ export function lpsStore(query){
  const pairings='cluster_o2_lps.pairings';
  const devices='cluster_o2_lps.devices';
  const tasks='cluster_o2_lps.tasks';
+ const authorities='cluster_o2_lps.command_authorities';
+ const approvals='cluster_o2_lps.command_approvals';
  const first=async(sql,params)=>(await query(sql,params))[0]||null;
  return {
+  getCommandAuthority(actorId,deviceId,commandId){
+   return first(`SELECT generation,revision,permission,definition_cipher FROM ${authorities} WHERE actor_id=$1 AND device_id=$2 AND command_id=$3`,[actorId,deviceId,commandId]);
+  },
+  saveCommandAuthority({actorId,deviceId,commandId,generation,expectedGeneration,revision,permission,cipher,maxCommands}){
+   // Owner-only CAS: a stale dialog cannot overwrite a newer grant/revocation.
+   return first(`INSERT INTO ${authorities} AS a(actor_id,device_id,command_id,generation,revision,permission,definition_cipher)
+     SELECT $1,$2,$3,$4,$5,$6,$7 FROM ${devices} d
+     WHERE d.actor_id=$1 AND d.id=$2 AND d.bound_at IS NOT NULL AND d.revoked_at IS NULL
+       AND ($8::uuid IS NULL OR EXISTS(SELECT 1 FROM ${authorities} x WHERE x.actor_id=$1 AND x.device_id=$2 AND x.command_id=$3))
+       AND (EXISTS(SELECT 1 FROM ${authorities} x WHERE x.actor_id=$1 AND x.device_id=$2 AND x.command_id=$3)
+         OR (SELECT count(*) FROM ${authorities} x WHERE x.actor_id=$1 AND x.device_id=$2)<$9)
+     ON CONFLICT(actor_id,device_id,command_id) DO UPDATE SET generation=EXCLUDED.generation,revision=EXCLUDED.revision,
+       permission=EXCLUDED.permission,definition_cipher=EXCLUDED.definition_cipher,updated_at=now()
+     WHERE a.generation=$8::uuid
+     RETURNING generation,revision,permission`,[actorId,deviceId,commandId,generation,revision,permission,cipher,expectedGeneration,maxCommands]);
+  },
+  revokeCommandAuthorities(actorId,commandIds){
+   return query(`UPDATE ${authorities} SET permission='DENY',generation=gen_random_uuid(),updated_at=now()
+     WHERE actor_id=$1 AND command_id=ANY($2::text[]) AND permission<>'DENY' RETURNING command_id,device_id`,[actorId,commandIds]);
+  },
+  getCommandApproval(actorId,deviceId,operationId){
+   return first(`SELECT command_id,generation,plan_hash,expires_at FROM ${approvals}
+     WHERE actor_id=$1 AND device_id=$2 AND operation_id=$3 AND expires_at>now()`,[actorId,deviceId,operationId]);
+  },
+  approveCommandOperation({actorId,deviceId,operationId,commandId,generation,planHash,timeoutSec}){
+   return first(`INSERT INTO ${approvals}(actor_id,device_id,operation_id,command_id,generation,plan_hash,expires_at)
+     SELECT $1,$2,$3,$4,$5,$6,LEAST(d.expires_at,now()+make_interval(secs=>$7::int))
+     FROM ${authorities} a JOIN ${devices} d ON d.id=a.device_id AND d.actor_id=a.actor_id
+     WHERE a.actor_id=$1 AND a.device_id=$2 AND a.command_id=$4 AND a.generation=$5 AND a.permission='QUERY'
+       AND d.revoked_at IS NULL AND d.bound_at IS NOT NULL AND d.expires_at>now()
+     ON CONFLICT(actor_id,device_id,operation_id) DO NOTHING RETURNING operation_id`,[actorId,deviceId,operationId,commandId,generation,planHash,timeoutSec]);
+  },
   issuePairing({id,actorId,tokenDigest,name,localPort,durationMinutes,expiresAt}){
    return first(
     `INSERT INTO ${pairings}(id,actor_id,token_digest,name,local_port,duration_minutes,expires_at)
@@ -220,9 +254,10 @@ export function lpsStore(query){
    );
   },
   async enqueueTaskChecked({id,actorId,deviceId,operationId,commandId,commandRevision=1,requestCipher,nonIdempotent,timeoutSec=300,traceId=null,agentId=null,executionKind='executable'}){
+   const receiptFields='id AS task_id,device_id,operation_id,command_id,command_revision,state,non_idempotent,trace_id,agent_id,execution_kind,created_at,expires_at';
    const row=await first(
     `WITH existing AS (
-      SELECT id AS task_id,device_id,operation_id,command_id,command_revision,state,non_idempotent,trace_id,agent_id,execution_kind,created_at,expires_at,true AS replayed
+      SELECT ${receiptFields},request_cipher AS replay_cipher
       FROM ${tasks}
       WHERE actor_id=$2 AND device_id=$3 AND operation_id=$4
       ORDER BY created_at DESC LIMIT 1
@@ -233,19 +268,23 @@ export function lpsStore(query){
      ), active_cnt AS (
       SELECT count(*)::int AS n FROM ${tasks}
       WHERE device_id=$3 AND state IN ('QUEUED','CLAIMED','RUNNING','STREAMING') AND expires_at>now()
-     ), ins AS (
-      INSERT INTO ${tasks}(id,actor_id,device_id,operation_id,command_id,command_revision,request_cipher,state,non_idempotent,expires_at,trace_id,agent_id,execution_kind)
-      SELECT $1,$2,d.id,$4,$5,$6,$7,'QUEUED',$8,LEAST(d.expires_at,now()+make_interval(secs=>$9::int)),$10,$11,$12
-      FROM dev d CROSS JOIN active_cnt c
+     ), eligible AS (
+      SELECT d.id,d.expires_at FROM dev d CROSS JOIN active_cnt c
       WHERE NOT EXISTS(SELECT 1 FROM existing)
         AND d.revoked_at IS NULL AND d.bound_at IS NOT NULL
         AND d.status='ONLINE' AND d.expires_at>now() AND d.last_seen_at>now()-interval '45 seconds'
         AND c.n < d.max_sessions
-      RETURNING id AS task_id,device_id,operation_id,command_id,command_revision,state,non_idempotent,trace_id,agent_id,execution_kind,created_at,expires_at,false AS replayed
+     ), ins AS (
+      INSERT INTO ${tasks}(id,actor_id,device_id,operation_id,command_id,command_revision,request_cipher,state,non_idempotent,expires_at,trace_id,agent_id,execution_kind)
+      SELECT $1,$2,d.id,$4,$5,$6,$7,'QUEUED',$8,LEAST(d.expires_at,now()+make_interval(secs=>$9::int)),$10,$11,$12
+      FROM eligible d
+      ON CONFLICT(id) DO NOTHING
+      RETURNING ${receiptFields}
      )
      SELECT COALESCE(
       (SELECT jsonb_build_object('outcome','REPLAYED','task',to_jsonb(e)) FROM existing e),
       (SELECT jsonb_build_object('outcome','ENQUEUED','task',to_jsonb(i)) FROM ins i),
+      (SELECT jsonb_build_object('outcome','RACE') FROM eligible),
       (SELECT jsonb_build_object('outcome',CASE
         WHEN d.revoked_at IS NOT NULL OR d.status='UNBOUND' THEN 'LPS_DEVICE_REVOKED'
         WHEN d.status='PENDING_BIND' OR d.bound_at IS NULL THEN 'LPS_DEVICE_NOT_BOUND'
@@ -259,6 +298,16 @@ export function lpsStore(query){
    const res=row?.result;
    if(!res)return {task:null,replayed:false,error:'LPS_UNAVAILABLE'};
    if(res.outcome==='ENQUEUED')return {task:res.task,replayed:false,error:null};
+   // The insert can wait on a competing transaction invisible to the
+   // original statement's snapshot. Re-read the winner in a new statement.
+   if(res.outcome==='RACE'){
+    const winner=await first(
+     `SELECT ${receiptFields},request_cipher AS replay_cipher FROM ${tasks}
+      WHERE id=$1 AND actor_id=$2 AND device_id=$3 AND operation_id=$4`,
+     [id,actorId,deviceId,operationId]
+    );
+    return winner?{task:winner,replayed:true,error:null}:{task:null,replayed:false,error:'LPS_ADMISSION_UNCERTAIN'};
+   }
    if(res.outcome==='REPLAYED')return {task:res.task,replayed:true,error:null};
    return {task:null,replayed:false,error:res.outcome};
   },
@@ -337,6 +386,7 @@ export function lpsStore(query){
   async sweep(){
    const avail=await first(`SELECT (to_regclass('cluster_o2_lps.pairings') IS NOT NULL AND to_regclass('cluster_o2_lps.devices') IS NOT NULL AND to_regclass('cluster_o2_lps.tasks') IS NOT NULL) AS available`,[]);
    if(!avail?.available)return;
+   await query(`DELETE FROM ${approvals} WHERE ctid IN (SELECT ctid FROM ${approvals} WHERE expires_at<now()-interval '1 day' LIMIT 1000)`,[]);
    await query(`UPDATE ${pairings} SET revoked_at=now() WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at<=now()`,[]);
    await query(`UPDATE ${devices} SET status='EXPIRED',active_sessions=0 WHERE revoked_at IS NULL AND status='PENDING_BIND' AND COALESCE(bind_expires_at,expires_at)<=now()`,[]);
    await query(`UPDATE ${devices} SET status='EXPIRED',active_sessions=0 WHERE revoked_at IS NULL AND status IN ('ONLINE','OFFLINE') AND expires_at<=now()`,[]);

@@ -26,6 +26,7 @@ const words={
  approvalData:["資料", "Data", "Données", "データ", "Datos", "डेटा"],
  agentSession:["代理工作階段", "Agent session", "Session de l’agent", "エージェントのセッション", "Sesión del agente", "एजेंट सत्र"],
  agentUnavailable:["暫時無法連線至代理服務。", "The agent service is unavailable.", "Le service agent est indisponible.", "エージェントサービスを利用できません。", "El servicio del agente no está disponible.", "एजेंट सेवा उपलब्ध नहीं है।"],
+ extensionRoot:['擴充模組','Extensions','Extensions','拡張機能','Extensiones','एक्सटेंशन'],
  mountUnavailable:["無法讀取已掛載的路徑。", "Mounted paths are unavailable.", "Les chemins montés ne sont pas accessibles.", "マウント先にアクセスできません。", "No se puede acceder a las rutas montadas.", "माउंट किए गए पथ उपलब्ध नहीं हैं।"],
  commitInProgress:["正在寫入，無法取消。", "The write is in progress and cannot be canceled.", "L’écriture est en cours et ne peut pas être annulée.", "書き込み中はキャンセルできません。", "No se puede cancelar mientras se escribe.", "लिखते समय रद्द नहीं किया जा सकता।"],
  operationError:["操作失敗。", "The operation failed.", "L’opération a échoué.", "操作に失敗しました。", "La operación falló.", "कार्रवाई विफल रही।"],
@@ -146,6 +147,7 @@ export function createWpsApproval({document:doc,language=0}){
   const rows=plugin?[['source',detail.request.source],['scope',args.resource||'—'],['artifactRoom',args.room||'—']]:artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
    [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
+  if(detail.kind==='lps-command')rows.push(['approvalData',JSON.stringify({device:args.device,executable:args.executable,argv:args.argv,working_directory:args.working_directory,timeout_sec:args.timeout_sec},null,2)]);
   if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(detail.request.collabAgentScope){const s=detail.request.collabAgentScope;rows.push(['scope','Collab · '+s.treeId+' / '+s.agentId+' / '+s.fence]);}
@@ -196,15 +198,15 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  // the existing actor-specific browser key. An explicit refresh persists closure.
  const memoryKey=core.policyStorageKey+':tree-expanded-v1';
  let currentCommands=getAllUiCommands();
- let branchIds=new Set(currentCommands.flatMap(c=>lineage(c.id).slice(0,-1)));
- let leafIds=new Set(currentCommands.map(c=>c.id));
+ let branchIds=new Set(currentCommands.flatMap(c=>treePath(c).slice(0,-1)));
+ let leafIds=new Set(currentCommands.map(c=>c.displayPath??c.id));
  let remembered;
  try{remembered=JSON.parse(localStorage.getItem(memoryKey)||'null')}catch{}
  const restore=(items,valid)=>new Set(Array.isArray(items)?items.filter(id=>valid.has(id)):[]);
  const open=restore(remembered?.open,branchIds),details=restore(remembered?.details,leafIds);
  function rememberTree(){try{localStorage.setItem(memoryKey,JSON.stringify({open:[...open],details:[...details]}))}catch{/* Keep in-session state when storage is unavailable. */}}
  rememberTree();
- let leaf=new Map(currentCommands.map(c=>[c.id,c]));const branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
+ let leaf=new Map(currentCommands.map(c=>[c.displayPath??c.id,c]));const branches=new Map(ARTIFACT_ROOTS.map(c=>[c.id,c]));
  const locale=()=>['zh','en','fr','ja','es','hi'][lang]||'en';
  const t=k=>words[k]?.[lang]||k;
  const statusName=k=>logStatuses[k]?.[lang]||k;
@@ -222,18 +224,19 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
  async function runSafe(fn){try{await fn();}catch(e){notice(e.code||'ERROR');}}
  function labelButton(id,k,glyph){const short=['refresh','unify','download'].includes(k);$(id).replaceChildren(icon(glyph),el('span',t(short?k+'Short':k)));if(short){$(id).title=t(k);$(id).setAttribute('aria-label',t(k));}}
  function select(id,values){const s=$(id),old=s.value;s.replaceChildren(...values.map(([v,txt])=>{const o=el('option',txt);o.value=v;return o;}));s.value=values.some(([v])=>v===old)?old:values[0][0];}
- const commandLabel=id=>id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':id==='wps collab'?'Collab (c)':id.split(' ').at(-1);
+ function treePath(command){return command.displayPath?command.displayPath.split(' ').map((_,i,parts)=>parts.slice(0,i+1).join(' ')):lineage(command.id);}
+ const commandLabel=id=>id==='wps extension'?t('extensionRoot'):id==='wps direct'?'Direct (d)':id==='wps stream'?'Stream (s)':id==='wps collab'?'Collab (c)':id.split(' ').at(-1);
  function renderTree(){
   currentCommands=getAllUiCommands();
-  branchIds=new Set(currentCommands.flatMap(c=>lineage(c.id).slice(0,-1)));
-  leafIds=new Set(currentCommands.map(c=>c.id));
-  leaf=new Map(currentCommands.map(c=>[c.id,c]));
+  branchIds=new Set(currentCommands.flatMap(c=>treePath(c).slice(0,-1)));
+  leafIds=new Set(currentCommands.map(c=>c.displayPath??c.id));
+  leaf=new Map(currentCommands.map(c=>[c.displayPath??c.id,c]));
   const state=core.state(),q=$('search').value.trim().toLocaleLowerCase(),filter=$('state').value;
-  const matched=currentCommands.filter(c=>(!q||[c.id,desc(c),usage(c),...lineage(c.id).flatMap(id=>[commandLabel(id),branches.has(id)?desc(branches.get(id)):''])].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
+  const matched=currentCommands.filter(c=>(!q||[c.id,desc(c),usage(c),...treePath(c).flatMap(id=>[commandLabel(id),branches.has(id)?desc(branches.get(id)):''])].join(' ').toLocaleLowerCase().includes(q))&&(!filter||core.effective(c.policyId??c.id,state)===filter));
   const list=$('tree'),hierarchy=new Map();list.replaceChildren();
   for(const command of matched){
    let parent='';
-   for(const id of lineage(command.id)){
+   for(const id of treePath(command)){
     if(!hierarchy.has(parent))hierarchy.set(parent,new Set());
     hierarchy.get(parent).add(id);parent=id;
    }
@@ -246,7 +249,7 @@ export function mountWpsPanel(host,{core,mounts,readLogs,removeLogs,agent,execut
    const r=el('div',undefined,'wps-row');r.style.setProperty('--depth',level);r.dataset.command=id;
    const b=btn((level>=2?(expanded?'⌄ ':'› '):'')+label,()=>{set.has(id)?set.delete(id):set.add(id);rememberTree();renderTree();},level===0?'terminal':isLeaf?undefined:'folder');
    b.className='wps-name';b.setAttribute('aria-expanded',String(expanded));if(descriptor&&desc(descriptor)){const blurb=desc(descriptor);b.title=blurb;b.append(el('small',blurb));}
-   const policyId=descriptor?.policyId??id;
+   const policyId=descriptor?.policyId??descriptor?.id??id;
    r.append(b);
    if(['md','pdf'].includes(id)||!isLeaf&&/^(?:md|pdf) /.test(id)){
     if(['md','pdf'].includes(id))r.append(el('small',internalCommandLabel(locale())));

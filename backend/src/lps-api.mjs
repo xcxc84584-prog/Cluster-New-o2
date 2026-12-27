@@ -4,12 +4,15 @@
 // Two-step pairing: CMD carries only single-use bootstrap_token; Runtime generates CSPRNG bind_token
 // and registers in PENDING_BIND; user manually confirms Port + bind_token in Cluster UI.
 import {LPS_POLICY} from './core/main-core.mjs';
+import {resolveTrustedRelayPlan,relayCommandPlan} from './lps-command-authority.mjs';
+import {validateLpsRootSpec} from '../../modules/lps/registry.mjs';
 import {systemEvent} from './log-contract.mjs';
 import {digest,sessionToken} from './google-oauth.mjs';
 import {
  createDeviceDto,
  createExecutionSignature,
  isUuid,
+ limitLpsOutput,
  negotiateProtocolVersion,
  redactSensitive,
  summarizeOutputHashes,
@@ -17,7 +20,6 @@ import {
  validateLocalPort,
  validateRootId,
 } from '../../modules/lps/contracts.mjs';
-import {parseLpsExecutionArgs,validateExecutable,validateExecutionKind,validateWorkingDirectory} from '../../modules/lps/registry.mjs';
 
 const MAX_BODY=1024*1024;
 const HEX64_RE=/^[a-f0-9]{64}$/i;
@@ -46,15 +48,16 @@ async function readJson(request,max=MAX_BODY){
  if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Object.assign(Error('INVALID_CONTENT_TYPE'),{code:'INVALID_CONTENT_TYPE'});
  const reader=request.body?.getReader();
  if(!reader)throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});
+ const decoder=new TextDecoder('utf-8',{fatal:true});
  const parts=[];let total=0;
  while(true){
   const {value,done}=await reader.read();
   if(done)break;
   total+=value.byteLength;
   if(total>max){await reader.cancel();throw Object.assign(Error('LPS_PAYLOAD_LIMIT'),{code:'LPS_PAYLOAD_LIMIT'});}
-  parts.push(dec.decode(value,{stream:true}));
+  try{parts.push(decoder.decode(value,{stream:true}));}catch{await reader.cancel();throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});}
  }
- parts.push(dec.decode());
+ try{parts.push(decoder.decode());}catch{throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});}
  let parsed;
  try{parsed=JSON.parse(parts.join(''));}catch{throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});}
  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});
@@ -87,24 +90,62 @@ function bearerToken(request){
  return m?m[1]:null;
 }
 
-function validateArgv(raw){
- if(raw===undefined||raw===null)return [];
- if(!Array.isArray(raw)||raw.length>64)throw Object.assign(Error('LPS_INVALID_ARGUMENTS'),{code:'LPS_INVALID_ARGUMENTS',reason:'argv must be an array of at most 64 strings'});
- return raw.map(item=>{
-  if(typeof item!=='string'||item.length>4096||item.includes('\0'))throw Object.assign(Error('LPS_INVALID_ARGUMENTS'),{code:'LPS_INVALID_ARGUMENTS',reason:'Invalid argv entry'});
-  return item;
- });
-}
-
 function parseIsoTimestamp(value){
  if(typeof value!=='string'||!value.trim())return null;
  const ms=Date.parse(value);
  return Number.isFinite(ms)?new Date(ms).toISOString():null;
 }
 
-async function formatClaimedTask(env,task){
+// The task ID is a public locator, scoped at every read. Binding it to the
+// admission key lets PostgreSQL's existing primary key arbitrate lost ACK races.
+async function admissionTaskId(actorId,deviceId,operationId){
+ const hex=await digest(JSON.stringify(['cluster-o2:lps-admission:v1',actorId,deviceId.toLowerCase(),operationId]));
+ return `${hex.slice(0,8)}-${hex.slice(8,12)}-8${hex.slice(13,16)}-8${hex.slice(17,20)}-${hex.slice(20,32)}`;
+}
+
+function admissionPlan(commandId,revision,nonIdempotent,payload){
+ const {execution_kind,executable,argv,args,working_directory,timeout_sec,authority_generation=null}=payload;
+ return JSON.stringify([commandId,revision,nonIdempotent,execution_kind,executable,argv,args,working_directory,timeout_sec,authority_generation],
+  (_key,value)=>value&&typeof value==='object'&&!Array.isArray(value)
+   ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
+}
+
+// The server-owned registry is authoritative. The environment allowlist is
+// an optional deployment fallback ONLY when no owner record exists.
+async function trustedPlan(env,db,actorId,deviceId,commandId,input,{forApproval=false}={}){
+ const entry=typeof db.lps.getCommandAuthority==='function'
+  ?await db.lps.getCommandAuthority(actorId,deviceId,commandId):null;
+ if(!entry)return {canonical:relayCommandPlan(env,actorId,deviceId,commandId,input),generation:null};
+ if(entry.permission==='DENY')throw Object.assign(Error('LPS_COMMAND_DENIED'),{code:'LPS_COMMAND_DENIED'});
+ const spec=await crypt(env,actorId,deviceId+':'+commandId,'authority:'+entry.generation,entry.definition_cipher,true);
+ const canonical=resolveTrustedRelayPlan({...validateLpsRootSpec(spec),revision:entry.revision,permission:entry.permission,nonIdempotent:spec.nonIdempotent},input,{allowQuery:true});
+ if(entry.permission==='QUERY'&&!forApproval){
+  const approval=typeof db.lps.getCommandApproval==='function'&&await db.lps.getCommandApproval(actorId,deviceId,input.operation_id);
+  const planHash=await digest(admissionPlan(commandId,entry.revision,canonical.non_idempotent,{...canonical,authority_generation:entry.generation}));
+  if(!approval||approval.command_id!==commandId||approval.generation!==entry.generation||approval.plan_hash!==planHash)
+   throw Object.assign(Error('LPS_PERMISSION_REQUIRED'),{code:'LPS_PERMISSION_REQUIRED'});
+ }
+ if(forApproval&&entry.permission!=='QUERY')throw Object.assign(Error('LPS_PERMISSION_REQUIRED'),{code:'LPS_PERMISSION_REQUIRED'});
+ return {canonical,generation:entry.generation};
+}
+
+async function formatClaimedTask(env,db,task){
  if(!task)return null;
- const payload=await crypt(env,task.actor_id,task.task_id,'request',task.request_cipher,true);
+ let payload;
+ try{
+  payload=await crypt(env,task.actor_id,task.task_id,'request',task.request_cipher,true);
+  const authority=await trustedPlan(env,db,task.actor_id,task.device_id,task.command_id,{
+   ...payload,command_revision:task.command_revision,non_idempotent:task.non_idempotent,operation_id:task.operation_id,
+  });
+  if((payload.authority_generation??null)!==authority.generation)throw Object.assign(Error('LPS_COMMAND_VERSION_MISMATCH'),{code:'LPS_COMMAND_VERSION_MISMATCH'});
+ }catch(error){
+  // A claimed task has not been handed to the daemon yet. Never release a
+  // previously queued plan that no longer matches current deployment policy.
+  const code=error?.code?.startsWith('LPS_')?error.code:'LPS_ADMISSION_UNCERTAIN';
+  const rejected=await db.lps.updateTaskEvent({deviceId:task.device_id,taskId:task.task_id,state:'FAILED',errorCode:code});
+  if(rejected)await auditSafe(db,task.actor_id,'LPS_TASK_AUTHORITY_REJECTED','ERROR',{task:task.task_id,error_code:code});
+  return null;
+ }
  return {
   task_id:task.task_id,
   operation_id:task.operation_id,
@@ -200,10 +241,10 @@ async function auditSafe(db,actorId,eventType,status,extra={}){
 
 function classifyTerminalReplay(existing,incoming){
  if(!TERMINAL_STATES.has(incoming.state))return {kind:'closed'};
- if(incoming.terminalEventId&&existing.terminal_event_id&&incoming.terminalEventId===existing.terminal_event_id){
-  return {kind:'dedup'};
- }
- if(
+ const sameId=!incoming.terminalEventId||!existing.terminal_event_id||incoming.terminalEventId===existing.terminal_event_id;
+ const previous=existing.output_summary;
+ const sameOutput=!previous||(previous.stdout_sha256===incoming.outputSummary?.stdout_sha256&&previous.stderr_sha256===incoming.outputSummary?.stderr_sha256);
+ if(sameId&&sameOutput&&
   existing.state===incoming.state&&
   (existing.exit_code??null)===(incoming.exitCode??null)&&
   (existing.error_code||null)===(incoming.errorCode||null)&&
@@ -287,7 +328,7 @@ export async function lpsRoute(request,env,db){
     const includeTask=Boolean(input.include_task);
     const updated=await db.lps.heartbeat({deviceId:device.device_id,activeSessions,activeTaskIds,includeTask});
     if(updated&&includeTask){
-     updated.task=updated.task?await formatClaimedTask(env,updated.task):null;
+     updated.task=updated.task?await formatClaimedTask(env,db,updated.task):null;
     }
     return ok(updated);
    }
@@ -297,7 +338,7 @@ export async function lpsRoute(request,env,db){
     if(!device.bound_at)return ok(null);
     const task=await db.lps.pollTaskForDevice(device.device_id);
     if(!task)return ok(null);
-    return ok(await formatClaimedTask(env,task));
+    return ok(await formatClaimedTask(env,db,task));
    }
    if(path==='/api/v1/lps/device/event'){
     if(!isUuid(input.task_id))return err('INVALID_TASK',400);
@@ -314,10 +355,11 @@ export async function lpsRoute(request,env,db){
     const terminalEventId=typeof input.terminal_event_id==='string'&&input.terminal_event_id.trim()?input.terminal_event_id.trim().slice(0,128):null;
     const startedAt=parseIsoTimestamp(input.started_at);
     const durationMs=Number.isFinite(input.duration_ms)&&input.duration_ms>=0?Math.round(input.duration_ms):null;
-    const stdout=redactSensitive(String(input.stdout||'')).slice(0,LPS_POLICY.maxOutputBytes);
-    const stderr=redactSensitive(String(input.stderr||'')).slice(0,LPS_POLICY.maxOutputBytes);
+    const out=limitLpsOutput(redactSensitive(String(input.stdout||'')));
+    const errorOut=limitLpsOutput(redactSensitive(String(input.stderr||'')));
+    const stdout=out.text,stderr=errorOut.text;
     const isTerminal=TERMINAL_STATES.has(state);
-    const outputSummary=isTerminal?summarizeOutputHashes(stdout,stderr):null;
+    const outputSummary=isTerminal?summarizeOutputHashes(stdout,stderr,{truncated:input.output_truncated===true||out.truncated||errorOut.truncated}):null;
     const sigId=isTerminal
      ?(typeof input.signature_id==='string'&&input.signature_id.trim()?input.signature_id.trim().slice(0,96):'lps_sig_'+crypto.randomUUID().replaceAll('-',''))
      :(typeof input.signature_id==='string'&&input.signature_id.trim()?input.signature_id.trim().slice(0,96):null);
@@ -348,7 +390,7 @@ export async function lpsRoute(request,env,db){
       const existing=await db.lps.getTaskForDevice(device.device_id,input.task_id);
       if(!existing)return err('TASK_NOT_FOUND',404);
       if(TERMINAL_STATES.has(existing.state)){
-       const replay=classifyTerminalReplay(existing,{state,exitCode,errorCode,sessionId,terminalEventId});
+       const replay=classifyTerminalReplay(existing,{state,exitCode,errorCode,sessionId,terminalEventId,outputSummary});
        if(replay.kind==='dedup'){
         const sig=existing.signature_id?buildServerSignature(existing,device.actor_id,existing.output_summary||null):null;
         return ok({
@@ -463,27 +505,75 @@ export async function lpsRoute(request,env,db){
    await auditSafe(db,account.id,'LPS_DEVICE_UNBOUND','SUCCESS',{task:input.device_id});
    return ok({device_id:updated.device_id,status:'UNBOUND',revoked:true});
   }
+  // Only authenticated owner browser sessions reach these management
+  // operations; they are not exposed via MCP, Agent CLI, or device bearer APIs.
+  if(op==='authority.get'){
+   if(!isUuid(input.device_id))return err('LPS_DEVICE_NOT_FOUND',400);
+   if(typeof db.lps.getCommandAuthority!=='function')return err('LPS_AUTHORITY_UNAVAILABLE',503);
+   const device=await db.lps.findDevice(account.id,input.device_id);
+   if(!device||device.revoked_at||!device.bound_at)return err('LPS_DEVICE_NOT_FOUND',404);
+   const commandId=validateRootId(input.command_id);
+   const record=await db.lps.getCommandAuthority(account.id,input.device_id,commandId);
+   return ok(record?{generation:record.generation,revision:record.revision,permission:record.permission}:null);
+  }
+  if(op==='authority.save'){
+   if(!isUuid(input.device_id))return err('LPS_DEVICE_NOT_FOUND',400);
+   if(typeof db.lps.saveCommandAuthority!=='function'||!env.O2_FLOW_KEY)return err('LPS_AUTHORITY_UNAVAILABLE',503);
+   if(input.expected_generation!==null&&!isUuid(input.expected_generation))return err('LPS_INVALID_ARGUMENTS',400);
+   if(!['AUTO','QUERY','DENY'].includes(input.permission)||!Number.isSafeInteger(input.command_revision)||input.command_revision<1||input.command_revision>2147483647||typeof input.non_idempotent!=='boolean')return err('LPS_INVALID_ARGUMENTS',400);
+   const definition=validateLpsRootSpec(input.definition);
+   if(!definition.executable)return err('LPS_COMMAND_NOT_EXECUTABLE',400);
+   const generation=crypto.randomUUID();
+   const cipher=await crypt(env,account.id,input.device_id+':'+definition.id,'authority:'+generation,{...definition,nonIdempotent:input.non_idempotent});
+   const saved=await db.lps.saveCommandAuthority({actorId:account.id,deviceId:input.device_id,commandId:definition.id,generation,expectedGeneration:input.expected_generation,revision:input.command_revision,permission:input.permission,cipher,maxCommands:LPS_POLICY.maxCommandsPerActor});
+   if(!saved)return err('LPS_COMMAND_VERSION_MISMATCH',409);
+   await auditSafe(db,account.id,'LPS_COMMAND_AUTHORITY_UPDATED','SUCCESS',{task:definition.id});
+   return ok(saved);
+  }
+  if(op==='authority.revoke'){
+   if(!Array.isArray(input.command_ids)||!input.command_ids.length||input.command_ids.length>LPS_POLICY.maxCommandsPerActor)return err('LPS_INVALID_ARGUMENTS',400);
+   if(typeof db.lps.revokeCommandAuthorities!=='function')return err('LPS_AUTHORITY_UNAVAILABLE',503);
+   const ids=[...new Set(input.command_ids.map(validateRootId))];
+   const rows=await db.lps.revokeCommandAuthorities(account.id,ids);
+   await auditSafe(db,account.id,'LPS_COMMAND_AUTHORITY_REVOKED','SUCCESS',{});
+   return ok({revoked:rows.length});
+  }
+  if(op==='authority.approve'){
+   if(!isUuid(input.device_id)||typeof input.operation_id!=='string'||!input.operation_id.trim()||input.operation_id!==input.operation_id.trim()||input.operation_id.length>96)return err('LPS_INVALID_ARGUMENTS',400);
+   if(typeof db.lps.approveCommandOperation!=='function')return err('LPS_AUTHORITY_UNAVAILABLE',503);
+   const commandId=validateRootId(input.command_id);
+   const {canonical,generation}=await trustedPlan(env,db,account.id,input.device_id,commandId,input,{forApproval:true});
+   if(!generation)return err('LPS_PERMISSION_REQUIRED',409);
+   const planHash=await digest(admissionPlan(commandId,canonical.command_revision,canonical.non_idempotent,{...canonical,authority_generation:generation}));
+   const saved=await db.lps.approveCommandOperation({actorId:account.id,deviceId:input.device_id,operationId:input.operation_id,commandId,generation,planHash,timeoutSec:canonical.timeout_sec});
+   if(!saved){
+    const old=await db.lps.getCommandApproval(account.id,input.device_id,input.operation_id);
+    if(!old||old.command_id!==commandId||old.generation!==generation||old.plan_hash!==planHash)return err('LPS_OPERATION_CONFLICT',409);
+   }
+   return ok({approved:true,operation_id:input.operation_id});
+  }
   if(op==='task.enqueue'){
    if(!isUuid(input.device_id))return err('LPS_DEVICE_NOT_FOUND',400);
    const cmdId=validateRootId(input.command_id);
-   const commandRevision=Number.isInteger(input.command_revision)&&input.command_revision>=1?input.command_revision:1;
-   const executionKind=validateExecutionKind(input.execution_kind??'executable');
-   const executable=validateExecutable(input.executable??null);
-   const argv=validateArgv(input.argv);
-   const args=parseLpsExecutionArgs(input.args);
-   const workingDirectory=validateWorkingDirectory(input.working_directory);
-   const timeoutSec=Number.isInteger(input.timeout_sec)&&input.timeout_sec>=1&&input.timeout_sec<=LPS_POLICY.maxTaskTimeoutSec?input.timeout_sec:LPS_POLICY.defaultTaskTimeoutSec;
+   const operationId=input.operation_id==null?crypto.randomUUID():input.operation_id;
+   if(typeof operationId!=='string'||!operationId.trim()||operationId!==operationId.trim()||operationId.length>96)return err('LPS_INVALID_ARGUMENTS',400);
+   let canonical,generation;
+   try{({canonical,generation}=await trustedPlan(env,db,account.id,input.device_id,cmdId,{...input,operation_id:operationId}));}
+   catch(error){
+    const statuses={LPS_AUTHORITY_CONFIGURATION:503,LPS_AUTHORITY_UNCONFIGURED:409,LPS_COMMAND_DENIED:403,LPS_PERMISSION_REQUIRED:409,LPS_COMMAND_VERSION_MISMATCH:409,LPS_PLAN_MISMATCH:409};
+    return err(error.code||'LPS_INVALID_ARGUMENTS',statuses[error.code]||400);
+   }
+   const {command_revision:commandRevision,execution_kind:executionKind,executable,argv,args,
+     working_directory:workingDirectory,timeout_sec:timeoutSec,non_idempotent:nonIdempotent}=canonical;
    const traceId=typeof input.trace_id==='string'&&input.trace_id.trim()?input.trace_id.trim().slice(0,128):null;
    const agentId=typeof input.agent_id==='string'&&input.agent_id.trim()?input.agent_id.trim().slice(0,128):null;
-   const taskId=crypto.randomUUID();
-   const operationId=String(input.operation_id||taskId).slice(0,96);
-   const requestCipher=await crypt(env,account.id,taskId,'request',{
-    executable,argv,args,working_directory:workingDirectory,timeout_sec:timeoutSec,execution_kind:executionKind,trace_id:traceId,agent_id:agentId,
-   });
+   const taskId=await admissionTaskId(account.id,input.device_id,operationId);
+   const plan={executable,argv,args,working_directory:workingDirectory,timeout_sec:timeoutSec,execution_kind:executionKind,trace_id:traceId,agent_id:agentId,authority_generation:generation};
+   const requestCipher=await crypt(env,account.id,taskId,'request',plan);
    if(typeof db.lps.enqueueTaskChecked==='function'){
     const res=await db.lps.enqueueTaskChecked({
      id:taskId,actorId:account.id,deviceId:input.device_id,operationId,
-     commandId:cmdId,commandRevision,requestCipher,nonIdempotent:Boolean(input.non_idempotent),
+     commandId:cmdId,commandRevision,requestCipher,nonIdempotent,
      timeoutSec,traceId,agentId,executionKind,
     });
     if(res.error){
@@ -494,25 +584,22 @@ export async function lpsRoute(request,env,db){
       LPS_DEVICE_EXPIRED:409,
       LPS_DEVICE_OFFLINE:409,
       LPS_DEVICE_CAPACITY_EXCEEDED:429,
+      LPS_ADMISSION_UNCERTAIN:503,
      };
      return err(res.error,statusMap[res.error]||400);
     }
-    return ok({...res.task,...(res.replayed?{replayed:true}:{})});
+    const {replay_cipher,...receipt}=res.task;
+    if(res.replayed){
+     let original;
+     try{original=await crypt(env,account.id,receipt.task_id,'request',replay_cipher,true);}
+     catch{return err('LPS_ADMISSION_UNCERTAIN',503);}
+     if(admissionPlan(cmdId,commandRevision,nonIdempotent,plan)!==
+        admissionPlan(receipt.command_id,receipt.command_revision,receipt.non_idempotent,original))
+      return err('LPS_OPERATION_CONFLICT',409);
+    }
+    return ok({...receipt,...(res.replayed?{replayed:true}:{})});
    }
-   const device=await db.lps.findDevice(account.id,input.device_id);
-   if(!device)return err('LPS_DEVICE_NOT_FOUND',404);
-   if(device.revoked_at||device.status==='UNBOUND')return err('LPS_DEVICE_REVOKED',403);
-   if(device.status==='PENDING_BIND'||!device.bound_at)return err('LPS_DEVICE_NOT_BOUND',409);
-   if(device.status==='EXPIRED'||Date.parse(device.expires_at)<=Date.now())return err('LPS_DEVICE_EXPIRED',409);
-   if(device.status!=='ONLINE')return err('LPS_DEVICE_OFFLINE',409);
-   const expiresAt=new Date(Math.min(Date.parse(device.expires_at),Date.now()+timeoutSec*1000)).toISOString();
-   const task=await db.lps.enqueueTask({
-    id:taskId,actorId:account.id,deviceId:device.device_id,operationId,
-    commandId:cmdId,commandRevision,requestCipher,nonIdempotent:Boolean(input.non_idempotent),expiresAt,
-    traceId,agentId,executionKind,
-   });
-   if(!task)return err('LPS_DEVICE_CAPACITY_EXCEEDED',429);
-   return ok(task);
+   return err('LPS_AUTHORITY_UNAVAILABLE',503);
   }
   if(op==='task.poll'){
    if(!isUuid(input.task_id))return err('INVALID_TASK',400);

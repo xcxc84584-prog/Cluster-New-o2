@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {defaultPluginRegistry} from '../../modules/plugin-core/registry.mjs';
-import {COMMANDS,UI_COMMANDS,PLUGIN_COMMANDS,nodes,exportCommandCatalog,commandFor,parse} from '../../modules/command-core/registry.mjs';
+import {COMMANDS,UI_COMMANDS,PLUGIN_COMMANDS,nodes,exportCommandCatalog,commandFor,parse,registerExtensionCommands,unregisterExtensionCommands} from '../../modules/command-core/registry.mjs';
 import {createCommandCore} from '../../modules/command-core/index.mjs';
 import {createWps} from '../../modules/wps/index.mjs';
 
@@ -84,4 +84,29 @@ test('catalog filters and pagination reuse existing registered commands; full ex
  assert.equal(found.status,'SUCCESS');assert.ok(found.result.commands.length>0);assert.ok(found.result.commands.every(c=>c.command.startsWith('web ')));
  assert.equal((await f.run('wps direct command list --limit 101')).error,'INVALID_ARGUMENT');
  f.core.dispose();
+});
+
+test('extension aliases share policy, discovery and a content-sensitive catalog revision',async()=>{
+ const moduleId='catalog-fixture',f=fixture();
+ try{
+  registerExtensionCommands(moduleId,[{action:'read',required:['id'],rwxd:'R',requiresConsent:true,description:{en:'Read metadata'}}]);
+  const alias='wps extension catalog-fixture read --id x';
+  assert.deepEqual(parse(alias),parse('ext catalog-fixture read --id x'));
+  const first=await f.run('wps direct command list --root "wps extension" --query "metadata"');
+  assert.equal(first.status,'SUCCESS');
+  assert.equal(first.result.total,1);
+  const row=first.result.commands[0];
+  assert.equal(row.command,'ext catalog-fixture read');
+  assert.equal(row.displayPath,'wps extension catalog-fixture read');
+  assert.equal(row.mcpSupported,false);
+  assert.equal(row.requiresConsent,true);
+  assert.ok(exportCommandCatalog('zh').includes('## wps extension catalog-fixture read'));
+  await f.core.setRule('wps extension catalog-fixture read','DENY');
+  assert.equal(f.core.effective('ext catalog-fixture read'),'DENY');
+  const baseline=await f.run('wps direct command list --root "wps extension"');
+  registerExtensionCommands(moduleId,[{action:'read',required:['path'],rwxd:'R',requiresConsent:true}]);
+  const changed=await f.run('wps direct command list --root "wps extension"');
+  assert.equal(changed.result.total,baseline.result.total);
+  assert.notEqual(changed.result.catalogRevision,baseline.result.catalogRevision);
+ }finally{f.core.dispose();unregisterExtensionCommands(moduleId);}
 });

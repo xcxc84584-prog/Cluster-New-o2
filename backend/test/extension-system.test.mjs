@@ -337,6 +337,7 @@ test('Transactional install, permission escalation, rollback, backup/restore, mu
 
  // Command Core parses and dispatches ext command through extensionCliApi.
  const parsedCmd=parse('ext combo-ext echo --text hello');
+ assert.deepEqual(parse('wps extension combo-ext echo --text hello'),parsedCmd);
  assert.equal(parsedCmd.engine,'Extension');
  assert.equal(parsedCmd.moduleId,'combo-ext');
  const localStorageStub=new MemoryStorage();
@@ -350,7 +351,7 @@ test('Transactional install, permission escalation, rollback, backup/restore, mu
   locks:{request:(_n,_o,fn)=>fn(true)},
   extensionCliApi:(req,ctx)=>mgrA.invokeCli(req,ctx),
  });
- const cliOut=await core.execute('ext combo-ext echo --text hello');
+ const cliOut=await core.execute('wps extension combo-ext echo --text hello');
  assert.equal(cliOut.status,'SUCCESS');
  assert.equal(cliOut.result.echo,'hello');
  assert.equal(cliOut.result.self.id,'combo-ext');
@@ -385,6 +386,10 @@ test('Transactional install, permission escalation, rollback, backup/restore, mu
  await mgrA.approvePermissions('combo-ext');
  const listed=await mgrA.registry.dispatch('wps.command.list',{},{moduleId:'combo-ext',grantedApis:['wps.command.list']});
  assert.ok(Array.isArray(listed.commands));
+ const discovered=listed.commands.find(c=>c.id==='ext combo-ext echo');
+ assert.equal(discovered.displayPath,'wps extension combo-ext echo');
+ assert.equal(discovered.mcpSupported,false);
+ assert.equal(discovered.runtime,'BROWSER_HOST_REQUIRED');
 
  // Rollback v1.1.0 -> v1.0.0 (PRD-45).
  const rolled=await mgrA.rollbackModule('combo-ext');
@@ -852,4 +857,36 @@ test('full permission overrides ordinary granted module policies, never grants A
  mode={enabled:false,revision:2};
  await assert.rejects(()=>registry.dispatch('storage.local.read',{key:'x'},ctx),{code:'PERMISSION_DENIED'});
  assert.equal(reads,1);
+});
+
+test('Viewer APIs use distinct read/edit grants and preserve consent in full-permission mode',async()=>{
+ let full=false,revision=1,approved=true,consents=0,saves=0,verifyEdit;
+ const registry=createApiRegistry({
+  getPermissionMode:()=>({enabled:full,revision}),
+  authorize:async()=>{consents++;return approved;},
+ });
+ registerCoreExtensionApis(registry,{viewer:async(api,{resourceId},ctx)=>{
+  assert.equal(api,'viewer.edit');
+  assert.equal(resourceId,'folder');
+  assert.equal(ctx.fullPermission,full);
+  verifyEdit=ctx.revalidateAccess;
+  saves++;
+  return {sessionId:'fixture',viewerId:'text',editable:true};
+ }});
+ const scope={moduleId:'fixture.viewer',grantedApis:['viewer.open','viewer.edit']};
+ const edit=()=>registry.dispatch('viewer.edit',{resourceId:'folder'},scope);
+ await assert.rejects(edit,{code:'PERMISSION_DENIED'});
+ full=true;revision++;
+ await assert.rejects(registry.dispatch('viewer.edit',{resourceId:'folder'},{...scope,grantedApis:['viewer.open']}),{code:'MODULE_PERMISSION_NOT_GRANTED'});
+ approved=false;
+ await assert.rejects(edit,{code:'PERMISSION_DENIED'});
+ approved=true;
+ assert.deepEqual(await edit(),{sessionId:'fixture',viewerId:'text',editable:true});
+ await verifyEdit();
+ full=false;revision++;
+ await assert.rejects(verifyEdit(),{code:'POLICY_CHANGED'});
+ await registry.setApiPolicy('viewer.edit','40');
+ assert.equal((await edit()).editable,true);
+ assert.equal(saves,2);
+ assert.equal(consents,3);
 });

@@ -37,7 +37,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    event_type:status==='STARTED'?'COMMAND_START':'COMMAND_END',category:'EC',message:status==='STARTED'?'Command started.':status==='SUCCESS'?'Command completed.':'Command did not complete successfully.',
    duration_ms:Math.max(0,clock()-started),attributes:{source:'modules/command-core/index.mjs',command:request?.command||null,engine:request?.engine||'WPS',mode:request?.mode||'DIRECT',source_channel:agentSession?'MCP':chatAgent?.treeId?'COLLAB_AGENT':chatAgent?'CHAT':extensionOrigin?'EXTENSION':'LOCAL',...(extensionOrigin?{module_id:extensionOrigin.moduleId,source_operation_id:extensionOrigin.operationId??null,permission_revision:extensionOrigin.permissionRevision??null}:{}),remote_task_id:remoteTask,agent_session_id:agentSession,agent_id:chatAgent?.agentId||null,tree_id:chatAgent?.treeId||null,...(remoteTiming||{}),...timing(),...extra}});
   if(!active||activeTasks.has(taskKey)){const code=!active?'SESSION_CLOSED':'COMMAND_BUSY';try{safeAudit(event('ERROR',code));}catch{}return {id,status:'ERROR',error:code};}
-  const task={cancelled:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
+  const task={cancelled:false,explicitCancel:false,mutation:false,controller:new AbortController()};activeTasks.set(taskKey,task);
   const cancelFromUser=()=>{task.cancelled=true;task.controller.abort()};
   if(userSignal?.aborted)cancelFromUser();else userSignal?.addEventListener('abort',cancelFromUser,{once:true});
   try{
@@ -212,7 +212,7 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
       owner,actorId,agentSession:chatAgent?.agentId||agentSession,agentId:chatAgent?.agentId||agentSession||null,
       treeId:chatAgent?.treeId||null,traceId:scopedAgent?chatAgent.traceId:request.args['trace-id']||chatAgent?.traceId||id,
       remoteTask,taskId:id,guard,approve,
-      signal:task.controller.signal,onProgress,onPhase,
+      signal:task.controller.signal,onProgress,onPhase,cancelRequested:()=>task.explicitCancel,
       resolveWpsPermission:cmd=>{try{return policy.effective(cmd,{...policy.read(),fullPermission:false});}catch{return 'QUERY';}},
      });
      if(op==='execute'&&result?.mutating){mutating=true;task.mutation=true;}
@@ -252,12 +252,12 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
    safeAudit(event('SUCCESS',null,{bytes:result?.bytes??null}));
    return {id,status:'SUCCESS',result,timing:timing()};
   }catch(error){
-   const code=task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:error.name==='TimeoutError'?'TIMEOUT':error.name==='AbortError'?'CANCELLED':'IO_ERROR';
+   const code=error?.unknownOutcome===true?'UNKNOWN_OUTCOME':task.cancelled?'CANCELLED':typeof error.code==='string'?error.code:error.name==='TimeoutError'?'TIMEOUT':error.name==='AbortError'?'CANCELLED':'IO_ERROR';
    const uncertain=mutating||error?.unknownOutcome===true||code==='UNKNOWN_OUTCOME';
    const status=uncertain?'UNKNOWN_OUTCOME':code==='CANCELLED'?'CANCELLED':(['COMMAND_DENIED','RWXD_DENIED','BROWSER_PERMISSION_REQUIRED','APPROVAL_REQUIRED'].includes(code)?'DENIED':'ERROR');
    const safeDiag=error?.diagnostic&&typeof error.diagnostic==='object'?error.diagnostic:null;
    try{safeAudit(event(status,code,{source:error.source||'modules/command-core/index.mjs',...(error?.operationId?{operation_id:error.operationId}:{}),...(safeDiag?.reason_code?{reason_code:safeDiag.reason_code}:{})}));}catch{/* no false success */}
-   return {id,status,error:code,timing:timing(),...(safeDiag?{diagnostic:safeDiag}:{}),...(error?.operationId?{operationId:error.operationId}:{}),...(error?.receipt?{receipt:error.receipt}:{}),...(uncertain?{recovery_required:true,recovery_action:request?.action==='runtime.create'?'RETRY_WITH_SAME_OPERATION_ID':'VERIFY_FILE_STATE_BEFORE_RETRY'}:{})};
+   return {id,status,error:code,timing:timing(),...(safeDiag?{diagnostic:safeDiag}:{}),...(error?.operationId?{operationId:error.operationId}:{}),...(error?.receipt?{receipt:error.receipt}:{}),...(uncertain?{recovery_required:true,recovery_action:error?.recoveryAction??(request?.action==='runtime.create'?'RETRY_WITH_SAME_OPERATION_ID':'VERIFY_FILE_STATE_BEFORE_RETRY')}:{})};
   }finally{userSignal?.removeEventListener('abort',cancelFromUser);activeTasks.delete(taskKey);}
  }
  // The Artifact engine supplies a trusted, already-scoped invocation. No mount
@@ -329,6 +329,6 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
  }
  async function setRule(id,mode,cascade){return policyLock(()=>{const s=policy.setRule(id,mode,cascade);safeAudit({plugin_id:'command-core',task_id:'policy.update',category:'SECURITY',event_type:'POLICY_UPDATED',status:'SUCCESS',message:'Command policy updated.',attributes:{source:'modules/command-core/policy.mjs',command:id,mode,cascade:!!cascade,revision:s.revision}});return s;});}
  async function setSettings(settings){return policyLock(()=>{const s=policy.settings(settings);safeAudit({plugin_id:'command-core',task_id:'settings.update',category:'SECURITY',event_type:'SETTINGS_UPDATED',status:'SUCCESS',message:'Command settings updated.',attributes:{source:'modules/command-core/policy.mjs',revision:s.revision}});return s;});}
- return Object.freeze({execute,authorizeArtifact,authorizePlugin,cancel(agentSession=null){const task=activeTasks.get(agentSession||'local');if(!task||task.mutation)return false;task.cancelled=true;task.controller.abort();return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;for(const task of activeTasks.values())task.controller.abort();}});
+ return Object.freeze({execute,authorizeArtifact,authorizePlugin,cancel(agentSession=null){const task=activeTasks.get(agentSession||'local');if(!task||task.mutation)return false;task.explicitCancel=true;task.cancelled=true;task.controller.abort();return true;},setRule,setSettings,state:policy.read,effective:policy.effective,policyStorageKey:policy.key,dispose(){active=false;for(const task of activeTasks.values())task.controller.abort();}});
 }
 

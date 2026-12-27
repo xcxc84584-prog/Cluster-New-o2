@@ -1,5 +1,6 @@
 // Text/source viewer: document content is always a text node, never markup.
 // Retain one bounded byte window; range reads are authorized by the caller.
+import {createViewerReadSession} from './viewer-shell.mjs';
 import {TEXT_PLUGIN_POLICY} from '../core/ai-main-core.mjs';
 const words={
  zh:['關閉','下載','上一頁','下一頁','純文字預覽','讀取失敗，仍可下載原始檔案。','載入中…'],
@@ -47,13 +48,15 @@ export function createTextViewer({language='en',icon,openModal}={}){
  }
  close.onclick=()=>d.close();prev.onclick=()=>void render(index-1);next.onclick=()=>void render(index+1);
  save.onclick=async()=>{const active=current;if(!active||!active.alive())return;save.disabled=true;try{await active.download()}catch{if(current===active)pane.textContent=tr(5)}finally{if(current===active)save.disabled=false}};
- d.addEventListener('close',()=>{epoch++;current=null;busy=false;pane.textContent='';title.textContent='';controls()});
+ function clear(){current?.session.close();epoch++;current=null;busy=false;pane.textContent='';title.textContent='';controls()}
+ d.addEventListener('close',()=>{if(!d.open)clear()});
  labels();
  return Object.freeze({
   open(file,{read,download,alive=()=>true}){if(disposed||!alive()||!Number.isSafeInteger(file.size)||file.size<0)return false;
-   current={file,read,download,alive};title.textContent=file.name;title.title=file.name;index=0;labels();if(!d.open){if(openModal)openModal(d);else d.showModal()}void render(0);return true},
-  close(){if(d.open)d.close()},
+   const session=createViewerReadSession(file.size,read,{alive:()=>d.open&&alive()});
+   current?.session.close();current={file,read:session.read,download,alive,session};title.textContent=file.name;title.title=file.name;index=0;labels();if(!d.open){if(openModal)openModal(d);else d.showModal()}void render(0);return true},
+  close(){clear();if(d.open)d.close()},
   setLanguage(nextLanguage){lang=nextLanguage;labels()},
-  dispose(){disposed=true;epoch++;current=null;if(d.open)d.close();d.remove()},
+  dispose(){disposed=true;clear();if(d.open)d.close();d.remove()},
  });
 }

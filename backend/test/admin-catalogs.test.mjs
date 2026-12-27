@@ -130,7 +130,7 @@ test('trusted MainCore provider and parameter catalog reports only configured or
  const catalog=adminCatalogsFor(env,plugin),providers=(await query('provider-list')).items;
  const services=providers.flatMap(p=>p.services);
  assert.equal(services.find(s=>s.id==='google.oauth').status,'UNKNOWN');
- for(const id of ['browser.native_fs','browser.indexeddb','browser.web_locks','browser.wps','cluster.db_gateway','cluster.db02_authority']){
+ for(const id of ['browser.native_fs','browser.indexeddb','browser.web_locks','browser.wps','cluster.db_gateway','cluster.db02_authority','windows.powershell','cluster.lps_relay','browser.viewer']){
   const s=services.find(s=>s.id===id);assert.ok(s,id);assert(s.metrics.every(m=>m.value===null));
  }
  assert.equal(services.find(s=>s.id==='cloudflare.workers_ai').status,'DISABLED');
@@ -143,6 +143,8 @@ test('trusted MainCore provider and parameter catalog reports only configured or
  assert.equal(byId('core.wps.command_bytes_ceiling_mib').currentValue,64);
  assert.equal(byId('core.wps.stream_chunk_bytes').currentValue,2**20);
  assert.equal(byId('core.identity.visitor_ttl_seconds').mutable,false);
+ assert.equal(byId('core.viewer.extension_edit_ceiling').currentValue,2**21);
+ assert.equal(byId('core.lps.heartbeat_stale_seconds').mutable,false);
  assert(!JSON.stringify({providers,params,detail:await query('provider-detail',{kind:'service',id:'google.oauth'})}).includes('secret-canary'));
  assert(!JSON.stringify({providers,params,detail:await query('provider-detail',{kind:'service',id:'cluster.db_gateway'})}).includes('db-secret'));
 });

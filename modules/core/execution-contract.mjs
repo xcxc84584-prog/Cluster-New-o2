@@ -3,6 +3,13 @@
 
 export const DETERMINISTIC_LPS_ERRORS=Object.freeze([
  'LPS_UNAVAILABLE',
+ 'LPS_AUTHORITY_UNCONFIGURED',
+ 'LPS_AUTHORITY_CONFIGURATION',
+ 'LPS_AUTHORITY_UNAVAILABLE',
+ 'LPS_COMMAND_DENIED',
+ 'LPS_PERMISSION_REQUIRED',
+ 'LPS_PLAN_MISMATCH',
+ 'LPS_OPERATION_CONFLICT',
  'LPS_INVALID_COMMAND_ID',
  'LPS_INVALID_COMMAND',
  'LPS_INVALID_ARGUMENTS',
@@ -101,6 +108,12 @@ const COLLAB_DET_SET=new Set(DETERMINISTIC_COLLAB_ERRORS);
 const CODE_RE=/^[A-Z][A-Z0-9_]{0,63}$/;
 
 const ERROR_HINTS=Object.freeze({
+ LPS_AUTHORITY_UNCONFIGURED:'Authorize the registered command for the selected paired device in the LPS permission panel.',
+ LPS_AUTHORITY_CONFIGURATION:'Trusted relay command configuration is invalid; correct it before executing.',
+ LPS_AUTHORITY_UNAVAILABLE:'The authoritative admission store is unavailable; do not fall back to caller plans.',
+ LPS_PERMISSION_REQUIRED:'An authoritative approval is required; do not automatically retry.',
+ LPS_PLAN_MISMATCH:'The request does not match the trusted command definition.',
+ LPS_OPERATION_CONFLICT:'The operation ID was already used with different command content; reconcile instead of repeating.',
  LPS_EXECUTABLE_NOT_FOUND:'Executable does not exist on the bound Windows device; verify PATH or absolute executable path.',
  LPS_INVALID_EXECUTABLE:'Executable contains forbidden characters or path traversal.',
  LPS_ALIAS_REQUIRES_POWERSHELL:'Target is a PowerShell alias; register it with execution_kind="powershell_alias" or invoke via powershell.exe -NoProfile -Command.',

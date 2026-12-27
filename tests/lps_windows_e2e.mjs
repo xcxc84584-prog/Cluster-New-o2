@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {lpsRoute} from '../backend/src/lps-api.mjs';
 import {digest,SESSION} from '../backend/src/google-oauth.mjs';
@@ -29,6 +29,16 @@ if(process.platform!=='win32'){
 
 const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
 const runtimeBytes=fs.readFileSync(runtimePsPath);
+// Parse the exact worker asset before the hidden daemon is launched. A
+// missing catch/finally otherwise appears as an unrelated startup timeout.
+for(const shell of ['powershell.exe','pwsh.exe']){
+ const parse=spawnSync(shell,['-NoProfile','-NonInteractive','-Command',
+  '$t=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:LPS_PARSE_PATH,[ref]$t,[ref]$e); if($e.Count){$e | ForEach-Object { Write-Error ($_.Message + " at line " + $_.Extent.StartLineNumber) }; exit 1}'
+ ],{encoding:'utf8',env:{...process.env,LPS_PARSE_PATH:runtimePsPath},windowsHide:true,timeout:15000});
+ if(shell==='pwsh.exe'&&parse.error?.code==='ENOENT')continue;
+ assert.ifError(parse.error);
+ assert.equal(parse.status,0,`${shell} runtime syntax error:\n${parse.stderr}`);
+}
 const env={O2_FLOW_KEY:'windows-e2e-lps-flow-key-at-least-32-bytes'};
 const actorId='aaaaaaaa-1111-4111-8111-111111111111';
 const sessionTok='W'.repeat(43);
@@ -39,6 +49,8 @@ const db={lps:mem,session:async d=>sessions.get(d)||null,recordSystemEvent:async
 let capturedDeviceToken=null;
 let standalonePollCalls=0;
 let heartbeatCalls=0;
+let faultTask=null,heartbeatFault=false,heartbeatDropped=false;
+const terminalAttempts=[];
 
 const server=http.createServer(async(req,res)=>{
  try{
@@ -54,6 +66,12 @@ const server=http.createServer(async(req,res)=>{
   const chunks=[];
   for await(const c of req)chunks.push(c);
   const body=Buffer.concat(chunks);
+  if(req.url==='/api/v1/lps/device/heartbeat'&&heartbeatFault&&!heartbeatDropped){
+   heartbeatDropped=true;
+   res.writeHead(503,{'Content-Type':'application/json'});
+   res.end(JSON.stringify({status:'ERROR',error:{code:'FIXTURE_HEARTBEAT_UNAVAILABLE'}}));
+   return;
+  }
   const headers={};
   for(const [k,v] of Object.entries(req.headers)){
    if(typeof v==='string')headers[k]=v;
@@ -61,6 +79,24 @@ const server=http.createServer(async(req,res)=>{
   const webReq=new Request(fullUrl,{method:req.method,headers,body:body.length?body:undefined});
   const webRes=await lpsRoute(webReq,env,db);
   const respBuf=Buffer.from(await webRes.arrayBuffer());
+  if(req.url==='/api/v1/lps'&&webRes.status===200){
+   const call=JSON.parse(body.toString('utf8'));
+   if(call.op==='task.enqueue'&&call.command_id==='real_echo'){
+    faultTask=JSON.parse(respBuf.toString('utf8')).output?.task_id;
+   }
+  }
+  if(req.url==='/api/v1/lps/device/event'&&faultTask){
+   const event=JSON.parse(body.toString('utf8'));
+   if(event.task_id===faultTask&&event.status==='RUNNING')heartbeatFault=true;
+   if(event.task_id===faultTask&&event.terminal_event_id&&webRes.status===200){
+    terminalAttempts.push({id:event.terminal_event_id,body:body.toString('utf8')});
+    if(terminalAttempts.length===1){
+     res.writeHead(503,{'Content-Type':'application/json'});
+     res.end(JSON.stringify({status:'ERROR',error:{code:'FIXTURE_TERMINAL_ACK_LOST'}}));
+     return;
+    }
+   }
+  }
   if(req.url==='/api/v1/lps/device/register'&&webRes.status===200){
    try{capturedDeviceToken=JSON.parse(respBuf.toString('utf8'))?.output?.device_token||null;}catch{}
   }
@@ -158,8 +194,25 @@ try{
  assert.equal(beforeList.json.output.length,1);
  assert.equal(beforeList.json.output[0].status,'PENDING_BIND');
  deviceId=beforeList.json.output[0].device_id;
+ const marker=`WIN_E2E_OK_${Date.now()}`;
+ const allow=(id,executable,fixed_args,timeout_sec=300,execution_kind='executable')=>({
+  actorId,deviceId,revision:1,permission:'AUTO',nonIdempotent:false,definition:{id,executable,fixed_args,timeout_sec,execution_kind},
+ });
+ const definitions=[
+  allow('pre_bind',process.execPath,['-v']),
+  allow('real_echo',process.execPath,['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],45),
+  allow('ps_direct','powershell.exe',['-NoProfile','-NonInteractive','-Command','Get-Process'],30),
+  allow('ps_cmdlet_proc','Get-Process',[],30,'powershell_cmdlet'),
+  allow('missing_exe','definitely_missing_lps_exe_xyz',[],30),
+  allow('unwrapped_alias','gps',[],30),
+  allow('unwrapped_cmdlet','Get-Process',[],30),
+  allow('real_fail',process.execPath,['-e','console.error("BOOM");process.exit(5)'],30),
+  allow('slow_a',process.execPath,['-e','setTimeout(()=>console.log("SLOW"),15000)'],30),
+  allow('fast_b',process.execPath,['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],30),
+ ];
+ env.LPS_RELAY_COMMANDS_JSON=JSON.stringify(definitions.slice(0,1));
 
- const blocked=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'pre_bind',executable:process.execPath,argv:['-v']});
+ const blocked=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'pre_bind',command_revision:1,executable:process.execPath,argv:['-v']});
  assert.equal(blocked.status,409);
  assert.equal(blocked.json.error.code,'LPS_DEVICE_NOT_BOUND');
 
@@ -169,21 +222,43 @@ try{
  const bound=await api(origin,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:shownToken,local_port:shownPort});
  assert.equal(bound.status,200);
  assert.equal(bound.json.output.status,'ONLINE');
+ // Exercise persisted, device-scoped owner authority through the REAL
+ // Windows worker. Only the pre-bind fixture used the deployment allowlist.
+ delete env.LPS_RELAY_COMMANDS_JSON;
+ for(const row of definitions.slice(1)){
+  const grant=await api(origin,{op:'authority.save',device_id:deviceId,definition:row.definition,
+   command_revision:1,permission:row.definition.id==='ps_direct'?'QUERY':'AUTO',non_idempotent:true,expected_generation:null});
+  assert.equal(grant.status,200,JSON.stringify(grant.json));
+ }
+
 
  // 5. Execute REAL command with Collab Subagent trace_id & agent_id correlation + signature verify.
- const marker=`WIN_E2E_OK_${Date.now()}`;
  const traceId=`trace-win-${Date.now()}`;
  const agentId='subagent-win-1';
  const opId=`op-win-${Date.now()}`;
  const okEnq=await api(origin,{
   op:'task.enqueue',device_id:deviceId,operation_id:opId,trace_id:traceId,agent_id:agentId,
-  command_id:'real_echo',executable:process.execPath,argv:['-e',`console.log('${marker}')`],timeout_sec:30,
+  command_id:'real_echo',command_revision:1,executable:process.execPath,argv:['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],timeout_sec:45,
  });
  assert.equal(okEnq.status,200);
+ faultTask=okEnq.json.output.task_id;
  const okDone=await waitForTask(origin,okEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(okDone.state,'COMPLETED',JSON.stringify(okDone));
  assert.equal(okDone.exit_code,0);
- assert.ok(okDone.stdout.includes(marker));
+ assert.ok(okDone.stdout.startsWith(marker));
+ assert.ok(!okDone.stdout.includes('�'));
+ assert.equal(okDone.output_summary.truncated,true);
+ assert.equal(okDone.output_summary.stdout_bytes,Buffer.byteLength(okDone.stdout,'utf8'));
+ assert.ok(okDone.output_summary.stdout_bytes<=262144);
+ assert.equal(heartbeatDropped,true,'The running process must survive a failed heartbeat');
+ const outboxFile=path.join(process.env.LOCALAPPDATA,'ClusterNewO2','lps-receipts',`${deviceId}-${faultTask}.receipt`);
+ const ackDeadline=Date.now()+20000;
+ while((terminalAttempts.length<2||fs.existsSync(outboxFile))&&Date.now()<ackDeadline){
+  await new Promise(resolve=>setTimeout(resolve,250));
+ }
+ assert.equal(terminalAttempts.length,2);
+ assert.deepEqual(terminalAttempts[0],terminalAttempts[1]);
+ assert.equal(fs.existsSync(outboxFile),false,'Authoritative ACK removes the protected receipt');
  assert.ok(Number.isFinite(okDone.duration_ms));
  assert.equal(okDone.trace_id,traceId);
  assert.equal(okDone.agent_id,agentId);
@@ -212,10 +287,11 @@ try{
  assert.equal(conflictEvent.json.error.code,'LPS_TERMINAL_CONFLICT');
 
  // 6. Execute controlled PowerShell cmdlet via both direct powershell.exe and execution_kind='powershell_cmdlet'.
- const psDirect=await api(origin,{
-  op:'task.enqueue',device_id:deviceId,command_id:'ps_direct',
-  executable:'powershell.exe',argv:['-NoProfile','-NonInteractive','-Command','Get-Process'],timeout_sec:30,
- });
+ const psDirectRequest={op:'task.enqueue',device_id:deviceId,operation_id:'win-query-process',command_id:'ps_direct',command_revision:1,
+  executable:'powershell.exe',argv:['-NoProfile','-NonInteractive','-Command','Get-Process'],timeout_sec:30};
+ const deniedDirect=await api(origin,psDirectRequest);assert.equal(deniedDirect.json.error.code,'LPS_PERMISSION_REQUIRED');
+ const approvalDirect=await api(origin,{...psDirectRequest,op:'authority.approve'});assert.equal(approvalDirect.status,200,JSON.stringify(approvalDirect.json));
+ const psDirect=await api(origin,psDirectRequest);assert.equal(psDirect.status,200,JSON.stringify(psDirect.json));
  const psDirectDone=await waitForTask(origin,psDirect.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(psDirectDone.state,'COMPLETED',JSON.stringify(psDirectDone));
  assert.equal(psDirectDone.exit_code,0);
@@ -234,31 +310,31 @@ try{
  assert.ok(psKindDone.stdout.trim().length>0);
 
  // 7. Verify missing executable, unwrapped PowerShell alias, and unwrapped cmdlet error classifications.
- const missingEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'missing_exe',executable:'definitely_missing_lps_exe_xyz',argv:[],timeout_sec:30});
+ const missingEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'missing_exe',command_revision:1,executable:'definitely_missing_lps_exe_xyz',argv:[],timeout_sec:30});
  const missingDone=await waitForTask(origin,missingEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(missingDone.state,'FAILED');
  assert.equal(missingDone.error_code,'LPS_EXECUTABLE_NOT_FOUND',JSON.stringify(missingDone));
 
- const aliasEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_alias',executable:'gps',argv:[],timeout_sec:30});
+ const aliasEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_alias',command_revision:1,executable:'gps',argv:[],timeout_sec:30});
  const aliasDone=await waitForTask(origin,aliasEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(aliasDone.state,'FAILED');
  assert.equal(aliasDone.error_code,'LPS_ALIAS_REQUIRES_POWERSHELL',JSON.stringify(aliasDone));
 
- const cmdletEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_cmdlet',executable:'Get-Process',argv:[],timeout_sec:30});
+ const cmdletEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_cmdlet',command_revision:1,executable:'Get-Process',argv:[],timeout_sec:30});
  const cmdletDone=await waitForTask(origin,cmdletEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(cmdletDone.state,'FAILED');
  assert.equal(cmdletDone.error_code,'LPS_CMDLET_REQUIRES_POWERSHELL',JSON.stringify(cmdletDone));
 
  // 8. Execute failing command (non-zero exit code -> FAILED, never COMPLETED).
- const failEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'real_fail',executable:process.execPath,argv:['-e','console.error("BOOM");process.exit(5)'],timeout_sec:30});
+ const failEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'real_fail',command_revision:1,executable:process.execPath,argv:['-e','console.error("BOOM");process.exit(5)'],timeout_sec:30});
  const failDone=await waitForTask(origin,failEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(failDone.state,'FAILED');
  assert.equal(failDone.exit_code,5);
  assert.ok(failDone.stderr.includes('BOOM'));
 
  // 9. Concurrent sessions: cancel slow task A while task B completes cleanly.
- const slowEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'slow_a',executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SLOW"),15000)'],timeout_sec:30});
- const fastEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'fast_b',executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],timeout_sec:30});
+ const slowEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'slow_a',command_revision:1,executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SLOW"),15000)'],timeout_sec:30});
+ const fastEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'fast_b',command_revision:1,executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],timeout_sec:30});
  await waitForTask(origin,slowEnq.json.output.task_id,['RUNNING','COMPLETED','FAILED'],15000);
  await api(origin,{op:'task.cancel',task_id:slowEnq.json.output.task_id});
  const fastDone=await waitForTask(origin,fastEnq.json.output.task_id,['COMPLETED','FAILED','CANCELLED'],20000);

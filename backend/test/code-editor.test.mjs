@@ -329,6 +329,28 @@ test('PRD-21..24: Mounted file adapter enforces distinct path identity, RWXDA, h
  const ioB=createMountedFileIoAdapter({mountRootId:'root1',relativePath:['dirB','index.js'],mounts,permissions});
  assert.notEqual(ioA.resourceId,ioB.resourceId);
 
+ // The read-only Viewer receives metadata and ranges, with one QUERY
+ // approval per open. Revision, native permission and identity stay live.
+ const previewIo=createMountedFileIoAdapter({
+  mountRootId:'root1',relativePath:['dirA','index.js'],mounts,permissions,
+  approve:async()=>{promptCount++;return true;},
+ });
+ let promptCount=0;
+ policyMap.set(ioA.resourceId,{R:'Q',W:'-',X:'-',D:'-'});
+ const preview=await previewIo.openPreview();
+ assert.deepEqual(preview.file,{name:'index.js',size:8,type:'text/plain'});
+ assert.equal(dec.decode(await preview.read(3,8)),'dir A');
+ assert.equal(dec.decode(await preview.read(0,2)),'//');
+ assert.equal(promptCount,1);
+ permState='denied';
+ await assert.rejects(preview.read(0,1),/BROWSER_PERMISSION_REQUIRED/);
+ permState='granted';
+ activeA=fileSwap;
+ await assert.rejects(preview.read(0,1),/MOUNT_CHANGED/);
+ activeA=fileA;
+ policyMap.delete(ioA.resourceId);
+ await assert.rejects(preview.download(),/RWXD_DENIED/);
+
  // Default deny
  await assert.rejects(()=>ioA.read({name:'index.js'}),{code:'RWXD_DENIED'});
 

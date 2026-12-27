@@ -168,7 +168,10 @@ export const COMMANDS=Object.freeze(definitions.map(([action,operation,required,
 export const MODES=Object.freeze({direct:'direct',d:'direct',stream:'stream',s:'stream',collab:'collab',c:'collab'});
 export function canonical(id){
  if(typeof id!=='string')return id;
- const parts=id.split(' ');if(parts[0].toLowerCase()==='mindmap')return ['MindMap',...parts.slice(1)].join(' ');if(parts[0]!=='wps'||parts.length===1)return id;
+ const parts=id.split(' ');
+ // Keep persisted policy and command IDs compatible with the existing registry.
+ if(parts[0]==='wps'&&parts[1]==='extension')return ['ext',...parts.slice(2)].join(' ');
+ if(parts[0].toLowerCase()==='mindmap')return ['MindMap',...parts.slice(1)].join(' ');if(parts[0]!=='wps'||parts.length===1)return id;
  const mode=Object.hasOwn(MODES,parts[1])?MODES[parts[1]]:null;
  return mode?['wps',mode,...parts.slice(2)].join(' '):['wps','direct',...parts.slice(1)].join(' ');
 }
@@ -201,7 +204,8 @@ export function validateExtensionCommands(moduleId,specs=[]){
    requiresConsent:Boolean(raw.requiresConsent),
    required:Object.freeze(req),optional:Object.freeze(opt),
    description:desc,
-   usage:[id,...req.map(p=>'--'+p+' <'+p+'>'),...opt.map(p=>'[--'+p+' <'+p+'>]')].join(' '),
+   displayPath:'wps extension '+moduleId+' '+raw.action,
+   usage:['wps extension '+moduleId+' '+raw.action,...req.map(p=>'--'+p+' <'+p+'>'),...opt.map(p=>'[--'+p+' <'+p+'>]')].join(' '),
   }));
  }
  return Object.freeze(prepared);
@@ -252,7 +256,15 @@ export const pluginScopeLabel=(c,locale='en')=>{
  const provider=['Provider required','需設定供應商','Fournisseur requis','プロバイダ設定が必要','Proveedor requerido','प्रदाता आवश्यक'][LOCALES.indexOf(locale)]||'Provider required';
  return [chat,web,c.sources.mcp?mcp:mcp+': '+no,'RWXD: '+c.rwxd,...(c.requiresConsent?[consent]:[]),...(c.requiresProvider?[provider]:[])].join(' · ');
 };
-const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
+export const extensionScopeLabel=(locale='en')=>({
+ en:'Browser host required · MCP unavailable',
+ zh:'需要網頁宿主 · MCP 不支援',
+ fr:'Hôte navigateur requis · MCP indisponible',
+ ja:'ブラウザーホストが必要 · MCP 利用不可',
+ es:'Requiere navegador · MCP no disponible',
+ hi:'ब्राउज़र होस्ट आवश्यक · MCP उपलब्ध नहीं',
+})[locale]||'Browser host required · MCP unavailable';
+const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+(c.displayPath??c.id),commandDescription(c,locale),...(c.engine==='Extension'?[extensionScopeLabel(locale),'`'+c.id+'`']:[]),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(getAllUiCommands(),locale),...directNotes].join('\n');
 const safeWord=w=>String(w||'').replace(/[^A-Za-z0-9_.-]/g,'').slice(0,32);
@@ -268,6 +280,7 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
   else {token+=ch;inToken=true;}
  }
  if(quoted)throw fail('INVALID_ARGUMENT');if(inToken)words.push(token);
+ if(words[0]==='wps'&&words[1]==='extension')words.splice(0,2,'ext');
  const isExt=words[0]==='ext';
  if(isExt){
   const c=extensionCommands.get(words.slice(0,3).join(' '));

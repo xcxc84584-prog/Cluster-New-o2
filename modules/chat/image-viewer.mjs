@@ -40,6 +40,23 @@ function jpegDims(data) {
  }
  return null;
 }
+export function localImageMime({name,type,size}={}){
+ const mime=/\.png$/i.test(name||'')?'image/png':/\.jpe?g$/i.test(name||'')?'image/jpeg':'';
+ if(!mime||!Number.isSafeInteger(size)||size<=0||size>MAX_FILE)return '';
+ return !type||type==='application/octet-stream'||type.toLowerCase()===mime?mime:'';
+}
+
+export async function validateLocalImageBlob(file,blob){
+ const mime=localImageMime(file);
+ if(!mime||!(blob instanceof Blob)||blob.size!==file.size)throw Error('INVALID_IMAGE');
+ const bytes=new Uint8Array(await blob.slice(0,mime==='image/png'?33:HEADER_LIMIT).arrayBuffer());
+ let header='';
+ for(let i=0;i<bytes.length;i+=8192)header+=String.fromCharCode(...bytes.subarray(i,i+8192));
+ const shape=mime==='image/png'?pngDims(header):jpegDims(header);
+ if(!shape||!dimensionsOK(...shape))throw Error('INVALID_IMAGE');
+ return blob.slice(0,blob.size,mime);
+}
+
 function inspect(file) {
  const mime=mimeFor(file);
  if (!mime) return null;
@@ -144,6 +161,11 @@ export function createImageViewer({language,download,load=async file=>file,previ
   if(!originalPromise)originalPromise=(async()=>{
    const file=await load(entry.file);
    if(!dialog.open||token!==generation)throw Error('IMAGE_VIEW_CHANGED');
+   if(file instanceof Blob){
+    const validated=await validateLocalImageBlob(entry.file,file);
+    if(!dialog.open||token!==generation)throw Error('IMAGE_VIEW_CHANGED');
+    return blob=validated;
+   }
    const checked=entry.checked||inspect(file);if(!checked)throw Error('INVALID_IMAGE');
    return blob=asBlob(file,checked);
   })().catch(error=>{if(token===generation)originalPromise=null;throw error;});
@@ -254,7 +276,8 @@ export function createImageViewer({language,download,load=async file=>file,previ
    show();return true;
   },
   close(){if(dialog.open)dialog.close();},
-  localize,
+  getDialog:()=>dialog,
+  localize,setLanguage:localize,
   dispose(){nativeGuard.dispose();if(dialog.open)dialog.close();cancelGesture();clearImage();entries=[];resize.disconnect();dialog.remove();},
  };
 }

@@ -118,6 +118,7 @@ export async function agentRoute(request,env,db){
     return result({status:phase,task_id:args.task_id,...t,wait_reason:phase==='WAITING_FOR_PERMISSION'?'USER_BROWSER_PERMISSION_REQUIRED':row.state==='QUEUED'?'WAITING_FOR_BROWSER_CLAIM':row.state==='CLAIMED'?'WAITING_FOR_BROWSER_RESULT':null,browser_connection:row.state==='CLAIMED'?'CLAIM_OBSERVED':session.online?'HEARTBEAT_RECENT':'UNVERIFIED',poll_after_ms:adaptivePollIntervalMs({status:phase,ageMs:t.age_ms??0,online:row.state==='CLAIMED'||session.online})});
    }
    if(typeof args.command!=='string')return rpcError(-32602,'Invalid command');
+   if(/^\s*(?:ext|wps\s+extension)(?:\s|$)/.test(args.command))return result({status:'ERROR',error:'EXTENSION_RUNTIME_UNAVAILABLE'});
    try{
     if(/^\s*(?:imagine|web)(?:\s|$)/.test(args.command)){const {spec}=parsePluginCommand(args.command);if(!spec.sources.mcp)return result({status:'ERROR',error:'PLUGIN_MCP_UNAVAILABLE'});}
     else parse(args.command,64,{internal:true});
