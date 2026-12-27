@@ -165,6 +165,14 @@ def main():
             expect(note.locator('.note-grid')).to_have_css('background-image',re.compile(r'linear-gradient'))
             expect(note.locator('.note-card-icon').first).to_have_css('background-image',re.compile(r'linear-gradient'))
             expect(note.locator('button[data-action=create-note]')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            for selector,role in [('.note-grid','container'),('.note-card-icon','control'),
+                                  ('.note-search','inset'),('button[data-action=create-note]','control')]:
+                expect(note.locator(selector).first).to_have_css('background-color',page.evaluate(
+                    "(role)=>getComputedStyle(document.documentElement).getPropertyValue('--tone-'+role).trim()",role))
+            repository=note.locator('.note-local-storage')
+            if repository.count() and repository.is_enabled():
+                expect(repository).to_have_css('background-color',page.evaluate(
+                    "()=>getComputedStyle(document.documentElement).getPropertyValue('--tone-control').trim()"))
             page.evaluate("ClusterStyle.apply('none',{persist:false})")
             expect(note.locator('.note-grid')).to_have_css('background-image','none')
             # The management view must also be remembered; no automatic reopen.

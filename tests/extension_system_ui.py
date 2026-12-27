@@ -265,6 +265,10 @@ document.getElementById('btnDomProbe').onclick = () => {
                 expect(page.locator("#extApiPanel")).to_have_css("background-image",re.compile(r'linear-gradient'))
                 expect(page.locator("#extApiDownload")).to_have_css("background-image",re.compile(r'linear-gradient'))
                 expect(page.locator("#extApiList .ext-ico").first).to_have_css("background-image",re.compile(r'linear-gradient'))
+                for selector,role in [('#extApiPanel','container'),('#extApiDownload','selected'),
+                                      ('#extApiList .ext-ico','control')]:
+                    expect(page.locator(selector).first).to_have_css('background-color',page.evaluate(
+                        "(role)=>getComputedStyle(document.documentElement).getPropertyValue('--tone-'+role).trim()",role))
                 page.evaluate("ClusterStyle.apply('none',{persist:false})")
                 expect(page.locator("#extApiPanel")).to_have_css("background-image","none")
                 # Search & expand API contract.

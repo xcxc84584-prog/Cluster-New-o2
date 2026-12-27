@@ -138,6 +138,10 @@ def main():
                 page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
                 expect(page.locator('#lpsHost .wps-tabs button[aria-pressed=true]')).to_have_css('background-image',re.compile(r'linear-gradient'))
                 expect(page.locator('#lpsHost .wps-tabs button[aria-pressed=false]').first).to_have_css('background-image',re.compile(r'linear-gradient'))
+                for selected,role in [('true','selected'),('false','control')]:
+                    expect(page.locator(f'#lpsHost .wps-tabs button[aria-pressed={selected}]').first).to_have_css(
+                        'background-color',page.evaluate(
+                        "(role)=>getComputedStyle(document.documentElement).getPropertyValue('--tone-'+role).trim()",role))
                 assert mode.evaluate("e=>[getComputedStyle(e).color,getComputedStyle(e).backgroundImage]")==before_mode
                 page.evaluate("ClusterStyle.apply('none',{persist:false})")
                 # Independent scroll container check on LPS Commands tab (desktop).
