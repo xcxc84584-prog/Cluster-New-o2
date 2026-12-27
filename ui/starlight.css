@@ -1,15 +1,152 @@
-/* Decorative paint only. Never mutate palette tokens, semantic state, layout or document content. */
+/* Decorative paint only: no change to base palette, geometry, semantic colors or document content. */
 :root[data-cluster-style=starlight]{
-  --style-button-light:color-mix(in srgb,var(--accent,var(--ink)) 10%,transparent);
-  --style-button-edge:color-mix(in srgb,var(--accent,var(--ink)) 22%,transparent);
-  --style-composer-glow:0 0 22px color-mix(in srgb,var(--accent,var(--ink)) 15%,transparent);
+  --style-sky-accent:var(--starlight-accent,#82aeff);
+  --style-button-light:color-mix(in srgb,var(--style-sky-accent) 14%,transparent);
+  --style-button-edge:color-mix(in srgb,var(--style-sky-accent) 32%,transparent);
+  --style-surface-light:color-mix(in srgb,var(--style-sky-accent) 8%,transparent);
+  --style-surface-edge:color-mix(in srgb,var(--style-sky-accent) 16%,transparent);
+  --style-composer-glow:0 0 22px color-mix(in srgb,var(--style-sky-accent) 24%,transparent);
+  --style-button-fill:color-mix(in srgb,var(--style-sky-accent) calc(var(--starlight-fill-alpha,20%) * .7),transparent);
+  --style-surface-fill:color-mix(in srgb,var(--style-sky-accent) calc(var(--starlight-fill-alpha,20%) * .4),transparent);
+  --style-selection-fill:color-mix(in srgb,var(--style-sky-accent) var(--starlight-fill-alpha,20%),transparent);
+  --style-button-gradient:linear-gradient(142deg,var(--style-button-fill),transparent 68%);
+  --style-surface-gradient:linear-gradient(145deg,var(--style-surface-fill),transparent 55%);
+  --style-selected-gradient:linear-gradient(100deg,var(--style-selection-fill),var(--style-surface-fill) 75%);
 }
 :root[data-cluster-style=starlight] body{isolation:isolate}
 canvas[data-cluster-starlight][hidden]{display:none!important}
+
+/* Shell surfaces: retain opaque backdrop for readable navigation and menus.
+   Parent Canvas stays paused while the live Chat iframe owns the starfield. */
+:root[data-cluster-style=starlight] :is(body>header,#sidebar){
+  background-image:var(--style-surface-gradient);
+}
+:root[data-cluster-style=starlight] #sidebar{
+  box-shadow:inset -1px 0 var(--style-surface-edge);
+}
+:root[data-cluster-style=starlight] #sidebar :is(.navitem,.ext-nav-trigger):not([aria-current=page]):not([data-current]):hover{
+  background-image:var(--style-button-gradient);
+}
+:root[data-cluster-style=starlight] #sidebar :is(.navitem[aria-current=page],.ext-nav-trigger[data-current]){
+  background-image:var(--style-selected-gradient);
+  box-shadow:inset 3px 0 var(--style-sky-accent);
+}
+:root[data-cluster-style=starlight] #globalToolbarRow :is(.workspace-chat-action,#settingsToggle):not(:disabled):hover{
+  background-image:var(--style-button-gradient);
+}
+:root[data-cluster-style=starlight] #workspaceChatName:not(:focus-visible){
+  background-image:var(--style-button-gradient);
+  box-shadow:inset 0 0 8px var(--style-surface-light);
+}
+:root[data-cluster-style=starlight] .settingsWrap #settingsMenu{
+  background-image:var(--style-surface-gradient);
+  box-shadow:0 12px 30px var(--shadow),0 0 18px var(--style-surface-edge);
+}
+/* Paint the settings row, not the full-permission switch track/state. */
+:root[data-cluster-style=starlight] #settingsMenu .settingRow:not(:disabled){
+  background-image:var(--style-button-gradient);
+}
+:root[data-cluster-style=starlight] #settingsMenu .settingRow:hover:not(:disabled){
+  background-image:var(--style-selected-gradient);
+}
+
+/* Main cards: cool edge/gradient on opaque data surfaces, not on every row
+   and never on document/PDF/code viewers or the MindMap canvas. */
+:root[data-cluster-style=starlight] :is(#logPage>section:not(:first-child),#logPage .metrics>div,
+  .permission-panel section,.wps-panel section,.lps-card,.ext-panel,.catalog-card,
+  .db-card,.db-chart,.db-filters,.db-overview>div){
+  background-image:var(--style-surface-gradient);
+  box-shadow:inset 0 0 0 1px var(--style-surface-edge);
+}
+:root[data-cluster-style=starlight] :is(#paletteDialog,#languageDialog,.log-pop,.permission-panel dialog,
+  .wps-panel dialog,.ext-dialog,.catalog-dialog){
+  background-image:var(--style-surface-gradient);
+  box-shadow:0 18px 50px var(--shadow),0 0 18px var(--style-surface-edge);
+}
 :root[data-cluster-style=starlight] #notesWorkspace:not([data-map-active]),
 :root[data-cluster-style=starlight] .footer:has(.composer-card){background-color:transparent}
+:root[data-cluster-style=starlight] #notesWorkspace:not([data-map-active]) .note-grid{
+  background-color:color-mix(in srgb,var(--bg) 88%,transparent);
+  background-image:var(--style-surface-gradient);
+  box-shadow:inset 0 0 16px var(--style-surface-light);
+}
+:root[data-cluster-style=starlight] :is(#notesWorkspace:not([data-map-active]) .note-card-icon,.ext-ico){
+  background-image:var(--style-button-gradient);
+  box-shadow:inset 0 0 6px var(--style-button-light),0 0 5px var(--style-surface-light);
+}
+
+/* Search fields retain text/focus contrast and native select arrows. */
+:root[data-cluster-style=starlight] :is(#notesWorkspace .note-search,#logPage .search input,
+  .permission-panel .pp-line input,.wps-bar input,.ext-search,.catalog-filters input,.db-search):not(:disabled):not(:focus-visible){
+  background-image:var(--style-surface-gradient);
+  box-shadow:inset 0 0 7px var(--style-surface-light);
+}
+
+/* Non-semantic selection: leave the original fill and text color intact,
+   so the selected tab stays distinct on dark and light palettes. */
+:root[data-cluster-style=starlight] :is(#logPage .logscope button,.wps-tabs button,
+  .db-tabs .db-button,#paletteDialog .appearance-tab,#languageGrid button,
+  #languageDialog .lang-grid button):is([aria-pressed=true],[aria-selected=true]):not(:disabled){
+  background-image:var(--style-selected-gradient);
+}
+:root[data-cluster-style=starlight] #logPage .logscope button[aria-pressed=true]{
+  box-shadow:inset 0 -3px var(--style-sky-accent);
+}
+:root[data-cluster-style=starlight] :is(#logPage .entry[open]>summary,.wps-record[open]>summary,.catalog-row[aria-expanded=true]){
+  background-image:var(--style-surface-gradient);
+}
+
+/* Explicit action controls, including lazy-loaded modules. Exclude disabled,
+   selected, danger, permission-state and live-injection controls; never paint
+   semantic mode codes, sliders, editable document content or user chart colors. */
+:root[data-cluster-style=starlight] :is(
+  .note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,
+  .wps-tabs button,.permission-panel button,.ext-btn,.ext-hex,.ext-expand,
+  .db-button,.catalog-button,.catalog-icon-button,.composer-card .square,
+  .note-ops .note-op,.note-permission,
+  #logPage :is(#logTools,#refresh,#add,#export,#prev,#next,.logscope button),
+  .log-pop-actions button,#paletteDialog .appearance-page,button#customOpen,
+  #paletteDialog .appearance-tab,#languageGrid button,#languageDialog .lang-grid button,
+  .actions a
+):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
+  [aria-checked],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
+  .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
+  #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true])){
+  background-image:var(--style-button-gradient);
+}
+:root[data-cluster-style=starlight] :is(
+  .note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,
+  .wps-tabs button,.permission-panel button,.ext-btn,.ext-hex,.ext-expand,
+  .db-button,.catalog-button,.catalog-icon-button,.composer-card .square,
+  #logPage :is(#logTools,#refresh,#add,#export,#prev,#next),
+  .log-pop-actions button,.actions a
+):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
+  [aria-checked],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
+  .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
+  #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true],:focus-visible)){
+  box-shadow:inset 0 1px 4px var(--style-button-light),0 0 6px var(--style-surface-edge);
+}
+:root[data-cluster-style=starlight] :is(
+  .note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,
+  .wps-tabs button,.permission-panel button,.ext-btn,.ext-hex,.ext-expand,
+  .db-button,.catalog-button,.catalog-icon-button,.composer-card .square,
+  #logPage :is(#logTools,#refresh,#add,#export,#prev,#next),.log-pop-actions button,.actions a
+):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
+  [aria-checked],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
+  .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
+  #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true],:focus-visible)):hover{
+  box-shadow:inset 0 1px 4px var(--style-button-light),0 0 9px var(--style-button-edge);
+}
+
+/* Composer: idle glow and the original independent active/paused progress
+   animation, tinted locally without replacing the global palette accent. */
 :root[data-cluster-style=starlight] .composer-card{
   background:color-mix(in srgb,var(--surface) 84%,transparent);
+  background-image:var(--style-surface-gradient);
+}
+:root[data-cluster-style=starlight] .composer-card #msg,
+:root[data-cluster-style=starlight] .composer-card #msg:focus{
+  background:transparent;
 }
 :root[data-cluster-style=starlight] body:not([data-room-observer]) .composer-card:not([data-starlight=running]):not([data-starlight=paused]):not(:focus-within){
   box-shadow:var(--style-composer-glow);
@@ -17,26 +154,23 @@ canvas[data-cluster-starlight][hidden]{display:none!important}
 :root[data-cluster-style=starlight] body:not([data-room-observer]) .composer-card:not([data-starlight=running]):not([data-starlight=paused]):focus-within{
   box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 9%,transparent),var(--style-composer-glow);
 }
-/* Let the texture show through list surfaces, never through document viewers. */
-:root[data-cluster-style=starlight] #notesWorkspace:not([data-map-active]) .note-grid{
-  background-color:color-mix(in srgb,var(--bg) 90%,transparent);
-  box-shadow:inset 0 0 16px var(--style-button-light);
+:root[data-cluster-style=starlight] :is(.composer-rim,.task-progress-fill,.task-progress-star){
+  --accent:var(--style-sky-accent);
 }
-:root[data-cluster-style=starlight] #notesWorkspace .note-card-icon{
-  box-shadow:inset 0 0 6px var(--style-button-light),0 0 5px var(--style-button-light);
+:root[data-cluster-style=starlight] .composer-card[data-starlight=running]{
+  border-color:color-mix(in srgb,var(--style-sky-accent) 62%,var(--line));
 }
-:root[data-cluster-style=starlight] :is(.note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.permission-panel button,.ext-btn,.db-button,.catalog-button,.catalog-icon-button,.composer-card .square,.note-ops .note-op,.settingRow,.navitem,button.appearance-page,button#customOpen):not(:disabled):not([aria-disabled=true]):not([aria-pressed=true]):not([aria-selected=true]):not([aria-current=page]):not(.active):not(.selected):not(.danger):not(.lps-danger):not(.ready):not([data-live-inject=true]){
-  background-image:linear-gradient(142deg,var(--style-button-light),transparent 65%);
+:root[data-cluster-style=starlight] .composer-card[data-starlight=paused]{
+  border-color:color-mix(in srgb,var(--style-sky-accent) 42%,var(--line));
 }
-:root[data-cluster-style=starlight] :is(.note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.permission-panel button,.ext-btn,.db-button,.catalog-button,.catalog-icon-button,.composer-card .square):not(:disabled):not([aria-disabled=true]):not([aria-pressed=true]):not([aria-selected=true]):not(.active):not(.selected):not(.danger):not(.lps-danger):not(.ready):not([data-live-inject=true]):not(:focus-visible){
-  box-shadow:inset 0 1px 4px var(--style-button-light),0 0 6px var(--style-button-light);
+@media(prefers-reduced-motion:reduce){
+  :root[data-cluster-style=starlight] .composer-card[data-starlight=running]{box-shadow:0 0 0 2px color-mix(in srgb,var(--style-sky-accent) 55%,transparent)}
+  :root[data-cluster-style=starlight] .composer-card[data-starlight=paused]{box-shadow:0 0 0 1px color-mix(in srgb,var(--style-sky-accent) 38%,transparent)}
 }
-:root[data-cluster-style=starlight] :is(.note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.permission-panel button,.ext-btn,.db-button,.catalog-button,.catalog-icon-button,.composer-card .square):not(:disabled):not([aria-disabled=true]):not([aria-pressed=true]):not([aria-selected=true]):not(.active):not(.selected):not(.danger):not(.lps-danger):not(.ready):not([data-live-inject=true]):not(:focus-visible):hover{
-  box-shadow:inset 0 1px 4px var(--style-button-light),0 0 9px var(--style-button-edge);
-}
-/* Avoid permanently animated effects on every control. A short, non-layout
-   highlight is only painted on interaction; reduced-motion keeps static paint. */
+/* Keep the previous short non-layout press effect; no new animation loop. */
 @media(prefers-reduced-motion:no-preference){
-  :root[data-cluster-style=starlight] :is(.note-btn,.ext-btn,.db-button,.catalog-button,.composer-card .square):not(:disabled):not([aria-pressed=true]):not([aria-selected=true]):not(.danger):not(.ready):not([data-live-inject=true]):not(:focus-visible):active{animation:cluster-style-press .26s ease-out}
-  @keyframes cluster-style-press{0%{box-shadow:inset 0 0 12px var(--style-button-edge),0 0 12px var(--style-button-edge)}100%{box-shadow:inset 0 0 3px var(--style-button-light),0 0 6px var(--style-button-light)}}
+  :root[data-cluster-style=starlight] :is(.note-btn,.ext-btn,.db-button,.catalog-button,.composer-card .square):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[data-mode],.danger,.ext-btn-danger,.lps-danger,.ready,[data-live-inject=true],:focus-visible)):active{
+    animation:cluster-style-press .26s ease-out
+  }
+  @keyframes cluster-style-press{0%{box-shadow:inset 0 0 12px var(--style-button-edge),0 0 12px var(--style-button-edge)}100%{box-shadow:inset 0 0 3px var(--style-button-light),0 0 6px var(--style-surface-edge)}}
 }

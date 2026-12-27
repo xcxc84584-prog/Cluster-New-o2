@@ -70,7 +70,7 @@ test('lazy script completion respects later style selection and visibility',()=>
 
 const skySource=readFileSync(new URL('../../ui/starlight.js',import.meta.url),'utf8');
 test('reference particle geometry, independent twinkle, palette and resource lifecycle',()=>{
- const arcs=[],rays=[],fills=[],gradients=[],pending=new Map(),listeners=new Map(),vars=new Map([['--fg','rgb(255, 255, 255)'],['--accent','#b7a3fa']]);
+ const arcs=[],rays=[],fills=[],gradients=[],pending=new Map(),listeners=new Map(),vars=new Map([['--fg','rgb(255, 255, 255)'],['--accent','#b7a3fa'],['--starlight-accent','#82aeff'],['--starlight-nebula','#356fef'],['--starlight-star','#d2e2ff']]);
  let removed=0,transform,observer,seq=0;
  const ctx={globalAlpha:1,clearRect(){},setTransform(...v){transform=v},beginPath(){},arc(...v){arcs.push({v,a:this.globalAlpha,c:this.fillStyle})},fill(){},
   fillRect(...v){(v[2]===6||v[3]===6?rays:fills).push({v,a:this.globalAlpha})},
@@ -89,16 +89,42 @@ test('reference particle geometry, independent twinkle, palette and resource lif
   requestAnimationFrame:fn=>{pending.set(++seq,fn);return seq},cancelAnimationFrame:id=>pending.delete(id)});
  vm.runInContext(skySource,context);const sky=context.ClusterStarlight;
  sky.start();assert.equal(arcs.length,40);assert.deepEqual(transform,[2,0,0,2,0,0]);assert.equal(canvas.width,800);
- assert.deepEqual(gradients[0].v,[320,74.8,0,320,74.8,260]);assert.deepEqual(gradients[0].stops,[[0,'#b7a3fa'],[1,'transparent']]);
- assert.equal(fills[0].a,22/255);assert.equal(arcs[0].v[0],40);assert.equal(arcs[0].v[1],68);assert.equal(arcs[0].c,'#b7a3fa');assert.equal(arcs[1].c,'#e9edff');
+ assert.deepEqual(gradients[0].v,[320,74.8,0,320,74.8,260]);assert.deepEqual(gradients[0].stops,[[0,'#356fef'],[1,'transparent']]);
+ assert.equal(fills[0].a,.18);assert.equal(arcs[0].v[0],40);assert.equal(arcs[0].v[1],68);assert.equal(arcs[0].c,'#82aeff');assert.equal(arcs[1].c,'#d2e2ff');
  assert.equal(rays.length,40);assert.deepEqual(rays[0].v,[37,67.65,6,.7]);assert.equal(rays[0].a,arcs[0].a*.35);
  const first=arcs[0].a,second=arcs[1].a;
  const [id,callback]=pending.entries().next().value;pending.delete(id);callback(1200);
  assert.notEqual(arcs[40].a,first);assert.notEqual(arcs[41].a,second);assert.notEqual(arcs[40].a-first,arcs[41].a-second);
  media.matches=true;listeners.get('media')();assert.equal(pending.size,0);
- vars.set('--accent','#224466');vars.set('--fg','rgb(0, 0, 0)');observer();assert.equal(gradients.at(-1).stops[0][1],'#224466');assert.equal(arcs.at(-1).c,'rgb(0, 0, 0)');assert.equal(arcs.at(-40).v[0],40);
+ vars.set('--accent','#224466');vars.set('--fg','rgb(0, 0, 0)');
+ vars.set('--starlight-accent','#285bad');vars.set('--starlight-star','#285bad');vars.set('--starlight-nebula','#376ed0');
+ observer();assert.equal(gradients.at(-1).stops[0][1],'#376ed0');assert.equal(arcs.at(-1).c,'#285bad');assert.equal(arcs.at(-40).v[0],40);assert.equal(fills.at(-1).a,.10);
  sky.setVisible(false);assert.equal(canvas.hidden,true);sky.setVisible(true);assert.equal(canvas.hidden,false);
  document.body.dataset.workspaceView='chat';observer();assert.equal(canvas.hidden,true);
  document.body.dataset.workspaceView='logs';observer();media.matches=false;listeners.get('media')();assert.equal(pending.size,1);
  sky.stop();assert.equal(removed,1);assert.equal(pending.size,0);assert.equal(listeners.size,0);assert.equal(observer,null);
+});
+
+test('black and neutral palettes receive an independent cool blue spectrum; custom and light palettes remain readable',()=>{
+ const {palette,vars,style}=setup();
+ const parse=c=>c.match(/\d+/g).map(Number);
+ const lum=c=>parse(c).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((n,x,i)=>n+x*[.2126,.7152,.0722][i],0);
+ const contrast=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
+ for(const color of ['#000000','#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#224466','#ff0000','#777777']){
+  const {vars:v}=palette.apply(color);
+  assert.equal(v.bg,'rgb('+color.slice(1).match(/../g).map(x=>parseInt(x,16)).join(', ')+')');
+  const blue=parse(v['starlight-nebula']);assert.ok(blue[2]>blue[0]&&blue[2]>blue[1],color);
+  const mix=(a,b,t)=>'rgb('+parse(a).map((q,i)=>Math.round(q*(1-t)+parse(b)[i]*t)).join(', ')+')';
+  for(const surface of ['bg','panel','hover','selected','pressed']){
+   assert.ok(contrast(v['starlight-accent'],v[surface])>=4.5,color+' '+surface);
+   assert.ok(contrast(v.fg,mix(v[surface],v['starlight-accent'],parseFloat(v['starlight-fill-alpha'])/100))>=4.5,color+' fill '+surface);
+  }
+  assert.ok(contrast(v.fg,mix(v.bg,v['starlight-nebula'],Number(v['starlight-nebula-alpha'])))>=4.5,color+' nebula');
+  const before=[...vars];style.apply('starlight');assert.deepEqual([...vars],before);style.apply('none');assert.deepEqual([...vars],before);
+ }
+ const neutral=palette.derive('#141414').vars;
+ assert.equal(neutral.bg,'rgb(20, 20, 20)');
+ assert.equal(neutral['starlight-nebula'],'rgb(53, 111, 239)');
+ assert.notEqual(neutral['starlight-accent'],neutral.accent);
+ assert.notEqual(palette.derive('#224466').vars['starlight-nebula'],neutral['starlight-nebula']);
 });

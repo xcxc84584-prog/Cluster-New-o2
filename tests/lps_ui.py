@@ -3,6 +3,7 @@ flat ROOT management, isolated history, device pairing/lifecycle, 6 languages, p
 and responsive layout across mobile, tablet, and desktop."""
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -130,6 +131,15 @@ def main():
                 collapsed_w = page.locator("#lpsWorkspace").bounding_box()["width"]
                 assert collapsed_w >= 1200, collapsed_w
 
+                # Both selected and idle tabs have the blue decoration; mode
+                # controls retain their original semantic color and background.
+                mode=page.locator('#lpsHost .wps-mode').first
+                before_mode=mode.evaluate("e=>[getComputedStyle(e).color,getComputedStyle(e).backgroundImage]")
+                page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
+                expect(page.locator('#lpsHost .wps-tabs button[aria-pressed=true]')).to_have_css('background-image',re.compile(r'linear-gradient'))
+                expect(page.locator('#lpsHost .wps-tabs button[aria-pressed=false]').first).to_have_css('background-image',re.compile(r'linear-gradient'))
+                assert mode.evaluate("e=>[getComputedStyle(e).color,getComputedStyle(e).backgroundImage]")==before_mode
+                page.evaluate("ClusterStyle.apply('none',{persist:false})")
                 # Independent scroll container check on LPS Commands tab (desktop).
                 lps_tabs = page.locator("#lpsHost .wps-tabs")
                 lps_tools = page.locator('#lpsHost [data-id="normalTools"]')
@@ -391,6 +401,10 @@ def main():
                 page.set_viewport_size({"width": 1280, "height": 500})
                 wps_tabs = page.locator("#wpsHost .wps-tabs")
                 wps_frame = page.locator('#wpsHost [data-id="treeFrame"]')
+                page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
+                expect(wps_tabs.locator('button[aria-pressed=true]')).to_have_css('background-image',re.compile(r'linear-gradient'))
+                expect(page.locator('#wpsHost .wps-panel section:visible').first).to_have_css('background-image',re.compile(r'linear-gradient'))
+                page.evaluate("ClusterStyle.apply('none',{persist:false})")
                 assert wps_frame.evaluate("e=>getComputedStyle(e).overflowY") == "auto"
                 wt0 = wps_tabs.bounding_box()["y"]
                 wm = wps_frame.evaluate("""e=>{
@@ -462,6 +476,10 @@ def main():
                     if page.evaluate("document.body.hasAttribute('data-sidebar-open')"):
                         toggle.click()
                     expect(page.locator(main_id)).to_be_visible()
+                    if nav_id=="#permissionNav":
+                        page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
+                        expect(page.locator('#permissionWorkspace .permission-panel section:visible').first).to_have_css('background-image',re.compile(r'linear-gradient'))
+                        page.evaluate("ClusterStyle.apply('none',{persist:false})")
 
                 # Verify admin mode (/database) hides #lpsNav.
                 page.goto(origin + "/database")

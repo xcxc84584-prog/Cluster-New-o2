@@ -27,11 +27,29 @@
     };
     const border=mix(panel,ink,.28), controlBorder=accessible(border,[bg,panel],3);
     const accent=accessible(hex.toLowerCase()==='#000000'?rgb('#a970ff'):mix(bg,ink,.72));
+    // Independent decorative spectrum. Neutral black/white palettes have no
+    // hue to inherit; chromatic/custom palettes retain a small share of theirs.
+    const neutral=Math.max(...bg)-Math.min(...bg)<=12;
+    const dark=ink===white;
+    const skyBlue=dark?[130,174,255]:[40,91,173];
+    const nebulaBlue=dark?[53,111,239]:[55,110,208];
+    const skyAccent=accessible(neutral?skyBlue:mix(skyBlue,accent,.25));
+    const skyNebula=neutral?nebulaBlue:mix(nebulaBlue,accent,.20);
+    const skyStar=dark?mix(white,skyAccent,.36):skyAccent;
+    // Near the black/white contrast crossover, cap decorative fills rather
+    // than sacrificing the existing palette's foreground readability.
+    const safeAlpha=(color,against,maximum)=>{
+      for(let percent=maximum;percent>0;percent--)
+        if(against.every(v=>contrast(mix(v,color,percent/100),ink)>=4.5))return percent;
+      return 0;
+    };
+    const skyFillAlpha=safeAlpha(skyAccent,surfaces,20);
+    const nebulaAlpha=safeAlpha(skyNebula,[bg],dark?18:10);
     const shade=mix(bg,black,.80);
     const vars={bg:css(bg),panel:css(panel),fg:css(ink),muted:css(accessible(mix(bg,ink,.65))),
       border:css(border),'control-border':css(controlBorder),hover:css(hover),selected:css(selected),
       pressed:css(pressed),'selected-fg':css(ink),'map-selected':css(surface(.13)),'map-selected-fg':css(ink),'selected-edge':css(accessible(mix(selected,ink,.35),[selected,panel],3)),
-      accent:css(accent),error:css(accessible([235,70,85])),
+      accent:css(accent),'starlight-accent':css(skyAccent),'starlight-nebula':css(skyNebula),'starlight-star':css(skyStar),'starlight-fill-alpha':skyFillAlpha+'%', 'starlight-nebula-alpha':String(nebulaAlpha/100),error:css(accessible([235,70,85])),
       'db-healthy':css(accessible([30,170,130])), 'db-unknown':css(accessible([210,150,40])),
       'db-timeout':css(accessible([210,150,40])), 'db-unavailable':css(accessible([235,70,85])),
       'db-invalid':css(accessible([235,70,85])), 'db-conflict':css(accessible([235,70,85])),
