@@ -147,6 +147,7 @@ export function createWpsApproval({document:doc,language=0}){
   const rows=plugin?[['source',detail.request.source],['scope',args.resource||'—'],['artifactRoom',args.room||'—']]:artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
    [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
+  if(detail.kind==='lps-command')rows.push(['approvalData',JSON.stringify({device:args.device,executable:args.executable,argv:args.argv,working_directory:args.working_directory,timeout_sec:args.timeout_sec},null,2)]);
   if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(detail.request.collabAgentScope){const s=detail.request.collabAgentScope;rows.push(['scope','Collab · '+s.treeId+' / '+s.agentId+' / '+s.fence]);}

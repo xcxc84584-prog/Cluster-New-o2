@@ -36,10 +36,10 @@ export function registerMainCoreCatalogs(env,catalogs){
  const relay=L('已連結裝置的任務中繼','Task relay for paired devices','Relais des tâches des appareils associés','ペアリング済み機器へのタスク中継','Retransmisión de tareas para dispositivos emparejados','युग्मित उपकरणों के लिए कार्य रिले');
  const unobserved={observation:'not-observed'};
  const relayAuthority=relayAuthorityStatus(env);
- const relayConfigured=Boolean(endpointIdentity(env.O2_DATABASE_URL)&&env.O2_FLOW_KEY&&relayAuthority==='CONFIGURED');
+ const relayConfigured=Boolean(endpointIdentity(env.O2_DATABASE_URL)&&env.O2_FLOW_KEY);
  providers.registerProvider({id:'windows-native',name:desktop,description:local,category,status:'UNKNOWN',icon:icon('provider'),metrics:metrics(),metadata:unobserved});
  service('windows-native','windows.powershell',desktop,local,'UNKNOWN',{...unobserved,executionScope:'windows-daemon'});
- service('cloudflare','cluster.lps_relay',relay,relay,relayConfigured?'UNKNOWN':'UNCONFIGURED',{...unobserved,executionScope:'worker-relay',authority:relayAuthority});
+ service('cloudflare','cluster.lps_relay',relay,relay,relayConfigured?'UNKNOWN':'UNCONFIGURED',{...unobserved,executionScope:'worker-relay',authority:'OWNER_STORE_UNVERIFIED',deploymentAllowlist:relayAuthority});
  service('browser-native','browser.viewer',L('本機文件檢視','Local document viewing','Affichage local des documents','ローカル文書表示','Visualización local de documentos','स्थानीय दस्तावेज़ देखना'),local,'UNKNOWN',localMeta);
  // This describes the Cluster gateway, not a second Neon database inventory.
  const entries=bootstrapRegistry(env);

@@ -46,6 +46,10 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
   reconnectDevice:({deviceId,durationMinutes=LPS_POLICY.defaultDurationMinutes,signal}={})=>
    call('device.reconnect',{device_id:deviceId,duration_minutes:validateDurationMinutes(durationMinutes)},signal),
   unbindDevice:({deviceId,signal}={})=>call('device.unbind',{device_id:deviceId},signal),
+  readAuthority:({deviceId,commandId,signal})=>call('authority.get',{device_id:deviceId,command_id:commandId},signal),
+  saveAuthority:({deviceId,definition,commandRevision,permission,expectedGeneration,signal})=>call('authority.save',{device_id:deviceId,definition,command_revision:commandRevision,permission,expected_generation:expectedGeneration,non_idempotent:true},signal),
+  revokeAuthorities:({commandIds,signal})=>call('authority.revoke',{command_ids:commandIds},signal),
+  approveOperation:({deviceId,plan,operationId,signal})=>call('authority.approve',{...plan,device_id:deviceId,operation_id:operationId},signal),
   enqueueTask:({deviceId,commandId,commandRevision=1,executionKind='executable',executable=null,argv=[],args,workingDirectory,timeoutSec=null,operationId,traceId=null,agentId=null,nonIdempotent,signal}={})=>
    call('task.enqueue',{
     device_id:deviceId,
@@ -60,7 +64,7 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
     operation_id:operationId||null,
     ...(traceId?{trace_id:traceId}:{}),
     ...(agentId?{agent_id:agentId}:{}),
-    non_idempotent:Boolean(nonIdempotent),
+    ...(nonIdempotent===undefined?{}:{non_idempotent:Boolean(nonIdempotent)}),
    },signal),
   pollTask:({taskId,signal}={})=>call('task.poll',{task_id:taskId},signal),
   getTaskByOperation:({deviceId=null,operationId,signal}={})=>
@@ -184,11 +188,21 @@ export function createLpsGateway({
 
   await ctx.onPhase?.('LPS_AUTHORIZING');
   await ctx.onProgress?.({phase:'LPS_AUTHORIZING',tool:'lps',action:cmdId,state:'running'});
-  if(spec.permission==='QUERY'){
+  // 2. Check bound device availability (never silently fake success if client/runtime absent).
+  if(!client)throw lpsError('LPS_UNAVAILABLE','LPS device transport is not configured');
+  await ctx.onPhase?.('LPS_CONNECTING');
+  await ctx.onProgress?.({phase:'LPS_CONNECTING',tool:'lps',action:cmdId,state:'running'});
+  const devices=await client.listDevices({signal:ctx.signal});
+  const selected=selectLpsDevice(devices,{deviceId:args.device||null,nowMs:now()});
+
+  const authority=typeof client.readAuthority==='function'?await client.readAuthority({deviceId:selected.device_id,commandId:cmdId,signal:ctx.signal}):null;
+  if(authority?.permission==='DENY')throw lpsError('LPS_COMMAND_DENIED');
+  if(authority&&authority.revision!==spec.revision)throw lpsError('LPS_COMMAND_VERSION_MISMATCH');
+  if(spec.permission==='QUERY'||authority?.permission==='QUERY'){
    const decision=await (ctx.approve||approve)({
     kind:'lps-command',
     onceOnly:true,
-    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,execution_kind:plan.execution_kind,device:args.device??null,working_directory:workingDir}},
+    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,execution_kind:plan.execution_kind,device:selected.device_id,working_directory:workingDir,argv:[...plan.argv],timeout_sec:plan.timeout_sec}},
     id:opId,
     actorId,
     agentSession:agentId,
@@ -203,14 +217,11 @@ export function createLpsGateway({
     emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,traceId,agentId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
     throw lpsError('COMMAND_DENIED','LPS execution was not approved');
    }
+   if(authority?.permission==='QUERY'){
+    if(!client.approveOperation)throw lpsError('LPS_AUTHORITY_UNAVAILABLE');
+    await client.approveOperation({deviceId:selected.device_id,plan,operationId:reqId,signal:ctx.signal});
+   }
   }
-  // 2. Check bound device availability (never silently fake success if client/runtime absent).
-  if(!client)throw lpsError('LPS_UNAVAILABLE','LPS device transport is not configured');
-  await ctx.onPhase?.('LPS_CONNECTING');
-  await ctx.onProgress?.({phase:'LPS_CONNECTING',tool:'lps',action:cmdId,state:'running'});
-  const devices=await client.listDevices({signal:ctx.signal});
-  const selected=selectLpsDevice(devices,{deviceId:args.device||null,nowMs:now()});
-
   // 3. Acquire per-target write / Git worktree conflict guard (no device-level mutex).
   const sessionLeaseId=ctx.taskId||opId;
   let worktreePlan=null;
@@ -248,7 +259,7 @@ export function createLpsGateway({
     operationId:reqId,
     traceId,
     agentId,
-    nonIdempotent,
+    nonIdempotent:authority?undefined:nonIdempotent,
     signal:ctx.signal,
    });}catch(error){
     if(error?.ackUnknown||!error?.code||ctx.signal?.aborted)throw unresolved();
@@ -372,7 +383,7 @@ export function createLpsGateway({
     signature,
     receipt,
     worktree:worktreePlan,
-    mutating:Boolean(workingDir||gitRepo||nonIdempotent),
+    mutating:Boolean(workingDir||gitRepo||task?.non_idempotent||nonIdempotent),
    });
   }catch(err){
    const code=err?.code||'LPS_EXECUTION_FAILED';
@@ -408,6 +419,7 @@ export function createLpsGateway({
    return {registered:true,command:entry};
   }
   if(op==='unregister'){
+   if(client?.revokeAuthorities)await client.revokeAuthorities({commandIds:[validateRootId(args.id)],signal:ctx.signal});
    const res=store.unregister(args.id);
    onChange('commands');
    return {unregistered:true,...res};

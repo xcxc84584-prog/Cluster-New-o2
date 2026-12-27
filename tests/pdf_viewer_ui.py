@@ -180,7 +180,7 @@ def main():
           const reader=createPdfViewer({getBlob:async()=>new Blob(),engine:()=>delayed.promise,download:async()=>{}});
           const pending=reader.open(file,{signal:controller.signal});
           controller.abort();
-          delayed.resolve(null);
+          // Abort must settle even if the engine never resolves.
           const closed=(await pending).status;
           const open=reader.getDialog().open;
           reader.dispose();

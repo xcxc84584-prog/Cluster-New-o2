@@ -15,8 +15,42 @@ export function lpsStore(query){
  const pairings='cluster_o2_lps.pairings';
  const devices='cluster_o2_lps.devices';
  const tasks='cluster_o2_lps.tasks';
+ const authorities='cluster_o2_lps.command_authorities';
+ const approvals='cluster_o2_lps.command_approvals';
  const first=async(sql,params)=>(await query(sql,params))[0]||null;
  return {
+  getCommandAuthority(actorId,deviceId,commandId){
+   return first(`SELECT generation,revision,permission,definition_cipher FROM ${authorities} WHERE actor_id=$1 AND device_id=$2 AND command_id=$3`,[actorId,deviceId,commandId]);
+  },
+  saveCommandAuthority({actorId,deviceId,commandId,generation,expectedGeneration,revision,permission,cipher,maxCommands}){
+   // Owner-only CAS: a stale dialog cannot overwrite a newer grant/revocation.
+   return first(`INSERT INTO ${authorities} AS a(actor_id,device_id,command_id,generation,revision,permission,definition_cipher)
+     SELECT $1,$2,$3,$4,$5,$6,$7 FROM ${devices} d
+     WHERE d.actor_id=$1 AND d.id=$2 AND d.bound_at IS NOT NULL AND d.revoked_at IS NULL
+       AND ($8::uuid IS NULL OR EXISTS(SELECT 1 FROM ${authorities} x WHERE x.actor_id=$1 AND x.device_id=$2 AND x.command_id=$3))
+       AND (EXISTS(SELECT 1 FROM ${authorities} x WHERE x.actor_id=$1 AND x.device_id=$2 AND x.command_id=$3)
+         OR (SELECT count(*) FROM ${authorities} x WHERE x.actor_id=$1 AND x.device_id=$2)<$9)
+     ON CONFLICT(actor_id,device_id,command_id) DO UPDATE SET generation=EXCLUDED.generation,revision=EXCLUDED.revision,
+       permission=EXCLUDED.permission,definition_cipher=EXCLUDED.definition_cipher,updated_at=now()
+     WHERE a.generation=$8::uuid
+     RETURNING generation,revision,permission`,[actorId,deviceId,commandId,generation,revision,permission,cipher,expectedGeneration,maxCommands]);
+  },
+  revokeCommandAuthorities(actorId,commandIds){
+   return query(`UPDATE ${authorities} SET permission='DENY',generation=gen_random_uuid(),updated_at=now()
+     WHERE actor_id=$1 AND command_id=ANY($2::text[]) AND permission<>'DENY' RETURNING command_id,device_id`,[actorId,commandIds]);
+  },
+  getCommandApproval(actorId,deviceId,operationId){
+   return first(`SELECT command_id,generation,plan_hash,expires_at FROM ${approvals}
+     WHERE actor_id=$1 AND device_id=$2 AND operation_id=$3 AND expires_at>now()`,[actorId,deviceId,operationId]);
+  },
+  approveCommandOperation({actorId,deviceId,operationId,commandId,generation,planHash,timeoutSec}){
+   return first(`INSERT INTO ${approvals}(actor_id,device_id,operation_id,command_id,generation,plan_hash,expires_at)
+     SELECT $1,$2,$3,$4,$5,$6,LEAST(d.expires_at,now()+make_interval(secs=>$7::int))
+     FROM ${authorities} a JOIN ${devices} d ON d.id=a.device_id AND d.actor_id=a.actor_id
+     WHERE a.actor_id=$1 AND a.device_id=$2 AND a.command_id=$4 AND a.generation=$5 AND a.permission='QUERY'
+       AND d.revoked_at IS NULL AND d.bound_at IS NOT NULL AND d.expires_at>now()
+     ON CONFLICT(actor_id,device_id,operation_id) DO NOTHING RETURNING operation_id`,[actorId,deviceId,operationId,commandId,generation,planHash,timeoutSec]);
+  },
   issuePairing({id,actorId,tokenDigest,name,localPort,durationMinutes,expiresAt}){
    return first(
     `INSERT INTO ${pairings}(id,actor_id,token_digest,name,local_port,duration_minutes,expires_at)
@@ -352,6 +386,7 @@ export function lpsStore(query){
   async sweep(){
    const avail=await first(`SELECT (to_regclass('cluster_o2_lps.pairings') IS NOT NULL AND to_regclass('cluster_o2_lps.devices') IS NOT NULL AND to_regclass('cluster_o2_lps.tasks') IS NOT NULL) AS available`,[]);
    if(!avail?.available)return;
+   await query(`DELETE FROM ${approvals} WHERE ctid IN (SELECT ctid FROM ${approvals} WHERE expires_at<now()-interval '1 day' LIMIT 1000)`,[]);
    await query(`UPDATE ${pairings} SET revoked_at=now() WHERE used_at IS NULL AND revoked_at IS NULL AND expires_at<=now()`,[]);
    await query(`UPDATE ${devices} SET status='EXPIRED',active_sessions=0 WHERE revoked_at IS NULL AND status='PENDING_BIND' AND COALESCE(bind_expires_at,expires_at)<=now()`,[]);
    await query(`UPDATE ${devices} SET status='EXPIRED',active_sessions=0 WHERE revoked_at IS NULL AND status IN ('ONLINE','OFFLINE') AND expires_at<=now()`,[]);

@@ -33,13 +33,11 @@ function definitions(env) {
  return entries;
 }
 
-export function relayCommandPlan(env,actorId,deviceId,commandId,input) {
- const commands = definitions(env);
- const spec = commands.get(JSON.stringify([actorId.toLowerCase(),deviceId.toLowerCase(),commandId]));
+export function resolveTrustedRelayPlan(spec,input,{allowQuery=false}={}) {
  if (!spec || spec.permission === 'DENY') throw lpsError('LPS_COMMAND_DENIED');
- if (spec.permission === 'QUERY') throw lpsError('LPS_PERMISSION_REQUIRED');
+ if (spec.permission === 'QUERY' && !allowQuery) throw lpsError('LPS_PERMISSION_REQUIRED');
  if (input.command_revision !== spec.revision) throw lpsError('LPS_COMMAND_VERSION_MISMATCH');
- const plan = resolveLpsExecutionPlan(spec,input.args,{expectedRevision:input.command_revision});
+ const plan = resolveLpsExecutionPlan(spec,input.args,{expectedRevision:input.command_revision,workingDirectory:spec.allowed_working_directories?.length?input.working_directory:null});
  // Prior browsers can send a precomputed plan. It is accepted only as an
  // expectation, never as an input to the trusted executable plan.
  for (const key of ['executable','argv','working_directory','timeout_sec','execution_kind']) {
@@ -49,6 +47,12 @@ export function relayCommandPlan(env,actorId,deviceId,commandId,input) {
  if (Object.hasOwn(input,'non_idempotent') && input.non_idempotent !== spec.nonIdempotent)
   throw lpsError('LPS_PLAN_MISMATCH');
  return {...plan,non_idempotent:spec.nonIdempotent};
+}
+
+export function relayCommandPlan(env,actorId,deviceId,commandId,input) {
+ const commands=definitions(env);
+ const spec=commands.get(JSON.stringify([actorId.toLowerCase(),deviceId.toLowerCase(),commandId]));
+ return resolveTrustedRelayPlan(spec,input);
 }
 
 export function relayAuthorityStatus(env) {

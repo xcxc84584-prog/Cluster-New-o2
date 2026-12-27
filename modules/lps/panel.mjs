@@ -32,6 +32,10 @@ const words={
  deleteNote:['刪除將取消這些命令在 LPS 的註冊，不會影響 WPS 命令樹。','Removes selected ROOT commands from LPS without affecting WPS.','Supprime ces commandes ROOT de LPS sans modifier WPS.','選択した ROOT コマンドを LPS から解除します（WPS には影響しません）。','Elimina los comandos ROOT de LPS sin afectar WPS.','चयनित ROOT कमांड LPS से हटेंगे; WPS प्रभावित नहीं होगा।'],
  hintDefault:['長按或右鍵命令卡可批量刪除','Long-press or right-click to bulk delete','Appui long ou clic droit pour supprimer','長押しまたは右クリックで一括削除','Mantén pulsado o clic derecho para borrar','बल्क हटाने हेतु दबाकर रखें या दायाँ क्लिक करें'],
  hintSelect:['選取命令後使用上方確認刪除','Select commands and confirm deletion above','Sélectionnez puis confirmez ci-dessus','コマンドを選択して上で削除を確定','Selecciona y confirma arriba','ऊपर से हटाने की पुष्टि करें'],
+ relayEnroll:['授權至裝置','Authorize device','Autoriser l’appareil','端末を許可','Autorizar dispositivo','डिवाइस अधिकृत करें'],
+ relayHint:['檢查下列完整命令及權限，選擇已配對裝置後才授權。變更或刪除本機命令會撤銷已授權版本。','Review the complete command and permission below, then authorize a paired device. Changing or deleting a local command revokes its authorized version.','Vérifiez la commande et les droits, puis autorisez un appareil associé. Toute modification ou suppression révoque la version autorisée.','コマンドと権限を確認してペアリング済み端末を許可してください。変更・削除すると許可が取り消されます。','Revise el comando y los permisos y autorice un dispositivo vinculado. Los cambios o la eliminación revocan la versión autorizada.','पूरा कमांड और अनुमति जाँचकर युग्मित डिवाइस अधिकृत करें। बदलाव या हटाने पर अधिकृत संस्करण रद्द होता है।'],
+ relaySelect:['選擇裝置','Select device','Choisir un appareil','端末を選択','Elegir dispositivo','डिवाइस चुनें'],
+ relaySaveFirst:['先儲存本機權限，再授權裝置。','Save the local permission first, then authorize a device.','Enregistrez les droits locaux avant d’autoriser un appareil.','先にローカル権限を保存してください。','Guarde primero los permisos locales.','पहले स्थानीय अनुमति सहेजें।'],
  permTitle:['命令權限','Command permission','Permission de commande','コマンド権限','Permiso de comando','कमांड अनुमति'],
  permIndependent:['LPS 權限獨立儲存，不會回寫 WPS 命令樹。','LPS permissions are stored independently and never overwrite WPS.','Les droits LPS sont indépendants et ne modifient pas WPS.','LPS の権限は独立保存され、WPS には書き戻されません。','Los permisos LPS son independientes y no sobrescriben WPS.','LPS अनुमतियाँ स्वतंत्र हैं और WPS को नहीं बदलतीं।'],
  emptyCommands:['尚無已註冊的 LPS ROOT 命令','No registered LPS ROOT commands','Aucune commande ROOT LPS','登録済み LPS ROOT コマンドなし','Sin comandos ROOT LPS','कोई पंजीकृत LPS ROOT कमांड नहीं'],
@@ -142,6 +146,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
  const selected=new Set();
  let permTarget=null;
  let permChoice='QUERY';
+ let relaySnapshot=null,relayPrior=null,relayReadEpoch=0;
  let deletableLogIds=[];
  let devices=[];
  let deviceError=false;
@@ -202,7 +207,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
    '</div>'+
   '</section>'+
   '<p data-id="notice" role="status"></p>'+
-  '<dialog data-id="permDialog"><div class="wps-bar"><b data-id="permTitle"></b><button type="button" class="wps-close" data-id="permClose">×</button></div><div class="wps-choices" data-id="permChoices"></div><p class="lps-note" data-word="permIndependent"></p><div class="wps-actions"><button type="button" data-id="permSave" data-word="save"></button></div></dialog>'+
+  '<dialog data-id="permDialog"><div class="wps-bar"><b data-id="permTitle"></b><button type="button" class="wps-close" data-id="permClose">×</button></div><div class="wps-choices" data-id="permChoices"></div><p class="lps-note" data-word="permIndependent"></p><div data-id="relayEnrollment" hidden><p class="lps-note" data-word="relayHint"></p><pre data-id="relayDefinition" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto"></pre><select data-id="relayDevice"></select><button type="button" data-id="relayEnroll" data-word="relayEnroll"></button></div><div class="wps-actions"><button type="button" data-id="permSave" data-word="save"></button></div></dialog>'+
   '<dialog data-id="deleteDialog" class="wps-settings-faq"><h3 data-word="deleteTitle"></h3><p data-id="deleteMsg"></p><p data-word="deleteNote"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="deleteCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control lps-danger" data-id="deleteConfirm" data-word="confirm"></button></div></dialog>'+
   '<dialog data-id="unbindDialog" class="wps-settings-faq"><h3 data-word="unbind"></h3><p data-word="unbindConfirm"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="unbindCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control lps-danger" data-id="unbindConfirmBtn" data-word="confirm"></button></div></dialog>'+
   '<dialog data-id="pairDialog" class="wps-settings-faq lps-pair-dialog"><div class="wps-faq-head"><h3 data-word="pairTitle"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="pairClose"></button></div>'+
@@ -303,6 +308,20 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   $('permTitle').textContent=id==='*'?t('unify'):id;
   renderPermChoices();
   $('permDialog').showModal();
+  relaySnapshot=null;relayPrior=null;relayReadEpoch++;
+  const enrollment=$('relayEnrollment');
+  enrollment.hidden=id==='*'||!client?.saveAuthority;
+  if(!enrollment.hidden){
+   const snap=store.inspect(id);relaySnapshot=snap;
+   $('relayDefinition').textContent=JSON.stringify({id:snap.id,revision:snap.revision,permission:snap.permission,executable:snap.executable,execution_kind:snap.execution_kind,fixed_args:snap.fixed_args,arg_schema:snap.arg_schema,default_working_directory:snap.default_working_directory,allowed_working_directories:snap.allowed_working_directories,timeout_sec:snap.timeout_sec,non_idempotent:true},null,2);
+   fillSelect($('relayDevice'),[['',t('relaySelect')]]);
+   $('relayEnroll').disabled=true;
+   void client.listDevices().then(rows=>{
+    if(disposed||permTarget!==id||!$('permDialog').open)return;
+    fillSelect($('relayDevice'),[['',t('relaySelect')],...rows.filter(d=>d.bound_at&&!d.revoked_at&&d.status!=='UNBOUND').map(d=>[d.device_id,d.name+' · '+d.device_id])]);
+    $('relayEnroll').disabled=true;
+   }).catch(e=>notice(t('operationError')+' · '+e.code));
+  }
  }
  function renderPermChoices(){
   $('permChoices').replaceChildren(...['DENY','QUERY','AUTO'].map(mode=>{
@@ -513,18 +532,55 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   $('deleteDialog').showModal();
  };
  $('deleteCancel').onclick=()=>$('deleteDialog').close();
- $('deleteConfirm').onclick=()=>{
-  try{store.bulkDelete([...selected]);$('deleteDialog').close();exitSelection();notice(t('saved'));}
+ $('deleteConfirm').onclick=async()=>{
+  const ids=[...selected],revision=store.state().revision;
+  $('deleteConfirm').disabled=true;
+  try{if(client?.revokeAuthorities)await client.revokeAuthorities({commandIds:ids});store.bulkDelete(ids,{expectedRevision:revision});$('deleteDialog').close();exitSelection();notice(t('saved'));}
   catch(e){$('deleteDialog').close();notice(t('operationError')+' · '+(e.code||'ERROR'));}
+  finally{$('deleteConfirm').disabled=false;}
  };
  $('permClose').onclick=()=>$('permDialog').close();
- $('permSave').onclick=()=>{
+ $('permSave').onclick=async()=>{
+  const target=permTarget,choice=permChoice,revision=store.state().revision;
+  $('permSave').disabled=true;
   try{
-   if(permTarget==='*')store.setAllPermissions(permChoice);
-   else store.setPermission(permTarget,permChoice);
+   const ids=target==='*'?store.state().commands.map(c=>c.id):[target];
+   if(client?.revokeAuthorities&&ids.length)await client.revokeAuthorities({commandIds:ids});
+   if(target==='*')store.setAllPermissions(choice,revision);
+   else store.setPermission(target,choice,revision);
    $('permDialog').close();renderCommands();notice(t('saved'));
   }catch(e){$('permDialog').close();notice(t('operationError')+' · '+(e.code||'ERROR'));}
+  finally{$('permSave').disabled=false;}
  };
+ $('relayDevice').onchange=async()=>{
+  const deviceId=$('relayDevice').value,id=permTarget,epoch=++relayReadEpoch;
+  relayPrior=null;$('relayEnroll').disabled=true;
+  if(!deviceId||!relaySnapshot)return;
+  try{
+   const prior=await client.readAuthority({deviceId,commandId:id});
+   if(epoch!==relayReadEpoch||!$('permDialog').open)return;
+   relayPrior={deviceId,generation:prior?.generation??null};
+   $('relayEnroll').disabled=false;
+  }catch(e){notice(t('operationError')+' · '+(e.code||'ERROR'));}
+ };
+ $('relayEnroll').onclick=async()=>{
+  const id=permTarget,deviceId=$('relayDevice').value,snap=relaySnapshot,prior=relayPrior;
+  if(!deviceId||!snap||snap.id!==id||prior?.deviceId!==deviceId||!client?.saveAuthority)return;
+  if(permChoice!==snap.permission){notice(t('relaySaveFirst'));return;}
+  $('relayEnroll').disabled=true;$('permSave').disabled=true;
+  try{
+   const latest=store.inspect(id);
+   if(!latest||JSON.stringify(latest)!==JSON.stringify(snap))throw Object.assign(Error('POLICY_CHANGED'),{code:'POLICY_CHANGED'});
+   await client.saveAuthority({deviceId,definition:{...snap,source_command:snap.inherited_from||null},commandRevision:snap.revision,permission:snap.permission,expectedGeneration:prior.generation});
+   const final=store.inspect(id);
+   if(!final||JSON.stringify(final)!==JSON.stringify(snap)){
+    await client.revokeAuthorities({commandIds:[id]});throw Object.assign(Error('POLICY_CHANGED'),{code:'POLICY_CHANGED'});
+   }
+   $('permDialog').close();notice(t('saved'));
+  }catch(e){notice(t('operationError')+' · '+(e.code||'ERROR'));}
+  finally{relayPrior=null;$('relayEnroll').disabled=true;$('permSave').disabled=false;}
+ };
+
 
  $('logsearch').oninput=renderLogs;
  $('filter').onchange=renderLogs;

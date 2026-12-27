@@ -108,7 +108,7 @@ const COLLAB_DET_SET=new Set(DETERMINISTIC_COLLAB_ERRORS);
 const CODE_RE=/^[A-Z][A-Z0-9_]{0,63}$/;
 
 const ERROR_HINTS=Object.freeze({
- LPS_AUTHORITY_UNCONFIGURED:'Trusted relay commands are not provisioned; ask the device owner or deployment administrator to configure the authority.',
+ LPS_AUTHORITY_UNCONFIGURED:'Authorize the registered command for the selected paired device in the LPS permission panel.',
  LPS_AUTHORITY_CONFIGURATION:'Trusted relay command configuration is invalid; correct it before executing.',
  LPS_AUTHORITY_UNAVAILABLE:'The authoritative admission store is unavailable; do not fall back to caller plans.',
  LPS_PERMISSION_REQUIRED:'An authoritative approval is required; do not automatically retry.',

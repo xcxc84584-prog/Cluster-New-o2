@@ -69,6 +69,52 @@ async function postJson(url,body,{origin=new URL(url).origin,cookie='',bearer=''
  return new Request(url,{method:'POST',headers,body:JSON.stringify(body)});
 }
 
+async function verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,deviceId,bearer}){
+ const env=makeEnv();
+ const post=async(body,cookie=cookieA,origin=base)=>lpsRoute(await postJson(base+'/api/v1/lps',body,{cookie,origin}),env,db);
+ const claim=async()=>lpsRoute(await postJson(base+'/api/v1/lps/device/poll',{},{origin:null,bearer}),env,db);
+ const code=async(r)=> (await r.json()).error?.code;
+ const id='owner-authority';
+ const definition={id,executable:'node',fixed_args:['-v'],arg_schema:{extra:{type:'string',positional:true}}};
+ const grant={op:'authority.save',device_id:deviceId,definition,command_revision:1,permission:'AUTO',non_idempotent:true,expected_generation:null};
+ const op=crypto.randomUUID();
+ const run={op:'task.enqueue',device_id:deviceId,command_id:id,command_revision:1,operation_id:op,args:{}};
+ assert.equal(await code(await post(run)),'LPS_AUTHORITY_UNCONFIGURED');
+ assert.equal((await post(grant,'')).status,401);
+ assert.equal((await post(grant,cookieA,'https://evil.test')).status,403);
+ assert.equal((await post(grant,cookieB)).status,409);
+ const saved=await (await post(grant)).json();
+ assert.equal(saved.status,'OK',JSON.stringify(saved));
+ assert.equal((await post(grant)).status,409);
+ assert.equal((await post({op:'authority.get',device_id:deviceId,command_id:id},cookieB)).status,404);
+ assert.equal(await code(await post({...run,executable:'malicious.exe'})),'LPS_PLAN_MISMATCH');
+ assert.equal(await code(await post({...run,non_idempotent:false})),'LPS_PLAN_MISMATCH');
+ const queued=await (await post(run)).json();
+ assert.equal(queued.status,'OK',JSON.stringify(queued));
+ assert.equal(queued.output.non_idempotent,true);
+ assert.equal((await (await post(run)).json()).output.task_id,queued.output.task_id);
+ assert.equal((await post({op:'authority.revoke',command_ids:[id]})).status,200);
+ assert.equal((await (await claim()).json()).output,null);
+ const rejected=await (await post({op:'task.poll',task_id:queued.output.task_id})).json();
+ assert.equal(rejected.output.state,'FAILED');
+ assert.equal(rejected.output.error_code,'LPS_COMMAND_DENIED');
+ const current=(await (await post({op:'authority.get',device_id:deviceId,command_id:id})).json()).output;
+ assert.equal(current.permission,'DENY');
+ assert.equal((await post({...grant,expected_generation:saved.output.generation,permission:'QUERY'})).status,409);
+ const qry=(await (await post({...grant,expected_generation:current.generation,permission:'QUERY'})).json()).output;
+ assert.equal(qry.permission,'QUERY');
+ const q={...run,operation_id:crypto.randomUUID(),args:{extra:'safe'}};
+ assert.equal(await code(await post(q)),'LPS_PERMISSION_REQUIRED');
+ assert.equal((await post({...q,op:'authority.approve'})).status,200);
+ assert.equal(await code(await post({...q,args:{extra:'different'}})),'LPS_PERMISSION_REQUIRED');
+ assert.equal(await code(await post({...q,operation_id:crypto.randomUUID()})),'LPS_PERMISSION_REQUIRED');
+ assert.equal((await post(q)).status,200);
+ const task=(await (await claim()).json()).output;
+ assert.equal(task.command_id,id);
+ assert.deepEqual(task.argv,['-v','safe']);
+ assert.equal(task.non_idempotent,true);
+ await lpsRoute(await postJson(base+'/api/v1/lps/device/event',{task_id:task.task_id,status:'COMPLETED',exit_code:0,stdout:'approved'},{origin:null,bearer}),env,db);
+}
 test('LPS_POLICY and contracts enforce duration, port/blocked ports, root ID, protocol, redaction, PENDING_BIND, and signatures',()=>{
  assert.equal(LPS_POLICY.defaultDurationMinutes,60);
  assert.equal(LPS_POLICY.minDurationMinutes,1);
@@ -423,6 +469,8 @@ test('lps-api enforces two-step PENDING_BIND pairing, replay/port/expiry/cross-a
  assert.equal(deniedTask.output.state,'FAILED');
  assert.equal(deniedTask.output.error_code,'LPS_COMMAND_DENIED');
 
+ await verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,deviceId:reg.device_id,bearer:reg.device_token});
+
  // Stop then age heartbeat >45s -> reconnect returns authoritative OFFLINE (never fabricated ONLINE).
  await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'device.stop',device_id:reg.device_id},{cookie:cookieA}),env,db);
  mem._forceTimestamps(reg.device_id,{lastSeenAt:new Date(Date.now()-60000).toISOString()});
@@ -510,14 +558,14 @@ test('db/019_lps.sql + db/020_collab_lps_vnext.sql + lpsStore match memory fixtu
    const sql001=fs.readFileSync(path.join(rootDir,'db/001_google.sql'),'utf8');
    try{await pool.query(sql001);await pool.query(sql001);}catch(e){throw e;}
   });
-  for(const f of ['016_collab_runtime.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql']){
+  for(const f of ['016_collab_runtime.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','024_lps_command_authority.sql']){
    const sql=fs.readFileSync(path.join(rootDir,'db',f),'utf8');
    // Apply twice to verify full idempotency including ALTER TABLE and CHECK constraint replacement.
    await pool.query(sql);
    await pool.query(sql);
   }
   const {rows}=await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema='cluster_o2_lps' ORDER BY table_name");
-  assert.deepEqual(rows.map(r=>r.table_name),['devices','pairings','tasks']);
+  assert.deepEqual(rows.map(r=>r.table_name),['command_approvals','command_authorities','devices','pairings','tasks']);
 
   const store=lpsStore((q,params)=>pool.query(q,params).then(r=>r.rows));
   const actorA='aaaa1111-1111-4111-8111-111111111111';
@@ -606,6 +654,7 @@ test('db/019_lps.sql + db/020_collab_lps_vnext.sql + lpsStore match memory fixtu
   const hb=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0,active_task_ids:[enq2.output.task_id]},{origin:null,bearer:reg.output.device_token}),env,db)).json();
   assert.deepEqual(hb.output.cancelled_task_ids,[enq2.output.task_id]);
 
+  await verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,deviceId:reg.output.device_id,bearer:reg.output.device_token});
   await store.sweep();
  }finally{
   if(pool)await pool.end();

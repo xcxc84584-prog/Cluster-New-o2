@@ -4,6 +4,8 @@ export function memoryLps(){
  const pairings=new Map();
  const devices=new Map();
  const tasks=new Map();
+ const auth=new Map(), approvals=new Map();
+ const authKey=(a,d,c)=>JSON.stringify([a,d,c]);
  const activeStates=new Set(['QUEUED','CLAIMED','RUNNING','STREAMING']);
  const cancelledStates=new Set(['CANCELLED','EXPIRED','UNKNOWN_OUTCOME']);
  const nowIso=()=>new Date().toISOString();
@@ -40,6 +42,28 @@ export function memoryLps(){
  }
 
  return {
+  async getCommandAuthority(actorId,deviceId,commandId){return auth.get(authKey(actorId,deviceId,commandId))||null;},
+  async saveCommandAuthority({actorId,deviceId,commandId,generation,expectedGeneration,revision,permission,cipher,maxCommands}){
+   const d=devices.get(deviceId),key=authKey(actorId,deviceId,commandId),previous=auth.get(key);
+   if(!d||d.actor_id!==actorId||!d.bound_at||d.revoked_at||((previous?.generation??null)!==expectedGeneration))return null;
+   if(!previous&&[...auth.keys()].filter(k=>{const [a,v]=JSON.parse(k);return a===actorId&&v===deviceId;}).length>=maxCommands)return null;
+   const row={generation,revision,permission,definition_cipher:cipher};auth.set(key,row);
+   return {generation,revision,permission};
+  },
+  async revokeCommandAuthorities(actorId,ids){
+   const rows=[];
+   for(const [k,row] of auth){const [a,device_id,command_id]=JSON.parse(k);if(a===actorId&&ids.includes(command_id)&&row.permission!=='DENY'){auth.set(k,{...row,permission:'DENY',generation:crypto.randomUUID()});rows.push({command_id,device_id});}}
+   return rows;
+  },
+  async getCommandApproval(actorId,deviceId,operationId){
+   const r=approvals.get(authKey(actorId,deviceId,operationId));return r&&Date.parse(r.expires_at)>Date.now()?r:null;
+  },
+  async approveCommandOperation({actorId,deviceId,operationId,commandId,generation,planHash,timeoutSec}){
+   const d=devices.get(deviceId),a=auth.get(authKey(actorId,deviceId,commandId)),k=authKey(actorId,deviceId,operationId);
+   if(approvals.has(k)||!d||!d.bound_at||d.revoked_at||Date.parse(d.expires_at)<=Date.now()||!a||a.generation!==generation||a.permission!=='QUERY')return null;
+   approvals.set(k,{command_id:commandId,generation,plan_hash:planHash,expires_at:new Date(Math.min(Date.parse(d.expires_at),Date.now()+timeoutSec*1000)).toISOString()});
+   return {operation_id:operationId};
+  },
   async issuePairing({id,actorId,tokenDigest,name,localPort,durationMinutes,expiresAt}){
    const row={id,actor_id:actorId,token_digest:tokenDigest,name,local_port:localPort,duration_minutes:durationMinutes,created_at:nowIso(),expires_at:expiresAt,used_at:null,revoked_at:null};
    pairings.set(id,row);

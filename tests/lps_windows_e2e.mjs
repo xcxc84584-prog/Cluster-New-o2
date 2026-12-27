@@ -198,7 +198,7 @@ try{
  const allow=(id,executable,fixed_args,timeout_sec=300,execution_kind='executable')=>({
   actorId,deviceId,revision:1,permission:'AUTO',nonIdempotent:false,definition:{id,executable,fixed_args,timeout_sec,execution_kind},
  });
- env.LPS_RELAY_COMMANDS_JSON=JSON.stringify([
+ const definitions=[
   allow('pre_bind',process.execPath,['-v']),
   allow('real_echo',process.execPath,['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],45),
   allow('ps_direct','powershell.exe',['-NoProfile','-NonInteractive','-Command','Get-Process'],30),
@@ -209,7 +209,8 @@ try{
   allow('real_fail',process.execPath,['-e','console.error("BOOM");process.exit(5)'],30),
   allow('slow_a',process.execPath,['-e','setTimeout(()=>console.log("SLOW"),15000)'],30),
   allow('fast_b',process.execPath,['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],30),
- ]);
+ ];
+ env.LPS_RELAY_COMMANDS_JSON=JSON.stringify(definitions.slice(0,1));
 
  const blocked=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'pre_bind',command_revision:1,executable:process.execPath,argv:['-v']});
  assert.equal(blocked.status,409);
@@ -221,6 +222,15 @@ try{
  const bound=await api(origin,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:shownToken,local_port:shownPort});
  assert.equal(bound.status,200);
  assert.equal(bound.json.output.status,'ONLINE');
+ // Exercise persisted, device-scoped owner authority through the REAL
+ // Windows worker. Only the pre-bind fixture used the deployment allowlist.
+ delete env.LPS_RELAY_COMMANDS_JSON;
+ for(const row of definitions.slice(1)){
+  const grant=await api(origin,{op:'authority.save',device_id:deviceId,definition:row.definition,
+   command_revision:1,permission:row.definition.id==='ps_direct'?'QUERY':'AUTO',non_idempotent:true,expected_generation:null});
+  assert.equal(grant.status,200,JSON.stringify(grant.json));
+ }
+
 
  // 5. Execute REAL command with Collab Subagent trace_id & agent_id correlation + signature verify.
  const traceId=`trace-win-${Date.now()}`;
@@ -277,10 +287,11 @@ try{
  assert.equal(conflictEvent.json.error.code,'LPS_TERMINAL_CONFLICT');
 
  // 6. Execute controlled PowerShell cmdlet via both direct powershell.exe and execution_kind='powershell_cmdlet'.
- const psDirect=await api(origin,{
-  op:'task.enqueue',device_id:deviceId,command_id:'ps_direct',command_revision:1,
-  executable:'powershell.exe',argv:['-NoProfile','-NonInteractive','-Command','Get-Process'],timeout_sec:30,
- });
+ const psDirectRequest={op:'task.enqueue',device_id:deviceId,operation_id:'win-query-process',command_id:'ps_direct',command_revision:1,
+  executable:'powershell.exe',argv:['-NoProfile','-NonInteractive','-Command','Get-Process'],timeout_sec:30};
+ const deniedDirect=await api(origin,psDirectRequest);assert.equal(deniedDirect.json.error.code,'LPS_PERMISSION_REQUIRED');
+ const approvalDirect=await api(origin,{...psDirectRequest,op:'authority.approve'});assert.equal(approvalDirect.status,200,JSON.stringify(approvalDirect.json));
+ const psDirect=await api(origin,psDirectRequest);assert.equal(psDirect.status,200,JSON.stringify(psDirect.json));
  const psDirectDone=await waitForTask(origin,psDirect.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(psDirectDone.state,'COMPLETED',JSON.stringify(psDirectDone));
  assert.equal(psDirectDone.exit_code,0);
