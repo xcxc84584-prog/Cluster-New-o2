@@ -312,28 +312,35 @@ document.getElementById('btnDomProbe').onclick = () => {
                 expect(guide).to_be_visible()
                 expect(guide.locator(".attachment-row")).to_have_count(2)
                 expect(guide.locator(".attachment-append")).to_be_hidden()
+                header = guide.locator("header").bounding_box()
+                title = guide.locator(".attachment-title").bounding_box()
+                close = guide.locator(".attachment-header-actions button").last.bounding_box()
+                summary = guide.locator(".attachment-summary").bounding_box()
+                assert abs(header["x"] - title["x"]) <= 1
+                assert abs(header["x"] + header["width"] - close["x"] - close["width"]) <= 1
+                assert abs(header["width"] - summary["width"]) <= 1
                 viewer = page.locator("dialog.extension-guide-viewer")
-                guide.locator(".attachment-hit", has_text="manifest.json").tap()
+                guide.locator(".attachment-hit", has_text="manifest.mjs").tap()
                 expect(viewer).to_be_visible()
-                expect(viewer.locator(".textv-content")).to_contain_text('"schema_version"')
-                assert viewer.locator("textarea,[contenteditable=true]").count() == 0
+                expect(viewer.locator(".cm-content")).to_contain_text("import {EXTENSION_POLICY}")
+                expect(viewer.locator(".cm-content")).to_have_attribute("contenteditable", "false")
+                expect(viewer.locator("#codev-save")).to_be_hidden()
                 with page.expect_download() as manifest_download:
-                    viewer.locator(".textv-header button").last.click()
-                assert manifest_download.value.suggested_filename == "manifest.json"
-                manifest = json.loads(Path(manifest_download.value.path()).read_text(encoding="utf-8"))
-                assert manifest["schema_version"] == 1
-                assert manifest["min_cluster_version"] == live_catalog["cluster_version"]
-                viewer.locator(".textv-header button").first.click()
+                    viewer.locator("#codev-download").click()
+                assert manifest_download.value.suggested_filename == "manifest.mjs"
+                assert Path(manifest_download.value.path()).read_bytes() == (ROOT / "modules/extensions/manifest.mjs").read_bytes()
+                viewer.locator("#codev-close").click()
                 expect(guide).to_be_visible()
                 guide.locator(".attachment-hit", has_text="cluster-api-contracts.json").tap()
                 expect(viewer).to_be_visible()
-                expect(viewer.locator(".textv-content")).to_contain_text("cluster-extension-api-contracts-v1")
+                expect(viewer.locator(".cm-content")).to_contain_text("cluster-extension-api-contracts-v1")
+                expect(viewer.locator(".cm-content")).to_have_attribute("contenteditable", "false")
                 with page.expect_download() as guide_download:
-                    viewer.locator(".textv-header button").last.click()
+                    viewer.locator("#codev-download").click()
                 catalog = json.loads(Path(guide_download.value.path()).read_text(encoding="utf-8"))
                 assert catalog["apis"] == live_catalog["apis"]
                 assert catalog["record_count"] == initial_api_count and catalog["query"] == ""
-                viewer.locator(".textv-header button").first.click()
+                viewer.locator("#codev-close").click()
                 guide.locator(".attachment-header-actions button").last.click()
                 expect(guide).to_be_hidden()
                 expect(page.locator("#extModList .ext-entry")).to_have_count(0)
@@ -727,8 +734,8 @@ document.getElementById('btnDomProbe').onclick = () => {
                         guide = page.locator("#extGuideBtn").bounding_box()
                         assert mount["y"] >= title["y"] + title["height"] - 1
                         assert abs(mount["width"] - guide["width"]) <= 1 and abs(mount["height"] - guide["height"]) <= 1
-                        assert abs(mount["y"] - guide["y"]) <= 1 and guide["x"] >= mount["x"] + mount["width"] - 1
-                        assert guide["x"] + guide["width"] <= width + 1
+                        assert abs(mount["y"] - guide["y"]) <= 1 and mount["x"] >= guide["x"] + guide["width"] - 1
+                        assert mount["x"] + mount["width"] <= width + 1
                         if width in (768,1280,1920) and language == 2:
                             # Container queries must adapt to available width while Explorer stays open.
                             page.locator("#explorerToggle").click()
