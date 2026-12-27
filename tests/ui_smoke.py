@@ -74,8 +74,13 @@ def main():
                 assert sky.evaluate("e=>e.getContext('2d').getImageData(0,0,e.width,e.height).data.some((v,i)=>i%4===3&&v>24)")
                 # Sample the nebula itself: saturated blue, not the old grey palette accent.
                 assert sky.evaluate("""e=>{
-                    const d=e.getContext('2d').getImageData(Math.floor(e.width*.8),Math.floor(e.height*.22),1,1).data;
-                    return d[2]>d[0]+30&&d[3]>=30
+                    const vars=getComputedStyle(document.documentElement);
+                    const rgb=vars.getPropertyValue('--tone-environment').match(/[0-9]+/g).map(Number);
+                    const x=Math.floor(e.width*Number(vars.getPropertyValue('--tone-light-x')));
+                    const y=Math.floor(e.height*Number(vars.getPropertyValue('--tone-light-y')));
+                    const d=e.getContext('2d').getImageData(x-2,y-2,5,5).data;
+                    return rgb[2]>rgb[0]+20 && Array.from({length:25},(_,i)=>i*4).some(i=>
+                        d[i+3]===255 && rgb.every((v,j)=>Math.abs(v-d[i+j])<=3))
                 }""")
                 assert page.locator("#appearanceStyle-starlight .appearance-mini-button").evaluate(
                     r"e=>{const c=getComputedStyle(e).backgroundColor.match(/\d+/g).map(Number);return c[2]>c[0]}")
@@ -96,6 +101,8 @@ def main():
                     assert page.locator("#appearanceStyle-none .swatch").evaluate("""e=>
                         getComputedStyle(e).backgroundColor===getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()""")
                     assert page.locator("#paletteDialog").evaluate("e=>e.scrollWidth<=e.clientWidth")
+                    expect(page.locator("#paletteDialog")).to_have_css("background-color",page.evaluate(
+                        "()=>getComputedStyle(document.documentElement).getPropertyValue('--tone-floating').trim()"))
                 page.locator("#appearancePaletteTab").click()
                 page.locator("#customOpen").click()
                 for key, value in (("r","34"),("g","68"),("b","102")):

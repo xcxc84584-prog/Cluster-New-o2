@@ -20,7 +20,7 @@ function setup(initial={}){
   localStorage:{getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value)}
  });
  vm.runInContext(paletteSource,context);vm.runInContext(styleSource,context);
- return {style:context.ClusterStyle,palette:context.ClusterPalette,document,vars,values,links,scripts,events,listeners,context};
+ return {style:context.ClusterStyle,palette:context.ClusterPalette,tone:context.ClusterTone,document,vars,values,links,scripts,events,listeners,context};
 }
 
 test('style defaults to none and invalid stored values fall back safely',()=>{
@@ -70,7 +70,8 @@ test('lazy script completion respects later style selection and visibility',()=>
 
 const skySource=readFileSync(new URL('../../ui/starlight.js',import.meta.url),'utf8');
 test('reference particle geometry, independent twinkle, palette and resource lifecycle',()=>{
- const arcs=[],rays=[],fills=[],gradients=[],pending=new Map(),listeners=new Map(),vars=new Map([['--fg','rgb(255, 255, 255)'],['--accent','#b7a3fa'],['--starlight-accent','#82aeff'],['--starlight-nebula','#356fef'],['--starlight-star','#d2e2ff']]);
+ const arcs=[],rays=[],fills=[],gradients=[],pending=new Map(),listeners=new Map(),vars=new Map([['--fg','rgb(255, 255, 255)'],['--bg','#141414'],['--tone-highlight','#82aeff'],['--tone-star','#d2e2ff'],
+  ...Array.from({length:9},(_,i)=>['--tone-nebula-'+i,i===0?'#152038':'#141414'])]);
  let removed=0,transform,observer,seq=0;
  const ctx={globalAlpha:1,clearRect(){},setTransform(...v){transform=v},beginPath(){},arc(...v){arcs.push({v,a:this.globalAlpha,c:this.fillStyle})},fill(){},
   fillRect(...v){(v[2]===6||v[3]===6?rays:fills).push({v,a:this.globalAlpha})},
@@ -89,42 +90,101 @@ test('reference particle geometry, independent twinkle, palette and resource lif
   requestAnimationFrame:fn=>{pending.set(++seq,fn);return seq},cancelAnimationFrame:id=>pending.delete(id)});
  vm.runInContext(skySource,context);const sky=context.ClusterStarlight;
  sky.start();assert.equal(arcs.length,40);assert.deepEqual(transform,[2,0,0,2,0,0]);assert.equal(canvas.width,800);
- assert.deepEqual(gradients[0].v,[320,74.8,0,320,74.8,260]);assert.deepEqual(gradients[0].stops,[[0,'#356fef'],[1,'transparent']]);
- assert.equal(fills[0].a,.18);assert.equal(arcs[0].v[0],40);assert.equal(arcs[0].v[1],68);assert.equal(arcs[0].c,'#82aeff');assert.equal(arcs[1].c,'#d2e2ff');
+ assert.deepEqual(gradients[0].v,[320,74.8,0,320,74.8,260]);assert.equal(gradients[0].stops.length,9);assert.deepEqual(gradients[0].stops[0],[0,'#152038']);assert.deepEqual(gradients[0].stops.at(-1),[1,'#141414']);
+ assert.equal(fills[0].a,1);assert.equal(arcs[0].v[0],40);assert.equal(arcs[0].v[1],68);assert.equal(arcs[0].c,'#82aeff');assert.equal(arcs[1].c,'#d2e2ff');
  assert.equal(rays.length,40);assert.deepEqual(rays[0].v,[37,67.65,6,.7]);assert.equal(rays[0].a,arcs[0].a*.35);
  const first=arcs[0].a,second=arcs[1].a;
  const [id,callback]=pending.entries().next().value;pending.delete(id);callback(1200);
  assert.notEqual(arcs[40].a,first);assert.notEqual(arcs[41].a,second);assert.notEqual(arcs[40].a-first,arcs[41].a-second);
  media.matches=true;listeners.get('media')();assert.equal(pending.size,0);
- vars.set('--accent','#224466');vars.set('--fg','rgb(0, 0, 0)');
- vars.set('--starlight-accent','#285bad');vars.set('--starlight-star','#285bad');vars.set('--starlight-nebula','#376ed0');
- observer();assert.equal(gradients.at(-1).stops[0][1],'#376ed0');assert.equal(arcs.at(-1).c,'#285bad');assert.equal(arcs.at(-40).v[0],40);assert.equal(fills.at(-1).a,.10);
+ vars.set('--fg','rgb(0, 0, 0)');vars.set('--bg','#ffffff');
+ vars.set('--tone-highlight','#285bad');vars.set('--tone-star','#285bad');vars.set('--tone-nebula-0','#dce8ff');vars.set('--tone-nebula-8','#ffffff');
+ observer();assert.equal(gradients.at(-1).stops[0][1],'#dce8ff');assert.equal(gradients.at(-1).stops.at(-1)[1],'#ffffff');assert.equal(arcs.at(-1).c,'#285bad');assert.equal(arcs.at(-40).v[0],40);assert.equal(fills.at(-1).a,1);
  sky.setVisible(false);assert.equal(canvas.hidden,true);sky.setVisible(true);assert.equal(canvas.hidden,false);
  document.body.dataset.workspaceView='chat';observer();assert.equal(canvas.hidden,true);
  document.body.dataset.workspaceView='logs';observer();media.matches=false;listeners.get('media')();assert.equal(pending.size,1);
  sky.stop();assert.equal(removed,1);assert.equal(pending.size,0);assert.equal(listeners.size,0);assert.equal(observer,null);
 });
 
-test('black and neutral palettes receive an independent cool blue spectrum; custom and light palettes remain readable',()=>{
- const {palette,vars,style}=setup();
- const parse=c=>c.match(/\d+/g).map(Number);
- const lum=c=>parse(c).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((n,x,i)=>n+x*[.2126,.7152,.0722][i],0);
- const contrast=(a,b)=>(Math.max(lum(a),lum(b))+.05)/(Math.min(lum(a),lum(b))+.05);
- for(const color of ['#000000','#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#224466','#ff0000','#777777']){
+const parse=c=>c.match(/\d+/g).map(Number);
+const luminance=c=>parse(c).map(x=>x/255).map(x=>x<=.04045?x/12.92:((x+.055)/1.055)**2.4).reduce((n,x,i)=>n+x*[.2126,.7152,.0722][i],0);
+const contrast=(a,b)=>(Math.max(luminance(a),luminance(b))+.05)/(Math.min(luminance(a),luminance(b))+.05);
+const roles=['base','environment','container','control','floating','selected','pressed'];
+test('OKLab roundtrips sRGB, and OKLCH gamut mapping retains hue and lightness',()=>{
+ const {tone}=setup();
+ for(const source of [[0,0,0],[255,255,255],[255,0,0],[0,255,0],[0,0,255],[20,20,20],[32,64,128]]){
+  const result=tone.fromOKLab(tone.toOKLab(source));
+  assert.deepEqual([...result],source);
+ }
+ const target=[.55,-.50,-.70],mapped=tone.fromOKLab(target),lab=tone.toOKLab(mapped);
+ assert.ok(mapped.every(x=>Number.isInteger(x)&&x>=0&&x<=255));
+ assert.ok(Math.abs(lab[0]-target[0])<.004);
+ assert.ok(Math.abs(Math.atan2(lab[2],lab[1])-Math.atan2(target[2],target[1]))<.025);
+ const a=[20,20,20],b=[35,50,80],mid=tone.toOKLab(tone.mix(a,b,.5));
+ assert.ok(Math.abs(mid[0]-(tone.toOKLab(a)[0]+tone.toOKLab(b)[0])/2)<.004);
+});
+test('absolute tone roles stay ordered and protect foreground/semantic contrast on all palettes',()=>{
+ const {palette,vars,style,tone}=setup();
+ const colors=['#000000','#141414','#f5f5f5','#d6dadd','#d9e7ee','#dfe7d4','#e7e0ef','#f7f4e6','#efdadd','#100719','#224466','#ff0000','#00ff00','#0000ff','#777777','#757575','#ffffff'];
+ for(const color of colors){
   const {vars:v}=palette.apply(color);
   assert.equal(v.bg,'rgb('+color.slice(1).match(/../g).map(x=>parseInt(x,16)).join(', ')+')');
-  const blue=parse(v['starlight-nebula']);assert.ok(blue[2]>blue[0]&&blue[2]>blue[1],color);
-  const mix=(a,b,t)=>'rgb('+parse(a).map((q,i)=>Math.round(q*(1-t)+parse(b)[i]*t)).join(', ')+')';
-  for(const surface of ['bg','panel','hover','selected','pressed']){
-   assert.ok(contrast(v['starlight-accent'],v[surface])>=4.5,color+' '+surface);
-   assert.ok(contrast(v.fg,mix(v[surface],v['starlight-accent'],parseFloat(v['starlight-fill-alpha'])/100))>=4.5,color+' fill '+surface);
+  assert.equal(v['tone-base'],v.bg);
+  assert.equal(v['tone-nebula-8'],v.bg);
+  assert.equal(v['tone-nebula-0'],v['tone-environment']);
+  const lightness=roles.map(r=>tone.toOKLab(parse(v['tone-'+r]))[0]);
+  const direction=lightness.at(-1)>=lightness[0]?1:-1;
+  assert.ok(lightness.every((L,i)=>i===0||direction*(L-lightness[i-1])>=-.0021),color+' order');
+  const foregrounds=['fg','muted','error','db-healthy','db-unknown','db-timeout','db-unavailable','db-invalid','db-conflict','db-missing','tone-muted','tone-highlight'];
+  const surfaces=Object.keys(v).filter(k=>/^tone-(base|environment|container|inset|control|floating|selected|pressed|nebula-\d+)(?:-hi|-lo)?$/.test(k));
+  for(const s of surfaces){
+   assert.ok(parse(v[s]).every(n=>n>=0&&n<=255),color+' '+s+' gamut');
+   for(const f of foregrounds)assert.ok(contrast(v[f],v[s])>=4.5,color+' '+s+' '+f);
+   assert.ok(contrast(v['tone-border'],v[s])>=3,color+' '+s+' border');
   }
-  assert.ok(contrast(v.fg,mix(v.bg,v['starlight-nebula'],Number(v['starlight-nebula-alpha'])))>=4.5,color+' nebula');
+  for(const r of ['container','control','floating','selected','inset']){
+   for(let i=0;i<=10;i++){
+    const mid='rgb('+tone.mix(parse(v['tone-'+r+'-hi']),parse(v['tone-'+r+'-lo']),i/10).join(', ')+')';
+    assert.ok(contrast(mid,v.fg)>=4.5,color+' '+r+' gradient');
+   }
+  }
   const before=[...vars];style.apply('starlight');assert.deepEqual([...vars],before);style.apply('none');assert.deepEqual([...vars],before);
  }
- const neutral=palette.derive('#141414').vars;
- assert.equal(neutral.bg,'rgb(20, 20, 20)');
- assert.equal(neutral['starlight-nebula'],'rgb(53, 111, 239)');
- assert.notEqual(neutral['starlight-accent'],neutral.accent);
- assert.notEqual(palette.derive('#224466').vars['starlight-nebula'],neutral['starlight-nebula']);
+ const neutral=palette.derive('#141414').vars,sky=parse(neutral['tone-environment']);
+ assert.ok(sky[2]-sky[0]>20);
+ assert.notEqual(neutral['tone-highlight'],neutral.accent);
+ assert.notEqual(neutral['tone-environment'],palette.derive('#224466').vars['tone-environment']);
+ assert.ok(tone.toOKLab(parse(palette.derive('#000000').vars['tone-control']))[0]>.15);
+});
+test('tone resolver is deterministic and rejects unknown style profiles',()=>{
+ const {palette,tone}=setup();
+ const one=palette.derive('#141414').vars,two=palette.derive('#141414').vars;
+ assert.deepEqual(one,two);assert.notEqual(one,two);
+ assert.throws(()=>tone.resolve({background:[0,0,0],foreground:[255,255,255],style:'missing'}),/Unknown style/);
+});
+
+test('sampled RGB cube preserves role order and contrast through nebula and gradients',()=>{
+ const {palette,tone}=setup();
+ const css=c=>'rgb('+c.join(', ')+')';
+ for(const r of [0,64,128,192,255])for(const g of [0,64,128,192,255])for(const b of [0,64,128,192,255]){
+  const hex='#'+[r,g,b].map(v=>v.toString(16).padStart(2,'0')).join('');
+  const v=palette.derive(hex).vars;
+  const fg=['fg','muted','error','db-healthy','db-timeout','tone-highlight','tone-muted'];
+  const L=roles.map(role=>tone.toOKLab(parse(v['tone-'+role]))[0]);
+  const sign=L.at(-1)>=L[0]?1:-1;
+  assert.ok(L.every((x,i)=>i===0||sign*(x-L[i-1])>=-.0021),hex+' role order');
+  const verify=(color,label)=>{
+   for(const name of fg)assert.ok(contrast(color,v[name])>=4.5,hex+' '+label+' '+name);
+   assert.ok(contrast(color,v['tone-border'])>=3,hex+' '+label+' boundary');
+  };
+  for(const role of [...roles,'inset'])verify(v['tone-'+role],role);
+  for(let i=0;i<9;i++)verify(v['tone-nebula-'+i],'nebula '+i);
+  for(const role of ['container','control','floating','inset','selected']){
+   const a=parse(v['tone-'+role+'-hi']),b=parse(v['tone-'+role+'-lo']);
+   for(let i=0;i<=10;i++){
+    verify(css(tone.mix(a,b,i/10)),role+' OKLab '+i);
+    verify(css(a.map((n,j)=>Math.round(n+(b[j]-n)*i/10))),role+' sRGB '+i);
+   }
+  }
+ }
 });

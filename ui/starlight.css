@@ -1,176 +1,223 @@
-/* Decorative paint only: no change to base palette, geometry, semantic colors or document content. */
+/* Style Tone Engine V1. Only Cluster-owned UI chrome consumes these roles.
+   Absolute, palette-derived colors prevent nested overlays from accumulating.
+   Never replace base palette/semantic variables, layout or document content. */
 :root[data-cluster-style=starlight]{
-  --style-sky-accent:var(--starlight-accent,#82aeff);
-  --style-button-light:color-mix(in srgb,var(--style-sky-accent) 14%,transparent);
-  --style-button-edge:color-mix(in srgb,var(--style-sky-accent) 32%,transparent);
-  --style-surface-light:color-mix(in srgb,var(--style-sky-accent) 8%,transparent);
-  --style-surface-edge:color-mix(in srgb,var(--style-sky-accent) 16%,transparent);
-  --style-composer-glow:0 0 22px color-mix(in srgb,var(--style-sky-accent) 24%,transparent);
-  --style-button-fill:color-mix(in srgb,var(--style-sky-accent) calc(var(--starlight-fill-alpha,20%) * .7),transparent);
-  --style-surface-fill:color-mix(in srgb,var(--style-sky-accent) calc(var(--starlight-fill-alpha,20%) * .4),transparent);
-  --style-selection-fill:color-mix(in srgb,var(--style-sky-accent) var(--starlight-fill-alpha,20%),transparent);
-  --style-button-gradient:linear-gradient(142deg,var(--style-button-fill),transparent 68%);
-  --style-surface-gradient:linear-gradient(145deg,var(--style-surface-fill),transparent 55%);
-  --style-selected-gradient:linear-gradient(100deg,var(--style-selection-fill),var(--style-surface-fill) 75%);
+  --style-sky-accent:var(--tone-highlight,var(--accent,var(--ink)));
+  --style-container:var(--tone-container,var(--panel,var(--surface)));
+  --style-inset:var(--tone-inset,var(--bg));
+  --style-control:var(--tone-control,var(--panel,var(--surface)));
+  --style-floating:var(--tone-floating,var(--panel,var(--surface)));
+  --style-selected:var(--tone-selected,var(--selected,var(--active)));
+  --style-pressed:var(--tone-pressed,var(--pressed,var(--active)));
+  --style-edge:var(--tone-divider,var(--border,var(--line)));
+  --style-control-edge:var(--tone-border,var(--control-border,var(--line)));
+  --style-light-angle:var(--tone-light-angle,225deg);
+  --style-glow:color-mix(in srgb,var(--tone-glow,var(--style-sky-accent)) 16%,transparent);
+  --style-composer-glow:0 0 22px var(--style-glow);
+  --style-surface-gradient:linear-gradient(var(--style-light-angle),var(--tone-container-hi,var(--style-container)),var(--tone-container-lo,var(--style-container)));
+  --style-inset-gradient:linear-gradient(var(--style-light-angle),var(--tone-inset-hi,var(--style-inset)),var(--tone-inset-lo,var(--style-inset)));
+  --style-button-gradient:linear-gradient(var(--style-light-angle),var(--tone-control-hi,var(--style-control)),var(--tone-control-lo,var(--style-control)));
+  --style-floating-gradient:linear-gradient(var(--style-light-angle),var(--tone-floating-hi,var(--style-floating)),var(--tone-floating-lo,var(--style-floating)));
+  --style-selected-gradient:linear-gradient(var(--style-light-angle),var(--tone-selected-hi,var(--style-selected)),var(--tone-selected-lo,var(--style-selected)));
+}
+@supports(background-image:linear-gradient(225deg in oklab,black,white)){
+  :root[data-cluster-style=starlight]{
+    --style-surface-gradient:linear-gradient(var(--style-light-angle) in oklab,var(--tone-container-hi,var(--style-container)),var(--tone-container-lo,var(--style-container)));
+    --style-inset-gradient:linear-gradient(var(--style-light-angle) in oklab,var(--tone-inset-hi,var(--style-inset)),var(--tone-inset-lo,var(--style-inset)));
+    --style-button-gradient:linear-gradient(var(--style-light-angle) in oklab,var(--tone-control-hi,var(--style-control)),var(--tone-control-lo,var(--style-control)));
+    --style-floating-gradient:linear-gradient(var(--style-light-angle) in oklab,var(--tone-floating-hi,var(--style-floating)),var(--tone-floating-lo,var(--style-floating)));
+    --style-selected-gradient:linear-gradient(var(--style-light-angle) in oklab,var(--tone-selected-hi,var(--style-selected)),var(--tone-selected-lo,var(--style-selected)));
+  }
 }
 :root[data-cluster-style=starlight] body{isolation:isolate}
 canvas[data-cluster-starlight][hidden]{display:none!important}
 
-/* Shell surfaces: retain opaque backdrop for readable navigation and menus.
-   Parent Canvas stays paused while the live Chat iframe owns the starfield. */
-:root[data-cluster-style=starlight] :is(body>header,#sidebar){
+/* Chrome and navigation. No translucency stacking through sticky headers. */
+:root[data-cluster-style=starlight] :is(body>header,#sidebar,.mm-side){
+  background-color:var(--style-container);
   background-image:var(--style-surface-gradient);
+  border-color:var(--style-edge);
 }
-:root[data-cluster-style=starlight] #sidebar{
-  box-shadow:inset -1px 0 var(--style-surface-edge);
+:root[data-cluster-style=starlight] #sidebar :is(.navitem,.ext-nav-trigger,.ext-nav-item):where(:not([aria-current=page],[data-current])):hover{
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
 }
-:root[data-cluster-style=starlight] #sidebar :is(.navitem,.ext-nav-trigger):not([aria-current=page]):not([data-current]):hover{
-  background-image:var(--style-button-gradient);
-}
-:root[data-cluster-style=starlight] #sidebar :is(.navitem[aria-current=page],.ext-nav-trigger[data-current]){
-  background-image:var(--style-selected-gradient);
+:root[data-cluster-style=starlight] #sidebar :is(.navitem[aria-current=page],.ext-nav-trigger[data-current],.ext-nav-item[aria-current=page]){
+  background-color:var(--style-selected);background-image:var(--style-selected-gradient);
   box-shadow:inset 3px 0 var(--style-sky-accent);
 }
 :root[data-cluster-style=starlight] #globalToolbarRow :is(.workspace-chat-action,#settingsToggle):not(:disabled):hover{
-  background-image:var(--style-button-gradient);
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
 }
-:root[data-cluster-style=starlight] #workspaceChatName:not(:focus-visible){
-  background-image:var(--style-button-gradient);
-  box-shadow:inset 0 0 8px var(--style-surface-light);
+:root[data-cluster-style=starlight] #globalToolbarRow :is(#workspaceChatName,#workspaceMapName){
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
+  border-color:var(--style-control-edge);
 }
-:root[data-cluster-style=starlight] .settingsWrap #settingsMenu{
-  background-image:var(--style-surface-gradient);
-  box-shadow:0 12px 30px var(--shadow),0 0 18px var(--style-surface-edge);
-}
-/* Paint the settings row, not the full-permission switch track/state. */
-:root[data-cluster-style=starlight] #settingsMenu .settingRow:not(:disabled){
-  background-image:var(--style-button-gradient);
-}
-:root[data-cluster-style=starlight] #settingsMenu .settingRow:hover:not(:disabled){
-  background-image:var(--style-selected-gradient);
-}
+:root[data-cluster-style=starlight] #toolbarSeam :is(.toolbar-line){stroke:var(--style-edge)}
+:root[data-cluster-style=starlight] #toolbarSeam::before,
+:root[data-cluster-style=starlight] #toolbarSeam::after{background-color:var(--style-edge)}
 
-/* Main cards: cool edge/gradient on opaque data surfaces, not on every row
-   and never on document/PDF/code viewers or the MindMap canvas. */
+/* One absolute container role across all built-in surfaces, regardless of
+   nesting, including mounted/lazy modules. Style viewer chrome only. */
 :root[data-cluster-style=starlight] :is(#logPage>section:not(:first-child),#logPage .metrics>div,
-  .permission-panel section,.wps-panel section,.lps-card,.ext-panel,.catalog-card,
-  .db-card,.db-chart,.db-filters,.db-overview>div){
-  background-image:var(--style-surface-gradient);
-  box-shadow:inset 0 0 0 1px var(--style-surface-edge);
+ .permission-panel section,.wps-panel section,.lps-card,.wps-panel .wps-settings-faq,
+ .ext-panel,.catalog-card,.db-card,.db-chart,.db-filters,.db-overview>div,.db-figures>div,
+ #notesWorkspace:not([data-map-active]) .note-grid,
+ #config .stats>div,#usage .stats>div,#config .tools,#preferences .nav,
+ #chatHistory #historyList,.tool-shell .tools,.msgrow.self .message,
+ .mdv-header,.mdv-tools,.textv-header,.textv-footer,.civ-header,.civ-footer,.codev-top,.codev-bottom){
+  background-color:var(--style-container);background-image:var(--style-surface-gradient);
+  border-color:var(--style-edge);
 }
-:root[data-cluster-style=starlight] :is(#paletteDialog,#languageDialog,.log-pop,.permission-panel dialog,
-  .wps-panel dialog,.ext-dialog,.catalog-dialog){
-  background-image:var(--style-surface-gradient);
-  box-shadow:0 18px 50px var(--shadow),0 0 18px var(--style-surface-edge);
+:root[data-cluster-style=starlight] :is(#logPage .fields>div,#logPage .detail,#logPage .detail>details,
+ .ext-contract,.ext-perm-item,.ext-pick-card,
+ #notesWorkspace .note-recycle-search,.history-tag,.chip,.runhead){
+  background-color:var(--style-inset);background-image:var(--style-inset-gradient);
 }
 :root[data-cluster-style=starlight] #notesWorkspace:not([data-map-active]),
 :root[data-cluster-style=starlight] .footer:has(.composer-card){background-color:transparent}
-:root[data-cluster-style=starlight] #notesWorkspace:not([data-map-active]) .note-grid{
-  background-color:color-mix(in srgb,var(--bg) 88%,transparent);
-  background-image:var(--style-surface-gradient);
-  box-shadow:inset 0 0 16px var(--style-surface-light);
-}
 :root[data-cluster-style=starlight] :is(#notesWorkspace:not([data-map-active]) .note-card-icon,.ext-ico){
-  background-image:var(--style-button-gradient);
-  box-shadow:inset 0 0 6px var(--style-button-light),0 0 5px var(--style-surface-light);
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
+  border-color:var(--style-control-edge);
+}
+:root[data-cluster-style=starlight] :is(#notesWorkspace .note-card:hover,.note-recycle-entry:hover,
+ .catalog-row:hover,.history-row:hover,.history-row.history-target,.ext-pick-card:hover){
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
 }
 
-/* Search fields retain text/focus contrast and native select arrows. */
-:root[data-cluster-style=starlight] :is(#notesWorkspace .note-search,#logPage .search input,
-  .permission-panel .pp-line input,.wps-bar input,.ext-search,.catalog-filters input,.db-search):not(:disabled):not(:focus-visible){
-  background-image:var(--style-surface-gradient);
-  box-shadow:inset 0 0 7px var(--style-surface-light);
+/* Floating built-in UI, including Chat dialogs and Note secondary panels.
+   Explicit selectors keep extension sandbox and document/code/PDF canvases out. */
+:root[data-cluster-style=starlight] :is(.settingsWrap #settingsMenu,#paletteDialog,#languageDialog,#entryDialog,#guest,
+ .log-pop,.permission-panel dialog,.pp-note-editor,.wps-panel dialog,.wps-approval-host dialog,
+ .ext-dialog,.catalog-dialog,.mm-rename-dialog,
+ #notesWorkspace :is(.note-dialog,.note-manage,.note-delete,.note-backup-dialog,.note-recycle,.note-recycle-popup),
+ #config,#modelPicker,#usage,#chatHistory,#historyManage,#historyRenameDialog,#historyConfirm,#messageOps,#editDialog,#attachmentConfirm,#attachmentRename,.attachment-dialog,.pdfv-settings){
+  background-color:var(--style-floating);background-image:var(--style-floating-gradient);
+  border-color:var(--style-edge);
+  box-shadow:0 16px 44px var(--shadow,rgba(0,0,0,.3));
+}
+:root[data-cluster-style=starlight] #settingsMenu .settingRow:where(:not(:disabled)):is(:hover,:focus-visible){
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
 }
 
-/* Non-semantic selection: leave the original fill and text color intact,
-   so the selected tab stays distinct on dark and light palettes. */
-:root[data-cluster-style=starlight] :is(#logPage .logscope button,.wps-tabs button,
-  .db-tabs .db-button,#paletteDialog .appearance-tab,#languageGrid button,
-  #languageDialog .lang-grid button):is([aria-pressed=true],[aria-selected=true]):not(:disabled){
-  background-image:var(--style-selected-gradient);
+/* Editable form fields share an inset role. Don't replace native select
+   arrows, code editors, color pickers, range controls or focus outlines. */
+:root[data-cluster-style=starlight] :is(#notesWorkspace .note-search,#notesWorkspace .note-dialog input,
+ #notesWorkspace .note-recycle-search input,.mm-side input,.mm-rename-dialog input,#logPage .search input,
+ .permission-panel input,.wps-bar input,.wps-panel .wps-setting-entry input,.lps-pair-dialog input,
+ .ext-search,.catalog-filters input,.catalog-editor input,.db-search,.db-field input,
+ #chatHistory .history-search input,#historyRenameInput,#config input,#usage input,#editDialog textarea,#attachmentRename input,.codev-bottom input,.mdv-search input):where(:not([type=color],[type=range],[type=checkbox],[type=radio],[type=file],:disabled)){
+  background-color:var(--style-inset);background-image:var(--style-inset-gradient);
+  border-color:var(--style-control-edge);
+}
+/* Viewer search wrappers keep their original fields and page contents. */
+:root[data-cluster-style=starlight] :is(.mdv-search,.pdfv-page){
+  background-color:var(--style-inset);background-image:var(--style-inset-gradient);
+  border-color:var(--style-control-edge);
+}
+/* Selects use the same solid color while retaining platform arrows. */
+:root[data-cluster-style=starlight] :is(#logPage select,.permission-panel select,.wps-panel select,
+ .ext-root select,.catalog-filters select,.catalog-editor select,.db-field select,
+ #chatHistory select,#config select,#usage select,#notesWorkspace .note-recycle-search select):not(:disabled){
+  background-color:var(--style-inset);border-color:var(--style-control-edge);
+}
+
+/* Standard controls use the exact same fill, eliminating the isolated blue
+   repository button and stacked glow artifacts. Do not touch mode codes,
+   semantic switches, danger actions, or the live injection control. */
+:root[data-cluster-style=starlight] :is(
+ #notesWorkspace .note-btn,#notesWorkspace .note-title-row .note-local-storage,
+ .note-ops .note-op,.note-permission,.note-recycle-ops button,.note-recycle-more,.note-recycle-batch>div:last-child button,.note-recycle-confirm-actions button,
+ .mm-side button,.mm-rename-actions button,
+ .wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,.wps-tabs button,
+ .permission-panel button,.pp-note-close,.ext-btn,.ext-hex,.ext-expand,.ext-close,
+ .db-button,.catalog-button,.catalog-icon-button,
+ #logPage :is(#logTools,#refresh,#add,#export,#prev,#next,.logscope button),
+ .log-pop-actions button,.log-pop-head button,.log-pop-row button,#paletteDialog .appearance-page,
+ #paletteDialog .appearance-tab,#paletteDialog #customOpen,#languageGrid button,#languageDialog .lang-grid button,
+ .actions a,#entryDialog .entryFooter button,
+ .composer-card .square,.tool-shell .tool,#modelPickerToggle,#modelOptions button,
+ #config .bottom button,#usage .bill button,#chatHistory .history-search button,
+ .history-actions button,#messageOps .opgrid button,#editDialog button,#attachmentRename .opgrid button,
+ .attachment-dialog .attachment-header-actions button,
+ :is(.mdv-header,.mdv-tools,.textv-header,.textv-footer,.civ-header,.civ-footer,.codev-top,.codev-bottom) button
+):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
+ [aria-checked],[aria-expanded=true],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
+ .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
+ .ext-btn-primary,.log-primary,.primaryAction,.lps-primary,.note-delete menu button:last-child,#historyYes,
+ #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true])){
+  background-color:var(--style-control);background-image:var(--style-button-gradient);
+  border-color:var(--style-control-edge);
+}
+/* Normal controls don't emit an outer glow; hover and press are tonal states.
+   Focus stays owned by each original module's accessibility rules. */
+:root[data-cluster-style=starlight] :is(#notesWorkspace .note-btn,.note-recycle-ops button,.mm-side button,
+ .wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,.wps-tabs button,
+ .permission-panel button,.ext-btn,.ext-hex,.ext-expand,.db-button,.catalog-button,.catalog-icon-button,
+ #logPage :is(#logTools,#refresh,#add,#export,#prev,#next),.log-pop-actions button,
+ .composer-card .square,.tool-shell .tool,#modelPickerToggle,.history-actions button
+):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
+ [aria-checked],[aria-expanded=true],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
+ .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
+ .ext-btn-primary,.log-primary,.primaryAction,.lps-primary,.note-delete menu button:last-child,#historyYes,
+ #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true],:focus-visible)):hover{
+  background-color:var(--style-selected);background-image:var(--style-selected-gradient);
+}
+:root[data-cluster-style=starlight] :is(#notesWorkspace .note-btn,.wps-setting-control,.wps-actions button,
+ .wps-four button,.wps-bar button,.wps-tabs button,.permission-panel button,.ext-btn,.db-button,
+ .catalog-button,.catalog-icon-button,.composer-card .square,.tool-shell .tool,.history-actions button
+):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
+ [aria-checked],[aria-expanded=true],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
+ .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
+ .ext-btn-primary,.log-primary,.primaryAction,.lps-primary,.note-delete menu button:last-child,#historyYes,
+ #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true],:focus-visible)):active{
+  background-color:var(--style-pressed);background-image:none;
+}
+/* Non-semantic tab/selection states are distinct but share the same family. */
+:root[data-cluster-style=starlight] :is(#logPage .logscope button,.wps-tabs button,.db-tabs .db-button,
+ #paletteDialog .appearance-tab,#languageGrid button,#languageDialog .lang-grid button,
+ #modelOptions button,.tool-shell .tool,
+ :is(.mdv-header,.mdv-tools,.textv-header,.textv-footer,.civ-header,.civ-footer,.codev-top,.codev-bottom) button):is([aria-pressed=true],[aria-selected=true],[aria-expanded=true]):not(:disabled),
+:root[data-cluster-style=starlight] :is(.tool-shell .tool.active,#logPage .entry[open]>summary,
+ .wps-record[open]>summary,.catalog-row[aria-expanded=true],.history-row.history-selected){
+  background-color:var(--style-selected);background-image:var(--style-selected-gradient);
+  border-color:var(--style-control-edge);
 }
 :root[data-cluster-style=starlight] #logPage .logscope button[aria-pressed=true]{
   box-shadow:inset 0 -3px var(--style-sky-accent);
 }
-:root[data-cluster-style=starlight] :is(#logPage .entry[open]>summary,.wps-record[open]>summary,.catalog-row[aria-expanded=true]){
-  background-image:var(--style-surface-gradient);
-}
 
-/* Explicit action controls, including lazy-loaded modules. Exclude disabled,
-   selected, danger, permission-state and live-injection controls; never paint
-   semantic mode codes, sliders, editable document content or user chart colors. */
-:root[data-cluster-style=starlight] :is(
-  .note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,
-  .wps-tabs button,.permission-panel button,.ext-btn,.ext-hex,.ext-expand,
-  .db-button,.catalog-button,.catalog-icon-button,.composer-card .square,
-  .note-ops .note-op,.note-permission,
-  #logPage :is(#logTools,#refresh,#add,#export,#prev,#next,.logscope button),
-  .log-pop-actions button,#paletteDialog .appearance-page,button#customOpen,
-  #paletteDialog .appearance-tab,#languageGrid button,#languageDialog .lang-grid button,
-  .actions a
-):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
-  [aria-checked],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
-  .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
-  #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true])){
-  background-image:var(--style-button-gradient);
+/* Primary non-semantic actions and send-ready retain a distinct fill.
+   Permission codes and destructive/live-injection states are not touched. */
+:root[data-cluster-style=starlight] :is(.ext-btn-primary,.log-pop .log-primary,
+ .entryFooter .primaryAction,.composer-card #send.ready):where(:not(:disabled,.danger,.ext-btn-danger,.lps-danger,#logDeleteConfirm,[data-live-inject=true],[data-mode])){
+  background-color:var(--style-selected);background-image:var(--style-selected-gradient);
+  border-color:var(--style-control-edge);
 }
-:root[data-cluster-style=starlight] :is(
-  .note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,
-  .wps-tabs button,.permission-panel button,.ext-btn,.ext-hex,.ext-expand,
-  .db-button,.catalog-button,.catalog-icon-button,.composer-card .square,
-  #logPage :is(#logTools,#refresh,#add,#export,#prev,#next),
-  .log-pop-actions button,.actions a
-):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
-  [aria-checked],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
-  .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
-  #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true],:focus-visible)){
-  box-shadow:inset 0 1px 4px var(--style-button-light),0 0 6px var(--style-surface-edge);
+/* Module LPS deliberately uses !important for primary fills; match only
+   that exact declaration, never its semantic foreground or danger state. */
+:root[data-cluster-style=starlight] .wps-panel .lps-primary:where(:not(:disabled,.lps-danger,[data-mode])){
+  background-color:var(--style-selected)!important;
+  background-image:var(--style-selected-gradient)!important;
+  border-color:var(--style-control-edge)!important;
 }
-:root[data-cluster-style=starlight] :is(
-  .note-btn,.wps-setting-control,.wps-actions button,.wps-four button,.wps-bar button,
-  .wps-tabs button,.permission-panel button,.ext-btn,.ext-hex,.ext-expand,
-  .db-button,.catalog-button,.catalog-icon-button,.composer-card .square,
-  #logPage :is(#logTools,#refresh,#add,#export,#prev,#next),.log-pop-actions button,.actions a
-):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[aria-current],
-  [aria-checked],[role=switch],[data-mode],[data-state=lost],.wps-mode,.pp-remove,.danger,
-  .ext-btn-danger,.lps-danger,.note-recycle-danger,.history-danger,.wps-history-delete,
-  #logDeleteConfirm,.active,.selected,.ready,[data-live-inject=true],:focus-visible)):hover{
-  box-shadow:inset 0 1px 4px var(--style-button-light),0 0 9px var(--style-button-edge);
-}
-
-/* Composer: idle glow and the original independent active/paused progress
-   animation, tinted locally without replacing the global palette accent. */
+/* Chat composer uses an absolute floating surface, retaining its idle glow
+   and original running/paused progress behavior. No extra animation loop. */
 :root[data-cluster-style=starlight] .composer-card{
-  background:color-mix(in srgb,var(--surface) 84%,transparent);
-  background-image:var(--style-surface-gradient);
+  background-color:var(--style-floating);background-image:var(--style-floating-gradient);
+  border-color:var(--style-control-edge);
 }
 :root[data-cluster-style=starlight] .composer-card #msg,
-:root[data-cluster-style=starlight] .composer-card #msg:focus{
-  background:transparent;
-}
+:root[data-cluster-style=starlight] .composer-card #msg:focus{background:transparent}
 :root[data-cluster-style=starlight] body:not([data-room-observer]) .composer-card:not([data-starlight=running]):not([data-starlight=paused]):not(:focus-within){
   box-shadow:var(--style-composer-glow);
 }
 :root[data-cluster-style=starlight] body:not([data-room-observer]) .composer-card:not([data-starlight=running]):not([data-starlight=paused]):focus-within{
   box-shadow:0 0 0 3px color-mix(in srgb,var(--ink) 9%,transparent),var(--style-composer-glow);
 }
-:root[data-cluster-style=starlight] :is(.composer-rim,.task-progress-fill,.task-progress-star){
-  --accent:var(--style-sky-accent);
-}
-:root[data-cluster-style=starlight] .composer-card[data-starlight=running]{
-  border-color:color-mix(in srgb,var(--style-sky-accent) 62%,var(--line));
-}
-:root[data-cluster-style=starlight] .composer-card[data-starlight=paused]{
-  border-color:color-mix(in srgb,var(--style-sky-accent) 42%,var(--line));
-}
+:root[data-cluster-style=starlight] :is(.composer-rim,.task-progress-fill,.task-progress-star){--accent:var(--style-sky-accent)}
+:root[data-cluster-style=starlight] .composer-card[data-starlight=running]{border-color:var(--style-sky-accent)}
+:root[data-cluster-style=starlight] .composer-card[data-starlight=paused]{border-color:var(--style-control-edge)}
 @media(prefers-reduced-motion:reduce){
-  :root[data-cluster-style=starlight] .composer-card[data-starlight=running]{box-shadow:0 0 0 2px color-mix(in srgb,var(--style-sky-accent) 55%,transparent)}
-  :root[data-cluster-style=starlight] .composer-card[data-starlight=paused]{box-shadow:0 0 0 1px color-mix(in srgb,var(--style-sky-accent) 38%,transparent)}
-}
-/* Keep the previous short non-layout press effect; no new animation loop. */
-@media(prefers-reduced-motion:no-preference){
-  :root[data-cluster-style=starlight] :is(.note-btn,.ext-btn,.db-button,.catalog-button,.composer-card .square):where(:not(:disabled,[aria-disabled=true],[aria-pressed=true],[aria-selected=true],[data-mode],.danger,.ext-btn-danger,.lps-danger,.ready,[data-live-inject=true],:focus-visible)):active{
-    animation:cluster-style-press .26s ease-out
-  }
-  @keyframes cluster-style-press{0%{box-shadow:inset 0 0 12px var(--style-button-edge),0 0 12px var(--style-button-edge)}100%{box-shadow:inset 0 0 3px var(--style-button-light),0 0 6px var(--style-surface-edge)}}
+  :root[data-cluster-style=starlight] .composer-card[data-starlight=running]{box-shadow:0 0 0 2px var(--style-sky-accent)}
+  :root[data-cluster-style=starlight] .composer-card[data-starlight=paused]{box-shadow:0 0 0 1px var(--style-control-edge)}
 }

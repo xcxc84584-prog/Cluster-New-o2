@@ -2,7 +2,7 @@
    Palette tokens remain owned by ClusterPalette; no content or layout changes. */
 (function(root){
   'use strict';
-  let canvas,ctx,observer,media,frame=null,visible=true,stars=[],w=0,h=0,dpr=0,accent,ink,nebulaColor,nebulaAlpha,nebula;
+  let canvas,ctx,observer,media,frame=null,visible=true,stars=[],w=0,h=0,dpr=0,accent,ink,nebulaKey,nebula;
   const document=root.document;
   function cancel(){if(frame!==null){root.cancelAnimationFrame(frame);frame=null}}
   function resize(){
@@ -20,22 +20,23 @@
     const css=root.getComputedStyle(document.documentElement);
     const fg=css.getPropertyValue('--fg').trim()||css.getPropertyValue('--ink').trim();
     const dark=css.colorScheme==='dark'||/^rgb\(255,\s*255,\s*255\)$|^#(?:fff|ffffff)$/i.test(fg);
-    // Same decorative tokens drive the appearance thumbnail, UI and Canvas.
-    // Fallback colors are for the brief pre-palette initialization only.
-    accent=css.getPropertyValue('--starlight-accent').trim()||(dark?'#82aeff':'#285bad');
-    ink=css.getPropertyValue('--starlight-star').trim()||(dark?'#d2e2ff':'#285bad');
-    const nextNebula=css.getPropertyValue('--starlight-nebula').trim()||(dark?'#356fef':'#376ed0');
-    const opacity=css.getPropertyValue('--starlight-nebula-alpha').trim();
-    nebulaAlpha=opacity?Math.max(0,Math.min(.18,Number(opacity)||0)):(dark?.18:.10);
-    if(nebulaColor!==nextNebula||!nebula){
-      nebulaColor=nextNebula;
-      nebula=ctx.createRadialGradient(w*.8,h*.22,0,w*.8,h*.22,Math.max(w,h)*.65);
-      nebula.addColorStop(0,nebulaColor);nebula.addColorStop(1,'transparent');
+    // The tone engine maps every stop into sRGB. Paint the already
+    // composited sky; don't stack a separate blue overlay on the palette.
+    accent=css.getPropertyValue('--tone-highlight').trim()||(dark?'#82aeff':'#285bad');
+    ink=css.getPropertyValue('--tone-star').trim()||(dark?'#e0ebff':'#285bad');
+    const base=css.getPropertyValue('--bg').trim()||(dark?'#141414':'#f5f5f5');
+    const stops=Array.from({length:9},(_,i)=>css.getPropertyValue('--tone-nebula-'+i).trim()||base);
+    const x=Number(css.getPropertyValue('--tone-light-x').trim()||.8),y=Number(css.getPropertyValue('--tone-light-y').trim()||.22);
+    const key=stops.join('|')+'|'+x+'|'+y;
+    if(nebulaKey!==key||!nebula){
+      nebulaKey=key;
+      nebula=ctx.createRadialGradient(w*x,h*y,0,w*x,h*y,Math.max(w,h)*.65);
+      stops.forEach((color,i)=>nebula.addColorStop(i/8,color));
     }
   }
   function draw(t){
     ctx.clearRect(0,0,w,h);
-    ctx.globalAlpha=nebulaAlpha;ctx.fillStyle=nebula;ctx.fillRect(0,0,w,h);
+    ctx.globalAlpha=1;ctx.fillStyle=nebula;ctx.fillRect(0,0,w,h);
     for(const s of stars){
       const a=.22+.5*(.5+.5*Math.sin(t*.001*s.v+s.p));
       ctx.globalAlpha=a;ctx.fillStyle=s.r>1?accent:ink;

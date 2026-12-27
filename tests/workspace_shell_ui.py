@@ -166,6 +166,15 @@ def main():
             expect(page.locator('#settingsMenu')).to_have_css('background-image',re.compile(r'linear-gradient'))
             assert chat_doc.evaluate("""()=>getComputedStyle(document.documentElement).getPropertyValue('--starlight-nebula').trim()""")==page.evaluate(
                 """()=>getComputedStyle(document.documentElement).getPropertyValue('--starlight-nebula').trim()""")
+            for selector,role in [('#sidebar','container'),('#chatNav','selected'),
+                                  ('#workspaceChatName','control'),('#settingsMenu','floating')]:
+                expect(page.locator(selector)).to_have_css('background-color',page.evaluate(
+                    "(role)=>getComputedStyle(document.documentElement).getPropertyValue('--tone-'+role).trim()",role))
+            for selector,role in [('#composerCard','floating'),('#modelPicker','floating'),
+                                  ('#chatHistory','floating'),('#usage','floating'),('#config','floating'),
+                                  ('.tool-shell .tools','container')]:
+                expect(f.locator(selector)).to_have_css('background-color',chat_doc.evaluate(
+                    "(role)=>getComputedStyle(document.documentElement).getPropertyValue('--tone-'+role).trim()",role))
             expect(f.locator('#composerCard')).not_to_have_attribute('data-starlight','running')
             page.locator('#appearancePaletteTab').click()
             page.locator('[data-preset="1"]').click()
@@ -244,6 +253,8 @@ def main():
             expect(page.locator('#logPage .metrics>div').first).to_have_css('background-image',re.compile(r'linear-gradient'))
             expect(page.locator('#logPage .logs')).to_have_css('background-image',re.compile(r'linear-gradient'))
             expect(page.locator('#userTab')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(page.locator('#userTab')).to_have_css('background-color',page.evaluate(
+                "()=>getComputedStyle(document.documentElement).getPropertyValue('--tone-selected').trim()"))
             page.evaluate("ClusterStyle.apply('none',{persist:false})")
             expect(page.locator('#logPage .logs')).to_have_css('background-image','none')
             assert not errors,errors
