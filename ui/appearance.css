@@ -29,3 +29,59 @@
 #paletteDialog .appearance-page:disabled{opacity:.45;cursor:default}
 #paletteDialog .appearance-page-count{flex:none;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums}
 #paletteDialog #customOpen{min-height:36px}
+
+/* Long-press settings: the preview is a scoped draft, not another Canvas. */
+#paletteDialog [data-style-option=starlight]{user-select:none;-webkit-touch-callout:none;touch-action:pan-y}
+#styleToneDialog{
+  width:min(420px,calc(100% - 24px));max-height:90dvh;box-sizing:border-box;
+  padding:14px;border:1px solid var(--control-border,var(--border));border-radius:20px;
+  background:var(--panel);color:var(--fg);overflow:auto
+}
+#styleToneDialog .appearance-tone-head{display:flex;align-items:center;gap:7px;margin-bottom:12px}
+#styleToneDialog h2{flex:1;min-width:0;overflow-wrap:anywhere;font-size:16px;margin:0}
+#styleToneDialog .appearance-tone-icon{display:grid;place-items:center;flex:none;width:36px;height:36px;min-height:36px;padding:0;border:1px solid var(--control-border,var(--border));border-radius:10px;background:var(--panel);color:var(--fg)}
+#styleToneDialog .appearance-tone-icon svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+#styleToneDialog .appearance-tone-preview{
+  display:grid;gap:8px;min-width:0;padding:12px;border-radius:12px;border:1px solid var(--tone-border);
+  color:var(--tone-foreground);background-color:var(--tone-base);
+  background-image:radial-gradient(circle at 12% 15%,var(--tone-star) .7px,transparent 1.4px),
+    radial-gradient(circle at 81% 12%,var(--tone-star) .7px,transparent 1.4px),
+    radial-gradient(circle at 54% 45%,var(--tone-star) .5px,transparent 1.3px),
+    radial-gradient(circle at 91% 84%,var(--tone-star) .6px,transparent 1.5px),
+    radial-gradient(ellipse at 80% 22%,var(--tone-nebula-0),var(--tone-nebula-2) 25%,var(--tone-nebula-4) 50%,var(--tone-nebula-6) 75%,var(--tone-nebula-8))
+}
+#styleToneDialog .appearance-tone-preview-title{font-size:14px}
+#styleToneDialog .appearance-tone-preview-actions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px}
+#styleToneDialog .appearance-tone-preview-actions span,#styleToneDialog .appearance-tone-note-icon{
+  display:grid;place-items:center;min-width:0;min-height:32px;text-align:center;font-size:10px;
+  overflow-wrap:anywhere;border:1px solid var(--tone-border);border-radius:7px;
+  background:linear-gradient(225deg,var(--tone-control-hi),var(--tone-control-lo))
+}
+#styleToneDialog .appearance-tone-preview-search{padding:7px 9px;font-size:11px;color:var(--tone-muted);border:1px solid var(--tone-border);border-radius:7px;background:var(--tone-inset);box-shadow:0 0 10px color-mix(in srgb,var(--tone-glow) var(--tone-glow-strength),transparent)}
+#styleToneDialog .appearance-tone-preview-note{display:flex;align-items:center;gap:8px;padding:7px;background:var(--tone-container);border:1px solid var(--tone-divider);border-radius:8px;font-size:12px}
+#styleToneDialog .appearance-tone-note-icon{width:30px;font-size:16px}
+#styleToneDialog .appearance-tone-preview-note small{display:block;color:var(--tone-muted);font-size:10px}
+#styleToneDialog .appearance-tone-swatches{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px}
+#styleToneDialog .appearance-tone-swatches span{height:23px;border:1px solid var(--tone-divider);border-radius:5px}
+#styleToneDialog .appearance-tone-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 14px;margin:14px 0}
+#styleToneDialog .appearance-tone-field{display:grid;min-width:0;gap:6px}
+#styleToneDialog .appearance-tone-hue{grid-column:1/-1}
+#styleToneDialog .appearance-tone-field-head{display:flex;align-items:baseline;justify-content:space-between;gap:4px;font-size:12px}
+#styleToneDialog .appearance-tone-field-head span{overflow-wrap:anywhere;min-width:0}
+#styleToneDialog output{flex:none;font-variant-numeric:tabular-nums;color:var(--muted)}
+#styleToneDialog input[type=range]{cursor:pointer;min-width:0;width:100%;height:24px;margin:0;padding:0;accent-color:var(--tone-highlight,var(--accent));touch-action:pan-y}
+#styleToneDialog #styleTone-hue{appearance:none;background:transparent}
+#styleToneDialog #styleTone-hue::-webkit-slider-runnable-track{height:10px;border-radius:999px;background:linear-gradient(90deg,red,yellow,lime,cyan,blue,magenta,red)}
+#styleToneDialog #styleTone-hue::-moz-range-track{height:10px;border-radius:999px;background:linear-gradient(90deg,red,yellow,lime,cyan,blue,magenta,red)}
+#styleToneDialog #styleTone-hue::-webkit-slider-thumb{appearance:none;width:18px;height:18px;margin-top:-4px;border-radius:50%;background:var(--fg);border:2px solid var(--control-border)}
+#styleToneDialog #styleTone-hue::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--fg);border:2px solid var(--control-border)}
+#styleToneDialog .appearance-tone-footer{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#styleToneDialog .appearance-tone-footer button{min-height:40px;width:100%;border:1px solid var(--control-border,var(--border));border-radius:9px;background:var(--panel);color:var(--fg);font:inherit}
+#styleToneDialog #styleToneSave{background:var(--selected);color:var(--selected-fg)}
+:root[data-cluster-style=starlight] #styleToneDialog{background-color:var(--tone-floating);background-image:var(--style-floating-gradient)}
+:root[data-cluster-style=starlight] #styleToneDialog :is(.appearance-tone-icon,#styleToneCancel){background-color:var(--tone-control);background-image:var(--style-button-gradient)}
+:root[data-cluster-style=starlight] #styleToneDialog #styleToneSave{background-color:var(--tone-selected);background-image:var(--style-selected-gradient)}
+@supports(color:oklch(0.7 0.15 60)){
+  #styleToneDialog #styleTone-hue::-webkit-slider-runnable-track{background:linear-gradient(90deg,oklch(0.7 0.15 0),oklch(0.7 0.15 60),oklch(0.7 0.15 120),oklch(0.7 0.15 180),oklch(0.7 0.15 240),oklch(0.7 0.15 300),oklch(0.7 0.15 360))}
+  #styleToneDialog #styleTone-hue::-moz-range-track{background:linear-gradient(90deg,oklch(0.7 0.15 0),oklch(0.7 0.15 60),oklch(0.7 0.15 120),oklch(0.7 0.15 180),oklch(0.7 0.15 240),oklch(0.7 0.15 300),oklch(0.7 0.15 360))}
+}

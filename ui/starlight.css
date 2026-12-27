@@ -12,7 +12,7 @@
   --style-edge:var(--tone-divider,var(--border,var(--line)));
   --style-control-edge:var(--tone-border,var(--control-border,var(--line)));
   --style-light-angle:var(--tone-light-angle,225deg);
-  --style-glow:color-mix(in srgb,var(--tone-glow,var(--style-sky-accent)) 16%,transparent);
+  --style-glow:color-mix(in srgb,var(--tone-glow,var(--style-sky-accent)) var(--tone-glow-strength,16%),transparent);
   --style-composer-glow:0 0 22px var(--style-glow);
   --style-surface-gradient:linear-gradient(var(--style-light-angle),var(--tone-container-hi,var(--style-container)),var(--tone-container-lo,var(--style-container)));
   --style-inset-gradient:linear-gradient(var(--style-light-angle),var(--tone-inset-hi,var(--style-inset)),var(--tone-inset-lo,var(--style-inset)));

@@ -53,15 +53,26 @@
       container:[.052,.025],control:[.080,.030],floating:[.110,.035],
       selected:[.149,.044],pressed:[.165,.047]})
   })});
-  function resolveTone({background,foreground,protectedColors=[],style='starlight'}){
+  const toneDefaults=Object.freeze({hue:256,lightness:15,saturation:18,spacing:5,glow:16});
+  const toneRanges=Object.freeze({hue:[0,360],lightness:[5,35],saturation:[0,65],spacing:[1,8],glow:[0,100]});
+  function normalizeTone(settings){
+    return Object.fromEntries(Object.entries(toneDefaults).map(([key,fallback])=>{
+      const value=settings?.[key],range=toneRanges[key];
+      return [key,typeof value==='number'&&Number.isFinite(value)?Math.round(clamp(value,...range)):fallback];
+    }));
+  }
+  function resolveTone({background,foreground,protectedColors=[],style='starlight',settings}){
+    const config=normalizeTone(settings);
     const profile=STYLES[style];
     if(!profile)throw new RangeError('Unknown style: '+style);
     const base=toOKLab(background),dark=foreground[0]===255;
     const neutral=Math.hypot(base[1],base[2])<.022;
-    const hue=profile.hue*Math.PI/180;
+    const hue=config.hue*Math.PI/180;
     const textColors=[foreground,...protectedColors];
     const readable=color=>textColors.every(fg=>contrast(fg,color)>=4.5);
     const roles=Object.entries(profile.roles);
+    const spacing=config.spacing/5;
+    const baseShift=Math.max(-Math.min(...roles.map(([,v])=>v[0]))*spacing*.85,(config.lightness-15)*.003);
     // Evaluate absolute roles as a family, including every sampled gradient.
     // If the preferred elevation direction runs out of contrast/colour space,
     // compress all steps together or choose the opposite safe direction.
@@ -70,9 +81,11 @@
       for(const [name,[delta,chroma]] of roles){
         const w=(neutral?profile.neutralHueWeight:profile.chromaticHueWeight)*strength;
         const lift=dark&&direction>0?Math.max(0,.14-base[0]):0;
-        const L=clamp(base[0]+(direction*delta+lift)*strength);
-        tones[name]=fromOKLab([L,base[1]*(1-w)+Math.cos(hue)*chroma*w,
-          base[2]*(1-w)+Math.sin(hue)*chroma*w]);
+        const step=delta*spacing+baseShift;
+        const L=clamp(base[0]+(direction*step+lift)*strength);
+        const tint=chroma*(config.saturation/18);
+        tones[name]=fromOKLab([L,base[1]*(1-w)+Math.cos(hue)*tint*w,
+          base[2]*(1-w)+Math.sin(hue)*tint*w]);
       }
       // A shared light source: highlight is always the brighter endpoint.
       for(const [name,other] of [['container','control'],['control','floating'],['floating','selected'],['selected','pressed'],['inset','container']]){
@@ -114,7 +127,12 @@
       }
       return foreground;
     };
-    const highlight=readableColor(dark?[130,174,255]:[40,91,173],4.5);
+    const original=dark?[130,174,255]:[40,91,173];
+    const [hl,ha,hb]=toOKLab(original),angle=(config.hue-profile.hue)*Math.PI/180;
+    const magnitude=config.saturation/18;
+    const target=config.hue===toneDefaults.hue&&config.saturation===toneDefaults.saturation?original:
+      fromOKLab([hl,magnitude*(ha*Math.cos(angle)-hb*Math.sin(angle)),magnitude*(ha*Math.sin(angle)+hb*Math.cos(angle))]);
+    const highlight=readableColor(target,4.5);
     const border=readableColor(perceptualMix(tones.container,highlight,.48),3);
     const star=dark?perceptualMix(highlight,[255,255,255],.58):highlight;
     const vars=Object.fromEntries(Object.entries(tones).map(([name,value])=>['tone-'+name,css(value)]));
@@ -123,16 +141,16 @@
       'tone-foreground':css(foreground),'tone-muted':css(readableColor(perceptualMix(tones.container,foreground,.70),4.5)),
       'tone-star':css(star),'tone-light-angle':profile.lightAngle,
       'tone-light-x':String(profile.skyPosition[0]),'tone-light-y':String(profile.skyPosition[1]),
-      'tone-glow':css(highlight),'tone-shadow':css(perceptualMix(tones.base,[0,0,0],.8))});
+      'tone-glow':css(highlight),'tone-glow-strength':config.glow+'%','tone-shadow':css(perceptualMix(tones.base,[0,0,0],.8))});
     stops.forEach((value,i)=>vars['tone-nebula-'+i]=css(value));
     // Compatible aliases used by the existing style and preview consumers.
     Object.assign(vars,{'starlight-accent':vars['tone-highlight'],'starlight-star':vars['tone-star'],
       'starlight-nebula':vars['tone-environment'],'starlight-nebula-alpha':'1','starlight-fill-alpha':'0%'});
     return {vars, strength:result.strength,direction:result.direction};
   }
-  root.ClusterTone=Object.freeze({resolve:resolveTone,toOKLab,fromOKLab,mix:perceptualMix});
+  root.ClusterTone=Object.freeze({resolve:resolveTone,defaults:toneDefaults,ranges:toneRanges,normalize:normalizeTone,toOKLab,fromOKLab,mix:perceptualMix});
   const toneCache=new Map();
-  function derive(hex){
+  function derive(hex,settings=root.ClusterStyle?.getSettings?.('starlight')){
     const bg=rgb(hex), ink=contrast(bg,white)>contrast(bg,black)?white:black;
     const opposite=ink===white?black:white;
     const panel=mix(bg,opposite,.045);
@@ -167,21 +185,23 @@
     // against the new style surfaces, not just the old palette panels.
     const protectedColors=['muted','error','db-healthy','db-unknown','db-timeout','db-unavailable','db-invalid','db-conflict','db-missing']
       .map(name=>vars[name].match(/\d+/g).map(Number));
-    const key=css(bg);
+    const config=normalizeTone(settings),key=css(bg)+JSON.stringify(config);
     let tone=toneCache.get(key);
     if(!tone){
-      tone=resolveTone({background:bg,foreground:ink,protectedColors}).vars;
+      tone=resolveTone({background:bg,foreground:ink,protectedColors,settings:config}).vars;
       if(toneCache.size>=32)toneCache.delete(toneCache.keys().next().value);
       toneCache.set(key,tone);
     }
     Object.assign(vars,tone);
     return {vars,scheme:ink===white?'dark':'light',safe:target=>css(accessible(target))};
   }
+  let appliedHex;
   function apply(hex){
+    appliedHex=hex;
     const palette=derive(hex);
     Object.entries(palette.vars).forEach(([key,value])=>document.documentElement.style.setProperty('--'+key,value));
     document.documentElement.style.colorScheme=palette.scheme;
     return palette;
   }
-  root.ClusterPalette=Object.freeze({derive,apply});
+  root.ClusterPalette=Object.freeze({derive,apply,refreshStyle:()=>appliedHex?apply(appliedHex):null});
 })(globalThis);

@@ -188,3 +188,42 @@ test('sampled RGB cube preserves role order and contrast through nebula and grad
   }
  }
 });
+
+test('per-style settings persist independently and repaint only derived tones',()=>{
+ const key='cluster-o2-style-settings-v1', {style,palette,tone,vars,values,listeners}=setup();
+ style.restore();palette.apply('#141414');
+ const before=[...vars],custom={hue:90,lightness:20,saturation:30,spacing:3,glow:60};
+ const draft=style.getSettings('starlight');draft.hue=90;
+ assert.deepEqual([...vars],before);assert.equal(values.has(key),false);
+ style.setSettings('starlight',custom);
+ assert.deepEqual(JSON.parse(values.get(key)).starlight,custom);
+ assert.equal(vars.get('--bg'),'rgb(20, 20, 20)');assert.equal(vars.get('--tone-glow-strength'),'60%');
+ assert.notEqual(vars.get('--tone-highlight'),before.find(([key])=>key==='--tone-highlight')[1]);
+ for(const [name,value] of before)if(!name.startsWith('--tone-')&&!name.startsWith('--starlight-'))assert.equal(vars.get(name),value,name);
+ style.apply('none');style.apply('starlight');palette.apply('#ffffff');
+ assert.equal(style.getSettings('starlight').hue,90);
+ assert.equal(vars.get('--bg'),'rgb(255, 255, 255)');
+ const fresh=setup({[key]:values.get(key)});assert.equal(fresh.style.getSettings('starlight').hue,90);
+ listeners.get('storage')({key,newValue:JSON.stringify({starlight:{hue:40,glow:15}})});
+ assert.equal(style.getSettings('starlight').hue,40);assert.equal(vars.get('--tone-glow-strength'),'15%');
+ assert.equal(JSON.parse(values.get(key)).starlight.hue,90); // observer doesn't write
+ listeners.get('storage')({key,newValue:'bad-json'});
+ assert.equal(style.getSettings('starlight').hue,tone.defaults.hue);
+ assert.equal(style.setSettings('none',custom),null);
+});
+
+test('custom profile ranges are clamped and retain contrast across palettes',()=>{
+ const {palette,tone}=setup();
+ const normalized=tone.normalize({hue:900,lightness:-11,saturation:NaN,spacing:'5',glow:-20});
+ assert.equal(normalized.hue,360);assert.equal(normalized.lightness,5);
+ assert.equal(normalized.saturation,18);assert.equal(normalized.spacing,5);assert.equal(normalized.glow,0);
+ for(const hex of ['#141414','#000000','#ffffff','#777777','#224466','#ff0000','#00ff00','#0000ff']){
+  for(const profile of [{hue:0,lightness:35,saturation:65,spacing:8,glow:100},{hue:123,lightness:5,saturation:0,spacing:1,glow:0},{hue:300,lightness:15,saturation:35,spacing:4,glow:20}]){
+   const v=palette.derive(hex,profile).vars;
+   for(const role of [...roles,'inset','container-hi','container-lo','control-hi','control-lo','floating-hi','floating-lo','selected-hi','selected-lo']){
+    for(const f of ['fg','muted','error','db-healthy','tone-highlight','tone-muted'])assert.ok(contrast(v[f],v['tone-'+role])>=4.5,hex+' '+role+' '+f);
+    assert.ok(contrast(v['tone-border'],v['tone-'+role])>=3,hex+' '+role);
+   }
+  }
+ }
+});
