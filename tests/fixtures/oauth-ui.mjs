@@ -1,5 +1,6 @@
 import {createParameterRegistry,createProviderRegistry} from '../../backend/src/plugins/admin-catalogs.mjs';
 import {adminCatalogsFor} from '../../backend/src/plugins/admin-catalog-api.mjs';
+import {queryObservations} from '../../backend/src/observations.mjs';
 import {createDatabasePlugin} from '../../backend/src/plugins/database/index.mjs';
 import {expectedSchemaVersion} from '../../backend/src/plugins/database/registry.mjs';
 import {ARTIFACT_ASSET_PATHS} from '../../backend/src/artifact-assets.mjs';
@@ -141,6 +142,13 @@ const env={
     return new Response(body,{headers:{'Content-Type':contentType,'ETag':etag}});
   }}
 };
+// Populate real passive-observation summaries for the DB00 layout regression.
+if(process.argv[4]==='database'){
+ const observations=queryObservations(env);
+ await observations.observe('DB00-01','SELECT $1',[('x').repeat(4096)],async()=>[{value:'fixture'}]);
+ await observations.observe('DB00-01','SELECT $1',['sample'],async()=>[{value:'fixture'}]);
+ try{await observations.observe('DB00-01','SELECT $1',['failure'],async()=>{throw Error('fixture');});}catch{}
+}
 const [key,cert]=await Promise.all(process.argv.slice(2,4).map(x=>readFile(x)));
 const server=createServer({key,cert},async (req,res)=>{
   try {
