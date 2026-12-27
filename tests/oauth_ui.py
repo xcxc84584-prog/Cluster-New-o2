@@ -37,6 +37,12 @@ def main():
                 release=page.locator('meta[name="app-version"]').get_attribute("content")
                 assert release
                 login_palette = page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars")
+                # The new appearance resources are required on both login and
+                # workspace; exercise Worker STATIC and fixture ASSETS together.
+                for asset, mime in (("style.js", "javascript"), ("appearance.css", "text/css"), ("starlight.css", "text/css")):
+                    resource = context.request.get(origin + "/assets/" + asset)
+                    assert resource.status == 200 and mime in resource.headers["content-type"], asset
+                assert page.evaluate("typeof ClusterStyle === 'object'")
                 page.get_by_role("link", name="Google 登入").click()
                 try:
                     page.wait_for_url(origin + "/cloud/workspace", timeout=8000)
