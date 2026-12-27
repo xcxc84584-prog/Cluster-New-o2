@@ -221,7 +221,14 @@ export function verifyExecutionSignature(sig){
  return true;
 }
 
-export function summarizeOutputHashes(stdout='',stderr=''){
+export function limitLpsOutput(text,limit=LPS_POLICY.maxOutputBytes){
+ const bytes=new TextEncoder().encode(text);
+ if(bytes.byteLength<=limit)return {text,truncated:false};
+ // When the byte boundary splits a code point, discard the incomplete suffix.
+ return {text:new TextDecoder('utf-8',{ignoreBOM:true}).decode(bytes.subarray(0,limit),{stream:true}),truncated:true};
+}
+
+export function summarizeOutputHashes(stdout='',stderr='',{truncated=false}={}){
  const out=typeof stdout==='string'?stdout:'';
  const err=typeof stderr==='string'?stderr:'';
  const enc=new TextEncoder();
@@ -230,7 +237,7 @@ export function summarizeOutputHashes(stdout='',stderr=''){
   stderr_bytes:enc.encode(err).byteLength,
   stdout_sha256:sha256(out),
   stderr_sha256:sha256(err),
-  truncated:out.length>=LPS_POLICY.maxOutputBytes||err.length>=LPS_POLICY.maxOutputBytes,
+  truncated:Boolean(truncated),
  });
 }
 

@@ -118,3 +118,10 @@ export function createViewerReadSession(size,read,{alive=()=>true}={}){
   close(){controller.abort(Error('VIEWER_SESSION_CLOSED'))},
  });
 }
+
+
+// A bounded preview may stop inside a valid UTF-8 code point. Keep the
+// decoder fatal for invalid bytes while dropping only the unfinished suffix.
+export function decodeViewerText(bytes,{truncated=false}={}){
+ return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes,{stream:truncated});
+}

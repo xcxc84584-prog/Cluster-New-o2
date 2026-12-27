@@ -337,6 +337,7 @@ test('Transactional install, permission escalation, rollback, backup/restore, mu
 
  // Command Core parses and dispatches ext command through extensionCliApi.
  const parsedCmd=parse('ext combo-ext echo --text hello');
+ assert.deepEqual(parse('wps extension combo-ext echo --text hello'),parsedCmd);
  assert.equal(parsedCmd.engine,'Extension');
  assert.equal(parsedCmd.moduleId,'combo-ext');
  const localStorageStub=new MemoryStorage();
@@ -350,7 +351,7 @@ test('Transactional install, permission escalation, rollback, backup/restore, mu
   locks:{request:(_n,_o,fn)=>fn(true)},
   extensionCliApi:(req,ctx)=>mgrA.invokeCli(req,ctx),
  });
- const cliOut=await core.execute('ext combo-ext echo --text hello');
+ const cliOut=await core.execute('wps extension combo-ext echo --text hello');
  assert.equal(cliOut.status,'SUCCESS');
  assert.equal(cliOut.result.echo,'hello');
  assert.equal(cliOut.result.self.id,'combo-ext');

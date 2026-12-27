@@ -92,7 +92,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
   const {createMountedFileIoAdapter}=await import('/assets/code-editor/session.mjs');
   if(!alive())return;
   const io=mountIo(createMountedFileIoAdapter,item.id,parts,alive);
-  if(/\.(pdf|md|markdown)$/i.test(item.name)){
+  if(/\.(pdf|md|markdown|png|jpe?g)$/i.test(item.name)){
    await openMountedPreview(io,action,alive);return;
   }
   const editor=await getMountEditor();
@@ -124,21 +124,21 @@ export async function createPermissionWorkspace({account,language,collector,exec
    },
   });
  }
- async function openMountedPreview(io,action,alive){
-  const source=await io.openPreview({signal:action.signal});
+ async function openMountedPreview(io,action,alive,{requireReady=false,signal=action.signal}={}){
+  const source=await io.openPreview({signal});
   if(!alive())return;
-  const [{resolveBuiltinViewer},{createViewerReadSession,normalizeViewerLang}]=await Promise.all([
+  const [{resolveMountedViewer},{createViewerReadSession,normalizeViewerLang,decodeViewerText}]=await Promise.all([
    import('/assets/chat/viewer-service.mjs'),import('/assets/chat/viewer-shell.mjs'),
   ]);
-  const kind=resolveBuiltinViewer(source.file,()=>false);
-  if(!['pdf','markdown'].includes(kind))throw Error('VIEWER_SOURCE_INVALID');
+  const kind=resolveMountedViewer(source.file);
+  if(!['pdf','markdown','image'].includes(kind))throw Error('VIEWER_SOURCE_INVALID');
   function loadStyle(name){
    const href='/assets/chat/'+name+'.css';
    if(document.querySelector(`link[href="${href}"]`))return;
    const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
   }
-  loadStyle('markdown-viewer');
-  if(kind==='pdf')loadStyle('pdf-viewer');
+  loadStyle(kind+'-viewer');
+  if(kind==='pdf')loadStyle('markdown-viewer');
   const language=normalizeViewerLang(currentLanguage);
   const download=async()=>{
    const file=await source.download();
@@ -152,7 +152,20 @@ export async function createPermissionWorkspace({account,language,collector,exec
    if(!alive())return;
    mountPreview?.dispose();
    mountPreview=createPdfViewer({getRange:()=>source.read,download,language});
-   await mountPreview.open(source.file,{alive});
+   const view=mountPreview;
+   const loaded=await view.open(source.file,{alive,signal});
+   if(requireReady&&loaded.status!=='READY'){
+    view.dispose();
+    if(mountPreview===view)mountPreview=null;
+    throw Object.assign(Error('VIEWER_OPEN_FAILED'),{code:loaded.status==='CANCELLED'?'CANCELLED':'VIEWER_OPEN_FAILED'});
+   }
+  }else if(kind==='image'){
+   const {createImageViewer,validateLocalImageBlob}=await import('/assets/chat/image-viewer.mjs');
+   const blob=await validateLocalImageBlob(source.file,await source.download());
+   if(!alive())return;
+   mountPreview?.dispose();
+   mountPreview=createImageViewer({language:()=>normalizeViewerLang(currentLanguage),load:async()=>blob,download});
+   mountPreview.open([{...source.file,_viewable:true}]);
   }else{
    const [{createMarkdownViewer},{renderMarkdown}]=await Promise.all([
     import('/assets/chat/markdown-viewer.mjs'),import('/assets/chat/markdown-parser/task.mjs'),
@@ -164,7 +177,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
     const size=source.file.size;
     const limit=size>RENDER_POLICY.markdownRenderBytes?RENDER_POLICY.markdownSourcePreviewBytes:size;
     const bytes=await view.read(0,limit);
-    text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes,{stream:limit<size});
+    text=decodeViewerText(bytes,{truncated:limit<size});
    }finally{view.close();}
    if(!alive())return;
    mountPreview?.dispose();
@@ -177,11 +190,11 @@ export async function createPermissionWorkspace({account,language,collector,exec
   const {actorId:caller,moduleId,sessionId,signal,verify,fullPermission}=scope||{};
   const error=code=>Object.assign(Error(code),{code});
   if(closed||caller!==actorId||!moduleId||!sessionId||typeof verify!=='function')throw denied();
-  const {mountedViewerDescriptors,resolveBuiltinViewer}=await import('/assets/chat/viewer-service.mjs');
+  const {mountedViewerDescriptors,resolveMountedViewer}=await import('/assets/chat/viewer-service.mjs');
   await verify();
   if(api==='viewer.list')return {viewers:mountedViewerDescriptors};
   const descriptor=id=>mountedViewerDescriptors.find(entry=>entry.id===id)??null;
-  if(api==='viewer.resolve')return {viewer:descriptor(resolveBuiltinViewer(payload,()=>false))};
+  if(api==='viewer.resolve')return {viewer:descriptor(resolveMountedViewer(payload))};
   if(api==='viewer.capabilities'){
    const value=descriptor(payload.viewerId);
    if(!value)throw error('VIEWER_UNAVAILABLE');
@@ -224,12 +237,12 @@ export async function createPermissionWorkspace({account,language,collector,exec
    if(!access.canRead||editable&&!access.canWrite)throw error('RWXD_DENIED');
    const stat=await io.stat({signal});
    const file={name:stat.name||name,size:stat.size,type:stat.type};
-   const viewerId=resolveBuiltinViewer(file,()=>false);
-   if(!viewerId||editable&&(viewerId==='pdf'||file.size>CODE_EDITOR_POLICY.maxEditableBytes))throw error('VIEWER_FORMAT_UNSUPPORTED');
+   const viewerId=resolveMountedViewer(file);
+   if(!viewerId||editable&&(!descriptor(viewerId)?.editable||file.size>CODE_EDITOR_POLICY.maxEditableBytes))throw error('VIEWER_FORMAT_UNSUPPORTED');
    await authority();
    if(document.querySelector('dialog:modal'))throw error('VIEWER_BUSY');
    if(!editable&&viewerId!=='text'){
-    view=await openMountedPreview(io,action,alive);
+    view=await openMountedPreview(io,action,alive,{requireReady:true,signal:signal?AbortSignal.any([signal,action.signal]):action.signal});
    }else{
     view=await getMountEditor();
     await authority();
@@ -376,7 +389,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
     const job=(async()=>{
      const view=await mountPermissionPanel(host,{registry,mounts,language:currentLanguage,
       viewKey:'cluster-o2:permission-view:'+actorId,
-      canOpenFile:r=>r.kind==='file'&&(/\.(pdf|md|markdown)$/i.test(r.name)||isValidTextAttachment({name:r.name,size:0})),
+      canOpenFile:r=>r.kind==='file'&&(/\.(pdf|md|markdown|png|jpe?g)$/i.test(r.name)||isValidTextAttachment({name:r.name,size:0})),
       openFile:openMountedFile,
       audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})
      });

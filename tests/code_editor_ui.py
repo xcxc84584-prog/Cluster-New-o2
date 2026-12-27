@@ -374,11 +374,17 @@ def test_standalone_v4(browser):
           const store=await openPermissionStorage();
           const registry=createPermissionRegistry({store,actorId:actor});
           const rows=[];
+          const canvas=document.createElement('canvas');
+          canvas.width=canvas.height=32;
+          canvas.getContext('2d').fillRect(0,0,32,32);
+          const png=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
           let full=false,revision=0,nativeWrite=false;
           const {createApiRegistry,registerCoreExtensionApis}=await import('/assets/extensions/api-registry.mjs');
           for(const [name,bytes] of [
             ['mounted-preview.md','# Mounted preview'],
-            ['mounted-preview.pdf',Uint8Array.from(atob(pdf), c=>c.charCodeAt(0))]
+            ['mounted-preview.pdf',Uint8Array.from(atob(pdf), c=>c.charCodeAt(0))],
+            ['broken.pdf','not a PDF'],
+            ['mounted-image.png',png]
           ]){
             const file=await root.getFileHandle(name,{create:true});
             const writer=await file.createWritable();
@@ -443,6 +449,12 @@ def test_standalone_v4(browser):
         assert page.evaluate(call, ['viewer.resolve', {'name': 'file.bin', 'size': 3}]) == {'viewer': None}
         assert page.evaluate(call, ['viewer.edit', target]) == {'error': 'PERMISSION_DENIED'}
         page.evaluate('window.setMountedViewerPermissions(true,false)')
+        assert page.evaluate(call, ['viewer.open', {'resourceId': 'broken.pdf'}]) == {'error': 'VIEWER_OPEN_FAILED'}
+        expect(page.locator('dialog.pdfv')).to_have_count(0)
+        image = page.evaluate(call, ['viewer.open', {'resourceId': 'mounted-image.png'}])
+        assert image.get('viewerId') == 'image' and image.get('editable') is False, image
+        expect(page.locator('dialog img[data-ready]')).to_be_visible()
+        assert page.evaluate(call, ['viewer.close', {'sessionId': image['sessionId']}]) == {'closed': True}
         assert page.evaluate(call, ['viewer.edit', target]) == {'error': 'RWXD_DENIED'}
         page.evaluate('window.setMountedViewerPermissions(true,true)')
         opened = page.evaluate(call, ['viewer.edit', target])

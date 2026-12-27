@@ -15,7 +15,15 @@ if (-not (Test-Path -LiteralPath $HomeDir)) { New-Item -ItemType Directory -Path
 $StatePath = Join-Path $HomeDir 'lps-state.json'
 $ReadyPath = Join-Path $HomeDir "pair-ready-$PairingId.json"
 $BlockedPorts = @(1719,1720,1723,2049,3659,4045,5060,5061,6000,6566,6665,6666,6667,6668,6669,6697,10080)
-$MaxOutputChars = 524288
+$MaxOutputBytes = 262144
+$ReceiptLimit = 32
+$OutboxPath = Join-Path $HomeDir 'lps-receipts'
+$PendingReceipts = @{}
+$MaxSessions = [Math]::Max(1, [Math]::Min(8, $MaxSessions))
+if (-not (Test-Path -LiteralPath $OutboxPath)) { New-Item -ItemType Directory -Path $OutboxPath -Force | Out-Null }
+Get-ChildItem -LiteralPath $OutboxPath -Filter '*.receipt' -File |
+  Where-Object { $_.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddHours(-24) } |
+  Remove-Item -Force -ErrorAction SilentlyContinue
 
 function Write-Utf8NoBom($Path, $Text) {
   $utf8 = New-Object Text.UTF8Encoding($false)
@@ -137,22 +145,110 @@ function Save-State($DeviceId, $Status) {
     local_port = $LocalPort
     started_at = $StartedAt.ToString('o')
     expires_at = $ExpiresAt.ToString('o')
+    pending_receipts = $PendingReceipts.Count
     child_pids = @($Children.Values | ForEach-Object { $_.Process.Id })
   }
   Write-Utf8NoBom $StatePath ($doc | ConvertTo-Json -Depth 4)
 }
 
-function Read-TaskText($ReadTask) {
-  if (-not $ReadTask) { return '' }
-  try {
-    if (-not $ReadTask.IsCompleted) { $null = $ReadTask.Wait(2000) }
-    if ($ReadTask.IsCompleted -and -not $ReadTask.IsFaulted) {
-      $txt = [string]$ReadTask.Result
-      if ($txt.Length -gt $MaxOutputChars) { return $txt.Substring(0, $MaxOutputChars) }
-      return $txt
+# Drain both output pipes concurrently while retaining only a bounded prefix.
+# Byte totals include discarded bytes; decoding drops a partial final UTF-8 rune.
+function Initialize-Capture {
+Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
+
+public sealed class ClusterLpsCapture {
+  public string Text { get; set; }
+  public bool Truncated { get; set; }
+
+  public static async Task<ClusterLpsCapture> Drain(Stream source, int limit) {
+    byte[] buffer = new byte[8192];
+    byte[] prefix = new byte[limit];
+    int count = 0;
+    bool truncated = false;
+    try {
+      int length;
+      while ((length = await source.ReadAsync(buffer, 0, buffer.Length).ConfigureAwait(false)) != 0) {
+        int keep = Math.Min(length, limit - count);
+        Array.Copy(buffer, 0, prefix, count, keep);
+        count += keep;
+        truncated |= keep < length;
+      }
+    } catch (IOException) {
+      truncated = true;
+    } catch (ObjectDisposedException) {
+      truncated = true;
     }
+    Decoder decoder = Encoding.UTF8.GetDecoder();
+    char[] chars = new char[Encoding.UTF8.GetMaxCharCount(count)];
+    int used = decoder.GetChars(prefix, 0, count, chars, 0, !truncated);
+    return new ClusterLpsCapture { Text = new string(chars, 0, used), Truncated = truncated };
+  }
+
+  public static string Prefix(string text, int limit) {
+    byte[] bytes = Encoding.UTF8.GetBytes(text);
+    if (bytes.Length <= limit) return text;
+    Decoder decoder = Encoding.UTF8.GetDecoder();
+    char[] chars = new char[Encoding.UTF8.GetMaxCharCount(limit)];
+    int used = decoder.GetChars(bytes, 0, limit, chars, 0, false);
+    return new string(chars, 0, used);
+  }
+}
+'@
+}
+
+function Read-TaskCapture($ReadTask) {
+  try {
+    if (-not $ReadTask.IsCompleted) { $null = $ReadTask.Wait(1000) }
+    if ($ReadTask.Status -eq 'RanToCompletion') { return $ReadTask.Result }
   } catch {}
-  return ''
+  return @{ Text = ''; Truncated = $true }
+}
+
+function Save-TerminalReceipt([string]$TaskId, $Receipt) {
+  # Keep the request under the Worker body limit even for output with lots of JSON escapes.
+  $limit = $MaxOutputBytes
+  $json = $Receipt | ConvertTo-Json -Depth 8 -Compress
+  while ([Text.Encoding]::UTF8.GetByteCount($json) -gt 900000 -and $limit -gt 0) {
+    $limit = [int][Math]::Floor($limit / 2)
+    $Receipt.stdout = [ClusterLpsCapture]::Prefix([string]$Receipt.stdout, $limit)
+    $Receipt.stderr = [ClusterLpsCapture]::Prefix([string]$Receipt.stderr, $limit)
+    $Receipt.output_truncated = $true
+    $json = $Receipt | ConvertTo-Json -Depth 8 -Compress
+  }
+  $PendingReceipts[$TaskId] = @{ Body = $Receipt; Path = $null; Attempts = 0; Next = [DateTimeOffset]::UtcNow }
+  try {
+    $path = Join-Path $OutboxPath "$DeviceId-$TaskId.receipt"
+    # ConvertFrom-SecureString without a key uses Windows DPAPI for this user.
+    $protected = ConvertTo-SecureString $json -AsPlainText -Force | ConvertFrom-SecureString
+    Write-Utf8NoBom "$path.tmp" $protected
+    Move-Item -LiteralPath "$path.tmp" -Destination $path -Force
+    $PendingReceipts[$TaskId].Path = $path
+  } catch {
+    Write-Warning 'LPS_RECEIPT_PERSIST_FAILED'
+  }
+}
+
+function Send-PendingReceipts {
+  $sent = 0
+  foreach ($key in @($PendingReceipts.Keys)) {
+    $item = $PendingReceipts[$key]
+    if ($sent -ge 2 -or [DateTimeOffset]::UtcNow -lt $item.Next) { continue }
+    $sent++
+    try {
+      $reply = Invoke-LpsApi '/api/v1/lps/device/event' $item.Body $DeviceToken
+      if ($reply.status -ne 'OK') { throw 'LPS_RECEIPT_NOT_ACKNOWLEDGED' }
+      if ($item.Path) { Remove-Item -LiteralPath $item.Path -Force -ErrorAction SilentlyContinue }
+      $PendingReceipts.Remove($key)
+    } catch {
+      $item.Attempts++
+      $item.Next = [DateTimeOffset]::UtcNow.AddSeconds([Math]::Min(30, [Math]::Pow(2, [Math]::Min(5, $item.Attempts))))
+      if ($item.Attempts -eq 1) { Write-Warning 'LPS_RECEIPT_PENDING_ACK' }
+    }
+  }
 }
 
 $StartedAt = [DateTimeOffset]::UtcNow
@@ -164,6 +260,7 @@ $LocalPort = $PreferredPort
 $ReadyDeleteAt = [DateTimeOffset]::UtcNow.AddSeconds(30)
 
 try {
+  Initialize-Capture
   $LocalPort = Select-FreePort $PreferredPort
   $BindToken = New-RandomToken 'lps_bind_' 24
   $BindTokenDigest = Get-Sha256Hex $BindToken
@@ -215,39 +312,50 @@ try {
         if ($timedOut -and -not $entry.Process.HasExited) {
           Stop-ProcessTree $entry.Process
         }
-        $out = Read-TaskText $entry.StdoutTask
-        $err = Read-TaskText $entry.StderrTask
+        $out = Read-TaskCapture $entry.StdoutTask
+        $err = Read-TaskCapture $entry.StderrTask
         $exitCode = if ($timedOut) { -1 } else { $entry.Process.ExitCode }
         $durationMs = [int][Math]::Round($entry.Stopwatch.Elapsed.TotalMilliseconds)
-        try { $entry.Process.Dispose() } catch {}
-        $Children.Remove($taskId)
         $finalState = if ($timedOut -or $exitCode -ne 0) { 'FAILED' } else { 'COMPLETED' }
         $errCode = if ($timedOut) { 'LPS_TASK_TIMEOUT' } elseif ($exitCode -ne 0) { 'LPS_NONZERO_EXIT' } else { $null }
-        try {
-          $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
-            task_id = $taskId
-            session_id = $entry.SessionId
-            terminal_event_id = "term_${taskId}_$($entry.SessionId)"
-            started_at = $entry.StartedAtIso
-            status = $finalState
-            exit_code = $exitCode
-            duration_ms = $durationMs
-            error_code = $errCode
-            stdout = $out
-            stderr = $err
-          } $DeviceToken
-        } catch {}
+        Save-TerminalReceipt $taskId @{
+          task_id = $taskId
+          session_id = $entry.SessionId
+          terminal_event_id = "term_${taskId}_$($entry.SessionId)"
+          started_at = $entry.StartedAtIso
+          status = $finalState
+          exit_code = $exitCode
+          duration_ms = $durationMs
+          error_code = $errCode
+          stdout = $out.Text
+          stderr = $err.Text
+          output_truncated = $out.Truncated -or $err.Truncated
+        }
+        try { $entry.Process.Dispose() } catch {}
+        $Children.Remove($taskId)
         Save-State $DeviceId $currentStatus
       }
     }
 
     $activeTaskIds = @($Children.Keys)
-    $wantTask = ($currentStatus -in @('PENDING_BIND','ONLINE') -and $Children.Count -lt $MaxSessions)
-    $hb = Invoke-LpsApi '/api/v1/lps/device/heartbeat' @{
-      active_sessions = $Children.Count
-      active_task_ids = $activeTaskIds
-      include_task = $wantTask
-    } $DeviceToken
+    $wantTask = ($currentStatus -in @('PENDING_BIND','ONLINE') -and $Children.Count -lt $MaxSessions -and
+      $Children.Count + $PendingReceipts.Count -lt $ReceiptLimit)
+    try {
+      $hb = Invoke-LpsApi '/api/v1/lps/device/heartbeat' @{
+        active_sessions = $Children.Count
+        active_task_ids = $activeTaskIds
+        include_task = $wantTask
+      } $DeviceToken
+      if ($hb.status -ne 'OK' -or -not $hb.output.status) { throw 'LPS_HEARTBEAT_INVALID' }
+    } catch {
+      $httpStatus = $null
+      try { $httpStatus = [int]$_.Exception.Response.StatusCode } catch {}
+      if ($httpStatus -in @(401,403,410)) { break }
+      Save-State $DeviceId 'OFFLINE'
+      $idleDelayMs = [Math]::Min(15000, $idleDelayMs * 2)
+      Start-Sleep -Milliseconds $idleDelayMs
+      continue
+    }
 
     $currentStatus = [string]$hb.output.status
     if ($hb.output.cancelled_task_ids) {
@@ -266,14 +374,18 @@ try {
       break
     }
 
+    Send-PendingReceipts
+
     # Poll and execute real structured ROOT commands ONLY after manual bind confirmation (ONLINE).
-    if ($currentStatus -eq 'ONLINE' -and $Children.Count -lt $MaxSessions) {
+    if ($wantTask -and $currentStatus -eq 'ONLINE' -and $Children.Count -lt $MaxSessions) {
       $task = $null
       if ($null -ne $hb.output.PSObject.Properties['task']) {
         $task = $hb.output.task
       } else {
-        $poll = Invoke-LpsApi '/api/v1/lps/device/poll' @{} $DeviceToken
-        $task = $poll.output
+        try {
+          $poll = Invoke-LpsApi '/api/v1/lps/device/poll' @{} $DeviceToken
+          $task = $poll.output
+        } catch { Write-Warning 'LPS_POLL_UNAVAILABLE' }
       }
       if ($task -and $task.task_id) {
         $didWork = $true
@@ -306,8 +418,8 @@ try {
           $proc = New-Object Diagnostics.Process
           $proc.StartInfo = $psi
           if (-not $proc.Start()) { throw 'LPS_SPAWN_FAILED' }
-          $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-          $stderrTask = $proc.StandardError.ReadToEndAsync()
+          $stdoutTask = [ClusterLpsCapture]::Drain($proc.StandardOutput.BaseStream, $MaxOutputBytes)
+          $stderrTask = [ClusterLpsCapture]::Drain($proc.StandardError.BaseStream, $MaxOutputBytes)
           $timeoutSec = if ($task.timeout_sec -and [int]$task.timeout_sec -ge 1) { [int]$task.timeout_sec } else { 300 }
           $Children[[string]$task.task_id] = @{
             Process = $proc
@@ -318,28 +430,18 @@ try {
             StartedAtIso = $taskStartedIso
             Deadline = [DateTimeOffset]::UtcNow.AddSeconds($timeoutSec)
           }
-          $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
+          Save-TerminalReceipt ([string]$task.task_id) @{
             task_id = [string]$task.task_id
             session_id = $sessionId
+            terminal_event_id = "term_$($task.task_id)_$sessionId"
             started_at = $taskStartedIso
-            status = 'RUNNING'
-          } $DeviceToken
-          Save-State $DeviceId $currentStatus
-        } catch {
-          $errCode = if ($_.Exception.Message -match '^LPS_[A-Z0-9_]+$') { $_.Exception.Message } else { 'LPS_SPAWN_FAILED' }
-          try {
-            $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
-              task_id = [string]$task.task_id
-              session_id = $sessionId
-              terminal_event_id = "term_$($task.task_id)_$sessionId"
-              started_at = $taskStartedIso
-              status = 'FAILED'
-              exit_code = -1
-              duration_ms = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
-              error_code = $errCode
-              stderr = $_.Exception.Message
-            } $DeviceToken
-          } catch {}
+            status = 'FAILED'
+            exit_code = -1
+            duration_ms = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
+            error_code = $errCode
+            stdout = ''
+            stderr = $errCode
+          }
         }
       }
     }

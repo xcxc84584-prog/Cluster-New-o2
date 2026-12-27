@@ -257,6 +257,7 @@ import {isViewableImage,createImageViewer} from "./image-viewer.mjs";
 import {createMarkdownViewer} from "./markdown-viewer.mjs";
 import {createTextViewer} from "./text-viewer.mjs";
 import {resolveBuiltinViewer,openBuiltinViewer} from "./viewer-service.mjs";
+import {decodeViewerText} from "./viewer-shell.mjs";
 import {classifyCodeEditorFile} from "../code-editor/core.mjs";
 import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
@@ -640,7 +641,7 @@ language:lang,download:downloadExactFile,getRange:f=>attachmentRange(f,chatId),g
  return new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/pdf'});
 }});
 const builtinViewers={
- pdf:(file,{alive})=>pdfViewer.open(file,{alive}),
+ pdf:async(file,{alive})=>(await pdfViewer.open(file,{alive})).status!=='CANCELLED',
  text:(file,{alive})=>openTextFile(file,alive),
  markdown:(file,{text,editable})=>markdownViewer.open({file,text,editable:editable()}),
  image:(file,{files,index})=>imageViewer.open(files,index)
@@ -3189,7 +3190,7 @@ async function previewMapFile(file,files=[file],generation=mapPreviewGeneration)
   readMarkdown:async entry=>{
    const limit=entry.size<=RENDER_POLICY.markdownRenderBytes?entry.size:RENDER_POLICY.markdownSourcePreviewBytes;
    const blob=new Blob(await readMapFileRange(entry,0,limit));
-   return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await blob.arrayBuffer());
+   return decodeViewerText(new Uint8Array(await blob.arrayBuffer()),{truncated:limit<entry.size});
   },
   editable:()=>true,onOpen:()=>auditAttachment('OPEN')
  });

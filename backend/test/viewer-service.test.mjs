@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {resolveBuiltinViewer,openBuiltinViewer} from '../../modules/chat/viewer-service.mjs';
-import {createViewerReadSession} from '../../modules/chat/viewer-shell.mjs';
+import {resolveBuiltinViewer,openBuiltinViewer,resolveMountedViewer} from '../../modules/chat/viewer-service.mjs';
+import {createViewerReadSession,decodeViewerText} from '../../modules/chat/viewer-shell.mjs';
 
 test('built-in viewer routing keeps HTML and SVG in text mode and applies format limits',()=>{
  const imageAvailable=file=>file.name==='frame.png';
@@ -81,4 +81,30 @@ test('closing a viewer aborts pending source work and drops late bytes',async()=
  assert.equal(sourceSignal.aborted,true);
  finish(Uint8Array.of(42));
  await assert.rejects(read,/VIEWER_SESSION_CLOSED/);
+});
+
+
+test('bounded Markdown skips only a UTF-8 character split across the 512 KiB boundary',()=>{
+ const limit=512*1024,encoder=new TextEncoder();
+ for(const char of ['é','漢','😀']){
+  for(let split=1;split<encoder.encode(char).length;split++){
+   const prefix='a'.repeat(limit-split);
+   const bounded=encoder.encode(prefix+char+' rest').subarray(0,limit);
+   assert.equal(decodeViewerText(bounded,{truncated:true}),prefix);
+   assert.throws(()=>decodeViewerText(bounded),TypeError);
+  }
+ }
+ assert.throws(()=>decodeViewerText(Uint8Array.of(0xc2,0x20),{truncated:true}),TypeError);
+});
+
+
+test('mounted images enforce type and validate a bounded PNG header',async()=>{
+ const {validateLocalImageBlob}=await import('../../modules/chat/image-viewer.mjs');
+ const bytes=Uint8Array.of(137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,2,0,0,0,0,0,0,0);
+ const file={name:'tiny.png',type:'',size:bytes.length};
+ assert.equal(resolveMountedViewer(file),'image');
+ assert.equal(resolveMountedViewer({...file,type:'image/jpeg'}),null);
+ assert.equal((await validateLocalImageBlob(file,new Blob([bytes]))).type,'image/png');
+ bytes[0]=0;
+ await assert.rejects(validateLocalImageBlob(file,new Blob([bytes])),/INVALID_IMAGE/);
 });

@@ -19,19 +19,20 @@ import {selectLpsDevice} from './runtime-lifecycle.mjs';
 export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
  const base=String(origin||'').replace(/\/$/,'');
  async function call(op,payload={},signal){
-  const res=await fetchImpl(`${base}/api/v1/lps`,{
+  let res;
+  try{res=await fetchImpl(`${base}/api/v1/lps`,{
    method:'POST',
    credentials:'same-origin',
    cache:'no-store',
    headers:{'Content-Type':'application/json'},
    body:JSON.stringify({op,...payload}),
    signal,
-  });
+  });}catch(error){throw Object.assign(lpsError('LPS_UNAVAILABLE'),{ackUnknown:true,cause:error});}
   let json;
-  try{json=await res.json();}catch{throw lpsError('LPS_UNAVAILABLE','Invalid JSON response from LPS endpoint');}
+  try{json=await res.json();}catch{throw Object.assign(lpsError('LPS_UNAVAILABLE','Invalid JSON response from LPS endpoint'),{ackUnknown:true});}
   if(!res.ok||json?.status!=='OK'){
    const code=typeof json?.error?.code==='string'?json.error.code:'LPS_UNAVAILABLE';
-   throw lpsError(code,json?.error?.reason||code);
+   throw Object.assign(lpsError(code,json?.error?.reason||code),{ackUnknown:res.status>=500});
   }
   return json.output;
  }
@@ -225,7 +226,13 @@ export function createLpsGateway({
 
    await ctx.onPhase?.('LPS_EXECUTING');
    await ctx.onProgress?.({phase:'LPS_EXECUTING',tool:'lps',action:cmdId,state:'running'});
-   const enqueued=await client.enqueueTask({
+   ctx.signal?.throwIfAborted();
+   const unresolved=(taskId=null)=>Object.assign(lpsError('UNKNOWN_OUTCOME','Confirm the existing LPS operation using its receipt'),{
+    unknownOutcome:true,operationId:reqId,recoveryAction:'RECONCILE_LPS_OPERATION',
+    receipt:{taskId,operationId:reqId,deviceId:selected.device_id,state:'UNKNOWN_OUTCOME'},
+   });
+   let enqueued;
+   try{enqueued=await client.enqueueTask({
     deviceId:selected.device_id,
     commandId:plan.command_id,
     commandRevision:plan.command_revision,
@@ -240,23 +247,30 @@ export function createLpsGateway({
     agentId,
     nonIdempotent,
     signal:ctx.signal,
-   });
+   });}catch(error){
+    if(error?.ackUnknown||!error?.code||ctx.signal?.aborted)throw unresolved();
+    throw error;
+   }
    const remoteTaskId=enqueued.task_id;
    const pollDeadline=now()+plan.timeout_sec*1000;
    let task=enqueued;
    let interval=Math.max(1,pollIntervalMs);
    while(!['COMPLETED','FAILED','CANCELLED','EXPIRED','UNKNOWN_OUTCOME'].includes(task.state)){
     if(ctx.signal?.aborted){
-     await client.cancelTask({taskId:remoteTaskId}).catch(()=>{});
-     throw lpsError('CANCELLED','LPS command cancelled');
+     if(ctx.cancelRequested?.()){
+      await client.cancelTask({taskId:remoteTaskId,signal:AbortSignal.timeout(5000)}).catch(()=>{});
+     }
+     throw unresolved(remoteTaskId);
     }
-    if(now()>=pollDeadline){
-     const code=nonIdempotent?'UNKNOWN_OUTCOME':'TIMEOUT';
-     throw lpsError(code,'LPS command timed out');
-    }
+    if(now()>=pollDeadline)throw unresolved(remoteTaskId);
     await new Promise(r=>setTimeout(r,interval));
     interval=Math.min(2000,Math.round(interval*1.5));
-    task=await client.pollTask({taskId:remoteTaskId,signal:ctx.signal});
+    if(ctx.signal?.aborted)continue;
+    try{task=await client.pollTask({taskId:remoteTaskId,signal:ctx.signal});}
+    catch{
+     if(ctx.signal?.aborted)continue;
+     throw unresolved(remoteTaskId);
+    }
     if(task.state==='STREAMING'||task.state==='RUNNING'){
      await ctx.onPhase?.('LPS_STREAMING');
      await ctx.onProgress?.({phase:'LPS_STREAMING',tool:'lps',action:cmdId,state:'running'});
@@ -323,8 +337,9 @@ export function createLpsGateway({
      execution_kind:plan.execution_kind,
      exit_code:task.exit_code??null,
      working_directory:effectiveWorkDir,
-     stdout:stdout.slice(0,4096),
-     stderr:stderr.slice(0,4096),
+     stdout_bytes:outputSummary.stdout_bytes,
+     stderr_bytes:outputSummary.stderr_bytes,
+     output_truncated:outputSummary.truncated,
     },
    });
    onChange('logs');

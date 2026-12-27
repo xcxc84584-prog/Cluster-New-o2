@@ -1,6 +1,6 @@
 import {prepareTextMerge} from '../collab/native-merge.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
-import {COMMANDS,UI_COMMANDS,getExtensionCommands,commandFor,usage,fail} from '../command-core/registry.mjs';
+import {COMMANDS,UI_COMMANDS,getExtensionCommands,canonical,commandFor,usage,fail} from '../command-core/registry.mjs';
 import {locate,patchBlob,patchSource,writeMarkdownBlob} from '../md/document.mjs';
 import {resumeMarkdownWrite} from '../md/write-journal.mjs';
 import {scan,route,digest,readMountedSnapshot} from '../stream/core.mjs';
@@ -42,10 +42,11 @@ export function createWps({permissions,mounts,mergeStore,execution}){
      ...(['factor.set','factor.reset'].includes(c.action)?{ownerOnly:true}:{}),
      ...(c.id.startsWith('wps collab remote-')?{mcpClaimOnly:true,requiresConsent:true}:{}),
      ...(c.internalOnly?{mountedAlias:true,mcpSupported:true}:{}),
+     ...(c.engine==='Extension'?{displayPath:c.displayPath,runtime:'BROWSER_HOST_REQUIRED'}:{}),
      ...(c.engine==='Plugin'?{commandId:c.commandId,plugin:c.plugin,capability:c.capability,requiresProvider:c.requiresProvider,asyncPhase:c.asyncPhase,rwxd:c.rwxd,requiresConsent:c.requiresConsent,sources:c.sources,mcpSupported:c.sources.mcp,required:c.required,optional:c.optional,description:c.description}:{}),
      ...(c.id.startsWith('artifact ')?{mcpSupported:true,via:'wps collab remote-artifact '+(catalogLeaf(c.id)??'run'),roomScoped:true,...(catalogLeaf(c.id)==='template-read'?{accountScoped:true,mountedTemplateAccess:false}:{})}:{})
     }));
-    const root=args.root?.trim().toLowerCase(),query=args.query?.trim().toLowerCase();
+    const root=canonical(args.root?.trim().toLowerCase()),query=args.query?.trim().toLowerCase();
     if(root&&root.length>120||query&&query.length>256)throw fail('INVALID_ARGUMENT');
     const filtered=commands.filter(c=>(!root||c.command.toLowerCase()===root||c.command.toLowerCase().startsWith(root+' '))&&(!query||[c.command,c.usage,...Object.values(c.description||{})].some(v=>v.toLowerCase().includes(query))));
     const paging=args.offset!==undefined||args.limit!==undefined||Boolean(root||query);

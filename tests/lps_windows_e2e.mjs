@@ -39,6 +39,8 @@ const db={lps:mem,session:async d=>sessions.get(d)||null,recordSystemEvent:async
 let capturedDeviceToken=null;
 let standalonePollCalls=0;
 let heartbeatCalls=0;
+let faultTask=null,heartbeatFault=false,heartbeatDropped=false;
+const terminalAttempts=[];
 
 const server=http.createServer(async(req,res)=>{
  try{
@@ -54,6 +56,12 @@ const server=http.createServer(async(req,res)=>{
   const chunks=[];
   for await(const c of req)chunks.push(c);
   const body=Buffer.concat(chunks);
+  if(req.url==='/api/v1/lps/device/heartbeat'&&heartbeatFault&&!heartbeatDropped){
+   heartbeatDropped=true;
+   res.writeHead(503,{'Content-Type':'application/json'});
+   res.end(JSON.stringify({status:'ERROR',error:{code:'FIXTURE_HEARTBEAT_UNAVAILABLE'}}));
+   return;
+  }
   const headers={};
   for(const [k,v] of Object.entries(req.headers)){
    if(typeof v==='string')headers[k]=v;
@@ -61,6 +69,18 @@ const server=http.createServer(async(req,res)=>{
   const webReq=new Request(fullUrl,{method:req.method,headers,body:body.length?body:undefined});
   const webRes=await lpsRoute(webReq,env,db);
   const respBuf=Buffer.from(await webRes.arrayBuffer());
+  if(req.url==='/api/v1/lps/device/event'&&faultTask){
+   const event=JSON.parse(body.toString('utf8'));
+   if(event.task_id===faultTask&&event.status==='RUNNING')heartbeatFault=true;
+   if(event.task_id===faultTask&&event.terminal_event_id&&webRes.status===200){
+    terminalAttempts.push({id:event.terminal_event_id,body:body.toString('utf8')});
+    if(terminalAttempts.length===1){
+     res.writeHead(503,{'Content-Type':'application/json'});
+     res.end(JSON.stringify({status:'ERROR',error:{code:'FIXTURE_TERMINAL_ACK_LOST'}}));
+     return;
+    }
+   }
+  }
   if(req.url==='/api/v1/lps/device/register'&&webRes.status===200){
    try{capturedDeviceToken=JSON.parse(respBuf.toString('utf8'))?.output?.device_token||null;}catch{}
   }
@@ -177,13 +197,27 @@ try{
  const opId=`op-win-${Date.now()}`;
  const okEnq=await api(origin,{
   op:'task.enqueue',device_id:deviceId,operation_id:opId,trace_id:traceId,agent_id:agentId,
-  command_id:'real_echo',executable:process.execPath,argv:['-e',`console.log('${marker}')`],timeout_sec:30,
+  command_id:'real_echo',executable:process.execPath,argv:['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],timeout_sec:45,
  });
  assert.equal(okEnq.status,200);
+ faultTask=okEnq.json.output.task_id;
  const okDone=await waitForTask(origin,okEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(okDone.state,'COMPLETED',JSON.stringify(okDone));
  assert.equal(okDone.exit_code,0);
- assert.ok(okDone.stdout.includes(marker));
+ assert.ok(okDone.stdout.startsWith(marker));
+ assert.ok(!okDone.stdout.includes('�'));
+ assert.equal(okDone.output_summary.truncated,true);
+ assert.equal(okDone.output_summary.stdout_bytes,Buffer.byteLength(okDone.stdout,'utf8'));
+ assert.ok(okDone.output_summary.stdout_bytes<=262144);
+ assert.equal(heartbeatDropped,true,'The running process must survive a failed heartbeat');
+ const outboxFile=path.join(process.env.LOCALAPPDATA,'ClusterNewO2','lps-receipts',`${deviceId}-${faultTask}.receipt`);
+ const ackDeadline=Date.now()+20000;
+ while((terminalAttempts.length<2||fs.existsSync(outboxFile))&&Date.now()<ackDeadline){
+  await new Promise(resolve=>setTimeout(resolve,250));
+ }
+ assert.equal(terminalAttempts.length,2);
+ assert.deepEqual(terminalAttempts[0],terminalAttempts[1]);
+ assert.equal(fs.existsSync(outboxFile),false,'Authoritative ACK removes the protected receipt');
  assert.ok(Number.isFinite(okDone.duration_ms));
  assert.equal(okDone.trace_id,traceId);
  assert.equal(okDone.agent_id,agentId);

@@ -3,7 +3,7 @@
 import {POLICY,ADMIN_POLICY} from '../core/main-core.mjs';
 import {configured as googleConfigured} from '../google-store.mjs';
 import {bootstrapRegistry,expectedIdentity,endpointIdentity} from './database/registry.mjs';
-import {CHAT_POLICY,TRANSFER_POLICY,PROFILE_VERSION,COLLAB_FACTOR} from '../../../modules/core/ai-main-core.mjs';
+import {CHAT_POLICY,TRANSFER_POLICY,PROFILE_VERSION,COLLAB_FACTOR,LPS_POLICY,CODE_EDITOR_POLICY,RENDER_POLICY,EXTENSION_POLICY} from '../../../modules/core/ai-main-core.mjs';
 import {DEFAULTS,LIMITS} from '../../../modules/command-core/registry.mjs';
 
 const L=(zh,en,fr,ja,es,hi)=>({'zh-TW':zh,en,fr,ja,es,hi});
@@ -31,6 +31,14 @@ export function registerMainCoreCatalogs(env,catalogs){
  service('browser-native','browser.indexeddb',L('IndexedDB 本機存儲','IndexedDB local storage','Stockage local IndexedDB','IndexedDB ローカル保管','Almacenamiento local IndexedDB','IndexedDB स्थानीय संग्रहण'),local,'UNKNOWN',localMeta);
  service('browser-native','browser.web_locks',L('Web Locks 互斥鎖','Web Locks arbitration','Arbitrage Web Locks','Web Locks 排他制御','Arbitraje Web Locks','Web Locks मध्यस्थता'),local,'UNKNOWN',localMeta);
  service('browser-native','browser.wps',L('WPS 本機命令服務','WPS local command service','Service WPS local','WPS ローカルコマンドサービス','Servicio de comandos WPS local','WPS स्थानीय कमांड सेवा'),local,'UNKNOWN',localMeta);
+ const desktop=L('Windows PowerShell 本機執行','Windows PowerShell local execution','Exécution locale Windows PowerShell','Windows PowerShell のローカル実行','Ejecución local en Windows PowerShell','Windows PowerShell स्थानीय निष्पादन');
+ const relay=L('已連結裝置的任務中繼','Task relay for paired devices','Relais des tâches des appareils associés','ペアリング済み機器へのタスク中継','Retransmisión de tareas para dispositivos emparejados','युग्मित उपकरणों के लिए कार्य रिले');
+ const unobserved={observation:'not-observed'};
+ const relayConfigured=Boolean(endpointIdentity(env.O2_DATABASE_URL)&&env.O2_FLOW_KEY);
+ providers.registerProvider({id:'windows-native',name:desktop,description:local,category,status:'UNKNOWN',icon:icon('provider'),metrics:metrics(),metadata:unobserved});
+ service('windows-native','windows.powershell',desktop,local,'UNKNOWN',{...unobserved,executionScope:'windows-daemon'});
+ service('cloudflare','cluster.lps_relay',relay,relay,relayConfigured?'UNKNOWN':'UNCONFIGURED',{...unobserved,executionScope:'worker-relay'});
+ service('browser-native','browser.viewer',L('本機文件檢視','Local document viewing','Affichage local des documents','ローカル文書表示','Visualización local de documentos','स्थानीय दस्तावेज़ देखना'),local,'UNKNOWN',localMeta);
  // This describes the Cluster gateway, not a second Neon database inventory.
  const entries=bootstrapRegistry(env);
  const gatewayConfigured=!!endpointIdentity(env.O2_DATABASE_URL)&&entries.some(entry=>entry.configuration==='configured');
@@ -45,6 +53,8 @@ export function registerMainCoreCatalogs(env,catalogs){
   'core.identity':L('身份及會話','Identity & sessions','Identité et sessions','認証・セッション','Identidad y sesiones','पहचान और सत्र'),
   'core.wps':L('WPS／掛載安全上限','WPS / mount safety ceilings','Limites WPS / montage','WPS・マウント上限','Límites WPS / montaje','WPS / माउंट सुरक्षा सीमाएँ'),
   'core.runtime':L('執行與模型 Profile','Runtime & model profile','Exécution et profil modèle','実行とモデルプロファイル','Runtime y perfil del modelo','रनटाइम और मॉडल प्रोफ़ाइल'),
+  'core.lps':desktop,
+  'core.viewer':L('文件檢視器','Document Viewer','Visionneuse de documents','文書ビューア','Visor de documentos','दस्तावेज़ व्यूअर'),
   'core.logs':L('日誌及觀測','Logs & observations','Journaux et observations','ログ・観測','Registros y observaciones','लॉग और अवलोकन')
  };
  for(const [id,name] of Object.entries(cats))parameters.registerCategory({id,name,icon:icon('category')});
@@ -61,6 +71,12 @@ export function registerMainCoreCatalogs(env,catalogs){
   item('core.runtime.profile_version','core.runtime',L('Profile 版本','Profile version','Version profil','プロファイル版','Versión perfil','प्रोफ़ाइल संस्करण'),PROFILE_VERSION,undefined),
   item('core.runtime.collab_lease_ceiling_seconds','core.runtime',L('協作租約上限','Collab lease ceiling','Plafond bail collaboratif','協作リース上限','Límite concesión colaborativa','सहयोग लीज़ सीमा'),COLLAB_FACTOR.leaseSeconds.max,'s'),
   item('core.runtime.chat_checkpoint_ms','core.runtime',L('Chat 本機 checkpoint 間隔','Chat local checkpoint interval','Intervalle checkpoint Chat','Chat ローカルチェックポイント間隔','Intervalo checkpoint Chat','Chat स्थानीय चेकपॉइंट अंतराल'),CHAT_POLICY.streamCheckpointMs,'ms'),
+  item('core.lps.heartbeat_stale_seconds','core.lps',L('裝置心跳失效門檻','Heartbeat staleness threshold','Seuil de péremption du signal','ハートビート有効期限','Umbral de caducidad del latido','हार्टबीट की समय सीमा'),LPS_POLICY.heartbeatStaleSec,'s'),
+  item('core.lps.pairing_ttl_seconds','core.lps',L('配對有效期','Pairing lifetime','Durée de l’association','ペアリング有効期間','Duración del emparejamiento','युग्मन की अवधि'),LPS_POLICY.pairingTokenTtlSec,'s'),
+  item('core.lps.result_stream_ceiling','core.lps',L('中繼單流輸出上限','Relay output ceiling per stream','Limite de sortie par flux du relais','中継ストリームの出力上限','Límite de salida por flujo del relé','रिले की प्रति स्ट्रीम आउटपुट सीमा'),LPS_POLICY.maxOutputBytes,'bytes'),
+  item('core.viewer.extension_edit_ceiling','core.viewer',L('模組編輯上限','Module edit limit','Limite d’édition du module','モジュール編集上限','Límite de edición del módulo','मॉड्यूल संपादन सीमा'),CODE_EDITOR_POLICY.maxEditableBytes,'bytes'),
+  item('core.viewer.markdown_source_preview','core.viewer',L('Markdown 大檔來源預覽','Large Markdown source preview','Aperçu source Markdown volumineux','大きい Markdown のソースプレビュー','Vista previa de Markdown grande','बड़ी Markdown फ़ाइल का पूर्वावलोकन'),RENDER_POLICY.markdownSourcePreviewBytes,'bytes'),
+  item('core.viewer.bridge_timeout','core.viewer',L('擴充橋接期限','Extension bridge deadline','Délai du pont d’extension','拡張ブリッジの期限','Plazo del puente de extensiones','एक्सटेंशन ब्रिज की समय सीमा'),EXTENSION_POLICY.bridgeTimeoutMs,'ms'),
   item('core.logs.read_limit','core.logs',L('日誌讀取批次','Log read batch','Lot lecture journal','ログ読み取りバッチ','Lote lectura registro','लॉग पठन बैच'),POLICY.logLimit,undefined),
   item('core.logs.write_batch','core.logs',L('日誌寫入批次','Log write batch','Lot écriture journal','ログ書き込みバッチ','Lote escritura registro','लॉग लेखन बैच'),POLICY.logWriteBatch,undefined)
  ]);

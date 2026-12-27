@@ -220,9 +220,10 @@ export function lpsStore(query){
    );
   },
   async enqueueTaskChecked({id,actorId,deviceId,operationId,commandId,commandRevision=1,requestCipher,nonIdempotent,timeoutSec=300,traceId=null,agentId=null,executionKind='executable'}){
+   const receiptFields='id AS task_id,device_id,operation_id,command_id,command_revision,state,non_idempotent,trace_id,agent_id,execution_kind,created_at,expires_at';
    const row=await first(
     `WITH existing AS (
-      SELECT id AS task_id,device_id,operation_id,command_id,command_revision,state,non_idempotent,trace_id,agent_id,execution_kind,created_at,expires_at,true AS replayed
+      SELECT ${receiptFields},request_cipher AS replay_cipher
       FROM ${tasks}
       WHERE actor_id=$2 AND device_id=$3 AND operation_id=$4
       ORDER BY created_at DESC LIMIT 1
@@ -233,19 +234,23 @@ export function lpsStore(query){
      ), active_cnt AS (
       SELECT count(*)::int AS n FROM ${tasks}
       WHERE device_id=$3 AND state IN ('QUEUED','CLAIMED','RUNNING','STREAMING') AND expires_at>now()
-     ), ins AS (
-      INSERT INTO ${tasks}(id,actor_id,device_id,operation_id,command_id,command_revision,request_cipher,state,non_idempotent,expires_at,trace_id,agent_id,execution_kind)
-      SELECT $1,$2,d.id,$4,$5,$6,$7,'QUEUED',$8,LEAST(d.expires_at,now()+make_interval(secs=>$9::int)),$10,$11,$12
-      FROM dev d CROSS JOIN active_cnt c
+     ), eligible AS (
+      SELECT d.id,d.expires_at FROM dev d CROSS JOIN active_cnt c
       WHERE NOT EXISTS(SELECT 1 FROM existing)
         AND d.revoked_at IS NULL AND d.bound_at IS NOT NULL
         AND d.status='ONLINE' AND d.expires_at>now() AND d.last_seen_at>now()-interval '45 seconds'
         AND c.n < d.max_sessions
-      RETURNING id AS task_id,device_id,operation_id,command_id,command_revision,state,non_idempotent,trace_id,agent_id,execution_kind,created_at,expires_at,false AS replayed
+     ), ins AS (
+      INSERT INTO ${tasks}(id,actor_id,device_id,operation_id,command_id,command_revision,request_cipher,state,non_idempotent,expires_at,trace_id,agent_id,execution_kind)
+      SELECT $1,$2,d.id,$4,$5,$6,$7,'QUEUED',$8,LEAST(d.expires_at,now()+make_interval(secs=>$9::int)),$10,$11,$12
+      FROM eligible d
+      ON CONFLICT(id) DO NOTHING
+      RETURNING ${receiptFields}
      )
      SELECT COALESCE(
       (SELECT jsonb_build_object('outcome','REPLAYED','task',to_jsonb(e)) FROM existing e),
       (SELECT jsonb_build_object('outcome','ENQUEUED','task',to_jsonb(i)) FROM ins i),
+      (SELECT jsonb_build_object('outcome','RACE') FROM eligible),
       (SELECT jsonb_build_object('outcome',CASE
         WHEN d.revoked_at IS NOT NULL OR d.status='UNBOUND' THEN 'LPS_DEVICE_REVOKED'
         WHEN d.status='PENDING_BIND' OR d.bound_at IS NULL THEN 'LPS_DEVICE_NOT_BOUND'
@@ -259,6 +264,16 @@ export function lpsStore(query){
    const res=row?.result;
    if(!res)return {task:null,replayed:false,error:'LPS_UNAVAILABLE'};
    if(res.outcome==='ENQUEUED')return {task:res.task,replayed:false,error:null};
+   // The insert can wait on a competing transaction invisible to the
+   // original statement's snapshot. Re-read the winner in a new statement.
+   if(res.outcome==='RACE'){
+    const winner=await first(
+     `SELECT ${receiptFields},request_cipher AS replay_cipher FROM ${tasks}
+      WHERE id=$1 AND actor_id=$2 AND device_id=$3 AND operation_id=$4`,
+     [id,actorId,deviceId,operationId]
+    );
+    return winner?{task:winner,replayed:true,error:null}:{task:null,replayed:false,error:'LPS_ADMISSION_UNCERTAIN'};
+   }
    if(res.outcome==='REPLAYED')return {task:res.task,replayed:true,error:null};
    return {task:null,replayed:false,error:res.outcome};
   },

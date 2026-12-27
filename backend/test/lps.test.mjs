@@ -11,6 +11,8 @@ import {
  isDeviceExpired,
  isDeviceOnline,
  LPS_DEVICE_STATES,
+ limitLpsOutput,
+ summarizeOutputHashes,
  negotiateProtocolVersion,
  redactSensitive,
  validateDurationMinutes,
@@ -507,12 +509,37 @@ test('db/019_lps.sql + db/020_collab_lps_vnext.sql + lpsStore match memory fixtu
   assert.equal((await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'pairing.complete',pairing_id:pairing.pairing_id,pairing_token:bindTok,local_port:8765},{cookie:cookieA}),env,db)).status,409);
 
   // Single-SQL idempotent enqueueTaskChecked + combined heartbeat claim + trace/signature/dedup/conflict.
-  const enq=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,operation_id:'pg-op-1',trace_id:'pg-trace-1',agent_id:'pg-agent-1',command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
-  assert.equal(enq.status,'OK');
+  const plan={op:'task.enqueue',device_id:reg.output.device_id,operation_id:'pg-op-1',
+   trace_id:'pg-trace-1',agent_id:'pg-agent-1',command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']};
+  const enqueue=async body=>lpsRoute(await postJson(`${base}/api/v1/lps`,body,{cookie:cookieA}),env,db);
+  const results=await Promise.all(Array.from({length:8},()=>enqueue(plan)));
+  assert(results.every(r=>r.status===200));
+  const receipts=await Promise.all(results.map(r=>r.json()));
+  assert.equal(receipts.filter(r=>r.output.replayed!==true).length,1);
+  const [enq]=receipts;
+  assert(receipts.every(r=>r.output.task_id===enq.output.task_id&&!Object.hasOwn(r.output,'replay_cipher')));
   assert.equal(enq.output.command_revision,2);
-  const replay=await (await lpsRoute(await postJson(`${base}/api/v1/lps`,{op:'task.enqueue',device_id:reg.output.device_id,operation_id:'pg-op-1',command_id:'pg_cmd',command_revision:2,executable:'node',argv:['-v']},{cookie:cookieA}),env,db)).json();
-  assert.equal(replay.output.task_id,enq.output.task_id);
-  assert.equal(replay.output.replayed,true);
+  assert.equal((await pool.query('SELECT count(*)::int AS total FROM cluster_o2_lps.tasks WHERE operation_id=$1',[plan.operation_id])).rows[0].total,1);
+  const conflict=await enqueue({...plan,command_revision:3});
+  assert.equal(conflict.status,409);
+  assert.equal((await conflict.json()).error.code,'LPS_OPERATION_CONFLICT');
+
+  // Deployment-owned relay definitions use the same PostgreSQL task flow.
+  const definition={id:'pg_cmd',executable:'node',fixed_args:['-v']};
+  const trusted={...env,LPS_RELAY_COMMANDS_JSON:JSON.stringify([
+   {actorId:actorA,deviceId:reg.output.device_id,revision:2,permission:'AUTO',nonIdempotent:false,definition},
+   {actorId:actorB,deviceId:reg.output.device_id,revision:1,permission:'QUERY',nonIdempotent:false,definition},
+  ])};
+  const secure=async(body,cookie=cookieA)=>lpsRoute(await postJson(`${base}/api/v1/lps`,body,{cookie}),trusted,db);
+  assert.equal((await secure({op:'task.enqueue',device_id:plan.device_id,operation_id:plan.operation_id,command_id:plan.command_id,command_revision:2})).status,200);
+  const mismatch=await secure({...plan,timeout_sec:100});
+  assert.equal(mismatch.status,409);
+  assert.equal((await mismatch.json()).error.code,'LPS_PLAN_MISMATCH');
+  const scopeDenied=await secure({...plan,device_id:crypto.randomUUID()});
+  assert.equal(scopeDenied.status,403);
+  const query=await secure({...plan,command_revision:1},cookieB);
+  assert.equal((await query.json()).error.code,'LPS_PERMISSION_REQUIRED');
+  assert.equal((await pool.query('SELECT count(*)::int AS total FROM cluster_o2_lps.tasks')).rows[0].total,1);
 
   const hbClaim=await (await lpsRoute(await postJson(`${base}/api/v1/lps/device/heartbeat`,{active_sessions:0,active_task_ids:[],include_task:true},{origin:null,bearer:reg.output.device_token}),env,db)).json();
   assert.equal(hbClaim.output.task?.task_id,enq.output.task_id);
@@ -549,4 +576,43 @@ test('db/019_lps.sql + db/020_collab_lps_vnext.sql + lpsStore match memory fixtu
   if(created)await admin.query('DROP DATABASE IF EXISTS '+fixture).catch(()=>{});
   await admin.end();
  }
+});
+
+
+test('LPS result budget counts UTF-8 without returning partial characters',()=>{
+ for(const value of ['é','漢','😀']){
+  const bytes=new TextEncoder().encode(value).length;
+  assert.deepEqual(limitLpsOutput('abc'+value,2+bytes),{text:'abc',truncated:true});
+  assert.deepEqual(limitLpsOutput('abc'+value,3+bytes),{text:'abc'+value,truncated:false});
+ }
+ const summary=summarizeOutputHashes('😀','漢',{truncated:true});
+ assert.equal(summary.stdout_bytes,4);
+ assert.equal(summary.stderr_bytes,3);
+ assert.equal(summary.truncated,true);
+});
+
+test('an observer disconnect returns the accepted LPS receipt without asking the daemon to cancel',async()=>{
+ const controller=new AbortController();
+ const store={
+  inspect:()=>({id:'version',revision:1,permission:'AUTO',executable:'node',fixed_args:['-v']}),
+  state:()=>({revision:1}),
+ };
+ let cancelled=0;
+ const gateway=createLpsGateway({store,pollIntervalMs:1,client:{
+  listDevices:async()=>[{device_id:'fixture',status:'ONLINE',expires_at:new Date(Date.now()+60000).toISOString(),last_seen_at:new Date().toISOString(),active_sessions:0,max_sessions:1}],
+  enqueueTask:async()=>{
+   controller.abort();
+   return {task_id:'accepted-fixture',state:'QUEUED'};
+  },
+  cancelTask:async()=>{cancelled++;},
+ }});
+ await assert.rejects(gateway('execute',{id:'version','operation-id':'fixture-operation'},{signal:controller.signal}),
+  error=>{
+   assert.equal(error.code,'UNKNOWN_OUTCOME');
+   assert.equal(error.recoveryAction,'RECONCILE_LPS_OPERATION');
+   assert.equal(error.receipt?.taskId,'accepted-fixture');
+   assert.equal(error.operationId,'fixture-operation');
+   return true;
+  });
+ assert.equal(cancelled,0);
 });

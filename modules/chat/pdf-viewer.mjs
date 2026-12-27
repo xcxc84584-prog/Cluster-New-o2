@@ -117,19 +117,23 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    }
   }finally{rendering=false;if(doc&&[...visible].some(r=>!r.done&&!r.failed&&!r.blocked))void pump()}
  }
- async function open(descriptor,{alive=()=>true}={}){
-  if(!alive())return false;
+ async function open(descriptor,{alive=()=>true,signal}={}){
+  const cancelled={status:'CANCELLED'};
+  if(!alive()||signal?.aborted)return cancelled;
   clear();file=descriptor;const token=generation;e('name').textContent=file.name;e('size').textContent=(file.size/1024).toFixed(1)+' KiB';e('page').value='1';e('total').textContent='/ —';e('query').value='';e('count').textContent='';e('status').textContent=t(8);e('panel').hidden=true;active=1;dialog.showModal();updatePalette();
+  const current=()=>token===generation&&dialog.open&&alive()&&!signal?.aborted;
+  const abort=()=>{if(token===generation)close();};
+  signal?.addEventListener('abort',abort,{once:true});
+  function cancelLoad(){abort();return cancelled;}
   try{
    const range=getRange?.(descriptor);
-   const [loaded,blob]=await Promise.all([engine(),range?null:getBlob(descriptor)]);if(token!==generation)return;lib=loaded;
-   if(!alive())return;
+   const [loaded,blob]=await Promise.all([engine(),range?null:getBlob(descriptor)]);if(!current())return cancelLoad();lib=loaded;
    sourceSession=createViewerReadSession(descriptor.size,range??(async(begin,end)=>new Uint8Array(await blob.slice(begin,end).arrayBuffer())),{alive:()=>dialog.open&&alive()});
    const {read}=sourceSession;
    const dir=new URL('../pdfjs/',import.meta.url).href;lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
    const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){Promise.resolve().then(()=>read(begin,end)).then(b=>{if(token===generation)this.onDataRange(begin,b)}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(descriptor.size,new Uint8Array(0),false);
    task=lib.getDocument({range:transport,disableStream:true,disableAutoFetch:true,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/',wasmUrl:dir+'wasm/',iccUrl:dir+'iccs/'});
-   const pdf=await task.promise;if(token!==generation)return;doc=pdf;const first=await doc.getPage(1);if(token!==generation)return;const v=first.getViewport({scale:1});first.cleanup();
+   const pdf=await task.promise;if(!current())return cancelLoad();doc=pdf;const first=await doc.getPage(1);if(!current()){first.cleanup();return cancelLoad();}const v=first.getViewport({scale:1});first.cleanup();
    let persist;try{persist=indexStore?.()}catch{}
    documentIndex=createDocumentIndex({size:descriptor.size,read,store:persist,adapter:{id:'pdf',count:pdf.numPages,async text(n,signal){
     const page=await pdf.getPage(n);try{
@@ -142,7 +146,15 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    pages.append(fragment);e('total').textContent='/ '+doc.numPages;e('status').textContent='';
    const lookup=new Map(rows.map(r=>[r.el,r]));observer=new IntersectionObserver(entries=>{for(const entry of entries){const row=lookup.get(entry.target);if(entry.isIntersecting)visible.add(row);else{visible.delete(row);release(row)}}for(const row of visible)row.blocked=false;void pump()},{root:reader,rootMargin:memory.profile.marginPx+'px 0px'});for(const row of rows)observer.observe(row.el);
    layoutWidth=reader.clientWidth;resizeObserver=new ResizeObserver(()=>{if(reader.clientWidth===layoutWidth)return;layoutWidth=reader.clientWidth;refreshVisible()});resizeObserver.observe(reader);reader.scrollTo(0,0);
-  }catch{if(token===generation)e('status').textContent=t(9)}
+   return {status:'READY'};
+  }catch{
+   if(!current())return cancelLoad();
+   clear();
+   // Keep the interactive error row and the original download available.
+   file=descriptor;
+   e('status').textContent=t(9);
+   return {status:'FAILED'};
+  }finally{signal?.removeEventListener('abort',abort)}
  }
  function next(delta){if(!matches.length){jump(active+delta);return}matchIndex=(matchIndex+delta+matches.length)%matches.length;jump(matches[matchIndex]);e('count').textContent=(matchIndex+1)+'/'+matches.length}
  e('prev').onclick=()=>next(-1);e('next').onclick=()=>next(1);
