@@ -392,7 +392,15 @@ test('S3: LPS end-to-end receipts, signature tamper detection, terminal dedup, 4
 
  // Enqueue through gateway with Collab trace/agent metadata
  const execPromise=gw('execute',{id:'ps_proc','operation-id':'op-vnext-1','trace-id':'trace-vnext-1','agent-id':'sub-vnext-1'},{actorId});
- await new Promise(r=>setTimeout(r,20));
+ // Wait for actual queue admission, not a fixed 20ms timing guess.
+ const admissionDeadline=Date.now()+3000;
+ let queued=null;
+ while(!queued&&Date.now()<admissionDeadline){
+  try{queued=await client.getTaskByOperation({deviceId:devBound.device_id,operationId:'op-vnext-1'});}
+  catch(error){if(error.code!=='TASK_NOT_FOUND')throw error;}
+  if(!queued)await new Promise(r=>setTimeout(r,10));
+ }
+ assert.equal(queued?.state,'QUEUED');
  // Claim via combined heartbeat (include_task=true)
  const hb=await (await lpsRoute(new Request(origin+'/api/v1/lps/device/heartbeat',{method:'POST',headers:{'Content-Type':'application/json',Authorization:`Bearer ${devToken}`},body:JSON.stringify({active_sessions:0,active_task_ids:[],include_task:true})}),env,db)).json();
  assert.equal(hb.output.task.trace_id,'trace-vnext-1');

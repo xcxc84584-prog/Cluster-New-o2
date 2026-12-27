@@ -188,21 +188,11 @@ export function createLpsGateway({
 
   await ctx.onPhase?.('LPS_AUTHORIZING');
   await ctx.onProgress?.({phase:'LPS_AUTHORIZING',tool:'lps',action:cmdId,state:'running'});
-  // 2. Check bound device availability (never silently fake success if client/runtime absent).
-  if(!client)throw lpsError('LPS_UNAVAILABLE','LPS device transport is not configured');
-  await ctx.onPhase?.('LPS_CONNECTING');
-  await ctx.onProgress?.({phase:'LPS_CONNECTING',tool:'lps',action:cmdId,state:'running'});
-  const devices=await client.listDevices({signal:ctx.signal});
-  const selected=selectLpsDevice(devices,{deviceId:args.device||null,nowMs:now()});
-
-  const authority=typeof client.readAuthority==='function'?await client.readAuthority({deviceId:selected.device_id,commandId:cmdId,signal:ctx.signal}):null;
-  if(authority?.permission==='DENY')throw lpsError('LPS_COMMAND_DENIED');
-  if(authority&&authority.revision!==spec.revision)throw lpsError('LPS_COMMAND_VERSION_MISMATCH');
-  if(spec.permission==='QUERY'||authority?.permission==='QUERY'){
+  async function askQuery(deviceId){
    const decision=await (ctx.approve||approve)({
     kind:'lps-command',
     onceOnly:true,
-    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,execution_kind:plan.execution_kind,device:selected.device_id,working_directory:workingDir,argv:[...plan.argv],timeout_sec:plan.timeout_sec}},
+    request:{command:`lps ${cmdId}`,engine:'LPS',mode:'ROOT',action:cmdId,args:{id:cmdId,executable:plan.executable,execution_kind:plan.execution_kind,device:deviceId,working_directory:workingDir,argv:[...plan.argv],timeout_sec:plan.timeout_sec}},
     id:opId,
     actorId,
     agentSession:agentId,
@@ -217,6 +207,22 @@ export function createLpsGateway({
     emitAudit({operationId:opId,taskId:ctx.taskId,commandId:cmdId,traceId,agentId,status:'DENIED',errorCode:'COMMAND_DENIED',durationMs:now()-started});
     throw lpsError('COMMAND_DENIED','LPS execution was not approved');
    }
+  }
+  // 2. Check bound device availability (never silently fake success if client/runtime absent).
+  if(!client){
+   if(spec.permission==='QUERY')await askQuery(args.device??null);
+   throw lpsError('LPS_UNAVAILABLE','LPS device transport is not configured');
+  }
+  await ctx.onPhase?.('LPS_CONNECTING');
+  await ctx.onProgress?.({phase:'LPS_CONNECTING',tool:'lps',action:cmdId,state:'running'});
+  const devices=await client.listDevices({signal:ctx.signal});
+  const selected=selectLpsDevice(devices,{deviceId:args.device||null,nowMs:now()});
+
+  const authority=typeof client.readAuthority==='function'?await client.readAuthority({deviceId:selected.device_id,commandId:cmdId,signal:ctx.signal}):null;
+  if(authority?.permission==='DENY')throw lpsError('LPS_COMMAND_DENIED');
+  if(authority&&authority.revision!==spec.revision)throw lpsError('LPS_COMMAND_VERSION_MISMATCH');
+  if(spec.permission==='QUERY'||authority?.permission==='QUERY'){
+   await askQuery(selected.device_id);
    if(authority?.permission==='QUERY'){
     if(!client.approveOperation)throw lpsError('LPS_AUTHORITY_UNAVAILABLE');
     await client.approveOperation({deviceId:selected.device_id,plan,operationId:reqId,signal:ctx.signal});
