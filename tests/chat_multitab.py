@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from playwright.sync_api import expect, sync_playwright
+from explorer_navigation import expand_command_group
 
 from chat_stream_ui import FIXTURE
 
@@ -326,6 +327,7 @@ def workspace_ui(project):
             expect(fb.locator('body')).to_have_attribute('data-room-observer','',timeout=10000)
             expect(fb.locator('.replica-stream')).to_contain_text('# Streaming fixture')
             first.locator('#explorerToggle').click()
+            expand_command_group(first)
             first.locator('#logNav').click()
             first.locator('#explorerToggle').click()
             expect(fa.locator('body')).to_have_attribute('data-local-task-state','BACKGROUND')

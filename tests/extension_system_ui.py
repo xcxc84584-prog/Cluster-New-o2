@@ -8,6 +8,7 @@ from uuid import UUID
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright, expect
+from explorer_navigation import expand_command_group
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -536,6 +537,7 @@ document.getElementById('btnDomProbe').onclick = () => {
                 expect(page.locator("#extensionItems")).to_be_hidden()
                 page.locator("#extensionToggle").click()
                 expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_be_visible()
+                expand_command_group(page)
                 page.locator("#wpsNav").click()
                 # The public command tree now places the localized extension
                 # branch under WPS. The legacy "ext" policy/CLI alias remains.

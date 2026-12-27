@@ -213,7 +213,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
    '</div>'+
   '</section>'+
   '<p data-id="notice" role="status"></p>'+
-  '<dialog data-id="permDialog"><div class="wps-bar"><b data-id="permTitle"></b><button type="button" class="wps-close" data-id="permClose">×</button></div><div class="wps-choices" data-id="permChoices"></div><p class="lps-note" data-word="permIndependent"></p><div data-id="relayEnrollment" hidden><p class="lps-note" data-word="relayHint"></p><pre data-id="relayDefinition" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto"></pre><select data-id="relayDevice"></select><button type="button" data-id="relayEnroll" data-word="relayEnroll"></button></div><div class="wps-actions"><button type="button" data-id="permSave" data-word="save"></button></div></dialog>'+
+  '<dialog data-id="permDialog"><div class="wps-bar"><b data-id="permTitle"></b><button type="button" class="wps-close" data-id="permClose">×</button></div><div class="wps-choices" data-id="permChoices"></div><p class="lps-note" data-word="permIndependent"></p><div data-id="relayEnrollment" hidden><p class="lps-note" data-word="relayHint"></p><pre data-id="relayDefinition" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto"></pre><div class="lps-relay-device-row"><select data-id="relayDevice"></select><button type="button" data-id="relayEnroll" data-word="relayEnroll"></button></div></div><div class="wps-actions"><button type="button" data-id="permSave" data-word="save"></button></div></dialog>'+
   '<dialog data-id="deleteDialog" class="wps-settings-faq"><h3 data-word="deleteTitle"></h3><p data-id="deleteMsg"></p><p data-word="deleteNote"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="deleteCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control lps-danger" data-id="deleteConfirm" data-word="confirm"></button></div></dialog>'+
   '<dialog data-id="unbindDialog" class="wps-settings-faq"><h3 data-word="unbind"></h3><p data-word="unbindConfirm"></p><div class="wps-settings-actions"><button type="button" class="wps-setting-control" data-id="unbindCancel" data-word="cancel" autofocus></button><button type="button" class="wps-setting-control lps-danger" data-id="unbindConfirmBtn" data-word="confirm"></button></div></dialog>'+
   '<dialog data-id="pairDialog" class="wps-settings-faq lps-pair-dialog"><div class="wps-faq-head"><h3 data-word="pairTitle"></h3><button type="button" class="wps-setting-control wps-setting-icon" data-id="pairClose"></button></div>'+
@@ -496,6 +496,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
 
  function localize(){
   root.querySelectorAll('[data-word]').forEach(n=>{n.textContent=t(n.dataset.word);});
+  $('relayDevice').setAttribute('aria-label',t('relaySelect'));
   root.querySelector('.wps-tabs').replaceChildren(...['commands','logs','settings'].map(k=>{
    const b=btn(t(k),()=>{if(tab!==k){cancelPendingPresses();selectMode=false;selected.clear();}tab=k;renderTab();notice('');},k);
    b.setAttribute('role','tab');

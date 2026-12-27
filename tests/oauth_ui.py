@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit, urlencode, parse_qs
 import hashlib, base64, time
 from playwright.sync_api import sync_playwright, expect
+from explorer_navigation import expand_command_group
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -63,6 +64,7 @@ def main():
                 expect(page.locator("#profile")).to_contain_text("Browser Fixture")
                 expect(page.locator("#rows")).to_contain_text("Workspace opened.")
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#permissionNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#permissionWorkspace [data-role=mount]")).to_have_text("掛載")
@@ -71,9 +73,11 @@ def main():
                 expect(page.locator("#permissionWorkspace .permission-panel")).to_be_visible()
                 expect(page.locator("#logPage")).to_be_hidden()
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#logPage")).to_be_visible()
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 panel=page.locator("#wpsHost .wps-panel")
                 approval=page.locator(".wps-approval-host [data-id=auth]")
@@ -185,6 +189,7 @@ def main():
                 assert chat_outputs[2]["result"]["text"]=="Mounted fixture read without WPS views"
                 page.unroute("**/api/v1/chat",chat_provider)
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 panel.locator(".wps-tabs [data-tab=logs]").click()
                 expect(panel.locator("[data-id=logs]")).to_contain_text("wps direct system status")
@@ -327,6 +332,7 @@ def main():
                 # Leave WPS and reload: the authenticated execution channel must resume
                 # from the log page, without needing a manual navigation.
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 page.reload()
                 expect(page.locator("#logPage")).to_be_visible()
@@ -374,6 +380,7 @@ def main():
                 token=token2
                 assert call({"task_id":task["task_id"]})["error"]=="TASK_NOT_FOUND"
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#permissionNav").click(); page.locator('#explorerToggle').click()
                 second=call({"command":"wps d system status"})
                 expect(approval).to_be_visible()
@@ -386,6 +393,7 @@ def main():
                 expect(page.locator("body")).to_have_attribute("data-workspace-view","permissions")
                 expect(page.locator("#permissionWorkspace")).to_be_visible()
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#wpsNav").click(); page.locator('#explorerToggle').click()
                 token=token1
                 assert call({"task_id":task["task_id"]})["status"]=="SUCCESS"
@@ -447,6 +455,7 @@ def main():
                 viewer.locator("#codev-close").click()
                 expect(viewer).to_be_hidden()
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#wpsNav").click();page.locator("#explorerToggle").click()
                 print("OAuth MCP -> claimed browser -> encrypted Text attachment, native bytes, denied wrong room/session passed",flush=True)
                 panel.locator(".wps-tabs [data-tab=settings]").click()
@@ -481,6 +490,7 @@ def main():
                   return c.status==='SUCCESS'&&w.status==='SUCCESS'&&r.result?.text==='browser bytes'&&x.result?.sha256?.length===64&&d.status==='SUCCESS';
                 }""")
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 page.locator("#systemTab").click()
                 expect(page.locator("#rows")).to_contain_text("Google sign-in completed.")
@@ -614,12 +624,14 @@ def main():
                     expect(page.locator("#permissionNav")).to_have_attribute("aria-label",permission_labels[index])
                     expect(page.locator("#sidebar .brand-version")).to_have_text(release)
                     page.locator("#explorerToggle").click()
+                    expand_command_group(page)
                     assert page.locator("#permissionNav .nav-copy").evaluate("e=>e.scrollWidth<=e.clientWidth")
                     page.locator("#explorerToggle").click()
                     expect(page).to_have_title("Cluster")
                     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.locator("#explorerToggle").click()
                 expect(page.locator("#sidebar")).to_have_class("side open")
+                expand_command_group(page)
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#explorerToggle")).to_have_attribute("aria-expanded","false")
                 page.locator("#refresh").click()
@@ -645,9 +657,11 @@ def main():
                 expect(page.locator("#sidebar .brand-name")).to_have_css("color",selected["fg"])
                 expect(page.locator("#sidebar .brand-version")).to_have_css("color",selected["muted"])
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#permissionNav").click(); page.locator('#explorerToggle').click()
                 expect(page.locator("#permissionNav")).to_have_css("background-color",selected["selected"])
                 page.locator("#explorerToggle").click()
+                expand_command_group(page)
                 page.locator("#logNav").click(); page.locator('#explorerToggle').click()
                 page.locator("#settingsToggle").click()
                 page.locator("#languageOpen").click()
