@@ -24,9 +24,9 @@ export async function textWindow(read,size,page){
  while(b<bytes.length&&continuation(bytes[b]))b++;
  return {text:new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(a,b)),begin:lo+a,end:lo+b};
 }
-export function createTextViewer({language='en',icon,openModal}={}){
+export function createTextViewer({language='en',icon,openModal,dialogClass}={}){
  const create=(tag,cls)=>Object.assign(document.createElement(tag),{className:cls});
- const d=create('dialog','textv');d.dataset.localViewer='';d.setAttribute('aria-labelledby','textv-title');
+ const d=create('dialog','textv');if(dialogClass)d.classList.add(dialogClass);d.dataset.localViewer='';d.setAttribute('aria-labelledby','textv-title');
  const head=create('header','textv-header'),title=create('strong','textv-title');title.id='textv-title';
  const close=create('button','textv-button'),save=create('button','textv-button'),prev=create('button','textv-button'),next=create('button','textv-button');
  const pane=create('pre','textv-content');pane.tabIndex=0;

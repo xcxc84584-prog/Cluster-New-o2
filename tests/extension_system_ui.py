@@ -293,6 +293,13 @@ document.getElementById('btnDomProbe').onclick = () => {
                 expect(page.locator("#extApiList .ext-entry")).to_have_count(initial_api_count)
                 assert page.locator("#extApiList .ext-hex", has_text="08").count() >= 10
 
+                # Export the exact live list, then verify developer guide opens the
+                # same data without importing into Chat or invoking an installer.
+                with page.expect_download() as full_download:
+                    page.locator("#extApiDownload").click()
+                live_catalog = json.loads(Path(full_download.value.path()).read_text(encoding="utf-8"))
+                assert live_catalog["record_count"] == initial_api_count
+
                 # Switch to Installed Modules and test malicious ZIP rejection.
                 group.locator("#extModulesNav").click()
                 expect(page.locator("#extModPanel")).to_be_visible()
@@ -300,6 +307,36 @@ document.getElementById('btnDomProbe').onclick = () => {
                 if page.locator("#explorerToggle").get_attribute("aria-expanded") == "true":
                     page.locator("#explorerToggle").tap()
                 expect(page.locator("#explorerToggle")).to_have_attribute("aria-expanded", "false")
+                page.locator("#extGuideBtn").tap()
+                guide = page.locator("dialog.extension-guide-attachment")
+                expect(guide).to_be_visible()
+                expect(guide.locator(".attachment-row")).to_have_count(2)
+                expect(guide.locator(".attachment-append")).to_be_hidden()
+                viewer = page.locator("dialog.extension-guide-viewer")
+                guide.locator(".attachment-hit", has_text="manifest.json").tap()
+                expect(viewer).to_be_visible()
+                expect(viewer.locator(".textv-content")).to_contain_text('"schema_version"')
+                assert viewer.locator("textarea,[contenteditable=true]").count() == 0
+                with page.expect_download() as manifest_download:
+                    viewer.locator(".textv-header button").last.click()
+                assert manifest_download.value.suggested_filename == "manifest.json"
+                manifest = json.loads(Path(manifest_download.value.path()).read_text(encoding="utf-8"))
+                assert manifest["schema_version"] == 1
+                assert manifest["min_cluster_version"] == live_catalog["cluster_version"]
+                viewer.locator(".textv-header button").first.click()
+                expect(guide).to_be_visible()
+                guide.locator(".attachment-hit", has_text="cluster-api-contracts.json").tap()
+                expect(viewer).to_be_visible()
+                expect(viewer.locator(".textv-content")).to_contain_text("cluster-extension-api-contracts-v1")
+                with page.expect_download() as guide_download:
+                    viewer.locator(".textv-header button").last.click()
+                catalog = json.loads(Path(guide_download.value.path()).read_text(encoding="utf-8"))
+                assert catalog["apis"] == live_catalog["apis"]
+                assert catalog["record_count"] == initial_api_count and catalog["query"] == ""
+                viewer.locator(".textv-header button").first.click()
+                guide.locator(".attachment-header-actions button").last.click()
+                expect(guide).to_be_hidden()
+                expect(page.locator("#extModList .ext-entry")).to_have_count(0)
                 page.locator("#extMountBtn").tap()
                 expect(page.locator("#extMountDialog")).to_be_visible()
                 # Exercise the actual mobile control, not the hidden input directly.
@@ -684,6 +721,14 @@ document.getElementById('btnDomProbe').onclick = () => {
                         open_extension("#extModulesNav", "#extModPanel")
                         assert_layout("#extModPanel","#extModSearch","#extBackupBtn","#extRestoreBtn")
                         expect(page.locator("#extMountBtn")).to_be_visible()
+                        expect(page.locator("#extGuideBtn")).to_be_visible()
+                        title = page.locator(".ext-title-wrap").bounding_box()
+                        mount = page.locator("#extMountBtn").bounding_box()
+                        guide = page.locator("#extGuideBtn").bounding_box()
+                        assert mount["y"] >= title["y"] + title["height"] - 1
+                        assert abs(mount["width"] - guide["width"]) <= 1 and abs(mount["height"] - guide["height"]) <= 1
+                        assert abs(mount["y"] - guide["y"]) <= 1 and guide["x"] >= mount["x"] + mount["width"] - 1
+                        assert guide["x"] + guide["width"] <= width + 1
                         if width in (768,1280,1920) and language == 2:
                             # Container queries must adapt to available width while Explorer stays open.
                             page.locator("#explorerToggle").click()

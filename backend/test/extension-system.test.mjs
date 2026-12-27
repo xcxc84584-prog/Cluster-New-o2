@@ -6,12 +6,34 @@ import {EXTENSION_ASSET_PATHS} from '../src/extension-assets.mjs';
 import {EXTENSION_POLICY} from '../../modules/core/ai-main-core.mjs';
 import {createApiRegistry,registerCoreExtensionApis,SUPPORTED_SCHEMA_KEYWORDS} from '../../modules/extensions/api-registry.mjs';
 import {parseZipArchive,readFolderEntries} from '../../modules/extensions/zip-reader.mjs';
+import {developerGuideFiles,exportExtensionContracts} from '../../modules/extensions/developer-guide.mjs';
 import {validateExtensionManifest} from '../../modules/extensions/manifest.mjs';
 import {createMemoryExtensionStorage,classifyStorageError} from '../../modules/extensions/storage.mjs';
 import {bundleExtensionUiHtml,bundleHeadlessRunnerHtml} from '../../modules/extensions/bundler.mjs';
 import {createExtensionManager} from '../../modules/extensions/runtime.mjs';
 import {createCommandCore} from '../../modules/command-core/index.mjs';
 import {parse,getExtensionCommands,registerExtensionCommands,validateExtensionCommands,unregisterExtensionCommands} from '../../modules/command-core/registry.mjs';
+
+test('developer guide is generated from the current validator and live unfiltered public API catalogue',async()=>{
+ const registry=createApiRegistry({actorId:'guide-fixture'});
+ registerCoreExtensionApis(registry);
+ const options={locale:'en',clusterVersion:'V41'};
+ const files=developerGuideFiles(registry,{...options,query:'storage.local'});
+ assert.deepEqual(files.map(f=>f.name),['manifest.json','cluster-api-contracts.json']);
+ const manifest=JSON.parse(await files[0].blob.text());
+ assert.equal(manifest.min_cluster_version,options.clusterVersion);
+ assert.equal(manifest.schema_version,EXTENSION_POLICY.schemaVersion);
+ const validated=validateExtensionManifest(manifest,new Map(['index.html','cli.mjs','service.mjs'].map(f=>[f,true])));
+ assert.equal(validated.id,manifest.id);
+ const exported=JSON.parse(await files[1].blob.text()),live=exportExtensionContracts(registry,options);
+ for(const f of files)assert.equal(f.size,f.blob.size);
+ assert.equal(exported.cluster_version,options.clusterVersion);
+ assert.equal(exported.record_count,live.record_count);
+ assert.deepEqual(exported.apis,live.apis);
+ assert.ok(exported.apis.some(a=>a.id==='extension.self.info'));
+ assert.ok(!exported.apis.some(a=>['extension.install','extension.uninstall'].includes(a.id)));
+ assert.equal(exported.query,'');
+});
 
 const encoder=new TextEncoder();
 const crcTable=Uint32Array.from({length:256},(_,v)=>{
