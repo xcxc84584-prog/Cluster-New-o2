@@ -130,6 +130,7 @@ export async function mountExtensionPanel(host,{
  language=0,
  audit=null,
  getPaletteVars=()=>({}),
+ getStyle=()=> 'none',
  commandCoreHooks=null,
  getPermissionMode=null,
  chatAiHooks=null,
@@ -309,6 +310,7 @@ export async function mountExtensionPanel(host,{
   audit,
   authorize:askConsent,
   getPaletteVars,
+  getStyle,
   getLanguage:()=>lang,
  });
  await manager.init();
@@ -888,8 +890,8 @@ export async function mountExtensionPanel(host,{
   manager.syncLanguage(nextLang);
  }
 
- function syncTheme(paletteVars){
-  manager.syncTheme(paletteVars);
+ function syncTheme(paletteVars,style=getStyle()){
+  manager.syncTheme(paletteVars,style);
  }
 
  renderStaticLabels();

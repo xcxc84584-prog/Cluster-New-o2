@@ -41,6 +41,9 @@ class BuildTests(unittest.TestCase):
             self.assertIn(f'<meta name="app-version" content="{version}">',markup)
             self.assertNotIn("{{APP_VERSION}}",markup)
         self.assertIn(f'class="brand-version">{version}</small>',(root/"backend/dist/workspace.html").read_text())
+        for out in ("pages-dist", "backend/dist"):
+            for name in ("style.js", "appearance.css", "starlight.css"):
+                self.assertEqual((root/out/"assets"/name).read_bytes(), (root/"ui"/name).read_bytes())
         self.assertTrue((root/"backend/dist/assets/permission-registry/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/permission-registry").exists())
         self.assertTrue((root/"backend/dist/assets/command-core/index.mjs").is_file())
@@ -135,7 +138,7 @@ class BuildTests(unittest.TestCase):
             self.assertIn('data-t="google"', html)
             self.assertIn("'/auth/google/start'", html)
             self.assertIn('href="#guest"', html)
-            self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/theme.js','./assets/portal.js'])
+            self.assertEqual(re.findall(r'<script src="([^"]+)">', html), ['./assets/theme.js','./assets/style.js','./assets/portal.js'])
 
 
 if __name__ == '__main__':

@@ -89,10 +89,13 @@ const presets=[['#141414',['黑','Black','Noir','黒','Negro','काला']],[
 let hsv=[0,0,.96];const hex=a=>'#'+a.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');function toHSV(a){let [r,g,b]=a.map(x=>x/255),v=Math.max(r,g,b),d=v-Math.min(r,g,b),h=d===0?0:v===r?((g-b)/d+6)%6:v===g?(b-r)/d+2:(r-g)/d+4;return [h*60,v?d/v:0,v]}
 function fromHSV([h,s,v]){let f=n=>{let k=(n+h/60)%6;return 255*(v-v*s*Math.max(0,Math.min(k,4-k,1)))};return [f(5),f(3),f(1)].map(Math.round)}
 function apply(a){$('bg').value=hex(a);let f=contrast(a,[255,255,255])>contrast(a,[0,0,0])?[255,255,255]:[0,0,0];$('accent').value=hex(mix(a,f,.62));try{localStorage.setItem('cluster-o2-palette',hex(a))}catch{}theme();drawPal()}
-function drawPal(){let custom=!$('customPanel').hidden;$('palTitle').textContent=tr(custom?'custom':'palette');$('palGrid').innerHTML=presets.map(([c,n],i)=>{let a=rgb(c),f=contrast(a,[255,255,255])>contrast(a,[0,0,0])?[255,255,255]:[0,0,0],ink=css(f),mid=css(mix(a,f,.45));return `<button class="palitem" data-preset="${i}" aria-pressed="${c===$('bg').value}"><div class="swatch ${c===$('bg').value?'selected':''}" style="background:${c};color:${ink}">${c===$('bg').value?'<span style="position:absolute;right:6px;top:3px">✓</span>':''}<i style="width:42%;background:${ink}"></i><div class="mini" style="background:${css(mix(a,f,.07))}"><i style="width:65%;background:${ink}"></i><i style="width:45%;background:${mid}"></i><i style="width:25%;margin-left:auto;background:${mid};height:7px;border-radius:8px"></i></div></div><span>${n[+$('lang').value]}</span></button>`}).join('')}
+let appearanceDialog;
+function drawPal(){let custom=!$('customPanel').hidden;$('palTitle').textContent=tr(custom?'custom':'palette');$('palGrid').innerHTML=presets.map(([c,n],i)=>{let a=rgb(c),f=contrast(a,[255,255,255])>contrast(a,[0,0,0])?[255,255,255]:[0,0,0],ink=css(f),mid=css(mix(a,f,.45));return `<button class="palitem" data-preset="${i}" aria-pressed="${c===$('bg').value}"><div class="swatch ${c===$('bg').value?'selected':''}" style="background:${c};color:${ink}">${c===$('bg').value?'<span style="position:absolute;right:6px;top:3px">✓</span>':''}<i style="width:42%;background:${ink}"></i><div class="mini" style="background:${css(mix(a,f,.07))}"><i style="width:65%;background:${ink}"></i><i style="width:45%;background:${mid}"></i><i style="width:25%;margin-left:auto;background:${mid};height:7px;border-radius:8px"></i></div></div><span>${n[+$('lang').value]}</span></button>`}).join('');appearanceDialog?.refresh()}
 function sync(){let a=fromHSV(hsv);['r','g','b'].forEach((k,i)=>$(k).value=a[i]);$('hue').value=Math.round(hsv[0])%360;$('sv').style.background=`linear-gradient(to top,#000,transparent),linear-gradient(to right,#fff,transparent),hsl(${hsv[0]},100%,50%)`;$('cursor').style.left=hsv[1]*100+'%';$('cursor').style.top=(1-hsv[2])*100+'%'}
 function mode(c){$('presets').hidden=c;$('customPanel').hidden=!c;$('paletteDialog').classList.toggle('customdialog',c);if(c){hsv=toHSV(rgb($('bg').value));sync()}drawPal()}
-$('paletteOpen').onclick=()=>{settingsOpen(false);mode(false);$('paletteDialog').showModal()};$('palClose').onclick=()=>$('paletteDialog').close();$('customOpen').onclick=()=>mode(true);$('back').onclick=()=>mode(false);$('palGrid').onclick=e=>{let b=e.target.closest('[data-preset]');if(b)apply(rgb(presets[+b.dataset.preset][0]))};$('hue').oninput=()=>{hsv[0]=+$('hue').value;sync();apply(fromHSV(hsv))};function pick(e){let r=$('sv').getBoundingClientRect(),cl=x=>Math.max(0,Math.min(1,x));hsv[1]=cl((e.clientX-r.left)/r.width);hsv[2]=1-cl((e.clientY-r.top)/r.height);sync();apply(fromHSV(hsv))}$('sv').onpointerdown=e=>{$('sv').setPointerCapture(e.pointerId);pick(e)};$('sv').onpointermove=e=>{if($('sv').hasPointerCapture(e.pointerId))pick(e)};$('sv').onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();let i=e.key==='ArrowLeft'||e.key==='ArrowRight'?1:2;hsv[i]=Math.max(0,Math.min(1,hsv[i]+(['ArrowRight','ArrowUp'].includes(e.key)?.02:-.02)));sync();apply(fromHSV(hsv))};['r','g','b'].forEach(k=>$(k).onchange=()=>{let a=['r','g','b'].map(k=>Math.max(0,Math.min(255,Math.round(+$(k).value||0))));hsv=toHSV(a);sync();apply(a)});$('lang').onchange=()=>{try{localStorage.setItem('cluster-o2-lang',$('lang').value)}catch{}render();drawPal();$('languageDialog').close()};document.querySelectorAll('[data-lang-choice]').forEach(button=>button.onclick=()=>{$('lang').value=button.dataset.langChoice;$('lang').dispatchEvent(new Event('change'))});try{let l=localStorage.getItem('cluster-o2-lang');if(/^[0-5]$/.test(l||''))$('lang').value=l}catch{};let saved;try{saved=localStorage.getItem('cluster-o2-palette')}catch{}apply(rgb(/^#[0-9a-f]{6}$/i.test(saved||'')?saved:'#000000'));
+$('paletteOpen').onclick=()=>{settingsOpen(false);appearanceDialog.reset();$('paletteDialog').showModal()};$('palClose').onclick=()=>$('paletteDialog').close();$('customOpen').onclick=()=>mode(true);$('back').onclick=()=>mode(false);$('palGrid').onclick=e=>{let b=e.target.closest('[data-preset]');if(b)apply(rgb(presets[+b.dataset.preset][0]))};$('hue').oninput=()=>{hsv[0]=+$('hue').value;sync();apply(fromHSV(hsv))};function pick(e){let r=$('sv').getBoundingClientRect(),cl=x=>Math.max(0,Math.min(1,x));hsv[1]=cl((e.clientX-r.left)/r.width);hsv[2]=1-cl((e.clientY-r.top)/r.height);sync();apply(fromHSV(hsv))}$('sv').onpointerdown=e=>{$('sv').setPointerCapture(e.pointerId);pick(e)};$('sv').onpointermove=e=>{if($('sv').hasPointerCapture(e.pointerId))pick(e)};$('sv').onkeydown=e=>{if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key))return;e.preventDefault();let i=e.key==='ArrowLeft'||e.key==='ArrowRight'?1:2;hsv[i]=Math.max(0,Math.min(1,hsv[i]+(['ArrowRight','ArrowUp'].includes(e.key)?.02:-.02)));sync();apply(fromHSV(hsv))};['r','g','b'].forEach(k=>$(k).onchange=()=>{let a=['r','g','b'].map(k=>Math.max(0,Math.min(255,Math.round(+$(k).value||0))));hsv=toHSV(a);sync();apply(a)});$('lang').onchange=()=>{try{localStorage.setItem('cluster-o2-lang',$('lang').value)}catch{}render();drawPal();$('languageDialog').close()};document.querySelectorAll('[data-lang-choice]').forEach(button=>button.onclick=()=>{$('lang').value=button.dataset.langChoice;$('lang').dispatchEvent(new Event('change'))});try{let l=localStorage.getItem('cluster-o2-lang');if(/^[0-5]$/.test(l||''))$('lang').value=l}catch{};let saved;try{saved=localStorage.getItem('cluster-o2-palette')}catch{}apply(rgb(/^#[0-9a-f]{6}$/i.test(saved||'')?saved:'#000000'));
+ClusterStyle.restore();
+appearanceDialog=ClusterStyle.bindDialog({language:()=>+$('lang').value,showPalette:()=>mode(false)});
 
 try{const lang=localStorage.getItem('cluster-o2-lang');if(/^[0-5]$/.test(lang||''))$('lang').value=lang}catch{};render();
 Object.assign(dict,{chat:['聊天室','Chat','Discussion','チャット','Chat','चैट'],permissionUnavailable:['權限模組無法載入','Permission module unavailable','Module indisponible','権限モジュール利用不可','Módulo no disponible','अनुमति मॉड्यूल अनुपलब्ध']});
@@ -465,6 +468,7 @@ async function ensureExtensionWorkspace(){
     language:+$('lang').value,
     audit:event=>collector?.addEvent(event),
     getPaletteVars:()=>ClusterPalette.derive($('bg').value).vars,
+    getStyle:()=>ClusterStyle.getCurrent(),
     commandCoreHooks:{
      refreshWps:()=>permissionWorkspace?.refreshWps(),
      viewer:async(apiId,payload,scope)=>{
@@ -517,7 +521,7 @@ async function ensureExtensionWorkspace(){
    });
    if(!live()){mounted.dispose();return null;}
    extensionWorkspace=mounted;
-   mounted.syncTheme(ClusterPalette.derive($('bg').value).vars);
+   mounted.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent());
    return mounted;
   }catch{
    if(live())collector?.add('EXT_INIT_FAILED','Extension manager initialization failed.');
@@ -540,7 +544,7 @@ async function openExtensionPage(page,moduleId=null){
  else if(page==='ext-modules')ws.setView('modules');
  else if(page==='ext-view'&&moduleId){
   if(activeExtModuleId!==moduleId)return;
-  try{await ws.mountUiFrame($('extensionModuleWorkspace'),moduleId);}
+  try{await ws.mountUiFrame($('extensionModuleWorkspace'),moduleId);if(currentPage===page&&activeExtModuleId===moduleId)ws.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent());}
   catch(err){collector?.add('EXT_MOUNT_FAILED',err?.code||'EXT_MOUNT_FAILED');switchPage('ext-modules');}
  }
 }
@@ -630,10 +634,10 @@ function syncChatTheme(){
  const label=panel.dataset.chatState==='error'&&chatOldTab?(chatOldTabText[language]||chatOldTabText[1]):words[panel.dataset.chatState==='error'?1:0];
  if($('chatStartupText').textContent!==label)$('chatStartupText').textContent=label;
  if($('chatRetry').textContent!==words[2])$('chatRetry').textContent=words[2];
- const stamp=language+':'+bg;
+ const style=ClusterStyle.getCurrent(),stamp=language+':'+bg+':'+style;
  if(stamp!==chatThemeStamp&&frame.contentDocument?.body?.dataset.ready==='true'){
   chatThemeStamp=stamp;
-  frame.contentWindow?.clusterChatTheme?.(language,ClusterPalette.derive(bg).vars);
+  frame.contentWindow?.clusterChatTheme?.(language,ClusterPalette.derive(bg).vars,style);
   if(noteAttachmentVisible())syncMapAttachmentLayer();
  }
 }
@@ -752,7 +756,7 @@ function openChat(retry=false){
   try{
    const init=frame.contentWindow?.clusterChatInit;
    if(!init)throw Error('CHAT_MODULE_UNAVAILABLE');
-   await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,
+   await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,style:ClusterStyle.getCurrent(),
     toolbarState:state=>{if(epoch===chatStartupEpoch){chatChrome=state;syncChatToolbar();}},
     mindMapTitle:(roomId,name,scope)=>void saveMapChatTitle(roomId,name,scope),
     restoreHistoryFocus:()=>{
@@ -824,8 +828,9 @@ $('extModulesNav').onclick=()=>void openExtensionPage('ext-modules');
 $('lang').addEventListener('change',()=>permissionWorkspace?.setLanguage(+$('lang').value));
 $('lang').addEventListener('change',()=>noteWorkspace?.setLanguage(+$('lang').value));
 $('lang').addEventListener('change',()=>{extensionWorkspace?.setLanguage(+$('lang').value);renderExtensionModuleNav(extSidebarEntries);});
-$('bg').addEventListener('input',()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars));
-new MutationObserver(()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars)).observe(document.documentElement,{attributes:true,attributeFilter:['style']});
+$('bg').addEventListener('input',()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent()));
+new MutationObserver(()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent())).observe(document.documentElement,{attributes:true,attributeFilter:['style']});
+document.addEventListener('cluster-style-change',()=>{syncChatTheme();extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent());});
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 const workspaceHeader=document.querySelector('body > header');
 function syncNavAnchor(){

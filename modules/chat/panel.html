@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Cluster Chat</title>
+<script src="../style.js"></script>
 <style>
 :root{--bg:#f8f7e9;--ink:#554b40;--surface:color-mix(in srgb,var(--bg) 96%,var(--ink));--soft:color-mix(in srgb,var(--bg) 88%,var(--ink));--active:color-mix(in srgb,var(--bg) 76%,var(--ink));--line:color-mix(in srgb,var(--bg) 55%,var(--ink));--muted:color-mix(in srgb,var(--ink) 77%,var(--bg));--ease:cubic-bezier(.2,.75,.2,1)}
 *{box-sizing:border-box}html,body{height:100%;margin:0}body{height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,sans-serif}button,input,select,textarea{font:inherit;color:inherit;min-width:0}button{cursor:pointer;touch-action:manipulation;background:var(--surface);border:1px solid var(--line);border-radius:10px;transition:background .18s,border-color .18s,transform .16s,box-shadow .18s}button:active{transform:scale(.95)}button:hover{background:var(--soft)}button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--ink);outline-offset:2px}button:disabled{opacity:.45;cursor:default}svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
@@ -2363,7 +2364,7 @@ function updateRuntimeVisibility(){
   else if(view==='chat'){const w=$('workspace'),top=w.scrollTop,follow=followsTail(w);renderMessages();w.scrollTop=follow?w.scrollHeight:top;}
  }
 }
-window.clusterChatSurfaceVisible=value=>{chatSurfaceVisible=Boolean(value);updateRuntimeVisibility();};
+window.clusterChatSurfaceVisible=value=>{chatSurfaceVisible=Boolean(value);ClusterStyle.setVisible(chatSurfaceVisible);updateRuntimeVisibility();};
 document.addEventListener('visibilitychange',updateRuntimeVisibility,{signal:outsideMenu.signal});
 const originalSend=send;
 let sendGate=null;
@@ -3235,7 +3236,7 @@ window.clusterChatInit=async function(init){
   if(disposed){store.close();return}
   if(!room)throw Error('CHAT_STORAGE_UNAVAILABLE');
   restoreChat(room.room,room);
-  window.clusterChatTheme(init.language,init.palette);
+  window.clusterChatTheme(init.language,init.palette,init.style);
   ready=true;renderReplicaComposer();document.body.dataset.ready='true';
   if(!roomObserver&&remoteRunActive())void reconnectBackgroundTask(log);
   if(!roomObserver&&remembered?.room?.run?.state===2)saveChat();
@@ -3308,7 +3309,8 @@ async function reconnectBackgroundTask(run){
   }
  }finally{if(remoteReplay===slot)remoteReplay=null;}
 }
-window.clusterChatTheme=function(language,palette){
+window.clusterChatTheme=function(language,palette,style=ClusterStyle.getCurrent()){
+ ClusterStyle.apply(style,{persist:false});
  const code=String(language).toLowerCase().split('-')[0];
  const nextLang=['zh','en','fr','ja','es','hi'][language]||(Object.hasOwn(dict,code)?code:'en');
  const root=document.documentElement;
