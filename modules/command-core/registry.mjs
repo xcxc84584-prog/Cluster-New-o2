@@ -256,7 +256,15 @@ export const pluginScopeLabel=(c,locale='en')=>{
  const provider=['Provider required','需設定供應商','Fournisseur requis','プロバイダ設定が必要','Proveedor requerido','प्रदाता आवश्यक'][LOCALES.indexOf(locale)]||'Provider required';
  return [chat,web,c.sources.mcp?mcp:mcp+': '+no,'RWXD: '+c.rwxd,...(c.requiresConsent?[consent]:[]),...(c.requiresProvider?[provider]:[])].join(' · ');
 };
-const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+c.id,commandDescription(c,locale),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
+export const extensionScopeLabel=(locale='en')=>({
+ en:'Browser host required · MCP unavailable',
+ zh:'需要網頁宿主 · MCP 不支援',
+ fr:'Hôte navigateur requis · MCP indisponible',
+ ja:'ブラウザーホストが必要 · MCP 利用不可',
+ es:'Requiere navegador · MCP no disponible',
+ hi:'ब्राउज़र होस्ट आवश्यक · MCP उपलब्ध नहीं',
+})[locale]||'Browser host required · MCP unavailable';
+const docCommands=(commands,locale)=>commands.flatMap(c=>['## '+(c.displayPath??c.id),commandDescription(c,locale),...(c.engine==='Extension'?[extensionScopeLabel(locale),'`'+c.id+'`']:[]),...(c.internalOnly?[internalCommandLabel(locale)+' · `'+c.policyId+'`']:[]),...(c.chatOnly?[chatOnlyLabel(locale)]:[]),...(c.engine==='Plugin'?[pluginScopeLabel(c,locale)]:[]),'','`'+usage(c)+'`','']);
 export const exportCommands=()=>['# Cluster WPS Direct CLI','',...docCommands(COMMANDS,'en'),...directNotes].join('\n');
 export const exportCommandCatalog=(locale='en')=>['# Cluster CLI','',...docCommands(getAllUiCommands(),locale),...directNotes].join('\n');
 const safeWord=w=>String(w||'').replace(/[^A-Za-z0-9_.-]/g,'').slice(0,32);

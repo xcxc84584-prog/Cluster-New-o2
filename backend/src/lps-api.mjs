@@ -19,7 +19,6 @@ import {
  validateLocalPort,
  validateRootId,
 } from '../../modules/lps/contracts.mjs';
-import {parseLpsExecutionArgs,validateExecutable,validateExecutionKind,validateWorkingDirectory} from '../../modules/lps/registry.mjs';
 
 const MAX_BODY=1024*1024;
 const HEX64_RE=/^[a-f0-9]{64}$/i;
@@ -48,15 +47,16 @@ async function readJson(request,max=MAX_BODY){
  if(!/^application\/json(?:;|$)/i.test(request.headers.get('content-type')||''))throw Object.assign(Error('INVALID_CONTENT_TYPE'),{code:'INVALID_CONTENT_TYPE'});
  const reader=request.body?.getReader();
  if(!reader)throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});
+ const decoder=new TextDecoder('utf-8',{fatal:true});
  const parts=[];let total=0;
  while(true){
   const {value,done}=await reader.read();
   if(done)break;
   total+=value.byteLength;
   if(total>max){await reader.cancel();throw Object.assign(Error('LPS_PAYLOAD_LIMIT'),{code:'LPS_PAYLOAD_LIMIT'});}
-  parts.push(dec.decode(value,{stream:true}));
+  try{parts.push(decoder.decode(value,{stream:true}));}catch{await reader.cancel();throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});}
  }
- parts.push(dec.decode());
+ try{parts.push(decoder.decode());}catch{throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});}
  let parsed;
  try{parsed=JSON.parse(parts.join(''));}catch{throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});}
  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw Object.assign(Error('INVALID_JSON'),{code:'INVALID_JSON'});
@@ -89,15 +89,6 @@ function bearerToken(request){
  return m?m[1]:null;
 }
 
-function validateArgv(raw){
- if(raw===undefined||raw===null)return [];
- if(!Array.isArray(raw)||raw.length>64)throw Object.assign(Error('LPS_INVALID_ARGUMENTS'),{code:'LPS_INVALID_ARGUMENTS',reason:'argv must be an array of at most 64 strings'});
- return raw.map(item=>{
-  if(typeof item!=='string'||item.length>4096||item.includes('\0'))throw Object.assign(Error('LPS_INVALID_ARGUMENTS'),{code:'LPS_INVALID_ARGUMENTS',reason:'Invalid argv entry'});
-  return item;
- });
-}
-
 function parseIsoTimestamp(value){
  if(typeof value!=='string'||!value.trim())return null;
  const ms=Date.parse(value);
@@ -118,9 +109,22 @@ function admissionPlan(commandId,revision,nonIdempotent,payload){
    ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]])):value);
 }
 
-async function formatClaimedTask(env,task){
+async function formatClaimedTask(env,db,task){
  if(!task)return null;
- const payload=await crypt(env,task.actor_id,task.task_id,'request',task.request_cipher,true);
+ let payload;
+ try{
+  payload=await crypt(env,task.actor_id,task.task_id,'request',task.request_cipher,true);
+  relayCommandPlan(env,task.actor_id,task.device_id,task.command_id,{
+   ...payload,command_revision:task.command_revision,non_idempotent:task.non_idempotent,
+  });
+ }catch(error){
+  // A claimed task has not been handed to the daemon yet. Never release a
+  // previously queued plan that no longer matches current deployment policy.
+  const code=error?.code?.startsWith('LPS_')?error.code:'LPS_ADMISSION_UNCERTAIN';
+  const rejected=await db.lps.updateTaskEvent({deviceId:task.device_id,taskId:task.task_id,state:'FAILED',errorCode:code});
+  if(rejected)await auditSafe(db,task.actor_id,'LPS_TASK_AUTHORITY_REJECTED','ERROR',{task:task.task_id,error_code:code});
+  return null;
+ }
  return {
   task_id:task.task_id,
   operation_id:task.operation_id,
@@ -303,7 +307,7 @@ export async function lpsRoute(request,env,db){
     const includeTask=Boolean(input.include_task);
     const updated=await db.lps.heartbeat({deviceId:device.device_id,activeSessions,activeTaskIds,includeTask});
     if(updated&&includeTask){
-     updated.task=updated.task?await formatClaimedTask(env,updated.task):null;
+     updated.task=updated.task?await formatClaimedTask(env,db,updated.task):null;
     }
     return ok(updated);
    }
@@ -313,7 +317,7 @@ export async function lpsRoute(request,env,db){
     if(!device.bound_at)return ok(null);
     const task=await db.lps.pollTaskForDevice(device.device_id);
     if(!task)return ok(null);
-    return ok(await formatClaimedTask(env,task));
+    return ok(await formatClaimedTask(env,db,task));
    }
    if(path==='/api/v1/lps/device/event'){
     if(!isUuid(input.task_id))return err('INVALID_TASK',400);
@@ -486,27 +490,15 @@ export async function lpsRoute(request,env,db){
    let canonical;
    try{canonical=relayCommandPlan(env,account.id,input.device_id,cmdId,input);}
    catch(error){
-    const statuses={LPS_AUTHORITY_CONFIGURATION:503,LPS_COMMAND_DENIED:403,LPS_PERMISSION_REQUIRED:409,LPS_COMMAND_VERSION_MISMATCH:409,LPS_PLAN_MISMATCH:409};
+    const statuses={LPS_AUTHORITY_CONFIGURATION:503,LPS_AUTHORITY_UNCONFIGURED:409,LPS_COMMAND_DENIED:403,LPS_PERMISSION_REQUIRED:409,LPS_COMMAND_VERSION_MISMATCH:409,LPS_PLAN_MISMATCH:409};
     return err(error.code||'LPS_INVALID_ARGUMENTS',statuses[error.code]||400);
    }
-   let commandRevision,executionKind,executable,argv,args,workingDirectory,timeoutSec,nonIdempotent;
-   if(canonical){
-    ({command_revision:commandRevision,execution_kind:executionKind,executable,argv,args,
-      working_directory:workingDirectory,timeout_sec:timeoutSec,non_idempotent:nonIdempotent}=canonical);
-   }else{
-    commandRevision=Number.isInteger(input.command_revision)&&input.command_revision>=1?input.command_revision:1;
-    executionKind=validateExecutionKind(input.execution_kind??'executable');
-    executable=validateExecutable(input.executable??null);
-    argv=validateArgv(input.argv);
-    args=parseLpsExecutionArgs(input.args);
-    workingDirectory=validateWorkingDirectory(input.working_directory);
-    timeoutSec=Number.isInteger(input.timeout_sec)&&input.timeout_sec>=1&&input.timeout_sec<=LPS_POLICY.maxTaskTimeoutSec?input.timeout_sec:LPS_POLICY.defaultTaskTimeoutSec;
-    nonIdempotent=Boolean(input.non_idempotent);
-   }
+   const {command_revision:commandRevision,execution_kind:executionKind,executable,argv,args,
+     working_directory:workingDirectory,timeout_sec:timeoutSec,non_idempotent:nonIdempotent}=canonical;
    const traceId=typeof input.trace_id==='string'&&input.trace_id.trim()?input.trace_id.trim().slice(0,128):null;
    const agentId=typeof input.agent_id==='string'&&input.agent_id.trim()?input.agent_id.trim().slice(0,128):null;
-   const operationId=String(input.operation_id||crypto.randomUUID()).trim().slice(0,96);
-   if(!operationId)return err('LPS_INVALID_ARGUMENTS',400);
+   const operationId=input.operation_id==null?crypto.randomUUID():input.operation_id;
+   if(typeof operationId!=='string'||!operationId.trim()||operationId!==operationId.trim()||operationId.length>96)return err('LPS_INVALID_ARGUMENTS',400);
    const taskId=await admissionTaskId(account.id,input.device_id,operationId);
    const plan={executable,argv,args,working_directory:workingDirectory,timeout_sec:timeoutSec,execution_kind:executionKind,trace_id:traceId,agent_id:agentId};
    const requestCipher=await crypt(env,account.id,taskId,'request',plan);
@@ -539,20 +531,7 @@ export async function lpsRoute(request,env,db){
     }
     return ok({...receipt,...(res.replayed?{replayed:true}:{})});
    }
-   const device=await db.lps.findDevice(account.id,input.device_id);
-   if(!device)return err('LPS_DEVICE_NOT_FOUND',404);
-   if(device.revoked_at||device.status==='UNBOUND')return err('LPS_DEVICE_REVOKED',403);
-   if(device.status==='PENDING_BIND'||!device.bound_at)return err('LPS_DEVICE_NOT_BOUND',409);
-   if(device.status==='EXPIRED'||Date.parse(device.expires_at)<=Date.now())return err('LPS_DEVICE_EXPIRED',409);
-   if(device.status!=='ONLINE')return err('LPS_DEVICE_OFFLINE',409);
-   const expiresAt=new Date(Math.min(Date.parse(device.expires_at),Date.now()+timeoutSec*1000)).toISOString();
-   const task=await db.lps.enqueueTask({
-    id:taskId,actorId:account.id,deviceId:device.device_id,operationId,
-    commandId:cmdId,commandRevision,requestCipher,nonIdempotent,expiresAt,
-    traceId,agentId,executionKind,
-   });
-   if(!task)return err('LPS_DEVICE_CAPACITY_EXCEEDED',429);
-   return ok(task);
+   return err('LPS_AUTHORITY_UNAVAILABLE',503);
   }
   if(op==='task.poll'){
    if(!isUuid(input.task_id))return err('INVALID_TASK',400);

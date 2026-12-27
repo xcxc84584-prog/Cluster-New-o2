@@ -386,6 +386,8 @@ test('S3: LPS end-to-end receipts, signature tamper detection, terminal dedup, 4
  const store=createLpsCommandStore({storage:makeStorage(),actorId});
  store.register({id:'ps_proc',name:'Proc',executable:'Get-Process',executionKind:'powershell_cmdlet'});
  store.setPermission('ps_proc','AUTO');
+ const approved=store.inspect('ps_proc');
+ env.LPS_RELAY_COMMANDS_JSON=JSON.stringify([{actorId,deviceId:regRes.output.device_id,revision:approved.revision,permission:'AUTO',nonIdempotent:false,definition:approved}]);
  const gw=createLpsGateway({store,client,actorId,pollIntervalMs:10});
 
  // Enqueue through gateway with Collab trace/agent metadata

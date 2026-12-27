@@ -173,7 +173,7 @@ export function memoryLps(){
    const existing=[...tasks.values()].reverse().find(t=>t.actor_id===actorId&&t.device_id===deviceId&&t.operation_id===operationId);
    if(existing){
     return {
-     task:{task_id:existing.id,device_id:existing.device_id,operation_id:existing.operation_id,command_id:existing.command_id,command_revision:existing.command_revision,state:existing.state,non_idempotent:existing.non_idempotent,trace_id:existing.trace_id,agent_id:existing.agent_id,execution_kind:existing.execution_kind,created_at:existing.created_at,expires_at:existing.expires_at,replayed:true},
+     task:{task_id:existing.id,device_id:existing.device_id,operation_id:existing.operation_id,command_id:existing.command_id,command_revision:existing.command_revision,state:existing.state,non_idempotent:existing.non_idempotent,trace_id:existing.trace_id,agent_id:existing.agent_id,execution_kind:existing.execution_kind,created_at:existing.created_at,expires_at:existing.expires_at,replayed:true,replay_cipher:existing.request_cipher},
      replayed:true,
      error:null,
     };

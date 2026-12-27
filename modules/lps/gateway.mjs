@@ -32,7 +32,7 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
   try{json=await res.json();}catch{throw Object.assign(lpsError('LPS_UNAVAILABLE','Invalid JSON response from LPS endpoint'),{ackUnknown:true});}
   if(!res.ok||json?.status!=='OK'){
    const code=typeof json?.error?.code==='string'?json.error.code:'LPS_UNAVAILABLE';
-   throw Object.assign(lpsError(code,json?.error?.reason||code),{ackUnknown:res.status>=500});
+   throw Object.assign(lpsError(code,json?.error?.reason||code),{ackUnknown:res.status>=500&&!['LPS_AUTHORITY_CONFIGURATION','LPS_AUTHORITY_UNAVAILABLE'].includes(code)});
   }
   return json.output;
  }
@@ -227,6 +227,9 @@ export function createLpsGateway({
    await ctx.onPhase?.('LPS_EXECUTING');
    await ctx.onProgress?.({phase:'LPS_EXECUTING',tool:'lps',action:cmdId,state:'running'});
    ctx.signal?.throwIfAborted();
+   const latest=store.inspect(cmdId);
+   if(!latest||latest.revision!==spec.revision||latest.permission!==spec.permission)
+    throw lpsError('POLICY_CHANGED','LPS command changed before submission');
    const unresolved=(taskId=null)=>Object.assign(lpsError('UNKNOWN_OUTCOME','Confirm the existing LPS operation using its receipt'),{
     unknownOutcome:true,operationId:reqId,recoveryAction:'RECONCILE_LPS_OPERATION',
     receipt:{taskId,operationId:reqId,deviceId:selected.device_id,state:'UNKNOWN_OUTCOME'},
@@ -278,7 +281,7 @@ export function createLpsGateway({
    }
    // 4. Final authorization re-check before returning result.
    const finalSpec=store.inspect(cmdId);
-   if(!finalSpec||finalSpec.permission==='DENY'){
+   if(!finalSpec||finalSpec.revision!==spec.revision||finalSpec.permission!==spec.permission){
     throw lpsError('POLICY_CHANGED','LPS command permission was revoked');
    }
    const stdout=redactSensitive(String(task.stdout||''));

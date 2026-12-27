@@ -271,7 +271,7 @@ export function createExtensionManager({
    }),
    serviceInvoke:async({service,payload={}},ctx)=>invokeService(service,payload,{callerModuleId:ctx.moduleId,signal:ctx.signal}),
    wpsList:async()=>({
-    commands:[...UI_COMMANDS,...getExtensionCommands()].map(c=>({id:c.id,action:c.action,engine:c.engine})),
+    commands:[...UI_COMMANDS,...getExtensionCommands()].map(c=>({id:c.id,action:c.action,engine:c.engine,...(c.engine==='Extension'?{displayPath:c.displayPath,runtime:'BROWSER_HOST_REQUIRED',mcpSupported:false,requiresConsent:c.requiresConsent}:{} )})),
    }),
    viewer:async(api,payload,ctx)=>{
     if(!ctx.moduleId||typeof commandCoreHooks?.viewer!=='function')throw extError('PROVIDER_UNAVAILABLE','Viewer host unavailable');

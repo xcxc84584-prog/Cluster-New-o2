@@ -386,6 +386,10 @@ test('Transactional install, permission escalation, rollback, backup/restore, mu
  await mgrA.approvePermissions('combo-ext');
  const listed=await mgrA.registry.dispatch('wps.command.list',{},{moduleId:'combo-ext',grantedApis:['wps.command.list']});
  assert.ok(Array.isArray(listed.commands));
+ const discovered=listed.commands.find(c=>c.id==='ext combo-ext echo');
+ assert.equal(discovered.displayPath,'wps extension combo-ext echo');
+ assert.equal(discovered.mcpSupported,false);
+ assert.equal(discovered.runtime,'BROWSER_HOST_REQUIRED');
 
  // Rollback v1.1.0 -> v1.0.0 (PRD-45).
  const rolled=await mgrA.rollbackModule('combo-ext');

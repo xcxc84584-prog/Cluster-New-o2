@@ -178,8 +178,24 @@ try{
  assert.equal(beforeList.json.output.length,1);
  assert.equal(beforeList.json.output[0].status,'PENDING_BIND');
  deviceId=beforeList.json.output[0].device_id;
+ const marker=`WIN_E2E_OK_${Date.now()}`;
+ const allow=(id,executable,fixed_args,timeout_sec=300,execution_kind='executable')=>({
+  actorId,deviceId,revision:1,permission:'AUTO',nonIdempotent:false,definition:{id,executable,fixed_args,timeout_sec,execution_kind},
+ });
+ env.LPS_RELAY_COMMANDS_JSON=JSON.stringify([
+  allow('pre_bind',process.execPath,['-v']),
+  allow('real_echo',process.execPath,['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],45),
+  allow('ps_direct','powershell.exe',['-NoProfile','-NonInteractive','-Command','Get-Process'],30),
+  allow('ps_cmdlet_proc','Get-Process',[],30,'powershell_cmdlet'),
+  allow('missing_exe','definitely_missing_lps_exe_xyz',[],30),
+  allow('unwrapped_alias','gps',[],30),
+  allow('unwrapped_cmdlet','Get-Process',[],30),
+  allow('real_fail',process.execPath,['-e','console.error("BOOM");process.exit(5)'],30),
+  allow('slow_a',process.execPath,['-e','setTimeout(()=>console.log("SLOW"),15000)'],30),
+  allow('fast_b',process.execPath,['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],30),
+ ]);
 
- const blocked=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'pre_bind',executable:process.execPath,argv:['-v']});
+ const blocked=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'pre_bind',command_revision:1,executable:process.execPath,argv:['-v']});
  assert.equal(blocked.status,409);
  assert.equal(blocked.json.error.code,'LPS_DEVICE_NOT_BOUND');
 
@@ -191,13 +207,12 @@ try{
  assert.equal(bound.json.output.status,'ONLINE');
 
  // 5. Execute REAL command with Collab Subagent trace_id & agent_id correlation + signature verify.
- const marker=`WIN_E2E_OK_${Date.now()}`;
  const traceId=`trace-win-${Date.now()}`;
  const agentId='subagent-win-1';
  const opId=`op-win-${Date.now()}`;
  const okEnq=await api(origin,{
   op:'task.enqueue',device_id:deviceId,operation_id:opId,trace_id:traceId,agent_id:agentId,
-  command_id:'real_echo',executable:process.execPath,argv:['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],timeout_sec:45,
+  command_id:'real_echo',command_revision:1,executable:process.execPath,argv:['-e',`setTimeout(()=>process.stdout.write('${marker}'+String.fromCodePoint(0x1f600).repeat(90000)),5500)`],timeout_sec:45,
  });
  assert.equal(okEnq.status,200);
  faultTask=okEnq.json.output.task_id;
@@ -247,7 +262,7 @@ try{
 
  // 6. Execute controlled PowerShell cmdlet via both direct powershell.exe and execution_kind='powershell_cmdlet'.
  const psDirect=await api(origin,{
-  op:'task.enqueue',device_id:deviceId,command_id:'ps_direct',
+  op:'task.enqueue',device_id:deviceId,command_id:'ps_direct',command_revision:1,
   executable:'powershell.exe',argv:['-NoProfile','-NonInteractive','-Command','Get-Process'],timeout_sec:30,
  });
  const psDirectDone=await waitForTask(origin,psDirect.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
@@ -268,31 +283,31 @@ try{
  assert.ok(psKindDone.stdout.trim().length>0);
 
  // 7. Verify missing executable, unwrapped PowerShell alias, and unwrapped cmdlet error classifications.
- const missingEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'missing_exe',executable:'definitely_missing_lps_exe_xyz',argv:[],timeout_sec:30});
+ const missingEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'missing_exe',command_revision:1,executable:'definitely_missing_lps_exe_xyz',argv:[],timeout_sec:30});
  const missingDone=await waitForTask(origin,missingEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(missingDone.state,'FAILED');
  assert.equal(missingDone.error_code,'LPS_EXECUTABLE_NOT_FOUND',JSON.stringify(missingDone));
 
- const aliasEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_alias',executable:'gps',argv:[],timeout_sec:30});
+ const aliasEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_alias',command_revision:1,executable:'gps',argv:[],timeout_sec:30});
  const aliasDone=await waitForTask(origin,aliasEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(aliasDone.state,'FAILED');
  assert.equal(aliasDone.error_code,'LPS_ALIAS_REQUIRES_POWERSHELL',JSON.stringify(aliasDone));
 
- const cmdletEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_cmdlet',executable:'Get-Process',argv:[],timeout_sec:30});
+ const cmdletEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'unwrapped_cmdlet',command_revision:1,executable:'Get-Process',argv:[],timeout_sec:30});
  const cmdletDone=await waitForTask(origin,cmdletEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(cmdletDone.state,'FAILED');
  assert.equal(cmdletDone.error_code,'LPS_CMDLET_REQUIRES_POWERSHELL',JSON.stringify(cmdletDone));
 
  // 8. Execute failing command (non-zero exit code -> FAILED, never COMPLETED).
- const failEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'real_fail',executable:process.execPath,argv:['-e','console.error("BOOM");process.exit(5)'],timeout_sec:30});
+ const failEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'real_fail',command_revision:1,executable:process.execPath,argv:['-e','console.error("BOOM");process.exit(5)'],timeout_sec:30});
  const failDone=await waitForTask(origin,failEnq.json.output.task_id,['COMPLETED','FAILED','EXPIRED','CANCELLED']);
  assert.equal(failDone.state,'FAILED');
  assert.equal(failDone.exit_code,5);
  assert.ok(failDone.stderr.includes('BOOM'));
 
  // 9. Concurrent sessions: cancel slow task A while task B completes cleanly.
- const slowEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'slow_a',executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SLOW"),15000)'],timeout_sec:30});
- const fastEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'fast_b',executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],timeout_sec:30});
+ const slowEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'slow_a',command_revision:1,executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SLOW"),15000)'],timeout_sec:30});
+ const fastEnq=await api(origin,{op:'task.enqueue',device_id:deviceId,command_id:'fast_b',command_revision:1,executable:process.execPath,argv:['-e','setTimeout(()=>console.log("SIBLING_OK"),2500)'],timeout_sec:30});
  await waitForTask(origin,slowEnq.json.output.task_id,['RUNNING','COMPLETED','FAILED'],15000);
  await api(origin,{op:'task.cancel',task_id:slowEnq.json.output.task_id});
  const fastDone=await waitForTask(origin,fastEnq.json.output.task_id,['COMPLETED','FAILED','CANCELLED'],20000);

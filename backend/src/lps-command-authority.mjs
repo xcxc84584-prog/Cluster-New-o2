@@ -8,7 +8,7 @@ const cache = new WeakMap();
 
 function definitions(env) {
  if (cache.has(env)) return cache.get(env);
- if (env.LPS_RELAY_COMMANDS_JSON === undefined) return null;
+ if (env.LPS_RELAY_COMMANDS_JSON === undefined) throw lpsError('LPS_AUTHORITY_UNCONFIGURED');
  const fail = () => lpsError('LPS_AUTHORITY_CONFIGURATION');
  let rows;
  try {
@@ -35,7 +35,6 @@ function definitions(env) {
 
 export function relayCommandPlan(env,actorId,deviceId,commandId,input) {
  const commands = definitions(env);
- if (!commands) return null;
  const spec = commands.get(JSON.stringify([actorId.toLowerCase(),deviceId.toLowerCase(),commandId]));
  if (!spec || spec.permission === 'DENY') throw lpsError('LPS_COMMAND_DENIED');
  if (spec.permission === 'QUERY') throw lpsError('LPS_PERMISSION_REQUIRED');
@@ -50,4 +49,9 @@ export function relayCommandPlan(env,actorId,deviceId,commandId,input) {
  if (Object.hasOwn(input,'non_idempotent') && input.non_idempotent !== spec.nonIdempotent)
   throw lpsError('LPS_PLAN_MISMATCH');
  return {...plan,non_idempotent:spec.nonIdempotent};
+}
+
+export function relayAuthorityStatus(env) {
+ try { return definitions(env).size ? 'CONFIGURED' : 'UNCONFIGURED'; }
+ catch (err) { return err?.code === 'LPS_AUTHORITY_UNCONFIGURED' ? 'UNCONFIGURED' : 'INVALID'; }
 }

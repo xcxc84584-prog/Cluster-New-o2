@@ -1,5 +1,6 @@
 // Trusted MainCore registrations. A catalog snapshot is a description of existing
 // ports, not a command authorization or proof that a browser, DB or provider is healthy.
+import {relayAuthorityStatus} from '../lps-command-authority.mjs';
 import {POLICY,ADMIN_POLICY} from '../core/main-core.mjs';
 import {configured as googleConfigured} from '../google-store.mjs';
 import {bootstrapRegistry,expectedIdentity,endpointIdentity} from './database/registry.mjs';
@@ -34,10 +35,11 @@ export function registerMainCoreCatalogs(env,catalogs){
  const desktop=L('Windows PowerShell 本機執行','Windows PowerShell local execution','Exécution locale Windows PowerShell','Windows PowerShell のローカル実行','Ejecución local en Windows PowerShell','Windows PowerShell स्थानीय निष्पादन');
  const relay=L('已連結裝置的任務中繼','Task relay for paired devices','Relais des tâches des appareils associés','ペアリング済み機器へのタスク中継','Retransmisión de tareas para dispositivos emparejados','युग्मित उपकरणों के लिए कार्य रिले');
  const unobserved={observation:'not-observed'};
- const relayConfigured=Boolean(endpointIdentity(env.O2_DATABASE_URL)&&env.O2_FLOW_KEY);
+ const relayAuthority=relayAuthorityStatus(env);
+ const relayConfigured=Boolean(endpointIdentity(env.O2_DATABASE_URL)&&env.O2_FLOW_KEY&&relayAuthority==='CONFIGURED');
  providers.registerProvider({id:'windows-native',name:desktop,description:local,category,status:'UNKNOWN',icon:icon('provider'),metrics:metrics(),metadata:unobserved});
  service('windows-native','windows.powershell',desktop,local,'UNKNOWN',{...unobserved,executionScope:'windows-daemon'});
- service('cloudflare','cluster.lps_relay',relay,relay,relayConfigured?'UNKNOWN':'UNCONFIGURED',{...unobserved,executionScope:'worker-relay'});
+ service('cloudflare','cluster.lps_relay',relay,relay,relayConfigured?'UNKNOWN':'UNCONFIGURED',{...unobserved,executionScope:'worker-relay',authority:relayAuthority});
  service('browser-native','browser.viewer',L('本機文件檢視','Local document viewing','Affichage local des documents','ローカル文書表示','Visualización local de documentos','स्थानीय दस्तावेज़ देखना'),local,'UNKNOWN',localMeta);
  // This describes the Cluster gateway, not a second Neon database inventory.
  const entries=bootstrapRegistry(env);
