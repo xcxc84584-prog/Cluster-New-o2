@@ -155,6 +155,9 @@ def main():
                 page.locator('#lpsHost [data-id="deleteSelected"]').click()
                 page.locator('#lpsHost [data-id="deleteConfirm"]').click()
                 expect(page.locator("#lpsHost .lps-cmd-row")).to_have_count(24)
+                expect(page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_25"]')).to_have_count(0)
+                expect(page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_26"]')).to_have_count(0)
+                expect(page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode')).to_have_text("QUERY")
 
                 # History tab: isolated LPS logs only, search, filter, delete keeps WPS logs intact.
                 page.locator('#lpsHost .wps-tabs button[data-tab="logs"]').click()
@@ -239,7 +242,14 @@ def main():
 
                 # Existing permission dialog: owner reviews exact definition and
                 # selects an already paired device before authorizing a command.
-                page.locator('#lpsHost .wps-tabs button[data-tab="commands"]').click()
+                # Hidden is earlier than the global modal guard's CLOSED state.
+                # Wait for the real closing animation/gesture fence before navigation.
+                expect(pair_dlg).to_have_attribute("data-modal-state", "CLOSED")
+                commands_tab = page.locator('#lpsHost .wps-tabs button[data-tab="commands"]')
+                commands_tab.click()
+                expect(commands_tab).to_have_attribute("aria-selected", "true")
+                expect(page.locator("#lpsHost .lps-cmd-row")).to_have_count(24)
+                expect(page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode')).to_have_text("QUERY")
                 page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode').click()
                 expect(perm_dialog.locator('[data-id="relayDefinition"]')).to_contain_text('"executable": "node"')
                 selector = perm_dialog.locator('[data-id="relayDevice"]')
@@ -249,6 +259,7 @@ def main():
                 device_id = selector.input_value()
                 perm_dialog.locator('[data-id="relayEnroll"]').click()
                 expect(perm_dialog).to_be_hidden()
+                expect(perm_dialog).to_have_attribute("data-modal-state", "CLOSED")
                 authority = page.evaluate("""async deviceId => (await (await fetch('/api/v1/lps',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'authority.get',device_id:deviceId,command_id:'root_cmd_02'})})).json()).output""", device_id)
                 assert authority["permission"] == "QUERY" and authority["revision"] == 1 and "definition_cipher" not in authority
                 page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode').click()
@@ -257,6 +268,7 @@ def main():
                 expect(page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode')).to_have_text("DENY")
                 denied = page.evaluate("""async deviceId => (await (await fetch('/api/v1/lps',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'authority.get',device_id:deviceId,command_id:'root_cmd_02'})})).json()).output""", device_id)
                 assert denied["permission"] == "DENY" and denied["generation"] != authority["generation"]
+                expect(perm_dialog).to_have_attribute("data-modal-state", "CLOSED")
                 page.locator('#lpsHost .wps-tabs button[data-tab="settings"]').click()
 
                 # V10 layout check (PRD-41) across 375px, 768px, 1280px with 6 devices scrolling independently.

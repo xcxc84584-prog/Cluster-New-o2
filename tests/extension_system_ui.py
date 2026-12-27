@@ -537,15 +537,30 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page.locator("#extensionToggle").click()
                 expect(page.locator("#extensionModuleNav [data-ext-module-id='demo-ui']")).to_be_visible()
                 page.locator("#wpsNav").click()
-                wps_ext_btn = page.locator("#wpsHost button", has_text="ext").first
+                # The public command tree now places the localized extension
+                # branch under WPS. The legacy "ext" policy/CLI alias remains.
+                wps_root = page.locator('#wpsHost .wps-row[data-command="wps"] .wps-name')
+                expect(wps_root).to_be_visible(timeout=8000)
+                if wps_root.get_attribute("aria-expanded") == "false":
+                    wps_root.click()
+                expect(wps_root).to_have_attribute("aria-expanded", "true")
+                wps_ext_btn = page.locator('#wpsHost .wps-row[data-command="wps extension"] .wps-name')
                 expect(wps_ext_btn).to_be_visible(timeout=8000)
+                expect(wps_ext_btn).to_contain_text("擴充模組")
                 wps_search = page.locator("#wpsHost input[data-id='search']")
+                hello_row = page.locator('#wpsHost .wps-row[data-command="wps extension demo-ui hello"] .wps-name')
+                run_row = page.locator('#wpsHost .wps-row[data-command="wps extension folder-cli run"] .wps-name')
                 wps_search.fill("ext demo-ui hello")
-                expect(page.locator("#wpsHost")).to_contain_text("demo-ui", timeout=8000)
-                expect(page.locator("#wpsHost")).to_contain_text("hello", timeout=8000)
+                expect(hello_row).to_be_visible(timeout=8000)
+                wps_search.fill("wps extension demo-ui hello")
+                expect(hello_row).to_be_visible(timeout=8000)
+                if hello_row.get_attribute("aria-expanded") == "false":
+                    hello_row.click()
+                expect(page.locator("#wpsHost .wps-usage").filter(has_text="wps extension demo-ui hello")).to_be_visible()
                 wps_search.fill("ext folder-cli run")
-                expect(page.locator("#wpsHost")).to_contain_text("folder-cli", timeout=8000)
-                expect(page.locator("#wpsHost")).to_contain_text("run", timeout=8000)
+                expect(run_row).to_be_visible(timeout=8000)
+                wps_search.fill("wps extension folder-cli run")
+                expect(run_row).to_be_visible(timeout=8000)
                 wps_search.fill("")
 
                 # Verify update permission escalation + rollback.
