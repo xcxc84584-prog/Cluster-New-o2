@@ -1,6 +1,13 @@
 import {getAllUiCommands,ARTIFACT_ROOTS,commandDescription,internalCommandLabel,chatOnlyLabel,pluginScopeLabel,lineage,usage,exportCommandCatalog} from '../command-core/registry.mjs';
 const logStatuses={"SUCCESS":["成功","Succeeded","Réussi","成功","Correcto","सफल"],"DENIED":["已拒絕","Denied","Refusé","拒否","Denegado","अस्वीकृत"],"ERROR":["錯誤","Error","Erreur","エラー","Error","त्रुटि"],"CANCELLED":["已取消","Canceled","Annulé","キャンセル","Cancelado","रद्द"],"UNKNOWN_OUTCOME":["結果未知","Unknown outcome","Résultat inconnu","結果不明","Resultado desconocido","अज्ञात परिणाम"],"STARTED / UNKNOWN":["已開始・結果未知","Started · outcome unknown","Démarré · résultat inconnu","開始済み・結果不明","Iniciado · resultado desconocido","शुरू · परिणाम अज्ञात"]};
 const words={
+ lpsDevice:['執行裝置','Execution device','Appareil d’exécution','実行デバイス','Dispositivo de ejecución','निष्पादन डिवाइस'],
+ lpsExecutable:['執行檔／命令','Executable / command','Exécutable / commande','実行ファイル／コマンド','Ejecutable / comando','निष्पादन योग्य / आदेश'],
+ lpsArguments:['參數（依序）','Arguments (in order)','Arguments (dans l’ordre)','引数（順番）','Argumentos (en orden)','तर्क (क्रम में)'],
+ lpsWorkdir:['工作目錄','Working directory','Répertoire de travail','作業ディレクトリ','Directorio de trabajo','कार्य निर्देशिका'],
+ lpsTimeout:['逾時（秒）','Timeout (seconds)','Délai (secondes)','タイムアウト（秒）','Tiempo límite (segundos)','समय सीमा (सेकंड)'],
+ lpsDefinition:['完整命令定義','Complete command definition','Définition complète','完全なコマンド定義','Definición completa','पूर्ण आदेश परिभाषा'],
+ lpsPermission:['授權模式','Authorization mode','Mode d’autorisation','承認モード','Modo de autorización','अनुमति मोड'],
  lpsEnrollTitle:['LPS 裝置首次授權','First LPS device authorization','Première autorisation LPS','LPS デバイス初回承認','Primera autorización LPS','पहली LPS डिवाइस अनुमति'],
  lpsEnrollConfirm:['授權此裝置並執行','Authorize device and run','Autoriser et exécuter','デバイスを承認して実行','Autorizar y ejecutar','डिवाइस अधिकृत कर चलाएँ'],
  lpsEnrollNotice:['將下列完整命令定義與權限保存至帳號及指定執行裝置。AUTO 允許後續相同命令自動執行；QUERY 仍逐次詢問。','Save this complete command definition and permission for the account and the specified device. AUTO permits later matching calls; QUERY still asks each time.','Enregistrer la définition et la permission de cette commande pour le compte et cet appareil. AUTO permet les appels identiques suivants ; QUERY demande chaque fois.','コマンド定義と権限をアカウントおよび指定デバイスに保存します。AUTO は同じコマンドを自動実行し、QUERY は毎回確認します。','Guardar la definición y permiso del comando para esta cuenta y dispositivo. AUTO permite llamadas posteriores iguales; QUERY pregunta siempre.','इस आदेश की पूरी परिभाषा और अनुमति खाते व चुने डिवाइस में सहेजें। AUTO समान आगामी कॉल की अनुमति देता है; QUERY हर बार पूछता है。'],
@@ -123,7 +130,7 @@ export function createWpsApproval({document:doc,language=0}){
  const el=(tag,text)=>{const node=doc.createElement(tag);node.textContent=text;return node;};
  const overlay=doc.createElement('div');
  overlay.className='wps-panel wps-approval-host';
- overlay.innerHTML='<dialog data-id="auth" aria-labelledby="wps-approval-title"><div class="wps-bar"><b id="wps-approval-title" data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><dl data-id="authinfo"></dl><div class="wps-actions"><button data-id="reject" data-word="reject" autofocus></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
+ overlay.innerHTML='<dialog data-id="auth" aria-labelledby="wps-approval-title"><div class="wps-bar"><b id="wps-approval-title" data-id="authTitle"></b><button class="wps-close" data-id="rejectX">×</button></div><code data-id="authcmd"></code><div class="wps-auth-scroll"><dl data-id="authinfo"></dl><p data-id="authnotice" hidden></p></div><div class="wps-actions"><button data-id="reject" data-word="reject" autofocus></button><button data-id="once" data-word="once"></button><button data-id="always"></button></div></dialog>';
  doc.body.append(overlay);
  const $=id=>overlay.querySelector('[data-id="'+id+'"]');
  const auth=$('auth');
@@ -147,11 +154,18 @@ export function createWpsApproval({document:doc,language=0}){
   const detail=activeApproval.detail,args=detail.request.args,artifact=detail.kind==='artifact-command',plugin=detail.kind==='plugin-command';
   $('authTitle').dataset.word=detail.kind==='browser'?'browserApproval':detail.kind==='resource'?'resourceApproval':detail.kind==='lps-authority-enroll'?'lpsEnrollTitle':'approval';$('authTitle').textContent=t($('authTitle').dataset.word);
   $('authcmd').textContent=detail.request.command;
+  const isLps=detail.kind==='lps-command'||detail.kind==='lps-authority-enroll';
+  auth.toggleAttribute('data-lps-approval',isLps);
+  $('authnotice').hidden=detail.kind!=='lps-authority-enroll';
+  $('authnotice').dataset.word='lpsEnrollNotice';$('authnotice').textContent=t('lpsEnrollNotice');
   const rows=plugin?[['source',detail.request.source],['scope',args.resource||'—'],['artifactRoom',args.room||'—']]:artifact?[['source',detail.request.source],['artifactRoom',args.room],['artifactId',args.id||'—']]:
    [['source',detail.agentSession?'MCP · '+detail.agentSession:detail.actorId],['scope',[args.resource,args.path].filter(Boolean).join(' / ')||'—']];
   if(detail.onceOnly&&artifact)rows.push(['artifactVisionPage',String(args.page)+' / '+String(args.revision)],['approvalData',t('artifactVisionConsent')]);
-  if(detail.kind==='lps-command'||detail.kind==='lps-authority-enroll')rows.push(['approvalData',JSON.stringify({device:args.device,device_name:args.device_name,executable:args.executable,argv:args.argv,working_directory:args.working_directory,timeout_sec:args.timeout_sec},null,2)]);
-  if(detail.kind==='lps-authority-enroll')rows.push(['lpsEnrollNotice',JSON.stringify({definition:args.definition,permission:args.permission,non_idempotent:args.non_idempotent},null,2)]);
+  if(isLps){
+   rows.splice(1,1,['lpsDevice',[args.device_name,args.device].filter(Boolean).join(' · ')||'—']);
+   rows.push(['lpsExecutable',args.executable||'—'],['lpsArguments',JSON.stringify(args.argv||[],null,2)],['lpsWorkdir',args.working_directory||'—'],['lpsTimeout',String(args.timeout_sec??'—')]);
+   if(detail.kind==='lps-authority-enroll')rows.push(['lpsPermission',args.permission||'—'],['lpsDefinition',JSON.stringify({definition:args.definition,non_idempotent:args.non_idempotent},null,2)]);
+  }
   if(detail.request.mode==='COLLAB')rows.push(['approvalData',Object.entries(args).map(([k,v])=>k+' = '+v).join('\n')]);
   if(detail.operation)rows.push(['RWXD',detail.operation]);
   if(detail.request.collabAgentScope){const s=detail.request.collabAgentScope;rows.push(['scope','Collab · '+s.treeId+' / '+s.agentId+' / '+s.fence]);}
@@ -161,7 +175,7 @@ export function createWpsApproval({document:doc,language=0}){
   if(args.executor)rows.push(['executor',args.executor]);
   if(args.encoding)rows.push(['encoding',args.encoding]);
   if(args.data!==undefined)rows.push(['approvalData',args.data.length>4096?args.data.slice(0,4096)+'… ('+args.data.length+')':args.data]);
-  $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;return [label,el('dd',v)];}));
+  $('authinfo').replaceChildren(...rows.flatMap(([k,v])=>{const label=el('dt',t(k));label.dataset.word=k;const value=el('dd',v==null||v===''?'—':String(v));if(k==='lpsDefinition'||k==='lpsArguments')value.classList.add('wps-auth-code');return [label,value];}));
   $('always').hidden=!!detail.onceOnly||!artifact&&detail.kind!=='command';$('once').dataset.word=detail.kind==='browser'?'browserGrant':detail.kind==='lps-authority-enroll'?'lpsEnrollConfirm':'once';$('once').textContent=t($('once').dataset.word);$('always').replaceChildren(el('span',t('always')),el('small',t('grant')));$('once').disabled=false;
   try{
    const html=doc.documentElement;

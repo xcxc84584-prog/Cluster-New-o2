@@ -38,6 +38,8 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
  }
  return Object.freeze({
   listDevices:({signal}={})=>call('device.list',{},signal),
+  fullStatus:({signal}={})=>call('full.status',{},signal),
+  setFullAuthority:({deviceIds,expectedGeneration,signal})=>call('full.set',{device_ids:deviceIds,expected_generation:expectedGeneration},signal),
   startPairing:({durationMinutes=LPS_POLICY.defaultDurationMinutes,localPort=LPS_POLICY.defaultLocalPort,name='Windows Device',signal}={})=>
    call('pairing.issue',{duration_minutes:validateDurationMinutes(durationMinutes),local_port:validateLocalPort(localPort),name},signal),
   completePairing:({pairingId=null,pairingToken,localPort,name,signal}={})=>
@@ -49,10 +51,10 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
   readAuthority:({deviceId,commandId,signal})=>call('authority.get',{device_id:deviceId,command_id:commandId},signal),
   lookupAuthorities:({commandId,signal})=>call('authority.lookup',{command_id:commandId},signal),
   authorityCatalog:({signal}={})=>call('authority.catalog',{},signal),
-  saveAuthority:({deviceId,definition,commandRevision,permission,expectedGeneration,signal})=>call('authority.save',{device_id:deviceId,definition,command_revision:commandRevision,permission,expected_generation:expectedGeneration,non_idempotent:true},signal),
+  saveAuthority:({deviceId,definition,commandRevision,permission,expectedGeneration,fullGeneration=null,signal})=>call('authority.save',{device_id:deviceId,definition,command_revision:commandRevision,permission,expected_generation:expectedGeneration,non_idempotent:true,...(fullGeneration?{full_generation:fullGeneration}:{})},signal),
   revokeAuthorities:({commandIds,signal})=>call('authority.revoke',{command_ids:commandIds},signal),
   approveOperation:({deviceId,plan,operationId,signal})=>call('authority.approve',{...plan,device_id:deviceId,operation_id:operationId},signal),
-  enqueueTask:({deviceId,commandId,commandRevision=1,executionKind='executable',executable=null,argv=[],args,workingDirectory,timeoutSec=null,operationId,traceId=null,agentId=null,nonIdempotent,signal}={})=>
+  enqueueTask:({deviceId,commandId,commandRevision=1,executionKind='executable',executable=null,argv=[],args,workingDirectory,timeoutSec=null,operationId,traceId=null,agentId=null,nonIdempotent,fullGeneration=null,signal}={})=>
    call('task.enqueue',{
     device_id:deviceId,
     command_id:commandId,
@@ -67,6 +69,7 @@ export function createLpsClient({fetchImpl=(...a)=>fetch(...a),origin=''}={}){
     ...(traceId?{trace_id:traceId}:{}),
     ...(agentId?{agent_id:agentId}:{}),
     ...(nonIdempotent===undefined?{}:{non_idempotent:Boolean(nonIdempotent)}),
+    ...(fullGeneration?{full_generation:fullGeneration}:{}),
    },signal),
   pollTask:({taskId,signal}={})=>call('task.poll',{task_id:taskId},signal),
   getTaskByOperation:({deviceId=null,operationId,signal}={})=>
@@ -94,12 +97,26 @@ export function createLpsGateway({
 }){
  if(!store)throw new TypeError('LPS_GATEWAY_STORE_REQUIRED');
 
- function parseOptionalJson(raw,code='LPS_INVALID_COMMAND'){
+ function parseOptionalJson(raw,code='LPS_INVALID_COMMAND',field='json'){
   if(raw===undefined||raw===null||raw==='')return null;
   if(typeof raw!=='string')return raw;
-  try{return JSON.parse(raw);}catch{throw lpsError(code,'Invalid JSON parameter');}
+  try{return JSON.parse(raw);}catch{throw Object.assign(lpsError(code,'Invalid JSON parameter'),{diagnostic:{reason_code:'INVALID_JSON_ARGUMENT',invalid_fields:[field]}});}
  }
 
+ function registrationFields(error){
+  const reason=String(error?.reason||'');
+  if(/fixed_args/.test(reason))return ['fixed-args'];
+  if(/arg_schema|enum|regex|pattern|maxLength/.test(reason))return ['arg-schema'];
+  if(/source_command/.test(reason))return ['source'];
+  if(/timeout_sec/.test(reason))return ['timeout-sec'];
+  if(/display name|command name/.test(reason))return ['name'];
+  if(/Description/.test(reason))return ['description'];
+  if(error.code==='LPS_INVALID_COMMAND_ID')return ['id'];
+  if(error.code==='LPS_INVALID_EXECUTABLE')return ['executable','kind'];
+  if(error.code==='LPS_INVALID_PATH')return ['working-dir','allowed-dirs'];
+  if(error.code==='LPS_SHELL_INJECTION_REJECTED')return ['fixed-args','name'];
+  return [];
+ }
  function emitAudit({operationId,taskId,commandId,traceId=null,agentId=null,status,errorCode=null,durationMs=0,attributes={}}){
   try{
    audit({
@@ -200,7 +217,7 @@ export function createLpsGateway({
   const nonIdempotent=args['non-idempotent']==='yes'||args['non-idempotent']==='true';
   const reqId=args['operation-id']||opId;
   const gitRepo=validateWorkingDirectory(args['git-repo']);
-  let spec=localSpec,plan,workingDir,selected,authority=null,needsEnroll=false;
+  let spec=localSpec,plan,workingDir,selected,authority=null,needsEnroll=false,fullGeneration=null;
   const buildPlan=()=>{plan=resolveLpsExecutionPlan(spec,args.args,{workingDirectory:args['working-dir'],expectedRevision:args['command-revision']??null});workingDir=plan.working_directory;};
   await ctx.onPhase?.('LPS_AUTHORIZING');
   await ctx.onProgress?.({phase:'LPS_AUTHORIZING',tool:'lps',action:cmdId,state:'running'});
@@ -231,6 +248,9 @@ export function createLpsGateway({
   const devices=await client.listDevices({signal:ctx.signal});
   const catalog=await lookup(cmdId,ctx.signal);
   const entries=catalog?.entries||[];
+  const full=catalog?.full_authority;
+  const fullIds=new Set(full?.device_ids||[]);
+  const fullFor=id=>fullIds.has(id)?full?.generation:null;
   const scoped=args.device?entries.filter(e=>e.device_id===args.device):entries;
   const approved=scoped.filter(e=>e.permission!=='DENY'&&e.definition);
   if(approved.length){
@@ -238,16 +258,22 @@ export function createLpsGateway({
    if(!matching.length)throw lpsError('LPS_COMMAND_VERSION_MISMATCH','Local and account-authorized command definitions differ');
    if(!localSpec&&!args.device&&new Set(matching.map(e=>definitionIdentity(authoritySpec(e)))).size>1)
     throw lpsError('LPS_COMMAND_VERSION_MISMATCH','Different authorized command definitions; specify a target device');
-   selected=selectLpsDevice(devices.filter(d=>matching.some(e=>e.device_id===d.device_id)),{deviceId:args.device||null,nowMs:now()});
+   const candidates=devices.filter(d=>matching.some(e=>e.device_id===d.device_id));
+   const preferred=candidates.filter(d=>fullFor(d.device_id)||matching.some(e=>e.device_id===d.device_id&&e.permission==='AUTO'&&localSpec?.permission!=='QUERY'));
+   if(!args.device&&preferred.length){try{selected=selectLpsDevice(preferred,{nowMs:now()});}catch{/* fallback to eligible QUERY */}}
+   selected??=selectLpsDevice(candidates,{deviceId:args.device||null,nowMs:now()});
    authority=matching.find(e=>e.device_id===selected.device_id);
    spec=authoritySpec(authority);
   }else{
    if(scoped.some(e=>e.permission==='DENY'))throw lpsError('LPS_COMMAND_DENIED');
    // Explicit target selection may not borrow another physical device's authority.
-   if(args.device&&entries.length)throw lpsError('LPS_AUTHORITY_UNCONFIGURED','The selected device is not authorized for this command');
+   if(args.device&&entries.length&&!fullFor(args.device))throw lpsError('LPS_AUTHORITY_UNCONFIGURED','The selected device is not authorized for this command');
    if(!localSpec)throw lpsError('LPS_COMMAND_NOT_FOUND',`ROOT command "${cmdId}" is not registered or authorized on this account`);
-   selected=selectLpsDevice(devices,{deviceId:args.device||null,nowMs:now()});
-   if(!catalog||catalog.legacy_configured){
+   const fullCandidates=devices.filter(d=>fullFor(d.device_id)&&!entries.some(e=>e.device_id===d.device_id&&e.permission==='DENY'));
+   if(!args.device&&fullCandidates.length){try{selected=selectLpsDevice(fullCandidates,{nowMs:now()});}catch{/* fallback to explicit enrollment */}}
+   selected??=selectLpsDevice(devices,{deviceId:args.device||null,nowMs:now()});
+   if(entries.some(e=>e.device_id===selected.device_id&&e.permission==='DENY'))throw lpsError('LPS_COMMAND_DENIED');
+   if((!catalog||catalog.legacy_configured)&&!fullFor(selected.device_id)){
     authority=typeof client.readAuthority==='function'?await client.readAuthority({deviceId:selected.device_id,commandId:cmdId,signal:ctx.signal}):null;
     if(authority?.permission==='DENY')throw lpsError('LPS_COMMAND_DENIED');
     if(authority&&authority.revision!==spec.revision)throw lpsError('LPS_COMMAND_VERSION_MISMATCH');
@@ -259,15 +285,19 @@ export function createLpsGateway({
    }
   }
   buildPlan();assertLocalPolicy();
+  fullGeneration=needsEnroll||localSpec?.permission==='QUERY'||spec.permission==='QUERY'||authority?.permission==='QUERY'?fullFor(selected.device_id):null;
   if(needsEnroll){
-   await askQuery(selected.device_id,{enroll:true,deviceName:selected.name});
-   const saved=await client.saveAuthority({deviceId:selected.device_id,definition:validateLpsRootSpec(spec),commandRevision:spec.revision,permission:spec.permission,expectedGeneration:null,signal:ctx.signal});
-   if(!saved||saved.permission!==spec.permission||saved.revision!==spec.revision)throw lpsError('LPS_AUTHORITY_UNAVAILABLE');
+   if(!fullGeneration)await askQuery(selected.device_id,{enroll:true,deviceName:selected.name});
+   // Full mode does not permanently promote the underlying command to AUTO.
+   // On revocation, the newly enrolled definition falls back to QUERY.
+   const permission=fullGeneration?'QUERY':spec.permission;
+   const saved=await client.saveAuthority({deviceId:selected.device_id,definition:validateLpsRootSpec(spec),commandRevision:spec.revision,permission,expectedGeneration:null,fullGeneration,signal:ctx.signal});
+   if(!saved||saved.permission!==permission||saved.revision!==spec.revision)throw lpsError('LPS_AUTHORITY_UNAVAILABLE');
    authority={...saved,device_id:selected.device_id};
-  }else if(localSpec?.permission==='QUERY'||spec.permission==='QUERY'||authority?.permission==='QUERY'){
+  }else if(!fullGeneration&&(localSpec?.permission==='QUERY'||spec.permission==='QUERY'||authority?.permission==='QUERY')){
    await askQuery(selected.device_id,{deviceName:selected.name});
   }
-  if(authority?.permission==='QUERY'){
+  if(authority?.permission==='QUERY'&&!fullGeneration){
    if(!client.approveOperation)throw lpsError('LPS_AUTHORITY_UNAVAILABLE');
    await client.approveOperation({deviceId:selected.device_id,plan,operationId:reqId,signal:ctx.signal});
   }
@@ -307,6 +337,7 @@ export function createLpsGateway({
     traceId,
     agentId,
     nonIdempotent:authority?undefined:nonIdempotent,
+    fullGeneration:authority?fullGeneration:null,
     signal:ctx.signal,
    });}catch(error){
     if(error?.ackUnknown||!error?.code||ctx.signal?.aborted)throw unresolved();
@@ -444,23 +475,23 @@ export function createLpsGateway({
 
  return async function lpsApi(op,args={},ctx={}){
   if(op==='register'){
-   const entry=store.register({
+   let entry;try{entry=store.register({
     id:args.id,
     name:args.name,
     description:args.description,
     sourceCommand:args.source||null,
     executable:args.executable??null,
     executionKind:args.kind||args['execution-kind']||'executable',
-    fixedArgs:parseOptionalJson(args['fixed-args']),
-    argSchema:parseOptionalJson(args['arg-schema']),
+    fixedArgs:parseOptionalJson(args['fixed-args'],'LPS_INVALID_COMMAND','fixed-args'),
+    argSchema:parseOptionalJson(args['arg-schema'],'LPS_INVALID_COMMAND','arg-schema'),
     defaultWorkingDirectory:args['working-dir']??null,
-    allowedWorkingDirectories:parseOptionalJson(args['allowed-dirs'],'LPS_INVALID_PATH'),
+    allowedWorkingDirectories:parseOptionalJson(args['allowed-dirs'],'LPS_INVALID_PATH','allowed-dirs'),
     timeoutSec:args['timeout-sec']??null,
     resolveSourcePermission:ctx.resolveWpsPermission||null,
     registeredBy:ctx.agentSession||actorId||'owner',
-   });
+   });}catch(error){if(!error.diagnostic)error.diagnostic={reason_code:'LPS_REGISTRATION_VALIDATION',invalid_fields:registrationFields(error)};throw error;}
    onChange('commands');
-   return {registered:true,command:entry};
+   return {registered:true,command:entry,next_command:'wps direct system lps execute --id '+entry.id};
   }
   if(op==='unregister'){
    if(client?.revokeAuthorities)await client.revokeAuthorities({commandIds:[validateRootId(args.id)],signal:ctx.signal});
@@ -496,6 +527,7 @@ export function createLpsGateway({
    if(variantCount>1)return {command:{id,account_authorized:true,variant_count:variantCount,requires_device:true},authorized_devices:summarizeAuthorities(rows)};
    return {command:{...authoritySpec(available[0]),account_authorized:true},authorized_devices:summarizeAuthorities(rows)};
   }
+  if(op==='full-status')return client?.fullStatus?await client.fullStatus({signal:ctx.signal}):null;
   if(op==='status'){
    if(!client)return {available:false,reason:'LPS_UNAVAILABLE',devices:[]};
    const devices=await client.listDevices({signal:ctx.signal});

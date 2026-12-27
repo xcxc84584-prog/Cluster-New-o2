@@ -498,7 +498,7 @@ test('S6: PostgreSQL 16 migration 020 idempotency, AUTONOMOUS >16 agents, renew_
    await a.query(sql001);
    await a.query(sql001);
   });
-  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','024_lps_command_authority.sql']){
+  for(const p of ['002_google_audit.sql','003_management.sql','004_visitor_device.sql','005_agent_session.sql','006_mcp_oauth.sql','016_collab_runtime.sql','017_collab_storage.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','024_lps_command_authority.sql','025_lps_full_authority.sql']){
    const sql=fs.readFileSync(path.join(rootDir,'db',p),'utf8');
    await a.query(sql);
    await a.query(sql);

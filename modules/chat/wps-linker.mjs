@@ -34,7 +34,7 @@ export function toolFailure(error,descriptor=null){
   ...(sanitizeStreamDiagnostic(error)||{}),
  }:{};
  const safeArgDiag=error?.diagnostic&&typeof error.diagnostic==='object'?error.diagnostic:null;
- const cliDiag=(code==='MODE_NOT_IMPLEMENTED'||code==='UNKNOWN_COMMAND'||code==='INVALID_ARGUMENT'||code==='PLUGIN_INVALID_ARGUMENTS')&&safeArgDiag?{
+ const cliDiag=(code==='MODE_NOT_IMPLEMENTED'||code==='UNKNOWN_COMMAND'||code==='INVALID_ARGUMENT'||code==='PLUGIN_INVALID_ARGUMENTS'||code.startsWith('LPS_'))&&safeArgDiag?{
   ...(typeof safeArgDiag.command_path==='string'?{command_path:safeArgDiag.command_path.slice(0,96)}:{}),
   ...(typeof safeArgDiag.command==='string'&&!spec?{command:safeArgDiag.command.slice(0,96)}:{}),
   ...(safeArgDiag.schema_version!==undefined?{schema_version:safeArgDiag.schema_version}:{}),

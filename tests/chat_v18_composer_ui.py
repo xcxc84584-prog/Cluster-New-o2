@@ -390,6 +390,16 @@ def main():
             }""")
             assert bar_check["wrapTextEqualsPct"] and bar_check["pctMatches"], bar_check
             assert bar_check["pctNum"] <= 99 and bar_check["starlight"] == "running", bar_check
+            for width in (375,768,1280,1920):
+                page.set_viewport_size({"width":width,"height":800})
+                fit=f.locator("#composerRim").evaluate("""async svg=>{
+                  await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+                  const card=document.getElementById('composerCard').getBoundingClientRect();
+                  const line=svg.querySelector('.rim-comet').getBoundingClientRect();
+                  return {left:Math.abs(line.left-card.left),top:Math.abs(line.top-card.top),right:Math.abs(line.right-card.right),bottom:Math.abs(line.bottom-card.bottom)};
+                }""")
+                assert max(fit.values())<=2, (width,fit)
+            page.set_viewport_size({"width":375,"height":667})
 
             # Typing immediately switches Stop -> Send (live inject).
             f.locator("#msg").fill("Additional live requirement")

@@ -17,8 +17,19 @@ export function lpsStore(query){
  const tasks='cluster_o2_lps.tasks';
  const authorities='cluster_o2_lps.command_authorities';
  const approvals='cluster_o2_lps.command_approvals';
+ const full='cluster_o2_lps.full_authorities';
  const first=async(sql,params)=>(await query(sql,params))[0]||null;
  return {
+  getFullAuthority(actorId){
+   return first(`SELECT f.generation,ARRAY(SELECT d.id FROM ${devices} d WHERE d.actor_id=f.actor_id AND d.id=ANY(f.device_ids) AND d.bound_at IS NOT NULL AND d.revoked_at IS NULL ORDER BY d.id) AS device_ids FROM ${full} f WHERE f.actor_id=$1`,[actorId]);
+  },
+  setFullAuthority({actorId,generation,expectedGeneration,deviceIds}){
+   return first(`INSERT INTO ${full} AS f(actor_id,generation,device_ids)
+     SELECT $1,$2,$3::uuid[] WHERE (SELECT count(*) FROM ${devices} d WHERE d.actor_id=$1 AND d.id=ANY($3::uuid[]) AND d.bound_at IS NOT NULL AND d.revoked_at IS NULL)=cardinality($3::uuid[])
+     AND ($4::uuid IS NULL OR EXISTS(SELECT 1 FROM ${full} x WHERE x.actor_id=$1))
+     ON CONFLICT(actor_id) DO UPDATE SET generation=excluded.generation,device_ids=excluded.device_ids,updated_at=now()
+     WHERE f.generation=$4::uuid RETURNING generation,device_ids`,[actorId,generation,deviceIds,expectedGeneration]);
+  },
   getCommandAuthority(actorId,deviceId,commandId){
    return first(`SELECT generation,revision,permission,definition_cipher FROM ${authorities} WHERE actor_id=$1 AND device_id=$2 AND command_id=$3`,[actorId,deviceId,commandId]);
   },

@@ -17,3 +17,26 @@ The management endpoint requires the existing same-origin authenticated browser 
 Existing queued/claimed tasks should drain or reconcile before switching Worker versions. A claimed plan is checked against the current authority generation before release; a command already handed to a daemon cannot be retroactively unexecuted. The daemon's independent device revocation, expiry and cancellation still apply. A browser that closes after a task is accepted does not cancel daemon execution. Complete cloud AI Agent continuation, local IPC/direct transport, and production execution on the user's actual Windows device are separate requirements; CI fixtures do not establish these.
 
 Only the owner can approve existing definitions; if there is no active paired device or no saved command, no migration can manufacture authorization. After deployment, authorize a command on one paired execution device. Other authenticated browsers of the same account can discover and use the durable grant without copying local registration or granting a different physical device authority. The relay selects eligible authorized devices; an explicitly selected unapproved device is rejected. Local DENY and conflicting command definitions remain fenced. The account-scoped catalog returns metadata; lookup returns the approved definition. First execution without any grant requests explicit owner consent, not automatic privilege escalation. No additional SQL is required for cross-device discovery. No Cloudflare secret changes are necessary.
+
+## Optional full authority for paired Windows devices
+
+Apply `db/025_lps_full_authority.sql` to DB00 before upgrading. This new table
+starts empty; no old browser setting silently grants native execution.
+The LPS device Settings row enables/revokes full authority for an explicitly
+named existing paired PC, and the global full-permission switch can explicitly
+authorize the displayed current paired PCs. The cloud record is account-scoped,
+so another authenticated browser can use it without copying local preferences.
+Only selected paired devices qualify; newly paired devices require explicit
+authorization. Ordinary DENY and command-definition validation remain enforced.
+A newly auto-enrolled command retains QUERY rather than a permanent AUTO grant.
+The current full generation is enforced at relay admission and daemon claim;
+revocation prevents release of queued work and restores QUERY for later calls.
+Already released Windows processes cannot be retroactively unexecuted.
+
+Registration workflow:
+```text
+wps direct system lps register --id list-d --executable powershell.exe --kind executable --fixed-args '["-NoProfile","-Command","Get-ChildItem -LiteralPath D:/ | Select-Object -First 5"]'
+wps direct system lps execute --id list-d
+```
+Only run execute after successful register. Preserve literal JSON escaping,
+especially Windows backslashes; fix the reported invalid fields before retry.
