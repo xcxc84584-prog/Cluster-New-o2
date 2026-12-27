@@ -3,6 +3,7 @@
 // on Cloudflare SDK, Durable Objects bindings, Workflows, or Google Cloud Run HTTP.
 
 import { SUBMISSION_STATES } from '../../../modules/chat/ai-error-contract.mjs';
+import { providerEvidenceFor } from '../observations.mjs';
 
 export function createCloudflareAgentsRuntimeAdapter(env = {}) {
   const binding = env.CHAT_TASK_AGENT || null;
@@ -25,16 +26,18 @@ export function createCloudflareAgentsRuntimeAdapter(env = {}) {
     async dispatch({ actorId, taskId, roomId, signal }) {
       if (!enabled) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE' });
       const stub = binding.get(binding.idFromName(`${actorId}:${taskId}`));
-      const res = await stub.fetch('https://chat-task-agent.internal/dispatch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ actorId, taskId, roomId }),
-        signal,
+      return providerEvidenceFor(env).observe('cloudflare.agents_runtime','passive',signal,async()=>{
+        const res = await stub.fetch('https://chat-task-agent.internal/dispatch', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ actorId, taskId, roomId }),
+          signal,
+        });
+        if (!res.ok) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE', status: res.status });
+        const result=await res.json();
+        if(result?.accepted!==true||result.taskId!==taskId)throw Object.assign(Error('RUNTIME_DISPATCH_UNVERIFIED'),{code:'RUNTIME_DISPATCH_UNVERIFIED'});
+        return result;
       });
-      if (!res.ok) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE', status: res.status });
-      const result=await res.json();
-      if(result?.accepted!==true||result.taskId!==taskId)throw Object.assign(Error('RUNTIME_DISPATCH_UNVERIFIED'),{code:'RUNTIME_DISPATCH_UNVERIFIED'});
-      return result;
     },
     async cancel({ actorId, taskId, signal }) {
       if (!enabled) return { ok: false, code: 'RUNTIME_UNAVAILABLE' };
@@ -79,24 +82,30 @@ export function createGoogleCloudRunRuntimeAdapter(env = {}, { fetcher = globalT
     async health(signal) {
       if (!enabled) return { status: 'UNCONFIGURED', runtimeId: 'google-cloud-run' };
       try {
-        const res = await fetcher(`${rawUrl}/health`, { method: 'GET', headers: authHeaders(), signal });
-        return { status: res.ok ? 'HEALTHY' : 'DEGRADED', runtimeId: 'google-cloud-run' };
-      } catch {
-        return { status: 'UNAVAILABLE', runtimeId: 'google-cloud-run' };
+        await providerEvidenceFor(env).observe('google.cloud_run_health','probe',signal,async()=>{
+          const res = await fetcher(`${rawUrl}/health`, { method: 'GET', headers: authHeaders(), signal, redirect:'manual' });
+          if(res.body)await res.body.cancel().catch(()=>{});
+          if(!res.ok)throw Object.assign(Error('RUNTIME_HEALTH_REJECTED'),{status:res.status});
+        });
+        return { status: 'HEALTHY', runtimeId: 'google-cloud-run' };
+      } catch(error) {
+        return { status: error?.status?'DEGRADED':'UNAVAILABLE', runtimeId: 'google-cloud-run' };
       }
     },
     async dispatch({ actorId, taskId, roomId, signal }) {
       if (!enabled) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE' });
-      const res = await fetcher(`${rawUrl}/runtime/v1/dispatch`, {
-        method: 'POST',
-        headers: authHeaders(),
-        body: JSON.stringify({ actorId, taskId, roomId }),
-        signal,
+      return providerEvidenceFor(env).observe('google.cloud_run_runtime','passive',signal,async()=>{
+        const res = await fetcher(`${rawUrl}/runtime/v1/dispatch`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({ actorId, taskId, roomId }),
+          signal,
+        });
+        if (!res.ok) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE', status: res.status });
+        const result=await res.json();
+        if(result?.accepted!==true||result.taskId!==taskId)throw Object.assign(Error('RUNTIME_DISPATCH_UNVERIFIED'),{code:'RUNTIME_DISPATCH_UNVERIFIED'});
+        return result;
       });
-      if (!res.ok) throw Object.assign(Error('RUNTIME_UNAVAILABLE'), { code: 'RUNTIME_UNAVAILABLE', status: res.status });
-      const result=await res.json();
-      if(result?.accepted!==true||result.taskId!==taskId)throw Object.assign(Error('RUNTIME_DISPATCH_UNVERIFIED'),{code:'RUNTIME_DISPATCH_UNVERIFIED'});
-      return result;
     },
     async cancel({ actorId, taskId, signal }) {
       if (!enabled) return { ok: false, code: 'RUNTIME_UNAVAILABLE' };

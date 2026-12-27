@@ -7,6 +7,10 @@ export function probeBudget(env) {
   const value=Number(raw);
   return Number.isSafeInteger(value)&&value>0&&value<=PROBE_SAFETY.maxBudgetMs?value:null;
 }
+export function dataOperationBudget(env) {
+  const value=Number(env.DATABASE_PLUGIN_OPERATION_BUDGET_MS);
+  return Number.isSafeInteger(value)&&value>0&&value<=2147483647?value:null;
+}
 export function adaptiveDeadline(samples, ceiling) {
   const values=samples.filter(s=>s.ok).map(s=>s.durationMs).sort((a,b)=>a-b);
   // No confident estimate yet: probe against the deployment safety budget.

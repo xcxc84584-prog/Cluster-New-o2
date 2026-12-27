@@ -24,6 +24,13 @@ const strings={
   state:['狀態與索引','State & index','État et index','状態・索引','Estado e índice','स्थिति और इंडेक्स'],
   charts:['圖表','Charts','Graphiques','グラフ','Gráficos','चार्ट'],
   stateless:['無狀態集群','Stateless cluster','Cluster sans état','ステートレス','Sin estado','स्टेटलेस'],
+  stateful:['有狀態資料庫','Stateful database','Base de données avec état','状態データベース','Base de datos con estado','स्थितियुक्त डेटाबेस'],
+  legacySchema:['舊版資料庫適用既有契約','Legacy database uses its existing contract','Contrat existant pour la base historique','従来の契約を使用','Contrato existente de la base heredada','पुराने डेटाबेस का मौजूदा अनुबंध'],
+  stale:['觀測已過期','Stale observation','Observation périmée','観測期限切れ','Observación caducada','पुराना अवलोकन'],
+  passiveEstimate:['業務請求 · 本 Worker · JSON 位元組估算','Business requests · this Worker · estimated JSON bytes','Requêtes métier · ce Worker · octets JSON estimés','業務要求・この Worker・JSON バイト推定','Solicitudes de negocio · este Worker · bytes JSON estimados','व्यावसायिक अनुरोध · यह Worker · अनुमानित JSON बाइट'],
+  observedInput:['估算輸入','Estimated input','Entrée estimée','推定入力','Entrada estimada','अनुमानित इनपुट'],
+  observedOutput:['估算輸出','Estimated output','Sortie estimée','推定出力','Salida estimada','अनुमानित आउटपुट'],
+  storageMeasured:['資料庫實測存儲量','Measured database size','Taille mesurée de la base','データベース実測サイズ','Tamaño medido de la base','डेटाबेस का मापा आकार'],
   'state-index':['有狀態、快取、索引集群','State, cache & index cluster','Cluster état, cache et index','状態・キャッシュ・索引クラスター','Clúster de estado, caché e índice','स्थिति, कैश और इंडेक्स क्लस्टर'],
   'backup':['備份','Backup','Sauvegarde','バックアップ','Copia','बैकअप'],
   missing:['未配置','Not configured','Non configuré','未設定','Sin configurar','कॉन्फ़िगर नहीं'],
@@ -135,10 +142,10 @@ const tabsOrder=['clusters','scheduling','state','backup','charts'];
 const lifecycleLabels={REGISTERED:'lifetimeRegistered',VALIDATING:'lifetimeValidating',READY:'lifetimeReady',DRAINING:'lifetimeDraining',DISABLED:'lifetimeDisabled'};
 const backupKinds={full:'backupFull',incremental:'backupIncremental',differential:'backupDifferential'};
 const countMetrics=new Set(['requests','errors','unknown','roundTrips']);
-const schemaLabel=seen=>({verified:'schemaVerified',mismatch:'schemaMismatch',unavailable:'schemaUnavailable'})[seen?.schemaStatus]||'schema';
+const schemaLabel=seen=>({verified:'schemaVerified',mismatch:'schemaMismatch',unavailable:'schemaUnavailable','not-applicable':'legacySchema'})[seen?.schemaStatus]||'schema';
 export function mountDatabaseManagement(root,{request,language}){
   let active='clusters',overview=null,observations=new Map(),controller=null,epoch=0,disposed=false,busy=false,message='',chartResult=null,registryResult=null;
-  let inventoryWarning=false,backupResult=null,search='';
+  let inventoryWarning=false,backupResult=null,search='',probeIntent=null;
   const scrollByTab=new Map(),expanded=new Set(['DB01']);
   const chart={metric:'latency',module:'health',cluster:'all',node:'all',range:'86400000',from:localDate(Date.now()-86400000),to:localDate(Date.now()),type:'line'};
   const tr=k=>strings[k]?.[language()]||k;
@@ -150,7 +157,7 @@ export function mountDatabaseManagement(root,{request,language}){
     while(amount>=1024&&unit<units.length-1){amount/=1024;unit++;}
     return format(amount)+' '+units[unit];
   }
-  const metricLabel=(k,module=chart.module)=>tr(module==='execution'&&['latency','requests','errors'].includes(k)?'execution'+k[0].toUpperCase()+k.slice(1):({timeout:'timeoutMetric',unknown:'unknownResults'})[k]||k);
+  const metricLabel=(k,module=chart.module)=>tr(module==='execution'&&['latency','requests','errors'].includes(k)?'execution'+k[0].toUpperCase()+k.slice(1):({timeout:'timeoutMetric',unknown:'unknownResults',storageBytes:'storageMeasured'})[k]||k);
   const inventory=()=> (overview?.clusters||[]).map(cluster=>({...cluster,nodes:[...cluster.nodes,...(registryResult?.candidates||[])
     .filter(candidate=>candidate.cluster===cluster.id).map(candidate=>({...candidate,id:candidate.node,candidate:true}))]}));
   const cardHead=(title)=>{const head=el('div','db-cardhead');head.append(el('h2','',title));return head;};
@@ -166,7 +173,14 @@ export function mountDatabaseManagement(root,{request,language}){
     const wrapper=el('label','db-field');wrapper.append(el('span','',tr(label)));
     const s=el('select');s.dataset.dbFocus=label;for(const [key,text] of options)s.add(new Option(text,key));s.value=value;s.onchange=()=>change(s.value);wrapper.append(s);return wrapper;
   }
-  function nodeStatus(node){return node.configuration!=='configured'?node.configuration:(observations.get(node.id)?.health||'unknown');}
+  function nodeStatus(node){
+    if(node.configuration!=='configured')return node.configuration;
+    const seen=observations.get(node.id);
+    const passive=node.passive;
+    if(passive?.successRate===1&&Date.now()-passive.lastObservedAt<=60000&&passive.lastObservedAt>(seen?.observedAt??0))return 'healthy';
+    if(seen&&!seen.stale)return seen.health;
+    return 'unknown';
+  }
   function nodeColor(node){const status=nodeStatus(node);return ['healthy','unknown','timeout','unavailable','missing','invalid','conflict'].includes(status)?status:'unknown';}
   async function run(op,body,apply,load=(signal)=>request('management-'+op,body,signal)){
     controller?.abort();const c=controller=new AbortController(),id=++epoch;busy=true;message='';render();
@@ -183,12 +197,29 @@ export function mountDatabaseManagement(root,{request,language}){
     registryResult=value;
   }
   const refresh=()=>run('overview',{},({value,registry})=>{
-    overview=value;inventoryWarning=registry.status==='rejected';if(!inventoryWarning)setRegistry(registry.value);
+    overview=value;
+    for(const cluster of value.clusters||[])for(const node of cluster.nodes||[])if(node.probe)applyObservation(node.probe);
+    inventoryWarning=registry.status==='rejected';if(!inventoryWarning)setRegistry(registry.value);
   },async signal=>{
     const [summary,registry]=await Promise.allSettled([request('management-overview',{},signal),request('management-registry',{},signal)]);
     if(summary.status==='rejected')throw summary.reason;
     return {value:summary.value,registry};
   });
+  function applyObservation(sample){
+    if(sample.observedAt>=(observations.get(sample.id)?.observedAt??0))observations.set(sample.id,sample);
+  }
+  async function checkOnLoad(){
+    await refresh();
+    if(disposed||!overview)return;
+    const c=probeIntent=new AbortController();
+    try{
+      const evidence=await request('management-probe-intent',{},c.signal);
+      if(!disposed){
+        for(const row of evidence.items||[])applyObservation(row);
+        render();
+      }
+    }catch{/* Keep rendered data available when an optional probe fails. */}
+  }
   const refreshBackup=()=>run('backups',{},value=>backupResult=value);
   function chartQuery(){
     const to=chart.range==='custom'?Date.parse(chart.to):Date.now();
@@ -229,6 +260,7 @@ export function mountDatabaseManagement(root,{request,language}){
     const points=(chartResult?.points||[]).filter(point=>Number.isFinite(point.at)&&Number.isFinite(point.value)&&point.value>=0);
     if(!points.length){card.append(el('p','db-empty',tr(busy?'loading':'empty')));body.append(card);return;}
     const unit=chartResult.unit==='ms'?' ms':'';
+    const formatPoint=value=>chartResult.unit==='bytes'?formatBytes(value):format(value)+unit;
     const summary=points.reduce((sum,point)=>sum+point.value,0);
     const maximum=Math.max(...points.map(p=>p.value));
     const counter=countMetrics.has(chart.metric);
@@ -245,7 +277,7 @@ export function mountDatabaseManagement(root,{request,language}){
       for(const point of series){const bw=Math.min(18,(w-left-right)/Math.max(1,points.length,ids.length)*.65);
         const barX=Math.min(w-right-bw,Math.max(left,x(point.at)-bw/2+(i-(ids.length-1)/2)*bw));
         const mark=chart.type==='bar'?svg('rect',{x:barX,y:y(point.value),width:bw,height:Math.max(1,h-bottom-y(point.value)),fill:color}):svg('circle',{cx:x(point.at),cy:y(point.value),r:3,fill:color});
-        const title=svg('title',{});title.textContent=id+' · '+date(point.at)+' · '+format(point.value)+unit;mark.append(title);graph.append(mark);}
+        const title=svg('title',{});title.textContent=id+' · '+date(point.at)+' · '+formatPoint(point.value);mark.append(title);graph.append(mark);}
     });
     const shortTime=new Intl.DateTimeFormat(document.documentElement.lang,end-start>=86400000?{month:'numeric',day:'numeric'}:{hour:'2-digit',minute:'2-digit'});
     for(const [at,xx,anchor] of start===end?[[start,x(start),'middle']]:[[start,left,'start'],[end,w-right,'end']]){const t=svg('text',{x:xx,y:h-10,'text-anchor':anchor,fill:'var(--muted)','font-size':13});t.textContent=shortTime.format(at);graph.append(t);}
@@ -296,7 +328,7 @@ export function mountDatabaseManagement(root,{request,language}){
     const status=el('div','db-status',message?tr(message):busy?tr('loading'):'');status.setAttribute('role','status');status.hidden=!status.textContent;
     const body=el('div','db-scroll');body.id='database-panel';body.tabIndex=0;body.setAttribute('role','tabpanel');body.setAttribute('aria-labelledby','database-tab-'+active);
     const clusters=inventory(),nodes=clusters.flatMap(c=>c.nodes);
-    const unverified=nodes.filter(node=>node.configuration==='configured'&&node.lifecycle!=='DISABLED'&&!observations.get(node.id)?.schemaVerified).length;
+    const unverified=nodes.filter(node=>!node.legacy&&node.configuration==='configured'&&node.lifecycle!=='DISABLED'&&!observations.get(node.id)?.schemaVerified).length;
     const runtime=overview?.execution?.runtime;
     const overviewMetrics=figures([['clusters',overview?format(clusters.length):'—'],['unverifiedNodes',overview&&!inventoryWarning?format(unverified):'—'],['pendingBatches',runtime?format(runtime.queueDepth):'—']],true);
     overviewMetrics.classList.add('db-overview');
@@ -323,10 +355,20 @@ export function mountDatabaseManagement(root,{request,language}){
           const state=el('div','db-node-state');const dot=el('i','db-led');dot.style.background='var(--db-'+nodeColor(node)+')';state.append(dot,el('span','',tr(nodeStatus(node))));
           id.append(el('span','db-badge',tr(node.candidate?lifecycleLabels[node.lifecycle]:'primary')));
           const seen=observations.get(node.id);if(seen?.observedAt){
-            state.append(el('small','',date(seen.observedAt)));
+            state.append(el('small','',date(seen.observedAt)+(seen.stale?' · '+tr('stale'):'')));
           }
           state.append(el('small','',tr(schemaLabel(seen))));
-          const b=button('probe',()=>run('probe',{node:node.id},value=>observations.set(node.id,value)),'probe');b.dataset.dbFocus=node.id;b.disabled=busy||node.configuration!=='configured'||node.candidate&&['REGISTERED','DISABLED'].includes(node.lifecycle);
+          const b=button('probe',()=>run('probe',{node:node.id},applyObservation),'probe');b.dataset.dbFocus=node.id;b.disabled=busy||node.configuration!=='configured'||node.candidate&&['REGISTERED','DISABLED'].includes(node.lifecycle);
+          if(seen?.storage)state.append(el('small','',tr('storageMeasured')+' '+formatBytes(seen.storage.bytes)+' · '+date(seen.storage.at)));
+          if(node.passive){
+            const summary=node.passive;
+            const amount=item=>item.bytes===null?'—':formatBytes(item.bytes)+' ('+format(item.samples)+'/'+format(summary.sampleCount)+')';
+            state.append(el('small','',tr('passiveEstimate')),figures([
+              ['observedInput',amount(summary.input)],['observedOutput',amount(summary.output)],
+              ['p95',format(summary.p95Ms)+' ms'],['requests',format(summary.sampleCount)],
+              ['errors',format(summary.errors)]
+            ]));
+          }
           row.append(id,state,b);list.append(row);
         }details.append(list);card.append(details);body.append(card);
       }
@@ -337,7 +379,7 @@ export function mountDatabaseManagement(root,{request,language}){
       card.append(figures([['queueDepth',runtime?format(runtime.queueDepth):'—'],['runningCount',runtime?format(runtime.activeInflight):'—'],['p95',profile?.sampleCount&&profile.p95Ms!=null?format(profile.p95Ms)+' ms':'—'],['budget',overview?.probeBudgetMs==null?'—':format(overview.probeBudgetMs)+' ms']]));
       const routes=el('div','db-route-table');routes.append(el('h2','',tr('routeRules')));
       const table=el('table'),thead=el('thead'),th=el('tr');th.append(el('th','',tr('type')),el('th','',tr('cluster')));thead.append(th);table.append(thead);
-      const tbody=el('tbody');for(const [label,cluster] of [['generalData','DB01'],['stateCacheIndex','DB02'],['backup','DB03']]){const row=el('tr');row.append(el('td','',tr(label)),el('td','',cluster));tbody.append(row);}table.append(tbody);routes.append(table);card.append(routes);body.append(card);
+      const tbody=el('tbody');for(const [label,cluster] of [['generalData','DB01'],['state','DB00'],['stateCacheIndex','DB02'],['backup','DB03']]){const row=el('tr');row.append(el('td','',tr(label)),el('td','',cluster));tbody.append(row);}table.append(tbody);routes.append(table);card.append(routes);body.append(card);
       const registry=el('section','db-card'),head=cardHead(tr('registry'));
       head.append(el('span','muted',tr('registryVersion')+' · '+(registryResult?.registryVersion??'—')));
       const read=button('refresh',()=>{void run('registry',{},value=>{setRegistry(value);inventoryWarning=false;});},'refresh');read.disabled=busy;read.style.marginInlineStart='auto';head.append(read);registry.append(head);
@@ -363,6 +405,6 @@ export function mountDatabaseManagement(root,{request,language}){
       next?.focus({preventScroll:true});if(next&&caret)next.setSelectionRange(...caret);
     }
   }
-  render();void refresh();
-  return {render,dispose(){disposed=true;++epoch;controller?.abort();observations.clear();chartResult=null;registryResult=null;root.replaceChildren();}};
+  render();void checkOnLoad();
+  return {render,dispose(){disposed=true;++epoch;controller?.abort();probeIntent?.abort();observations.clear();chartResult=null;registryResult=null;root.replaceChildren();}};
 }

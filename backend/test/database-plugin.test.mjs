@@ -23,9 +23,10 @@ test('deny by default, attach lazily, exact role routing and safe public status'
  assert.equal(plugin.start(),'started');assert.equal(plugin.start(),'started');
  await assert.rejects(plugin.execute('overview',{}),{code:'DB_PLUGIN_DENIED'});
  const overview=await plugin.execute('overview',{},admin);
- assert.equal(calls.length,0);assert.equal(overview.clusters.length,3);
+ assert.equal(calls.length,0);assert.equal(overview.clusters.length,4);
+ assert.equal(overview.clusters.find(cluster=>cluster.id==='DB00').role,'stateful');
  assert(overview.clusters.every(c=>c.nodes[0].health==='unknown'&&!c.nodes[0].schemaVerified));
- for(const body of [{node:'DB00-01'},{node:'DB01-01',sql:'SELECT 1'},{node:42}])
+ for(const body of [{node:'DB00-02'},{node:'DB01-01',sql:'SELECT 1'},{node:42}])
    await assert.rejects(plugin.execute('probe',body,admin),{code:'DB_PLUGIN_INVALID'});
  await assert.rejects(plugin.execute('constructor',{},admin),{code:'DB_PLUGIN_INVALID'});
  const result=await plugin.execute('probe',{node:'DB02-01'},admin);
@@ -107,4 +108,35 @@ test('schema verification requires the exact deployment identity, cluster, node 
  assert.equal(candidateProbes,2);
  assert(!JSON.stringify(registry).includes(id));await assert.rejects(plugin.execute('registry',{sql:'UPDATE'},admin),{code:'DB_PLUGIN_INVALID'});
  await assert.rejects(plugin.execute('registry',{}),{code:'DB_PLUGIN_DENIED'});
+});
+
+test('DB00 probe intent coalesces concurrent loads and stores size on manual request only',async()=>{
+ let now=1000,contacts=0,sizes=0,finishProbe;
+ const env=configured();
+ const instance=createDatabasePlugin(env,{now:()=>now,adapter:()=>({
+  async health(){contacts++;if(contacts===1)await new Promise(resolve=>{finishProbe=resolve});},
+  async storage(){sizes++;return '16384';},
+  async identity(){throw Error('Legacy DB00 must not request a plugin identity');},
+ })});
+ instance.start();
+ const pending=instance.execute('probe-intent',{},admin);
+ assert.equal(contacts,1);
+ const coalesced=await instance.execute('probe-intent',{},admin);
+ assert.deepEqual(coalesced,{scope:'isolate',probed:null,items:[]});
+ finishProbe();
+ const result=await pending;
+ assert.equal(result.probed,'DB00-01');
+ assert.equal(result.items[0].id,'DB00-01');
+ assert.equal(result.items[0].schemaStatus,'not-applicable');
+ assert.equal(result.items[0].health,'healthy');
+ assert.equal(sizes,0);
+ await instance.execute('probe-intent',{},admin);
+ assert.equal(contacts,1);
+ now=2000;
+ await instance.execute('probe',{node:'DB00-01'},admin);
+ const cached=await instance.execute('overview',{},admin);
+ assert.equal(cached.clusters[0].nodes[0].probe.storage.bytes,'16384');
+ const series=await instance.execute('metrics',{module:'health',metric:'storageBytes',cluster:'DB00',node:'DB00-01',from:0,to:3000},admin);
+ assert.deepEqual(series.points,[{node:'DB00-01',at:2000,value:16384}]);
+ assert.equal(series.unit,'bytes');
 });

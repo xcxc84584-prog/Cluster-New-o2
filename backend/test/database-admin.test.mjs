@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {makeWorker} from '../src/index.mjs';
 import {packRows} from '../src/plugins/database-admin-api.mjs';
+import {createDatabasePlugin} from '../src/plugins/database/index.mjs';
 const origin='https://worker.test',password='fixture-admin-password-only';
 const env={O2_ENABLED:'1',O2_ORIGIN:origin,O2_FLOW_KEY:'a1'.repeat(32),O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',O2_DATABASE_URL:'postgresql://fake:fixture@ep-example.neon.tech/test',DATABASE_PASSWORD:password,ASSETS:{fetch:async r=>new Response(new URL(r.url).pathname)}};
 function makeFixture(){
@@ -11,7 +12,11 @@ function makeFixture(){
   valid:async h=>sessions.has(h),revoke:async h=>sessions.delete(h),
   page:async(h,p)=>{if(!sessions.has(h))throw Object.assign(Error(),{code:'28000'});calls.push(p);return {rows:[],scanMore:false,scanHead:null,scanTail:null}},
   summary:async h=>{if(!sessions.has(h))throw Object.assign(Error(),{code:'28000'});summaries.push(h);return {total:0,bins:[]}}
- },recordSystemEvent:async e=>events.push(e),session:async()=>null}));
+ },recordSystemEvent:async e=>events.push(e),session:async()=>null}),undefined,testEnv=>{
+  const plugin=createDatabasePlugin(testEnv,{adapter:()=>({health:async()=>{}})});
+  plugin.start();
+  return plugin;
+ });
  const call=(op,body={},cookie='',overrides={})=>worker.fetch(new Request(origin+'/api/v1/database/'+op,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json',...overrides.headers},body:JSON.stringify(body)}),{...env,...overrides.env});
  return {worker,call,events,sessions,calls,summaries};
 }
@@ -73,17 +78,26 @@ test('only identical authenticated summary queries coalesce, refresh bypasses ca
 });
 
 test('database management is behind existing admin session and returns no credentials or fake health',async()=>{
- const {call}=makeFixture();
+ const {call,events}=makeFixture();
  const testEnv={DATABASE_URL_2:'postgresql://fixture:secret-only@ep-two.neon.tech/test'};
  assert.equal((await call('management-overview',{},'',{env:testEnv})).status,401);
+ assert.equal((await call('management-probe-intent',{},'',{env:testEnv})).status,401);
+ assert.equal((await call('provider-probe-intent',{},'',{env:testEnv})).status,401);
  assert.equal((await call('management-backups')).status,401);
  const login=await call('login',{password}),cookie=login.headers.get('Set-Cookie').split(';')[0];
  const response=await call('management-overview',{},cookie,{env:testEnv});
  assert.equal(response.status,200);
  const text=await response.text(), nodes=JSON.parse(text).output.clusters.flatMap(c=>c.nodes);
- assert.deepEqual(nodes.map(n=>n.configuration),['configured','missing','missing']);
+ assert.deepEqual(nodes.map(n=>n.configuration),['configured','configured','missing','missing']);
+ assert.equal(nodes[0].id,'DB00-01');assert.equal(nodes[0].role,'stateful');
  assert(nodes.every(n=>n.health==='unknown'));assert(!text.includes('secret-only'));
- assert.equal((await call('management-probe',{node:'DB00-01'},cookie,{env:testEnv})).status,400);
+ assert.equal((await call('management-probe',{node:'DB00-01'},cookie,{env:testEnv})).status,200);
+ const audit=events.find(event=>event.event_type==='DATABASE_PROBE');
+ assert.equal(audit.task_id,'database.probe.DB00-01');
+ assert.equal(audit.attributes.observation_source,'probe');
+ assert.match(audit.trace_id,/^[0-9a-f-]{36}$/);
+ assert(!JSON.stringify(audit).includes('neon.tech'));
+ assert.equal((await call('management-probe',{node:'DB00-02'},cookie,{env:testEnv})).status,400);
  assert.equal((await call('management-probe',{node:'DB02-01'},cookie,{env:testEnv})).status,200);
  assert.equal((await call('management-overview',{},cookie,{headers:{Origin:'https://foreign.test'}})).status,403);
  assert.equal((await call('management-backups',{},cookie,{headers:{Origin:'https://foreign.test'}})).status,403);

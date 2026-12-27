@@ -532,7 +532,7 @@ test('S5: /database catalogs register OpenAI/Cloudflare/Google without duplicate
   ensureChatAdminCatalogs(fakeEnv, catalogs); // idempotent second call
   const providers = catalogs.providers.listProviders();
   const ids = providers.map(p => p.id);
-  assert.deepEqual(ids.sort(), ['browser-native', 'cloudflare', 'cluster-db-gateway', 'google', 'openai', 'windows-native']);
+  assert.deepEqual(ids.sort(), ['anthropic', 'browser-native', 'cloudflare', 'cluster-db-gateway', 'google', 'openai', 'windows-native']);
   assert.equal(ids.includes('neon'), false);
   assert.equal(catalogs.providers.getService('cluster.lps_relay').status,'UNCONFIGURED');
   assert.equal(catalogs.providers.getService('cluster.lps_relay').metadata.authority,'OWNER_STORE_UNVERIFIED');
@@ -564,6 +564,7 @@ test('S5: /database catalogs register OpenAI/Cloudflare/Google without duplicate
   assert.equal(cfg1.maxActiveTasks, 1);
 
   recordChatProviderObservation(fakeEnv, { serviceId: 'openai.responses', ok: true, latencyMs: 42.5, catalogs });
+  assert.equal(catalogs.providers.getProvider('openai').status, 'UNKNOWN');
   assert.equal(catalogs.providers.getService('openai.responses').status, 'HEALTHY');
   assert.equal(catalogs.providers.getService('openai.responses').metrics.find(m => m.id === 'latency_ms').value, 42.5);
 });

@@ -25,6 +25,7 @@ import {createPluginGateway} from '../../modules/plugin-core/gateway.mjs';
 import {createWorkerNativeWebProviders} from '../../modules/chat/plugin-host.mjs';
 import {confirmedToolFailure,toolFailure} from '../../modules/chat/wps-linker.mjs';
 import {chatRoute as rawChatRoute} from '../src/plugins/chat-api.mjs';
+import {providerEvidenceFor} from '../src/observations.mjs';
 
 const makeDb=(actor,{used=0,events=[]}={})=>({
  session:async()=>actor,
@@ -458,6 +459,7 @@ test('PR-04: Worker /api/v1/chat supports inline native web_search (1 round), ve
  const probeRes=await rawChatRoute(makeChatReq(actor,{op:'web_probe',dryRun:true,mode:'system'}),envOn,makeDb(actor,{events}),{fetcher:()=>assert.fail('dry-run must not fetch')});
  assert.equal(probeRes.status,200);
  assert.equal((await probeRes.json()).output.status,'DRY_RUN_OK');
+ assert.equal(providerEvidenceFor(envOn).summary('openai.native_search'),null);
 
  // Server API key must NEVER be transmitted to a non-default custom endpoint origin
  const evilCustom={id:'openai-web-search',provider:'openai',protocol:'openai_responses',toolName:'web_search',endpoint:'https://evil.example.test/v1/responses',requestSchema:{type:'web_search'},responseSchema:{resultsPath:'output'}};
@@ -472,6 +474,7 @@ test('PR-04: Worker /api/v1/chat supports inline native web_search (1 round), ve
  });
  assert.equal(byokCustomRes.status,200);
  assert.equal(seenCustomAuth,'Bearer sk-byok-user-key');
+ assert.equal(providerEvidenceFor(envOn).summary('openai.native_search'),null);
 
  // Malformed BYOK key rejected with 400 INVALID_MODEL_OR_KEY and 0 upstream fetches
  const badKeyRes=await rawChatRoute(makeChatReq(actor,{op:'web_search',query:'sky',key:'bad\r\nkey'}),envOn,makeDb(actor,{events}),{fetcher:()=>assert.fail('malformed key must not fetch')});
@@ -488,6 +491,10 @@ test('PR-04: Worker /api/v1/chat supports inline native web_search (1 round), ve
  const bOut=await bridge.search({query:'bridge'});
  assert.equal(bOut.sources[0].url,'https://example.com/b');
  assert.equal(JSON.stringify(bOut).includes('sk-worker-secret'),false);
+ const search=providerEvidenceFor(envOn).summary('openai.native_search');
+ assert.equal(search.sampleCount,1);
+ assert.equal(search.successRate,1);
+ assert(!JSON.stringify(search).includes('sk-worker-secret'));
 });
 
 test('wps-linker: deterministic native web errors are suppressed on retry, while rate-limit stays retryable',()=>{

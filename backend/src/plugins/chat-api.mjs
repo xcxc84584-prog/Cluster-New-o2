@@ -4,6 +4,7 @@ import {parseArtifactCommand} from '../../../modules/artifact/cli.mjs';
 import {defaultPluginRegistry} from '../../../modules/plugin-core/registry.mjs';
 import {sessionToken,digest} from '../google-oauth.mjs';
 import {systemEvent} from '../log-contract.mjs';
+import {providerEvidenceFor} from '../observations.mjs';
 import {CHAT_POLICY,PROFILE_VERSION,DEFAULT_PROFILE,PROFILE_ERRORS,MODEL_MODES,isByok,validModelId,resolveProfile,profileSnapshot,byteSize} from '../../../modules/core/ai-profile.mjs';
 import {NATIVE_PROTOCOLS,DEFAULT_NATIVE_ENDPOINTS,resolveNativeCapability,executeNativeWebSearch,probeNativeWebSearch,normalizeOpenAiNativeOutput,sanitizeCitationUrl} from '../../../modules/web/native-search.mjs';
 import {createRemoteImagineProvider,preflightModelServerImage,imagineFailure} from '../../../modules/imagine/adapter.mjs';
@@ -673,6 +674,9 @@ async function runChatRoute(request,env,db,options={},lease){
    modelMode:body.model||'web',
   }:null;
   const webAudit=(status,code=null,httpStatus=null)=>systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),status,{task:traceId,trace:traceId,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:code,route:'/api/v1/chat',method:'POST',httpStatus,source:'backend/src/plugins/chat-api.mjs'});
+  const service={openai_responses:'openai.native_search',anthropic_messages:'anthropic.native_search',gemini_generate_content:'google.gemini_search'}[reqProtocol];
+  const observe=run=>usingServerKey&&mode==='system'&&body.op==='web_search'?
+   providerEvidenceFor(env).observe(service,'passive',request.signal,run,()=>submissions>0):run();
   try{
    if(body.op==='web_probe'){
     const out=await probeNativeWebSearch({
@@ -683,10 +687,10 @@ async function runChatRoute(request,env,db,options={},lease){
     await webAudit('SUCCESS',null,200);
     return json(body.dryRun===true?out:{...out,network_search_usage:searchReceipt('SUCCESS',out)});
    }
-   const out=await executeNativeWebSearch({
+   const out=await observe(()=>executeNativeWebSearch({
     query:body.query,mode,agentConfig,customConfig:body.customConfig??null,
     apiKey:resolvedApiKey,fetcher:searchFetcher,signal:request.signal,traceId,operationId,
-   });
+   }));
    await webAudit('SUCCESS',null,200);
    return json({...out,network_search_usage:searchReceipt('SUCCESS',out)});
   }catch(e){
@@ -826,7 +830,7 @@ async function runChatRoute(request,env,db,options={},lease){
     capabilities.responsesApi=probeSig.aborted||e?.name==='TimeoutError'?'MODEL_CONNECTION_TIMEOUT':'MODEL_CONNECTION_FAILED';
    }
   }
-  await finishProviderObservation(env,options,{serviceId:'openai.verify',ok:true,catalogs:options.adminCatalogs,repository:repo});
+  if(web)await finishProviderObservation(env,options,{serviceId:'openai.verify',ok:true,catalogs:options.adminCatalogs,repository:repo});
   await audit('SUCCESS',null,r.status);return json({modelId:model,quota,capabilities});
  }
  if(body.op!=='stream'||!uuid.test(body.requestId||'')||typeof body.tools!=='boolean')return err('INVALID_REQUEST');
@@ -1146,7 +1150,7 @@ async function runChatRoute(request,env,db,options={},lease){
    const next=calls.length?await digest(JSON.stringify([...contexts,items])):null;
    if(!await finish(calls.length?'READY':'COMPLETE',{calls:calls.length,next,usage,actual})){await sendError('UNKNOWN_OUTCOME','UNKNOWN_OUTCOME',usage,actual);return}
   }catch{await sendError('CHAT_STORAGE_UNAVAILABLE','UNKNOWN_OUTCOME',usage,actual);return}
-  await finishProviderObservation(env,options,{serviceId:'openai.responses',ok:true,latencyMs:performance.now()-modelRequestStarted,catalogs:options.adminCatalogs,repository:repo});
+  if(web)await finishProviderObservation(env,options,{serviceId:'openai.responses',ok:true,latencyMs:performance.now()-modelRequestStarted,catalogs:options.adminCatalogs,repository:repo});
   const tool_calls=calls.map((i,index)=>({index,id:i.call_id,type:'function',function:{name:i.name,arguments:i.arguments}}));
   const receipt=inlineSearchReceipt('SUCCESS');if(receipt)emit(controller,{networkSearchUsage:receipt});
   const nativeWeb=normalizeOpenAiNativeOutput(r.output||[],{provider:'openai'});

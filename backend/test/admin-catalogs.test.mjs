@@ -145,6 +145,11 @@ test('trusted MainCore provider and parameter catalog reports only configured or
  assert.equal(byId('core.identity.visitor_ttl_seconds').mutable,false);
  assert.equal(byId('core.viewer.extension_edit_ceiling').currentValue,2**21);
  assert.equal(byId('core.lps.heartbeat_stale_seconds').mutable,false);
+ assert.equal(byId('core.database.queue_depth').currentValue,128);
+ assert.equal(byId('core.database.scheduler_enabled').currentValue,false);
+ assert.equal(byId('core.database.scheduler_enabled').mutable,false);
+ assert.equal((await query('provider-detail',{kind:'service',id:'anthropic.native_search'})).item.status,'UNCONFIGURED');
+ assert.equal((await query('provider-probe-intent')).item.status,'UNCONFIGURED');
  assert(!JSON.stringify({providers,params,detail:await query('provider-detail',{kind:'service',id:'google.oauth'})}).includes('secret-canary'));
  assert(!JSON.stringify({providers,params,detail:await query('provider-detail',{kind:'service',id:'cluster.db_gateway'})}).includes('db-secret'));
 });
