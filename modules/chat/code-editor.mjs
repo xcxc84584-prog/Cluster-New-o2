@@ -1,6 +1,7 @@
 // Code Editor V4 UI Adapter (V1.1: Small DocumentSession + 20-1,000 MB Windowed Mode).
 // Uses lazy-loaded CodeMirror 6 core + per-language chunks (shared cm-core singleton).
 // Zero untrusted innerHTML; strictly 1 top toolbar + 1 bottom toolbar (V4 layout).
+import {bindOverflowTips} from './text-overflow.mjs';
 import {CODE_EDITOR_POLICY} from '../core/ai-main-core.mjs';
 import {
  classifyCodeEditorFile,
@@ -104,7 +105,19 @@ const LABELS=Object.freeze({
  },
 });
 
+const HTML_LABELS={
+ zh:['HTML 預覽','返回原始碼','重新載入預覽','主控台','本機沙箱 · 外部資源受限','HTML 預覽限 2 MiB；僅支援完整文件','無法開啟 HTML 預覽'],
+ en:['HTML preview','Return to source','Reload preview','Console','Local sandbox · External resources restricted','HTML preview limited to 2 MiB and full documents','Could not open HTML preview'],
+ fr:['Aperçu HTML','Retour au code','Recharger l’aperçu','Console','Bac à sable local · Ressources externes limitées','Aperçu HTML limité à 2 Mio, documents complets','Impossible d’ouvrir l’aperçu HTML'],
+ ja:['HTML プレビュー','ソースに戻る','再読み込み','コンソール','ローカルサンドボックス · 外部リソース制限','HTML プレビューは 2 MiB まで・全文のみ','HTML プレビューを開けません'],
+ es:['Vista HTML','Volver al código','Recargar vista','Consola','Entorno aislado local · Recursos externos restringidos','Vista HTML limitada a 2 MiB y documentos completos','No se pudo abrir la vista HTML'],
+ hi:['HTML पूर्वावलोकन','स्रोत पर लौटें','पूर्वावलोकन पुनः लोड करें','कंसोल','स्थानीय सैंडबॉक्स · बाहरी संसाधन सीमित','HTML पूर्वावलोकन 2 MiB और पूर्ण दस्तावेज़ तक','HTML पूर्वावलोकन नहीं खुल सका'],
+};
 const ICONS=Object.freeze({
+ preview:['M3 4h18v16H3z','m8 9-3 3 3 3','m16 9 3 3-3 3','m13 8-2 8'],
+ previewReload:['M20 11a8 8 0 1 0-2 6','M20 4v7h-7'],
+ console:['M3 5h18v14H3z','m7 9 3 3-3 3M13 15h4'],
+
  outline:['M8 6h13M8 12h13M8 18h13','M3 6h.01M3 12h.01M3 18h.01'],
  download:['M12 3v12m-5-5 5 5 5-5','M5 17v4h14v-4'],
  close:['M6 6l12 12M18 6 6 18'],
@@ -185,6 +198,7 @@ export function createCodeEditor({
  let gotoController=null;
  let activeIo=null;
  let pendingImportFn=null;
+ let previewActive=false,previewEpoch=0,unmountPreview=null,previewConsoleOpen=false,previewScroll=null;
 
  // Compartments & StateEffects initialized once CodeMirror core loads.
  let editableCompartment=null;
@@ -219,12 +233,14 @@ export function createCodeEditor({
  const outlineToggle=makeIconBtn('codev-outline-toggle','outline');
  outlineToggle.setAttribute('aria-controls','codev-outline');
  outlineToggle.setAttribute('aria-expanded','false');
- const titleEl=makeEl('h2',{id:'codev-title'});
- const subEl=makeEl('small',{id:'codev-meta-sub'});
+ const previewToggle=makeIconBtn('codev-html-preview','preview');
+ previewToggle.hidden=true;
+ const titleEl=makeEl('h2',{id:'codev-title','data-overflow-tip':'touch',tabIndex:0});
+ const subEl=makeEl('small',{id:'codev-meta-sub','data-overflow-tip':'touch',tabIndex:0});
  const metaBox=makeEl('div',{className:'codev-meta'},[titleEl,subEl]);
  const downloadBtn=makeIconBtn('codev-download','download');
  const closeBtn=makeIconBtn('codev-close','close');
- const topBar=makeEl('header',{className:'codev-top'},[outlineToggle,metaBox,downloadBtn,closeBtn]);
+ const topBar=makeEl('header',{className:'codev-top'},[outlineToggle,previewToggle,metaBox,downloadBtn,closeBtn]);
 
  const outlineTitleEl=makeEl('h3',{className:'codev-outline-title'});
  const outlineListEl=makeEl('div',{id:'codev-outline-list'});
@@ -232,7 +248,10 @@ export function createCodeEditor({
  const outlineShade=makeEl('div',{id:'codev-outline-shade','aria-hidden':'true'});
  const editorHost=makeEl('div',{id:'codev-host'});
 
- const statusEl=makeEl('span',{id:'codev-status',role:'status','aria-live':'polite'});
+ const statusEl=makeEl('span',{id:'codev-status',role:'status','aria-live':'polite','data-overflow-tip':'touch',tabIndex:0});
+ const previewFrameHost=makeEl('div',{className:'codev-preview-frame'});
+ const previewLog=makeEl('pre',{className:'codev-preview-log',hidden:true,tabIndex:0});
+ const previewHost=makeEl('section',{className:'codev-preview',hidden:true},[previewFrameHost,previewLog]);
 
  const progressText=makeEl('span',{id:'codev-progress-text'});
  const progressCancelBtn=makeEl('button',{id:'codev-progress-cancel',type:'button'});
@@ -254,7 +273,7 @@ export function createCodeEditor({
  const discardBtn=makeEl('button',{id:'codev-discard',type:'button'});
  const confirmBox=makeEl('div',{id:'codev-confirm',className:'codev-overlay',hidden:true},[confirmText,keepBtn,discardBtn]);
 
- const mainArea=makeEl('main',{className:'codev-main'},[outlineAside,outlineShade,editorHost,statusEl,progressBox,importBox,conflictBox,confirmBox]);
+ const mainArea=makeEl('main',{className:'codev-main'},[outlineAside,outlineShade,editorHost,previewHost,statusEl,progressBox,importBox,conflictBox,confirmBox]);
 
  const saveBtn=makeIconBtn('codev-save','save');
  const wrapBtn=makeIconBtn('codev-wrap','wrap');
@@ -265,10 +284,16 @@ export function createCodeEditor({
  const searchWrap=makeEl('div',{className:'codev-search-wrap'},[searchInput,matchCountEl]);
  const prevBtn=makeIconBtn('codev-prev','prev');
  const nextBtn=makeIconBtn('codev-next','next');
- const bottomBar=makeEl('footer',{className:'codev-bottom'},[saveBtn,wrapBtn,gotoInput,searchWrap,prevBtn,nextBtn]);
+ const previewReload=makeIconBtn('codev-preview-reload','previewReload');
+ const previewConsole=makeIconBtn('codev-preview-console','console');
+ const previewInfo=makeEl('span',{className:'codev-preview-info','data-overflow-tip':'touch',tabIndex:0});
+ const editorControls=[saveBtn,wrapBtn,gotoInput,searchWrap,prevBtn,nextBtn];
+ const previewControls=[previewReload,previewInfo,previewConsole];
+ const bottomBar=makeEl('footer',{className:'codev-bottom'},[...editorControls,...previewControls]);
 
  dialog.append(topBar,mainArea,bottomBar);
  document.body.append(dialog);
+ const stopOverflowTips=bindOverflowTips(dialog);
 
  const viewport=watchDialogViewport(dialog,()=>window.frameElement?window.parent:window,'codev');
  const t=key=>(LABELS[lang]||LABELS.en)[key]||key;
@@ -335,6 +360,22 @@ export function createCodeEditor({
  function renderControls(){
   const setTip=(btn,key)=>{const txt=t(key);btn.title=txt;btn.setAttribute('aria-label',txt);};
   setTip(outlineToggle,'outline');
+  const html=HTML_LABELS[lang]||HTML_LABELS.en;
+  const file=mode==='WINDOWED'?largeFileMeta:session?.getState()?.file;
+  const available=/\.html?$/i.test(file?.name||'');
+  previewToggle.hidden=!available;
+  previewToggle.disabled=!view||mode!=='SMALL'||saving;
+  previewToggle.title=previewToggle.disabled?html[5]:html[previewActive?1:0];
+  previewToggle.setAttribute('aria-label',previewToggle.title);
+  previewToggle.setAttribute('aria-pressed',String(previewActive));
+  previewReload.title=html[2];previewReload.setAttribute('aria-label',html[2]);
+  previewConsole.title=html[3];previewConsole.setAttribute('aria-label',html[3]);
+  previewConsole.setAttribute('aria-pressed',String(previewConsoleOpen));
+  previewLog.setAttribute('aria-label',html[3]);
+  previewInfo.textContent=html[4];
+  outlineToggle.disabled=previewActive;
+  for(const el of editorControls)el.hidden=previewActive;
+  for(const el of previewControls)el.hidden=!previewActive;
   setTip(downloadBtn,'download');
   setTip(closeBtn,'close');
   setTip(saveBtn,'save');
@@ -365,7 +406,7 @@ export function createCodeEditor({
    const st=largeCtrl?.getState();
    const title=largeFileMeta?.name||'';
    titleEl.textContent=title;
-   titleEl.title=title;
+
    const parts=[];
    if(activeLangInfo?.label)parts.push(activeLangInfo.label);
    if(st)parts.push(formatDecimalSize(st.totalBytes,lang));
@@ -379,7 +420,7 @@ export function createCodeEditor({
    const st=session?.getState();
    const title=st?.file?.name||'';
    titleEl.textContent=title;
-   titleEl.title=title;
+
    const parts=[];
    if(activeLangInfo?.label)parts.push(activeLangInfo.label);
    if(st?.file)parts.push(formatByteSize(st.file.size,lang));
@@ -935,6 +976,40 @@ export function createCodeEditor({
   if(dialog.open)dialog.close();
  }
 
+ function stopPreview(restore=true){
+  previewEpoch++;unmountPreview?.();unmountPreview=null;
+  previewActive=false;previewConsoleOpen=false;previewHost.hidden=true;previewLog.hidden=true;
+  previewLog.replaceChildren();editorHost.hidden=false;
+  if(restore){
+   renderControls();view?.requestMeasure?.();
+   if(view&&previewScroll!==null){view.scrollDOM.scrollTop=previewScroll.top;view.scrollDOM.scrollLeft=previewScroll.left;}
+  }
+  previewScroll=null;
+ }
+ async function startPreview(){
+  if(!view||mode!=='SMALL'||previewToggle.hidden||previewToggle.disabled)return;
+  const attempt=++previewEpoch;
+  try{
+   const runtime=await import('./html-preview.mjs');
+   if(attempt!==previewEpoch||!dialog.open||!view)return;
+   const source=view.state.doc.toString();
+   if(new TextEncoder().encode(source).length>runtime.HTML_PREVIEW_MAX_BYTES)throw Object.assign(Error('HTML_PREVIEW_LIMIT'),{code:'HTML_PREVIEW_LIMIT'});
+   if(!previewActive){previewScroll={top:view.scrollDOM.scrollTop,left:view.scrollDOM.scrollLeft};setOutlineOpen(false);}
+   unmountPreview?.();previewLog.replaceChildren();
+   unmountPreview=runtime.mountHtmlPreview(previewFrameHost,source,{title:titleEl.textContent,onLog:(level,line)=>{
+    const row=makeEl('div',{textContent:level+': '+line});previewLog.append(row);
+    if(previewLog.childElementCount>200)previewLog.firstElementChild.remove();
+   }});
+   previewActive=true;editorHost.hidden=true;previewHost.hidden=false;renderControls();
+  }catch(e){
+   if(attempt!==previewEpoch)return;
+   stopPreview();const labels=HTML_LABELS[lang]||HTML_LABELS.en;
+   showStatus(null,e?.code==='HTML_PREVIEW_LIMIT'?labels[5]:labels[6],3500);
+  }
+ }
+ previewToggle.onclick=()=>previewActive?stopPreview():void startPreview();
+ previewReload.onclick=()=>void startPreview();
+ previewConsole.onclick=()=>{previewConsoleOpen=!previewConsoleOpen;previewLog.hidden=!previewConsoleOpen;renderControls()};
  outlineToggle.onclick=()=>setOutlineOpen(!outlineOpen);
  outlineShade.onclick=()=>setOutlineOpen(false);
  downloadBtn.onclick=async()=>{
@@ -1001,10 +1076,13 @@ export function createCodeEditor({
   if(!conflictBox.hidden){conflictBox.hidden=true;renderControls();return;}
   if(!importBox.hidden){importBox.hidden=true;return;}
   if(outlineOpen){setOutlineOpen(false);outlineToggle.focus({preventScroll:true});return;}
+  if(previewActive){stopPreview();previewToggle.focus({preventScroll:true});return;}
   requestClose();
  });
 
  function resetViewState(){
+  stopPreview(false);
+  previewToggle.hidden=true;
   viewport.detach();
   clearTimeout(searchTimer);searchTimer=null;
   largeSearchRun=null;largeSearchTask=null;searchInterruptedBySave=false;
@@ -1107,7 +1185,7 @@ export function createCodeEditor({
   wrapped=false;
   syncTheme();
   titleEl.textContent=effectiveFile.name||'';
-  titleEl.title=effectiveFile.name||'';
+
   const sizeLabel=cls.mode==='WINDOWED'?formatDecimalSize(effectiveFile.size,lang):formatByteSize(effectiveFile.size,lang);
   subEl.textContent=[cls.language.label,sizeLabel,t('loading')].join(' · ');
   showStatus('loading');
@@ -1188,6 +1266,7 @@ export function createCodeEditor({
   disposed=true;
   viewport.detach();
   themeObserver.disconnect();
+  stopOverflowTips();
   document.removeEventListener('visibilitychange',onVisibility);
   resetViewState();
   largeStore?.close();

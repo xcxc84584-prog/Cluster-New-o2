@@ -1,3 +1,4 @@
+import {bindOverflowTips} from './text-overflow.mjs';
 import {createMarkdownMathLayout} from './markdown-math-layout.mjs';
 // Markdown attachment UI. All writes and downloads are delegated to the chat host.
 import {viewerZoom} from "./viewer-zoom.mjs";
@@ -59,6 +60,8 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   +'<div class="mdv-confirm" id="mdv-confirm" hidden><span id="mdv-confirm-text"></span><button type="button" id="mdv-keep"></button><button type="button" id="mdv-discard"></button></div>';
  dialog.setAttribute('aria-labelledby','mdv-title');
  document.body.append(dialog);
+ for(const el of dialog.querySelectorAll('#mdv-title,#mdv-size')){el.dataset.overflowTip='touch';el.tabIndex=0;}
+ const stopOverflowTips=bindOverflowTips(dialog);
  const by=id=>dialog.querySelector('#mdv-'+id);
  const source=by('source'), preview=by('preview'), outline=by('outline'), outlineList=by('outline-list'), query=by('query');
  const documentLayer=by('document'),extent=documentLayer.parentElement;
@@ -120,7 +123,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   source.setAttribute('aria-label',t(3));
   outline.setAttribute('aria-label',t(1));
   by('title').textContent=file?.name||t(0);
-  by('title').title=file?.name||'';
+
   if(file){
    const size=Number.isSafeInteger(file.size)?file.size:utf8.encode(saved).length;
    by('size').textContent=formatByteSize(size,lang);
@@ -334,7 +337,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   setLanguage,
   close:requestClose,
   getDialog:()=>dialog,
-  dispose(){disposed=true;zoom.dispose();resize.disconnect();palette.disconnect();mathLayout.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
+  dispose(){disposed=true;stopOverflowTips();zoom.dispose();resize.disconnect();palette.disconnect();mathLayout.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
  };
 }
 

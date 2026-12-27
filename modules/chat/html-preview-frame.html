@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; connect-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src data:">
+<title>HTML preview sandbox</title>
+<style>html,body,iframe{margin:0;width:100%;height:100%;border:0;display:block}body{overflow:hidden}</style>
+</head>
+<body>
+<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" title="HTML document"></iframe>
+<script>
+'use strict';
+const f=document.querySelector('iframe');
+let initialized=false,received=0;
+// Trusted shell has no reference to application credentials or app RPC.
+addEventListener('message',e=>{
+ const d=e.data;
+ if(e.source===parent&&!initialized&&d?.kind==='cluster-preview-init'&&typeof d.url==='string'&&d.url.length<=3000000&&/^data:text\/html;charset=utf-8;base64,[A-Za-z0-9+/=]+$/.test(d.url)){
+  initialized=true;f.src=d.url;return;
+ }
+ if(!initialized||e.source!==f.contentWindow||e.origin!=='null'||!d||d.kind!=='cluster-preview-log'||!['log','info','warn','error','debug'].includes(d.level)||typeof d.text!=='string'||received++>=200)return;
+ parent.postMessage({kind:'cluster-preview-log',level:d.level,text:d.text.slice(0,2000)},'*');
+});
+</script>
+</body>
+</html>

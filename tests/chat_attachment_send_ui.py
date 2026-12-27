@@ -76,7 +76,16 @@ def main():
             expect(f.locator('#notice')).to_contain_text('Attachment size or count limit exceeded')
             expect(f.locator('#pending')).to_be_empty()
             assert not requests
-            select(files);page.wait_for_timeout(250);assert not requests
+            # Browser paste event: File objects, not HTML or URL strings, use the
+            # exact same pending staging and provider bytes as the file picker.
+            f.locator('#msg').evaluate('''(el, files)=>{
+                const transfer=new DataTransfer();
+                for(const f of files)transfer.items.add(new File([Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))],f.name,{type:f.mimeType}));
+                el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:transfer,bubbles:true,cancelable:true}));
+            }''',[dict(name=x['name'],mimeType=x['mimeType'],data=base64.b64encode(x['buffer']).decode()) for x in files])
+            expect(f.locator('#pending')).not_to_be_empty()
+            expect(f.locator('#send')).to_be_enabled()
+            page.wait_for_timeout(250);assert not requests
             # Reload persists pending data and personal key. No hidden model call.
             page.reload();expect(f.locator('body')).to_have_attribute('data-ready','true')
             expect(f.locator('#pending')).not_to_be_empty();expect(f.locator('#msg')).to_have_value('')

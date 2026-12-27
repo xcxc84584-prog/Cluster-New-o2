@@ -42,7 +42,7 @@ export function attachmentSize(n,language){
 }
 export function attachmentMetadata(file,language){
  const info=make('span','attachment-meta'),name=document.createElement('strong'),length=document.createElement('small');
- name.textContent=file.name;name.title=file.name;length.textContent=attachmentSize(bytes(file),language);info.append(name,length);return info
+ name.textContent=file.name;name.dataset.overflowTip='hover';length.textContent=attachmentSize(bytes(file),language);info.append(name,length);return info
 }
 
 const groupIcons={stack:'M7 3h12a2 2 0 0 1 2 2v12M5 6h12a2 2 0 0 1 2 2v12M5 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2ZM6 13h7M6 17h4',expandFile:'m8 5 7 7-7 7'};
@@ -53,7 +53,7 @@ export function attachmentGroupSummary(files,language){
 export function attachmentGroupContent(files,language,{name=(words[language]||words.en)[0],arrow=true,icon=groupIcon}={}){
  const stack=make('span','attachment-stack');stack.innerHTML=icon('stack');
  const info=make('span','attachment-meta'),title=document.createElement('strong'),desc=document.createElement('small');
- title.textContent=name;title.title=name;desc.textContent=attachmentGroupSummary(files,language);info.append(title,desc);
+ title.textContent=name;title.dataset.overflowTip='hover';desc.textContent=attachmentGroupSummary(files,language);info.append(title,desc);
  if(!arrow)return [stack,info];const chevron=make('span','attachment-arrow');chevron.innerHTML=icon('expandFile');return [stack,info,chevron];
 }
 export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits, dialogClass, downloadCollection}) {
@@ -63,7 +63,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
  if(dialogClass)dialog.classList.add(dialogClass);
  dialog.setAttribute('aria-labelledby','attachment-title');
  const header = document.createElement('header'), title = make('span','attachment-title');
- title.id = 'attachment-title';
+ title.id = 'attachment-title';title.dataset.overflowTip='touch';title.tabIndex=0;
  const addLabel=()=> (appendWords[language()]||appendWords.en)[0];
  const close = action('close',3,() => dialog.close());close.autofocus = true;
  const tools = make('div','attachment-header-actions');
@@ -132,7 +132,9 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
    hit.type='button';hit.onclick=()=>options.previewFile?void options.previewFile(file,index,options.files):canPreview(file)?preview(options.files,index):unsupported();
    guard.bind(hit,{canHold:()=>!!(options.onHold||options.message),hold:()=>options.onHold?options.onHold(file):manage(options.message,inCollection?file:null)});
   }
-  hit.append(attachmentBadge(file),metadata(file));el.append(hit);
+  const info=metadata(file);
+  if(!options.onHold&&!options.message)info.querySelector('strong').dataset.overflowTip='touch';
+  hit.append(attachmentBadge(file),info);el.append(hit);
   if(!options.readonly&&options.pending)el.append(action('trash',5,()=>{
    if(!remove(file))return;
    options.files=options.files.filter(item=>item!==file);
@@ -156,6 +158,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   if (files.length === 1) { card.append(row(files[0],options,0));return card; }
   const group = make(readonly?'div':'button','attachment-group');
   group.append(...attachmentGroupContent(files,language(),{arrow:!readonly,icon}));const desc=group.querySelector('small');
+  if(!onHold&&!message)group.querySelector('strong').dataset.overflowTip='touch';
   if (!readonly) {
    group.type = 'button';group.setAttribute('aria-haspopup','dialog');group.setAttribute('aria-label',label(2)+' · '+desc.textContent);
    guard.bind(group,{canHold:()=>!!(onHold||message),hold:()=>onHold?onHold():manage(message,null)});

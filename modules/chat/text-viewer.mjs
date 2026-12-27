@@ -1,3 +1,4 @@
+import {bindOverflowTips} from './text-overflow.mjs';
 // Text/source viewer: document content is always a text node, never markup.
 // Retain one bounded byte window; range reads are authorized by the caller.
 import {createViewerReadSession} from './viewer-shell.mjs';
@@ -33,6 +34,8 @@ export function createTextViewer({language='en',icon,openModal,dialogClass}={}){
  const foot=create('footer','textv-footer'),position=create('span','textv-position');position.setAttribute('aria-live','polite');
  close.innerHTML=icon('close');save.innerHTML=icon('download');prev.innerHTML=icon('back');next.innerHTML=icon('back');next.classList.add('textv-forward');
  head.append(close,title,save);foot.append(prev,position,next);d.append(head,pane,foot);document.body.append(d);
+ for(const el of d.querySelectorAll('.textv-title,.textv-position')){el.dataset.overflowTip='touch';el.tabIndex=0;}
+ const stopOverflowTips=bindOverflowTips(d);
  let lang=language,current=null,index=0,epoch=0,busy=false,disposed=false;
  const tr=i=>(words[lang]||words.en)[i];
  function labels(){for(const [b,i] of [[close,0],[save,1],[prev,2],[next,3]]){b.title=tr(i);b.setAttribute('aria-label',tr(i))}pane.setAttribute('aria-label',tr(4))}
@@ -54,9 +57,9 @@ export function createTextViewer({language='en',icon,openModal,dialogClass}={}){
  return Object.freeze({
   open(file,{read,download,alive=()=>true}){if(disposed||!alive()||!Number.isSafeInteger(file.size)||file.size<0)return false;
    const session=createViewerReadSession(file.size,read,{alive:()=>d.open&&alive()});
-   current?.session.close();current={file,read:session.read,download,alive,session};title.textContent=file.name;title.title=file.name;index=0;labels();if(!d.open){if(openModal)openModal(d);else d.showModal()}void render(0);return true},
+   current?.session.close();current={file,read:session.read,download,alive,session};title.textContent=file.name;index=0;labels();if(!d.open){if(openModal)openModal(d);else d.showModal()}void render(0);return true},
   close(){clear();if(d.open)d.close()},
   setLanguage(nextLanguage){lang=nextLanguage;labels()},
-  dispose(){disposed=true;clear();if(d.open)d.close();d.remove()},
+  dispose(){disposed=true;stopOverflowTips();clear();if(d.open)d.close();d.remove()},
  });
 }

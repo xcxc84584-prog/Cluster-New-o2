@@ -1,3 +1,4 @@
+import {bindOverflowTips} from './text-overflow.mjs';
 // PDF.js is pinned and served locally. Palette affects display only, not the Blob.
 import {createDocumentIndex} from './document-index.mjs';
 import {createPdfMemoryManager} from './pdf-memory.mjs';
@@ -26,6 +27,8 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
  dialog.innerHTML='<div class="mdv-header"><button data-p="settings" type="button"></button><div class="mdv-meta"><h2 data-p="name"></h2><small data-p="size"></small></div><div class="mdv-header-actions"><button data-p="download" type="button"></button><button data-p="close" type="button"></button></div></div><div class="pdfv-settings" data-p="panel" hidden><label><input data-p="palette" type="checkbox"><span data-p="paletteName"></span></label></div><main data-p="reader" class="pdfv-reader"><div data-p="pages" class="pdfv-pages"></div></main><div class="mdv-tools"><div class="pdfv-page"><input data-p="page" inputmode="numeric" autocomplete="off" value="1"><span data-p="total">/ —</span></div><div class="mdv-search"><input type="search" data-p="query" maxlength="128"><span data-p="count" role="status"></span></div><button type="button" data-p="prev"></button><button type="button" data-p="next"></button></div><span class="pdfv-status" data-p="status" role="status"></span>';
  dialog.setAttribute('aria-label','PDF');
  document.body.append(dialog);
+ for(const el of dialog.querySelectorAll('[data-p="name"],[data-p="size"]')){el.dataset.overflowTip='touch';el.tabIndex=0;}
+ const stopOverflowTips=bindOverflowTips(dialog);
  const e=k=>dialog.querySelector('[data-p="'+k+'"]'),reader=e('reader'),pages=e('pages');
  const memory=createPdfMemoryManager();
  let documentIndex,searchCancel;
@@ -181,5 +184,5 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    }catch{if(seq===searchSeq&&!signal.aborted)e('count').textContent=t(9)}
   },250);
  };
- localize();return {open,close,getDialog:()=>dialog,setLanguage:localize,dispose(){close();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
+ localize();return {open,close,getDialog:()=>dialog,setLanguage:localize,dispose(){close();stopOverflowTips();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
 }

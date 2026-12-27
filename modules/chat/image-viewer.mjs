@@ -1,3 +1,4 @@
+import {bindOverflowTips} from './text-overflow.mjs';
 import {viewerZoom} from "./viewer-zoom.mjs";
 // Local attachment preview only. Inspect a bounded header before passing any
 // bytes to the browser decoder; non-image attachments remain download-only.
@@ -105,6 +106,8 @@ export function createImageViewer({language,download,load=async file=>file,previ
  dialog.className='civ';
  dialog.innerHTML=`<div class="civ-panel"><div class="civ-header"><button type="button" data-civ="close" autofocus></button><div class="civ-title"><strong></strong><small></small></div><button type="button" data-civ="download"></button></div><div class="civ-stage"><div class="civ-image"></div><p class="civ-state" role="status"></p></div><div class="civ-footer"><p class="civ-hint"></p><div class="civ-controls"><button type="button" data-civ="minus"></button><output>100%</output><button type="button" data-civ="plus"></button><button type="button" data-civ="fit"></button></div></div></div>`;
  document.body.append(dialog);
+ for(const el of dialog.querySelectorAll('.civ-title strong,.civ-title small')){el.dataset.overflowTip='touch';el.tabIndex=0;}
+ const stopOverflowTips=bindOverflowTips(dialog);
  const nativeGuard=viewerZoom(dialog);
  const $=s=>dialog.querySelector(s), stage=$('.civ-stage'), holder=$('.civ-image'), status=$('.civ-state');
  const buttons=Object.fromEntries([...dialog.querySelectorAll('[data-civ]')].map(b=>[b.dataset.civ,b]));
@@ -193,7 +196,7 @@ export function createImageViewer({language,download,load=async file=>file,previ
  function show() {
   clearImage(); cancelGesture(); pose={scale:1,x:0,y:0}; state='loading';
   const token=generation, entry=current();
-  $('strong').textContent=entry.file.name; $('strong').title=entry.file.name;
+  $('strong').textContent=entry.file.name;
   $('small').textContent=(index+1)+' / '+entries.length+' · '+((entry.checked?.mime||entry.file.type)==='image/png'||/\.png$/i.test(entry.file.name)?'PNG':'JPG');
   localize();
   requestAnimationFrame(async()=>{
@@ -278,6 +281,6 @@ export function createImageViewer({language,download,load=async file=>file,previ
   close(){if(dialog.open)dialog.close();},
   getDialog:()=>dialog,
   localize,setLanguage:localize,
-  dispose(){nativeGuard.dispose();if(dialog.open)dialog.close();cancelGesture();clearImage();entries=[];resize.disconnect();dialog.remove();},
+  dispose(){nativeGuard.dispose();stopOverflowTips();if(dialog.open)dialog.close();cancelGesture();clearImage();entries=[];resize.disconnect();dialog.remove();},
  };
 }

@@ -36,6 +36,25 @@ def main():
                 expect(page).to_have_title("Cluster")
                 release=page.locator('meta[name="app-version"]').get_attribute("content")
                 assert release
+                # Every public appearance asset must be served by both the Worker
+                # and the fixture ASSETS allowlist, including the lazy renderer.
+                for asset, mime in (("style.js", "javascript"),
+                                    ("appearance.css", "text/css"),
+                                    ("starlight.css", "text/css"),
+                                    ("starlight.js", "javascript")):
+                    response = context.request.get(origin + "/assets/" + asset)
+                    assert response.status == 200 and mime in response.headers["content-type"], asset
+                assert page.evaluate("typeof ClusterStyle === 'object' && typeof ClusterTone === 'object'")
+                # Verify the production Worker serves the dedicated preview shell,
+                # rather than relying only on the standalone test's mirrored CSP.
+                shell = context.request.get(origin + "/assets/chat/html-preview-frame.html")
+                assert shell.status == 200 and "text/html" in shell.headers["content-type"]
+                csp = shell.headers["content-security-policy"]
+                for directive in ("sandbox allow-scripts", "connect-src 'none'",
+                                  "frame-src data:", "form-action 'none'", "worker-src 'none'"):
+                    assert directive in csp, directive
+                assert "allow-same-origin" not in csp
+                assert shell.headers.get("x-frame-options") == "SAMEORIGIN"
                 login_palette = page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars")
                 page.get_by_role("link", name="Google 登入").click()
                 try:
