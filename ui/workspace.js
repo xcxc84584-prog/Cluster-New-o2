@@ -756,6 +756,15 @@ function openChat(retry=false){
   try{
    const init=frame.contentWindow?.clusterChatInit;
    if(!init)throw Error('CHAT_MODULE_UNAVAILABLE');
+   const owner=account;
+   const localByok=owner.localByok?.enabled===true?structuredClone(owner.localByok):null;
+   // The local authority is scoped to the authenticated in-memory workspace,
+   // never to a command argument. Existing actor/room/permission guards remain.
+   const verifyLocal=signal=>{
+    signal?.throwIfAborted();
+    if(!localByok||account!==owner||epoch!==chatStartupEpoch)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
+    return true;
+   };
    await init({actor:JSON.stringify([account.kind||'google',account.id]),language:+$('lang').value,palette:ClusterPalette.derive($('bg').value).vars,style:ClusterStyle.getCurrent(),
     toolbarState:state=>{if(epoch===chatStartupEpoch){chatChrome=state;syncChatToolbar();}},
     mindMapTitle:(roomId,name,scope)=>void saveMapChatTitle(roomId,name,scope),
@@ -765,7 +774,7 @@ function openChat(retry=false){
       if(!$('workspaceHistory').hidden)$('workspaceHistory').focus({preventScroll:true});
      }
     },
-    request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
+    localByok,request:chatRequest,quota:async()=>{const r=await chatRequest({op:'quota',model:'web'});const j=await r.json();if(!r.ok)throw Error('QUOTA_UNAVAILABLE');return j.output;},verify:async config=>{const r=await chatRequest({...config,op:'verify'});const j=await r.json();if(!r.ok)throw Object.assign(Error('API_ERROR'),{code:j.error?.code});return j.output;},
     audit:event=>{
      const ok=collector?.addEvent(event);
      if(event.plugin_id==='artifact')permissionWorkspace?.refreshArtifactHistory();
@@ -779,11 +788,12 @@ function openChat(retry=false){
      if(!permissionWorkspace)throw Object.assign(Error('PLUGIN_AUTH_NOT_CONFIGURED'),{code:'PLUGIN_AUTH_NOT_CONFIGURED'});
      return permissionWorkspace.authorizePlugin(detail,verify);
     },
-    authorizeArtifact:async detail=>{
+    authorizeArtifact:async (detail,local=false)=>{
      const actor=account?.id;
      if(!actor||detail.actorId!==JSON.stringify([account.kind||'google',actor]))throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      const verify=async()=>{
       detail.signal?.throwIfAborted();
+      if(local&&detail.source==='chat'&&!detail.agentSession)return verifyLocal(detail.signal);
       const session=await api('auth/session');
       if(account?.id!==actor||session.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
      };
@@ -798,7 +808,16 @@ function openChat(retry=false){
     },
     tool:async(command,signal,onProgress,extra={})=>{
      const actor=account.id;
-     const verify=async()=>{signal.throwIfAborted();const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});if(extra.chatAgent?.lease)await extra.chatAgent.verify();signal.throwIfAborted();};
+     let local=false;
+     if(extra.localByok===true&&localByok&&!extra.chatAgent?.lease){
+      // Parse the complete registered command; no raw-prefix authorization.
+      // Collab, LPS, Extension and Plugin routes retain live server authority.
+      try{
+       const {isLocalChatWpsCommand}=await import('/assets/command-core/registry.mjs');
+       local=isLocalChatWpsCommand(command);
+      }catch{}
+     }
+     const verify=async()=>{signal.throwIfAborted();if(local)return verifyLocal(signal);const current=await api('auth/session');if(current.id!==actor)throw Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});if(extra.chatAgent?.lease)await extra.chatAgent.verify();signal.throwIfAborted();};
      await verify();if(!permissionWorkspace)await ensurePermissionWorkspace();if(!permissionWorkspace)throw Error('WPS_UNAVAILABLE');
      return permissionWorkspace.executeChatWps(command,verify,onProgress,{...extra,signal});
     }});

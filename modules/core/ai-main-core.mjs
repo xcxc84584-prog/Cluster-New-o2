@@ -22,7 +22,7 @@ export const CHAT_POLICY=Object.freeze({
  defaultWebModel:'gpt-6-luna',defaultMode:'web',guestLimit:10000,memberLimit:100000,
  // Higher levels now have real headroom. INF still has absolute safety limits.
  maxBodyBytes:16*MiB,maxCompletion:262144,unverifiedOutputCap:65536,maxHistory:2000,maxRounds:512,maxTools:1024,
- maxBufferedChatBytes:16*MiB,maxActiveChatStreams:16,maxActiveChatRequests:24,chatControlReserveBytes:64*KiB,maxChatControlBytes:8*KiB,maxProviderStreamBytes:32*MiB,maxProviderEventBytes:4*MiB,
+ maxBufferedChatBytes:16*MiB,maxActiveChatStreams:16,maxActiveChatRequests:24,chatControlReserveBytes:64*KiB,maxChatControlBytes:8*KiB,maxProviderStreamBytes:32*MiB,maxProviderEventBytes:4*MiB,modelStreamBatchMs:20,modelStreamBatchChars:16*KiB,
  maxModelMs:600*second,maxTaskMs:480*minute,maxCallsPerResponse:16,maxProviderItems:64,
  maxToolArgumentBytes:1*MiB,maxToolResultBytes:512*KiB,maxArtifactCalls:1024,
  ...STORAGE_POLICY,...RENDER_POLICY,

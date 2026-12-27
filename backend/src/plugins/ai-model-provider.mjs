@@ -20,64 +20,8 @@ export function classifyTokenCountHttpError(status) {
   return { code: 'MODEL_TOKEN_COUNT_UNAVAILABLE', status: 503, retryable: status >= 500, hint: 'Token counting endpoint temporarily unavailable.' };
 }
 
-export function classifyProviderHttpError(status) {
-  if (status === 401) return { code: 'API_KEY_INVALID', status: 422, retryable: false, hint: 'Check the configured provider API key.' };
-  if (status === 403) return { code: 'MODEL_ACCESS_DENIED', status: 422, retryable: false, hint: 'API key lacks access to this model.' };
-  if (status === 404 || status === 405 || status === 501) return { code: 'MODEL_ENDPOINT_UNSUPPORTED', status: 422, retryable: false, hint: 'Provider does not support the OpenAI Responses API (/v1/responses).' };
-  if (status === 429) return { code: 'MODEL_RATE_LIMITED', status: 429, retryable: true, hint: 'Provider rate-limited the request; retry after cooldown.' };
-  if (status >= 500) return { code: 'PROVIDER_UNAVAILABLE', status: 503, retryable: true, hint: 'Provider service temporarily unavailable.' };
-  return { code: 'PROVIDER_REJECTED', status: 502, retryable: false, hint: 'Provider rejected the request.' };
-}
-
-export function classifyTerminalFailure({ terminal, usage = null, budgetSource = null } = {}) {
-  const type = terminal?.type;
-  const r = terminal?.response;
-  const reason = safeToken(r?.incomplete_details?.reason);
-  const providerErr = safeToken(terminal?.error?.code || terminal?.error?.type || r?.error?.code || r?.error?.type);
-  const reasoningExhausted = Boolean(usage && usage.reasoning_tokens > 0 && usage.output_tokens !== null && usage.reasoning_tokens >= usage.output_tokens);
-  const tokenMeta = {
-    ...(budgetSource ? { budget_source: budgetSource } : {}),
-    ...(usage?.reasoning_tokens !== null && usage?.reasoning_tokens !== undefined ? { reasoning_tokens: usage.reasoning_tokens } : {}),
-    ...(usage?.output_tokens !== null && usage?.output_tokens !== undefined ? { output_tokens: usage.output_tokens } : {}),
-  };
-  if (type === 'response.incomplete' && reason === 'max_output_tokens') {
-    return {
-      code: 'MODEL_OUTPUT_LIMIT_REACHED',
-      diagnostic: {
-        stage: 'MODEL_TERMINAL', reason: 'max_output_tokens', retryable: true,
-        reasoning_exhausted: reasoningExhausted, ...tokenMeta,
-        hint: reasoningExhausted ? 'Reasoning tokens consumed the output limit before text completed.' : 'Output reached max_output_tokens cap; raise profile level or shorten the request.',
-      },
-    };
-  }
-  if (type === 'response.incomplete') {
-    return {
-      code: 'MODEL_INCOMPLETE',
-      diagnostic: {
-        stage: 'MODEL_TERMINAL', ...(reason ? { reason } : {}), retryable: false,
-        reasoning_exhausted: reasoningExhausted, ...tokenMeta,
-        hint: 'Model returned an incomplete response.',
-      },
-    };
-  }
-  if (type === 'response.failed' || providerErr) {
-    const retryable = providerErr === 'rate_limit_exceeded' || providerErr === 'server_error' || providerErr === 'overloaded';
-    return {
-      code: 'MODEL_PROVIDER_FAILED',
-      diagnostic: {
-        stage: 'MODEL_TERMINAL', ...(providerErr ? { provider_error: providerErr } : {}),
-        retryable, hint: 'Model provider reported a failure while generating the response.',
-      },
-    };
-  }
-  return {
-    code: 'MODEL_INCOMPLETE',
-    diagnostic: {
-      stage: 'MODEL_TERMINAL', ...(reason ? { reason } : {}), retryable: false,
-      ...tokenMeta, hint: 'Model did not reach completed status.',
-    },
-  };
-}
+import {classifyProviderHttpError,classifyTerminalFailure} from '../../../modules/chat/openai-responses-contract.mjs';
+export {classifyProviderHttpError,classifyTerminalFailure};
 
 // Validate optional Cloudflare AI Gateway URL strictly (HTTPS, Cloudflare host, no credentials/query/hash).
 export function resolveAiGatewayBaseUrl(rawUrl, providerSegment = 'openai') {

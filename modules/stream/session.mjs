@@ -1,6 +1,6 @@
 import {TRANSFER_POLICY as p} from '../core/ai-main-core.mjs';
 import {resourceDomains,estimateStorageFree,capResource} from '../core/resource-policy-linker.mjs';
-import {fail,chunkRange,digest,scan,encode,readMountedSnapshot} from './core.mjs';
+import {fail,chunkRange,digest,scan,encode,decode,readMountedSnapshot} from './core.mjs';
 import {staging} from './storage.mjs';
 import {sha256} from './vendor/sha256.mjs';
 export const MERGE_STAGE_BYTES=512*1024*1024;
@@ -66,7 +66,7 @@ export async function transfer(action,args,{scope,file,verify,progress,markMutat
   if(action==='write'){
    const i=Number(args.index),{offset,length}=chunkRange(i,m.size);
    if(Number(args.offset)!==offset||args.data.length!==4*Math.ceil(length/3))throw fail('INVALID_RANGE');
-   const b=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));
+   const b=decode(args.data);
    if(b.length!==length||digest(b)!==args.sha256)throw fail('STREAM_CHUNK_HASH_MISMATCH');
    if(m.chunks[i]&&m.chunks[i]!==args.sha256)throw fail('CONFLICT');
    if(!m.chunks[i]){
@@ -169,7 +169,7 @@ export async function transferCrud(action,args,{kind,scope,mergeScope='MCP_SESSI
   if(kind==='CREATE'&&action==='write'){
    const i=Number(args.index),{offset,length}=chunkRange(i,m.size);
    if(Number(args.offset)!==offset||args.data.length!==4*Math.ceil(length/3))throw fail('INVALID_RANGE');
-   const b=Uint8Array.from(atob(args.data),c=>c.charCodeAt(0));
+   const b=decode(args.data);
    if(b.length!==length||digest(b)!==args.sha256)throw fail('STREAM_CHUNK_HASH_MISMATCH');
    if(m.chunks[i]&&m.chunks[i]!==args.sha256)throw fail('CONFLICT');
    if(!m.chunks[i]){m.chunks[i]=args.sha256;m.revision++;m.bytes+=length;await verify();await area.save(m,i,b)}

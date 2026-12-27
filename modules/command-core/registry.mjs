@@ -379,3 +379,13 @@ export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  return Object.freeze({...(md?{md:true}:{}),...(pdf?{pdf:true}:{}),api_version:VERSION,engine:c.engine,mode:c.mode,action:c.action,command:c.id,args:Object.freeze(args)});
 }
 
+
+// Only commands whose execution is already scoped to browser-mounted data.
+ // The trusted Chat host can use its local room authority for these actions;
+ // all LPS, Collab, extension and provider routes keep live cloud authority.
+export function isLocalChatWpsCommand(text){
+ try{
+  const spec=parse(text,64,{internal:true});
+  return spec.engine==='WPS'&&((spec.mode==='DIRECT'&&(/^(file|fold|document)\./.test(spec.action)||['mount.list','command.list','system.status'].includes(spec.action)))||spec.mode==='STREAM'&&spec.action.startsWith('stream.'));
+ }catch{return false;}
+}
