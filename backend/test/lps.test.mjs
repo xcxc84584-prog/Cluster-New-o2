@@ -124,7 +124,31 @@ async function verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,d
  assert.deepEqual(task.argv,['-v','safe']);
  assert.equal(task.non_idempotent,true);
  await lpsRoute(await postJson(base+'/api/v1/lps/device/event',{task_id:task.task_id,status:'COMPLETED',exit_code:0,stdout:'approved'},{origin:null,bearer}),env,db);
+ const full=(await (await post({op:'full.set',device_ids:[deviceId],expected_generation:null})).json()).output;
+ assert.ok(full?.generation);
+ assert.deepEqual((await (await post({op:'full.status'},cookieB)).json()).output.device_ids,[]);
+ const next={...q,operation_id:crypto.randomUUID(),full_generation:full.generation};
+ const queuedFull=(await (await post(next)).json()).output;assert.ok(queuedFull?.task_id);
+ assert.equal((await post({op:'full.set',device_ids:[],expected_generation:full.generation})).status,200);
+ assert.equal((await (await claim()).json()).output,null);
+ assert.equal((await (await post({op:'task.poll',task_id:queuedFull.task_id})).json()).output.error_code,'LPS_PERMISSION_REQUIRED');
+
 }
+test('LPS WPS parser preserves literal Windows JSON and reports invalid structured flags',async()=>{
+ const fixed=['-NoProfile','-Command',"Get-ChildItem -LiteralPath 'D:\\' | Select-Object -First 5"];
+ const text="wps direct system lps register --id d-root-first-five --executable powershell.exe --kind executable --fixed-args '"+JSON.stringify(fixed)+"'";
+ const request=parse(text);
+ assert.deepEqual(JSON.parse(request.args['fixed-args']),fixed);
+ const store=createLpsCommandStore({storage:memStorage(),actorId:'fixture'});
+ const gateway=createLpsGateway({store,actorId:'fixture'});
+ const registered=await gateway('register',request.args);
+ assert.deepEqual(registered.command.fixed_args,fixed);
+ assert.equal(registered.next_command,'wps direct system lps execute --id d-root-first-five');
+ await assert.rejects(gateway('register',{id:'bad','fixed-args':'not json'}),e=>e.code==='LPS_INVALID_COMMAND'&&e.diagnostic.invalid_fields[0]==='fixed-args');
+ await assert.rejects(gateway('register',{id:'bad','fixed-args':'{}'}),e=>e.code==='LPS_INVALID_COMMAND'&&e.diagnostic.invalid_fields[0]==='fixed-args');
+ assert.throws(()=>parse("wps system lps register --id bad --fixed-args '[{}'"),e=>e.code==='INVALID_ARGUMENT'&&e.diagnostic.invalid_fields[0]==='fixed-args');
+});
+
 test('same-account browsers discover and execute one authorized physical device without copying authority',async()=>{
  const actor=crypto.randomUUID(),other=crypto.randomUUID(),tokA='Q'.repeat(43),tokA2='R'.repeat(43),tokB='S'.repeat(43);
  const env=makeEnv(),base='https://cluster.test';
@@ -178,12 +202,31 @@ test('same-account browsers discover and execute one authorized physical device 
  assert.equal(result.device_id,approved.device_id);assert.equal(result.stdout,'v-fixture');assert.equal(submitted.length,2);
  await assert.rejects(second('execute',{id:'cross-device',device:unapproved.device_id}),{code:'LPS_AUTHORITY_UNCONFIGURED'});
  assert.equal(submitted.length,2);
+ const initial=await second('full-status');assert.equal(initial.generation,null);
+ const full=await client(tokA).setFullAuthority({deviceIds:[approved.device_id],expectedGeneration:null});
+ assert.deepEqual((await client(tokA2).fullStatus()).device_ids,[approved.device_id]);
+ assert.deepEqual((await client(tokB).fullStatus()).device_ids,[]);
+ await assert.rejects(client(tokB).setFullAuthority({deviceIds:[approved.device_id],expectedGeneration:null}),{code:'LPS_COMMAND_VERSION_MISMATCH'});
+ await assert.rejects(client(tokA2).setFullAuthority({deviceIds:[unapproved.device_id],expectedGeneration:null}),{code:'LPS_COMMAND_VERSION_MISMATCH'});
+ const newSpec=await second('register',{id:'full-new',executable:'node','fixed-args':'["-v"]'});
+ assert.equal(newSpec.command.permission,'QUERY');
+ assert.equal((await second('execute',{id:'full-new'})).stdout,'v-fixture');
+ assert.equal(submitted[2].full_generation,full.generation);
+ assert.equal((await client(tokA).readAuthority({deviceId:approved.device_id,commandId:'full-new'})).permission,'QUERY');
+ await assert.rejects(second('execute',{id:'full-new',device:unapproved.device_id}),{code:'LPS_AUTHORITY_UNCONFIGURED'});
+ const third=createLpsGateway({store:createLpsCommandStore({storage:memStorage(),actorId:actor}),client:client(tokA),actorId:actor,approve:async()=>{throw Error('full should skip query')},pollIntervalMs:1});
+ assert.equal((await third('execute',{id:'full-new'})).stdout,'v-fixture');
+ // Disable from another authenticated browser; the durable command stays QUERY.
+ await client(tokA2).setFullAuthority({deviceIds:[],expectedGeneration:full.generation});
+ let prompted=0;const queryGateway=createLpsGateway({store:createLpsCommandStore({storage:memStorage(),actorId:actor}),client:client(tokA),actorId:actor,approve:async()=>{prompted++;return 'reject'},pollIntervalMs:1});
+ await assert.rejects(queryGateway('execute',{id:'full-new'}),{code:'COMMAND_DENIED'});assert.equal(prompted,1);
+ assert.equal(submitted.length,4);
  assert.deepEqual((await (await route({op:'authority.lookup',command_id:'cross-device'},tokB)).json()).output.entries,[]);
  const foreign=createLpsGateway({store:createLpsCommandStore({storage:memStorage(),actorId:other}),client:client(tokB),actorId:other});
  await assert.rejects(foreign('inspect',{id:'cross-device'}),{code:'LPS_COMMAND_NOT_FOUND'});
  assert.equal((await route({op:'authority.revoke',command_ids:['cross-device']})).status,200);
  await assert.rejects(second('execute',{id:'cross-device'}),{code:'LPS_COMMAND_DENIED'});
- assert.equal(submitted.length,2);
+ assert.equal(submitted.length,4);
 });
 
 test('LPS_POLICY and contracts enforce duration, port/blocked ports, root ID, protocol, redaction, PENDING_BIND, and signatures',()=>{
@@ -629,14 +672,14 @@ test('db/019_lps.sql + db/020_collab_lps_vnext.sql + lpsStore match memory fixtu
    const sql001=fs.readFileSync(path.join(rootDir,'db/001_google.sql'),'utf8');
    try{await pool.query(sql001);await pool.query(sql001);}catch(e){throw e;}
   });
-  for(const f of ['016_collab_runtime.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','024_lps_command_authority.sql']){
+  for(const f of ['016_collab_runtime.sql','018_collab_readonly_access.sql','019_lps.sql','020_collab_lps_vnext.sql','024_lps_command_authority.sql','025_lps_full_authority.sql']){
    const sql=fs.readFileSync(path.join(rootDir,'db',f),'utf8');
    // Apply twice to verify full idempotency including ALTER TABLE and CHECK constraint replacement.
    await pool.query(sql);
    await pool.query(sql);
   }
   const {rows}=await pool.query("SELECT table_name FROM information_schema.tables WHERE table_schema='cluster_o2_lps' ORDER BY table_name");
-  assert.deepEqual(rows.map(r=>r.table_name),['command_approvals','command_authorities','devices','pairings','tasks']);
+  assert.deepEqual(rows.map(r=>r.table_name),['command_approvals','command_authorities','devices','full_authorities','pairings','tasks']);
 
   const store=lpsStore((q,params)=>pool.query(q,params).then(r=>r.rows));
   const actorA='aaaa1111-1111-4111-8111-111111111111';

@@ -4,7 +4,7 @@ export function memoryLps(){
  const pairings=new Map();
  const devices=new Map();
  const tasks=new Map();
- const auth=new Map(), approvals=new Map();
+ const auth=new Map(), approvals=new Map(), full=new Map();
  const authKey=(a,d,c)=>JSON.stringify([a,d,c]);
  const activeStates=new Set(['QUEUED','CLAIMED','RUNNING','STREAMING']);
  const cancelledStates=new Set(['CANCELLED','EXPIRED','UNKNOWN_OUTCOME']);
@@ -42,6 +42,14 @@ export function memoryLps(){
  }
 
  return {
+  async getFullAuthority(actorId){
+   const row=full.get(actorId);if(!row)return null;
+   return {...row,device_ids:row.device_ids.filter(id=>{const d=devices.get(id);return d?.actor_id===actorId&&d.bound_at&&!d.revoked_at;})};
+  },
+  async setFullAuthority({actorId,generation,expectedGeneration,deviceIds}){
+   if((full.get(actorId)?.generation??null)!==expectedGeneration||deviceIds.some(id=>{const d=devices.get(id);return !d||d.actor_id!==actorId||!d.bound_at||d.revoked_at;}))return null;
+   const row={generation,device_ids:[...deviceIds]};full.set(actorId,row);return row;
+  },
   async getCommandAuthority(actorId,deviceId,commandId){return auth.get(authKey(actorId,deviceId,commandId))||null;},
   async listCommandAuthorities(actorId,{commandId=null,limit=256,includeDefinition=false}={}){
    const rows=[];

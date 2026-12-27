@@ -149,12 +149,12 @@ const lpsSystemSpecs={
  execute:[['id'],['device','args','working-dir','if-version','git-repo','branch','non-idempotent','operation-id','command-revision','trace-id','agent-id'],'X'],
 };
 const lpsSystemDescriptions={
- register:['Register an LPS ROOT command with a one-time permission snapshot','註冊 LPS ROOT 命令（一次性複製權限快照）','Enregistrer une commande ROOT LPS (instantané unique des droits)','LPS ROOT コマンドを登録（登録時に権限スナップショットを複製）','Registrar comando ROOT LPS (instantánea única de permisos)','LPS ROOT कमांड पंजीकृत करें (एक बार अनुमति स्नैपशॉट)'],
+ register:['Register an LPS ROOT command before executing it; fixed-args is a JSON string array, arg-schema is a JSON object. PowerShell scripts: use powershell.exe with -NoProfile, -Command and one fixed script argument.','先註冊 LPS ROOT 命令再執行；fixed-args 為 JSON 字串陣列，arg-schema 為 JSON 物件。PowerShell 腳本以 powershell.exe、-NoProfile、-Command 及單一固定腳本參數註冊。','Enregistrer la commande ROOT LPS avant exécution ; fixed-args : tableau JSON de chaînes, arg-schema : objet JSON.','実行前に LPS ROOT コマンドを登録。fixed-args は JSON 文字列配列、arg-schema は JSON オブジェクト。','Registrar el comando ROOT LPS antes de ejecutar; fixed-args es una matriz JSON de cadenas, arg-schema un objeto JSON.','चलाने से पहले LPS ROOT कमांड पंजीकृत करें; fixed-args JSON स्ट्रिंग सरणी, arg-schema JSON ऑब्जेक्ट है।'],
  unregister:['Unregister an LPS ROOT command','解除註冊 LPS ROOT 命令','Désinscrire une commande ROOT LPS','LPS ROOT コマンドの登録を解除','Anular registro de comando ROOT LPS','LPS ROOT कमांड हटाएँ'],
  list:['List registered LPS ROOT commands','列出已註冊的 LPS ROOT 命令','Lister les commandes ROOT LPS','登録済み LPS ROOT コマンド一覧','Listar comandos ROOT LPS','पंजीकृत LPS ROOT कमांड सूची'],
  inspect:['Inspect an LPS ROOT command','檢視 LPS ROOT 命令詳情','Inspecter une commande ROOT LPS','LPS ROOT コマンド詳細を確認','Inspeccionar comando ROOT LPS','LPS ROOT कमांड जाँचें'],
  status:['Show bound LPS device and session status','查詢已綁定 LPS 裝置與 Session 狀態','Afficher l’état des appareils et sessions LPS','LPS 端末とセッション状態を表示','Mostrar estado de dispositivos y sesiones LPS','LPS डिवाइस और सत्र स्थिति दिखाएँ'],
- execute:['Execute a registered LPS ROOT command on a bound device','在已綁定裝置執行已註冊的 LPS ROOT 命令','Exécuter une commande ROOT LPS sur un appareil lié','バインド済み端末で LPS ROOT コマンドを実行','Ejecutar comando ROOT LPS en un dispositivo vinculado','बाउंड डिवाइस पर LPS ROOT कमांड चलाएँ'],
+ execute:['Execute only after register succeeds; use the same id and an authorized bound device','register 成功後才以相同 ID 在已授權的綁定裝置執行','Exécuter une commande ROOT LPS sur un appareil lié','バインド済み端末で LPS ROOT コマンドを実行','Ejecutar comando ROOT LPS en un dispositivo vinculado','बाउंड डिवाइस पर LPS ROOT कमांड चलाएँ'],
 };
 const lpsSystemCommands=Object.entries(lpsSystemSpecs).map(([name,[required,optional,operation]])=>Object.freeze({
  id:'wps direct system lps '+name,action:'system.lps.'+name,operation,engine:'WPS',mode:'DIRECT',version:VERSION,
@@ -272,8 +272,35 @@ const safeCmdPath=arr=>arr.slice(0,4).map(safeWord).filter(Boolean).join(' ');
 export function parse(text,maxMiB=DEFAULTS.limitMiB,{internal=false}={}){
  if(typeof text!=='string'||text.length>(/^wps\s+(?:(?:s|stream)\s+write|(?:c|collab)\s+(?:merge|remote-merge|remote-create|agent-create)\s+write)\s/.test(text)?2:maxMiB)*1048576+16384)throw fail('DIRECT_LIMIT_EXCEEDED');
  const words=[];let token='',quoted=null,inToken=false;
+ const lpsJson=/^\s*wps\s+(?:(?:direct|d)\s+)?system\s+lps\s+(?:register|execute)\b/.test(text);
+ const jsonFlags=new Set(['--fixed-args','--arg-schema','--allowed-dirs','--args']);
+ // A single-quoted or bare JSON value is a JSON literal, not a shell string.
+ // In particular D:\\ and embedded PowerShell quotes must survive unchanged.
+ function readJsonToken(start){
+  const wrapper=text[start]==="'"?"'":null,begin=start+(wrapper?1:0);
+  if(!['[','{'].includes(text[begin]))return null;
+  const stack=[];let string=false,escaped=false;
+  for(let j=begin;j<text.length;j++){
+   const ch=text[j];
+   if(string){if(escaped){escaped=false;continue}if(ch==='\\'){escaped=true;continue}if(ch==='"')string=false;continue}
+   if(ch==='"'){string=true;continue}
+   if(ch==='['||ch==='{')stack.push(ch==='['?']':'}');
+   else if(ch===']'||ch==='}'){
+    if(stack.pop()!==ch)break;
+    if(!stack.length){
+     const end=j+(wrapper?1:0);
+     if(wrapper&&text[end]!==wrapper||end+1<text.length&&!/\s/.test(text[end+1]))break;
+     return {value:text.slice(begin,j+1),end};
+    }
+   }
+  }
+  throw fail('INVALID_ARGUMENT',{command_path:'wps direct system lps',schema_version:VERSION,invalid_fields:[words.at(-1).slice(2)],reason_code:'INVALID_JSON_ARGUMENT'});
+ }
  for(let i=0;i<text.length;i++){
   const ch=text[i];
+  if(lpsJson&&!quoted&&!inToken&&jsonFlags.has(words.at(-1))&&["'",'[','{'].includes(ch)){
+   const value=readJsonToken(i);if(value){words.push(value.value);i=value.end;continue;}
+  }
   if(quoted){if(ch===quoted){quoted=null;continue;}if(ch==='\\'&&[quoted,'\\'].includes(text[i+1])){token+=text[++i];continue;}token+=ch;}
   else if(ch==='"'||ch==="'"){quoted=ch;inToken=true;}
   else if(/\s/.test(ch)){if(inToken){words.push(token);token='';inToken=false;if(words.length>32)throw fail('INVALID_ARGUMENT');}}

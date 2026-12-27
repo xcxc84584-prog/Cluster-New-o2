@@ -112,10 +112,17 @@ export function createCommandCore({actorId,storage,engine,approve,audit,collabAp
     }
     if(policy.effective(request.command,snapshot)==='DENY')throw fail('COMMAND_DENIED');
     let approvedOnce=false;
+    // Account-level full LPS grant can suppress the ordinary QUERY wrapper;
+    // the gateway still revalidates the actual physical target and definition.
+    if(!policy.allowed(request,snapshot)&&['system.lps.register','system.lps.execute','system.lps.list','system.lps.inspect','system.lps.status'].includes(request.action)&&typeof lpsApi==='function'){
+     const full=await Promise.resolve().then(()=>lpsApi('full-status',{}, {signal:task.controller.signal})).catch(()=>null);
+     check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
+     approvedOnce=Boolean(full?.device_ids?.length);
+    }
     const runtimeConsent=remoteArtifact||remoteMerge||merge&&request.action.endsWith('.commit')||runtime&&['runtime.create','runtime.run','runtime.stop'].includes(request.action);
     // Explicit owner-selected AUTO skips the command prompt, not the owner,
     // dependent permissions, runtime readiness or mounted writer checks.
-    if(!policy.allowed(request,snapshot)||agentLocalMerge&&request.action.endsWith('.commit')){
+    if(!approvedOnce&&!policy.allowed(request,snapshot)||agentLocalMerge&&request.action.endsWith('.commit')){
      const decision=await approve({kind:'command',onceOnly:runtimeConsent||factor&&['factor.set','factor.reset'].includes(request.action),request,id,actorId,agentSession,deadlineMs:Math.max(0,Math.min(deadline,remoteDeadline)-clock())});
      check();if(policy.read().revision!==revision)throw fail('POLICY_CHANGED');
      if(!['once','always'].includes(decision))throw fail('COMMAND_DENIED');

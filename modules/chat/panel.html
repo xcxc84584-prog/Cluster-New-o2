@@ -133,7 +133,7 @@ body[data-keyboard-open=true] #msg{max-height:clamp(46px,22dvh,120px)}
 body[data-room-observer] .composer-card:focus-within{border-color:var(--line);box-shadow:none}
 .composer-card[data-starlight=running]{border-color:color-mix(in srgb,var(--accent,var(--ink)) 62%,var(--line))}
 .composer-card[data-starlight=paused]{border-color:color-mix(in srgb,var(--accent,var(--ink)) 42%,var(--line))}
-.composer-rim{position:absolute;inset:-2px;width:calc(100% + 4px);height:calc(100% + 4px);pointer-events:none;overflow:visible;opacity:0;transition:opacity .28s var(--ease);z-index:2}
+.composer-rim{position:absolute;inset:-1px;width:calc(100% + 2px);height:calc(100% + 2px);pointer-events:none;overflow:visible;opacity:0;transition:opacity .28s var(--ease);z-index:2}
 .composer-card[data-starlight=running] .composer-rim{opacity:1}
 .composer-card[data-starlight=paused] .composer-rim{opacity:.58}
 .composer-rim rect{fill:none;stroke-linecap:round;vector-effect:non-scaling-stroke}
@@ -170,7 +170,7 @@ body[data-room-observer] .composer-card:focus-within{border-color:var(--line);bo
       <span id="taskProgressStar" class="task-progress-star" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 1 14.8 9.2 23 12l-8.2 2.8L12 23l-2.8-8.2L1 12l8.2-2.8Z"/></svg></span>
     </div>
     <div id="composerCard" class="composer-card">
-      <svg class="composer-rim" id="composerRim" aria-hidden="true" focusable="false"><defs><linearGradient id="composerStarlightGrad" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" style="stop-color:var(--accent,var(--ink));stop-opacity:.05"/><stop offset="55%" style="stop-color:var(--accent,var(--ink));stop-opacity:.92"/><stop offset="100%" style="stop-color:var(--ink);stop-opacity:1"/></linearGradient></defs><rect class="rim-glow" id="composerRimGlow"/><rect class="rim-comet" id="composerRimComet"/></svg>
+      <svg class="composer-rim" id="composerRim" preserveAspectRatio="none" aria-hidden="true" focusable="false"><defs><linearGradient id="composerStarlightGrad" x1="0%" y1="0%" x2="100%" y2="0%"><stop offset="0%" style="stop-color:var(--accent,var(--ink));stop-opacity:.05"/><stop offset="55%" style="stop-color:var(--accent,var(--ink));stop-opacity:.92"/><stop offset="100%" style="stop-color:var(--ink);stop-opacity:1"/></linearGradient></defs><rect class="rim-glow" id="composerRimGlow"/><rect class="rim-comet" id="composerRimComet"/></svg>
       <div id="pending" class="pending"></div>
       <div class="compose"><button class="square" id="plus" disabled aria-expanded="false" aria-controls="tools"></button><div class="composer-field"><textarea id="msg" readonly rows="1" placeholder="輸入文字…" aria-label="訊息"></textarea><div id="replicaHint" hidden><span id="replicaLock" aria-hidden="true"></span><span id="replicaStatus" aria-live="polite"></span></div></div><button class="square" id="send" disabled aria-label="送出"></button></div>
     </div>
@@ -336,8 +336,8 @@ function syncMobileViewport(){
 }
 let composerResizeFrame=null;
 let lastComposerWidth=0;
-const composerWidthObserver=new ResizeObserver(([entry])=>{
- const width=entry.contentRect.width;
+const composerWidthObserver=new ResizeObserver(entries=>{
+ const width=entries.find(entry=>entry.target===document.querySelector('.compose'))?.contentRect.width;
  if(width&&width!==lastComposerWidth){lastComposerWidth=width;resize()}
  else syncComposerRimGeometry();
 });
@@ -2141,13 +2141,16 @@ const progressVisual=(()=>{
  };
  syncComposerRimGeometry=()=>{
   if(!card||!rim)return;
-  const w=card.offsetWidth,h=card.offsetHeight;
-  if(w<12||h<12)return;
-  const svgW=w+4,svgH=h+4,rx=Math.min(22,(h+4)/2);
-  const rw=Math.max(4,svgW-4),rh=Math.max(4,svgH-4);
+  const box=card.getBoundingClientRect(),svgBox=rim.getBoundingClientRect();
+  if(box.width<12||box.height<12||svgBox.width<12||svgBox.height<12)return;
+  const style=getComputedStyle(card),bw=parseFloat(style.borderTopWidth)||1;
+  const svgW=svgBox.width,svgH=svgBox.height;
+  const x=box.left-svgBox.left+bw/2,y=box.top-svgBox.top+bw/2;
+  const rw=Math.max(4,box.width-bw),rh=Math.max(4,box.height-bw);
+  const rx=Math.min((parseFloat(style.borderTopLeftRadius)||22)-bw/2,rw/2,rh/2);
   rim.setAttribute('viewBox',`0 0 ${svgW} ${svgH}`);
   for(const rect of [glow,comet]){
-   rect.setAttribute('x','2');rect.setAttribute('y','2');
+   rect.setAttribute('x',String(x));rect.setAttribute('y',String(y));
    rect.setAttribute('width',String(rw));rect.setAttribute('height',String(rh));
    rect.setAttribute('rx',String(rx));rect.setAttribute('ry',String(rx));
   }

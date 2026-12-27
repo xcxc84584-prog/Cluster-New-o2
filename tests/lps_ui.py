@@ -271,6 +271,42 @@ def main():
                 expect(perm_dialog).to_have_attribute("data-modal-state", "CLOSED")
                 page.locator('#lpsHost .wps-tabs button[data-tab="settings"]').click()
 
+                # Account-wide full authority: one explicitly selected paired PC,
+                # no implicit grant to pending/other devices, and revoke from UI.
+                row = page.locator(f'#lpsHost .lps-device-row[data-device-id="{device_id}"]')
+                grant_button = row.get_by_role("button", name="完全授權", exact=True)
+                expect(grant_button).to_be_visible()
+                page.once("dialog", lambda dialog: dialog.accept())
+                grant_button.click()
+                expect(row.get_by_role("button", name="撤銷完全授權")).to_be_visible()
+                full = page.evaluate("""async()=> (await (await fetch('/api/v1/lps',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"op":"full.status"}'})).json()).output""")
+                assert full["device_ids"] == [device_id]
+                row.get_by_role("button", name="撤銷完全授權").click()
+                expect(grant_button).to_be_visible()
+                full = page.evaluate("""async()=> (await (await fetch('/api/v1/lps',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"op":"full.status"}'})).json()).output""")
+                assert full["device_ids"] == []
+
+                # Exercise the same trusted approval component used by Chat/WPS.
+                # Verify actual content and action geometry, not just existence.
+                page.evaluate("""async()=> {
+                  const {createWpsApproval}=await import('/assets/wps/panel.mjs');
+                  window.testApproval=createWpsApproval({document,language:0});
+                  void window.testApproval.authorization({kind:'lps-authority-enroll',onceOnly:true,id:'fixture',actorId:'actor',deadlineMs:60000,request:{command:'lps gh-version',action:'gh-version',mode:'ROOT',args:{device:'fixture-device',device_name:'Test Windows',executable:'gh.exe',argv:['--version'],timeout_sec:30,working_directory:null,definition:{id:'gh-version',executable:'gh.exe',fixed_args:['--version']},permission:'AUTO',non_idempotent:true}}});
+                }""")
+                approval=page.locator('dialog[data-lps-approval]')
+                expect(approval).to_be_visible()
+                expect(approval.locator('dl')).to_contain_text('Test Windows')
+                expect(approval.locator('dl')).to_contain_text('--version')
+                expect(approval.locator('dl')).to_contain_text('AUTO')
+                for width in (375, 768, 1280):
+                    page.set_viewport_size({"width":width,"height":800})
+                    metrics=approval.evaluate("""e=>{const b=e.getBoundingClientRect(),a=e.querySelector('.wps-actions').getBoundingClientRect(),d=e.querySelector('dl').getBoundingClientRect();return {fits:b.width<=innerWidth-20&&b.height<=innerHeight-20,actions:a.bottom<=b.bottom&&a.top>=d.top,rows:[...e.querySelectorAll('dd')].every(x=>x.getBoundingClientRect().height>0&&x.textContent.trim().length>0),scroll:e.querySelector('.wps-auth-scroll').clientHeight>0}}""")
+                    assert all(metrics.values()), (width,metrics)
+                approval.locator('[data-id="reject"]').click()
+                expect(approval).to_be_hidden()
+                page.evaluate("()=>window.testApproval.dispose()")
+                page.set_viewport_size({"width":1280,"height":800})
+
                 # V10 layout check (PRD-41) across 375px, 768px, 1280px with 6 devices scrolling independently.
                 for idx in range(5):
                     iss = page.evaluate("""async i => (await (await fetch('/api/v1/lps',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({op:'pairing.issue',duration_minutes:60,local_port:8800+i,name:'Scroll PC '+i})})).json()).output""", idx)

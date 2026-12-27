@@ -9,6 +9,9 @@ import {validateDurationMinutes,validateLocalPort} from './contracts.mjs';
 const words={
  commands:['命令名單','Commands','Commandes','コマンド一覧','Comandos','कमांड सूची'],
  logs:['執行紀錄','Execution history','Historique','実行履歴','Historial','निष्पादन इतिहास'],
+ lpsFullOn:['完全授權','Full authority','Autorisation complète','全権限','Autorización completa','पूर्ण अधिकार'],
+ lpsFullOff:['撤銷完全授權','Revoke full authority','Révoquer les droits complets','全権限を取り消す','Revocar autorización','पूर्ण अधिकार रद्द करें'],
+ lpsFullConfirm:['允許同帳號其他裝置在此已配對電腦註冊並執行 LPS 命令，無需逐次確認。可能執行寫入或刪除；可隨時撤銷。確定？','Allow this account’s other sessions to register and execute LPS commands on this paired PC without per-command confirmation, including possible writes or deletes. Revocable at any time. Continue?','Autoriser les autres sessions du compte à enregistrer et exécuter des commandes LPS sur ce PC associé sans confirmation individuelle, y compris écriture et suppression. Révocable. Continuer ?','同じアカウントの他セッションから、このペアリング済み PC で LPS コマンドを確認なしに登録・実行します。書き込み・削除を含む可能性があります。取消可能です。続行？','Permitir que otras sesiones de esta cuenta registren y ejecuten comandos LPS en este PC vinculado sin confirmación individual, incluidas escrituras o borrados. Se puede revocar. ¿Continuar?','इस खाते के अन्य सत्र इस युग्मित PC पर बिना हर बार पुष्टि के LPS आदेश पंजीकृत और चला सकेंगे, लेखन या हटाना भी संभव है। अनुमति रद्द की जा सकती है। जारी रखें?'],
  settings:['設定','Settings','Paramètres','設定','Ajustes','सेटिंग्स'],
  search:['搜尋命令或介紹','Search commands','Rechercher des commandes','コマンド検索','Buscar comandos','कमांड खोजें'],
  refresh:['重新整理','Refresh','Actualiser','更新','Actualizar','रीफ़्रेश'],
@@ -152,6 +155,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
  let deletableLogIds=[];
  let devices=[];
  let deviceError=false;
+ let fullAuthority=null,fullPending=false;
  let activePairing=null;
  let unbindTarget=null;
  let disposed=false;
@@ -420,6 +424,8 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
    const badge=el('span',deviceStatusLabel(d.status),'wps-settings-badge lps-device-badge');
    badge.dataset.status=d.status;
    head.append(el('strong',d.name),badge);
+   const fullEnabled=fullAuthority?.device_ids?.includes(d.device_id);
+   if(fullEnabled)head.append(el('span',t('lpsFullOn'),'wps-settings-badge'));
    const expTs=d.status==='PENDING_BIND'?(d.bind_expires_at||d.expires_at):d.expires_at;
    const expText=expTs?new Date(expTs).toLocaleString(locales[lang]||'en'):'—';
    const detailText=d.status==='PENDING_BIND'
@@ -441,6 +447,22 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
     }else{
      actions.append(btn(t('reconnect'),async()=>{try{await client.reconnectDevice({deviceId:d.device_id,durationMinutes:LPS_POLICY.defaultDurationMinutes});await refreshDevices();}catch(e){notice(pairingErrorText(e.code));}},undefined,'wps-setting-control'));
     }
+    if(d.bound&&d.status!=='UNBOUND'&&fullAuthority&&client?.setFullAuthority){
+     const fullButton=btn(t(fullEnabled?'lpsFullOff':'lpsFullOn'),async event=>{
+      if(!event?.isTrusted||fullPending)return;
+      const snapshot=fullAuthority;
+      if(!fullEnabled&&!window.confirm(t('lpsFullConfirm')+'\n'+d.name+' · '+d.device_id))return;
+      fullPending=true;fullButton.disabled=true;
+      try{
+       const ids=new Set(snapshot.device_ids);if(fullEnabled)ids.delete(d.device_id);else ids.add(d.device_id);
+       fullAuthority=await client.setFullAuthority({deviceIds:[...ids],expectedGeneration:snapshot.generation});
+       notice(t('saved'));
+      }catch(e){notice(pairingErrorText(e.code));}
+      finally{fullPending=false;await refreshDevices();}
+     },undefined,'wps-setting-control');
+     fullButton.setAttribute('aria-pressed',String(!!fullEnabled));fullButton.disabled=fullPending;
+     actions.append(fullButton);
+    }
     actions.append(btn(t('unbind'),()=>{unbindTarget=d.device_id;$('unbindDialog').showModal();},undefined,'wps-setting-control lps-danger'));
    }
    card.append(head,detail,actions);
@@ -452,6 +474,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   if(!client){deviceError=true;renderDevices();return;}
   try{
    devices=await client.listDevices();
+   fullAuthority=client.fullStatus?await client.fullStatus().catch(()=>null):null;
    deviceError=false;
   }catch{
    deviceError=true;

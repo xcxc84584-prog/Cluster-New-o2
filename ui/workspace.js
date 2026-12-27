@@ -108,6 +108,7 @@ const accountScope=account=>JSON.stringify([account.kind||'google',account.id]);
 Object.assign(dict,{
  fullPermission:['開放完全權限','Full permissions','Autorisations complètes','全権限を許可','Permisos completos','पूर्ण अनुमतियाँ'],
  fullPermissionConfirm:['啟用後，已授權的普通命令及掛載資料操作可略過一般權限詢問與拒絕。帳號、模組授權、原生檔案、付費及安全限制仍生效。確定啟用？','Enable full permissions? Ordinary command and mounted-resource policies may be bypassed; identity, module grants, native access, billing and safety checks remain enforced.','Activer les autorisations complètes ? Les règles ordinaires peuvent être ignorées ; identité, modules, accès natif, facturation et sécurité restent contrôlés.','全権限を許可しますか？通常の操作規則を省略しますが、本人確認、モジュール、ネイティブアクセス、課金、安全制限は維持します。','¿Activar permisos completos? Se omiten las reglas ordinarias; identidad, módulos, acceso nativo, facturación y seguridad se mantienen.','पूर्ण अनुमतियाँ चालू करें? सामान्य नियम छोड़े जा सकते हैं; पहचान, मॉड्यूल, मूल फ़ाइल पहुँच, भुगतान और सुरक्षा लागू रहेंगे।'],
+ lpsFullPermissionConfirm:['同時允許同帳號任何登入裝置在下列已配對電腦註冊及執行 LPS 命令，不再逐次確認，包含可能的寫入與刪除。未列出的電腦不會獲得授權：','Also allow this account to register and execute LPS commands on the paired PCs below without per-command confirmation, including possible writes and deletes. Unlisted PCs are not authorized:','Autoriser aussi les commandes LPS sur les PC associés ci-dessous sans confirmation individuelle, écriture et suppression possibles. Les autres PC ne sont pas autorisés :','次のペアリング済み PC で LPS コマンドを個別確認なしに登録・実行（書き込み・削除を含む可能性）。一覧外の PC は承認しません：','También permitir registrar y ejecutar comandos LPS en estos PC vinculados sin confirmación individual, con posible escritura o borrado. Los demás PC no se autorizan:','इन युग्मित PC पर बिना हर बार पुष्टि के LPS आदेश पंजीकृत व निष्पादित करने दें, लेखन/हटाना संभव है। अन्य PC अधिकृत नहीं होंगे:'],
  fullPermissionError:['無法更新完全權限，請重試。','Unable to update full permissions.','Impossible de modifier les autorisations.','権限を更新できません。','No se pudieron actualizar los permisos.','अनुमतियाँ अपडेट नहीं हुईं।']
 });
 let fullModePending=false;
@@ -116,14 +117,20 @@ async function permissionPolicyFor(actor){
  if(!account||adminMode||accountScope(account)!==actor)throw Error('SESSION_CLOSED');
  return createPolicy({storage:localStorage,actorId:actor});
 }
+async function lpsFullClient(){
+ if(account?.kind==='visitor')return null;
+ const {createLpsClient}=await import('/assets/lps/gateway.mjs');
+ return createLpsClient();
+}
 async function refreshFullMode(){
  const button=$('fullPermissionToggle');
  button.hidden=adminMode||!account;
  if(button.hidden){button.disabled=true;button.setAttribute('aria-checked','false');return;}
  const actor=accountScope(account);try{
   const policy=await permissionPolicyFor(actor),state=policy.read();
+  const client=await lpsFullClient();const full=client?await client.fullStatus().catch(()=>null):null;
   if(!account||accountScope(account)!==actor)return;
-  button.setAttribute('aria-checked',String(state.fullPermission));
+  button.setAttribute('aria-checked',String(state.fullPermission||Boolean(full?.device_ids?.length)));
   button.disabled=fullModePending;
  }catch{button.disabled=true;button.setAttribute('aria-checked','false');}
 }
@@ -131,11 +138,20 @@ $('fullPermissionToggle').onclick=async event=>{
  if(!event.isTrusted||adminMode||!account||fullModePending)return;
  const actor=accountScope(account);fullModePending=true;$('fullPermissionToggle').disabled=true;
  try{
-  const policy=await permissionPolicyFor(actor),initial=policy.read(),enable=!initial.fullPermission;
-  if(enable&&!window.confirm(tr('fullPermissionConfirm')))return;
+  const policy=await permissionPolicyFor(actor),initial=policy.read(),client=await lpsFullClient();
+  const full=client?await client.fullStatus().catch(()=>null):null;
+  const enable=!initial.fullPermission&&!full?.device_ids?.length;
+  const devices=client&&enable?await client.listDevices().catch(()=>[]):[];
+  const targets=devices.filter(d=>d.bound&&!d.revoked&&d.status!=='UNBOUND');
+  const prompt=tr('fullPermissionConfirm')+(targets.length?'\n\n'+tr('lpsFullPermissionConfirm')+'\n'+targets.map(d=>d.name+' · '+d.device_id).join('\n'):'');
+  if(enable&&!window.confirm(prompt))return;
   const session=await api('auth/session');
   if(!account||accountScope(account)!==actor||account.id!==session.id)throw Error('SESSION_CLOSED');
   if(!navigator.locks?.request)throw Error('POLICY_UNAVAILABLE');
+  if(client&&(targets.length||full?.device_ids?.length)){
+   if(!full)throw Error('LPS_AUTHORITY_UNAVAILABLE');
+   await client.setFullAuthority({deviceIds:enable?targets.map(d=>d.device_id):[],expectedGeneration:full.generation});
+  }
   await navigator.locks.request('cluster-o2:wps-policy:'+actor,()=>{
    if(!account||accountScope(account)!==actor)throw Error('SESSION_CLOSED');
    const state=policy.setFullPermission(enable,initial.revision);
