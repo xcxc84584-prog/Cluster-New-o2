@@ -8,7 +8,7 @@ export const mountedViewerDescriptors=Object.freeze([
  Object.freeze({id:'pdf',editable:false}),
  Object.freeze({id:'markdown',editable:true}),
  Object.freeze({id:'image',editable:false}),
- Object.freeze({id:'text',editable:true}),
+ Object.freeze({id:'text',editable:true,htmlPreview:true}),
 ]);
 
 export function resolveBuiltinViewer(file, imageAvailable) {

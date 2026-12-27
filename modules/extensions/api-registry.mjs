@@ -677,7 +677,7 @@ export function registerCoreExtensionApis(registry,adapters={}){
  const text={type:'string',minLength:1,maxLength:1024};
  const short={type:'string',minLength:1,maxLength:64};
  const object=(required,properties)=>({type:'object',required,properties,additionalProperties:false});
- const viewerDescriptor=object(['id','editable'],{id:short,editable:{type:'boolean'}});
+ const viewerDescriptor=object(['id','editable'],{id:short,editable:{type:'boolean'},htmlPreview:{type:'boolean'}});
  const opened=object(['sessionId','viewerId','editable'],{sessionId:short,viewerId:short,editable:{type:'boolean'}});
  const specs=[
   viewerSpec('viewer.list',['R'],d('列出內建檢視器','List built-in viewers','Lister les visionneuses intégrées','内蔵ビューアを一覧表示','Listar visores integrados','अंतर्निहित व्यूअर की सूची'),object([],{}),object(['viewers'],{viewers:{type:'array',items:viewerDescriptor}})),

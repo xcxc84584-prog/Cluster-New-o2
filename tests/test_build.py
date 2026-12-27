@@ -74,6 +74,8 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/code-editor/large-controller.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/code-editor.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/code-editor.css").is_file())
+        for name in ("html-preview.mjs","html-preview-frame.html","composer-clipboard.mjs","text-overflow.mjs"):
+            self.assertTrue((root/"backend/dist/assets/chat"/name).is_file())
         self.assertTrue((root/"backend/dist/assets/chat/viewer-shell.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/live-queue.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/chat/progress-engine.mjs").is_file())

@@ -391,3 +391,11 @@ dialog.codev .codev-jump-line{background:color-mix(in srgb,var(--accent,var(--in
 }
 /* One-finger native scroll inside editor. */
 :where(.codev[data-local-viewer],.codev[data-local-viewer] *){touch-action:pan-x pan-y}
+
+/* HTML preview retains both V4 toolbar rows; author content is isolated. */
+.codev-preview{display:flex;flex-direction:column;flex:1;min-width:0;min-height:0;overflow:hidden}
+.codev-preview-frame{flex:1;min-height:0;min-width:0;background:white;overflow:hidden}
+.codev-preview-frame iframe{display:block;border:0;width:100%;height:100%}
+.codev-preview-log{margin:0;max-height:35%;min-height:52px;overflow:auto;padding:10px 12px;border-top:1px solid var(--line);background:var(--surface);color:var(--ink);font:12px/1.5 monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.codev-preview-info{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:var(--muted)}
+#codev-status{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:calc(100% - 24px);pointer-events:auto}
