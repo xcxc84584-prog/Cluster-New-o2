@@ -36,6 +36,15 @@ def main():
                 expect(page).to_have_title("Cluster")
                 release=page.locator('meta[name="app-version"]').get_attribute("content")
                 assert release
+                # Every public appearance asset must be served by both the Worker
+                # and the fixture ASSETS allowlist, including the lazy renderer.
+                for asset, mime in (("style.js", "javascript"),
+                                    ("appearance.css", "text/css"),
+                                    ("starlight.css", "text/css"),
+                                    ("starlight.js", "javascript")):
+                    response = context.request.get(origin + "/assets/" + asset)
+                    assert response.status == 200 and mime in response.headers["content-type"], asset
+                assert page.evaluate("typeof ClusterStyle === 'object' && typeof ClusterTone === 'object'")
                 login_palette = page.evaluate("ClusterPalette.derive(document.getElementById(\'bg\').value).vars")
                 page.get_by_role("link", name="Google 登入").click()
                 try:
