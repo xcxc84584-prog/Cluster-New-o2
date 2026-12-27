@@ -188,20 +188,24 @@ def test_standalone_v4(browser):
         expect(dlg).to_be_visible()
         expect(dlg.locator('.cm-content')).to_contain_text('export class Engine', timeout=15000)
 
+        expect(dlg.locator('#codev-html-preview')).to_be_hidden()
+        expect(dlg.locator('#codev-preview-reload')).to_be_hidden()
+        expect(dlg.locator('#codev-preview-console')).to_be_hidden()
+        expect(dlg.locator('.codev-preview-info')).to_be_hidden()
         for w, h in [(320, 570), (375, 790), (430, 800), (1280, 800)]:
             page.set_viewport_size({'width': w, 'height': h})
             page.wait_for_timeout(80)
             geom = dlg.evaluate("""el => {
               const top = el.querySelector('.codev-top').getBoundingClientRect();
               const bottom = el.querySelector('.codev-bottom').getBoundingClientRect();
-              const topBtns = [...el.querySelectorAll('.codev-top button')];
-              const botBtns = [...el.querySelectorAll('.codev-bottom button')];
+              const topBtns = [...el.querySelectorAll('.codev-top button:not([hidden])')];
+              const botBtns = [...el.querySelectorAll('.codev-bottom button:not([hidden])')];
               const allBtns = [...topBtns, ...botBtns];
               const rects = allBtns.map(b => b.getBoundingClientRect());
               const sizeEq = rects.every(r => Math.abs(r.width - rects[0].width) <= 0.5 && Math.abs(r.height - rects[0].height) <= 0.5);
               const radii = new Set(allBtns.map(b => getComputedStyle(b).borderRadius));
               const oneTopRow = topBtns.every(b => Math.abs(b.getBoundingClientRect().top - topBtns[0].getBoundingClientRect().top) <= 1);
-              const botControls = [...el.querySelectorAll('.codev-bottom > *')].map(c => c.getBoundingClientRect());
+              const botControls = [...el.querySelectorAll('.codev-bottom > *:not([hidden])')].map(c => c.getBoundingClientRect());
               const oneBotRow = botControls.every(r => Math.abs((r.top + r.bottom)/2 - (botControls[0].top + botControls[0].bottom)/2) <= 2);
               const noOverlap = botControls.every((r, i) => i === 0 || botControls[i-1].right <= r.left + 0.5);
               const overflow = el.scrollWidth > el.clientWidth + 1 || el.querySelector('.codev-bottom').scrollWidth > el.querySelector('.codev-bottom').clientWidth + 1;

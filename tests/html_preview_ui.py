@@ -69,6 +69,26 @@ def main():
             child=outer.frame_locator('iframe')
             expect(child.locator('#heading')).to_have_text('Rendered draft')
             expect(child.locator('body')).to_have_attribute('data-secret','blocked')
+            # Check the actual rendered controls in both toolbar rows, including
+            # the new preview actions; hidden editor controls must occupy no space.
+            for w,h in [(320,570),(360,740),(430,800),(1280,800)]:
+                page.set_viewport_size({'width':w,'height':h})
+                expect(page.locator('#codev-preview-reload')).to_be_visible()
+                expect(page.locator('#codev-preview-console')).to_be_visible()
+                for control in ['#codev-save','#codev-wrap','#codev-goto','#codev-search','#codev-prev','#codev-next']:
+                    expect(page.locator(control)).to_be_hidden()
+                geometry=page.locator('dialog.codev').evaluate("""el=>{
+                    const rows=[...el.querySelectorAll('.codev-top,.codev-bottom')];
+                    const rects=rows.map(row=>[...row.children].filter(c=>!c.hidden).map(c=>c.getBoundingClientRect()));
+                    const buttons=[...el.querySelectorAll('.codev-top button:not([hidden]),.codev-bottom button:not([hidden])')].map(b=>b.getBoundingClientRect());
+                    return {rows: rows.length,
+                      noOverlap:rects.every(rs=>rs.every((r,i)=>i===0||rs[i-1].right<=r.left+.5)),
+                      aligned:rects.every(rs=>rs.every(r=>Math.abs((r.top+r.bottom)/2-(rs[0].top+rs[0].bottom)/2)<=2)),
+                      sizeEq:buttons.every(r=>Math.abs(r.width-buttons[0].width)<=.5&&Math.abs(r.height-buttons[0].height)<=.5),
+                      noOverflow:rows.every(row=>row.scrollWidth<=row.clientWidth+1)};
+                }""")
+                assert geometry=={'rows':2,'noOverlap':True,'aligned':True,'sizeEq':True,'noOverflow':True},(w,geometry)
+            page.set_viewport_size({'width':360,'height':740})
             assert page.locator('.codev-preview-frame iframe').get_attribute('sandbox')=='allow-scripts'
             page.locator('#codev-preview-console').click();expect(page.locator('.codev-preview-log')).to_contain_text('preview fixture')
             page.locator('#codev-preview-reload').click();expect(child.locator('#heading')).to_have_text('Rendered draft')
