@@ -170,6 +170,16 @@ export function createOpenAiResponsesAdapter({
       }
       return { ok: true, inputTokens: count, exact: true };
     },
+    // Same provider wire format, but no Agent continuation or stream parsing.
+    async generateResponse({ apiKey, payload, signal }) {
+      return fetcher(`${resolvedBase}/responses`, {
+        method: 'POST',
+        headers: authHeaders(apiKey),
+        body: JSON.stringify({ ...payload, stream: false }),
+        redirect: 'manual',
+        signal,
+      });
+    },
     async generateStream({ apiKey, payload, signal, idempotencyKey = null }) {
       return fetcher(`${resolvedBase}/responses`, {
         method: 'POST',

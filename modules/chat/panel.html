@@ -262,7 +262,7 @@ import {artifactDigest} from "../artifact/markdown.mjs";
 import {STORAGE_POLICY,RENDER_POLICY,CHAT_REPLICA_POLICY,CHAT_LOADING_POLICY} from "../core/ai-main-core.mjs";
 import {createChatArtifacts,isMarkdownFile,isTextFile,markdownText} from "./artifact-host.mjs";
 import {createChatPlugins,createWorkerImagineProvider,createWorkerNativeWebProviders} from "./plugin-host.mjs";
-import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,virtualRange} from './loading.mjs';
+import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,createVirtualRangeIndex} from './loading.mjs';
 import {isMindMapRoom,openChatStore} from "./storage.mjs";
 import {aggregateSearchUsage,usageInvoiceRows} from "./usage-ledger.mjs";
 'use strict';
@@ -671,6 +671,7 @@ const chatRowMeta=new WeakMap();
 let rowThemeEpoch=0,viewGeneration=0,themeInitialized=false;
 const openActivityDetails=new Set(),openMessageDetails=new Map();
 const virtualHeights=new Map(),virtualIdentities=new WeakMap();
+let virtualIndexCache=null;
 let virtualSlice=null,virtualFrame=null,virtualAnchor=null,virtualRoom=null,virtualWidth=0,virtualForceTail=false,virtualScrollPaint=false;
 const messageKey=m=>Number.isSafeInteger(m._seq)?m._seq:m;
 $('workspace').addEventListener('toggle',e=>{
@@ -689,7 +690,7 @@ $('workspace').addEventListener('toggle',e=>{
 },true);
 function clearVirtual(){
  virtualObserver.disconnect();if(virtualFrame!==null)cancelAnimationFrame(virtualFrame);
- virtualFrame=null;virtualAnchor=null;virtualSlice=null;virtualRoom=null;virtualForceTail=false;virtualHeights.clear();
+ virtualFrame=null;virtualAnchor=null;virtualSlice=null;virtualRoom=null;virtualForceTail=false;virtualHeights.clear();virtualIndexCache=null;
 }
 function estimateHeight(m){return virtualHeights.get(messageKey(m))??CHAT_LOADING_POLICY.virtualEstimatePx;}
 function captureViewAnchor(w){
@@ -743,23 +744,31 @@ function virtualSpacer(side,height){
  const node=document.createElement('div');node.className='virtual-spacer';node.dataset.virtualSpacer=side;
  node.setAttribute('aria-hidden','true');node.style.height=height+'px';return node;
 }
-function viewportGeometry(w,logical,anchor){
+function currentVirtualIndex(rebuild=false){
+ const start=chatWindowStart(),stop=chatWindowStop();
+ if(rebuild||!virtualIndexCache||virtualIndexCache.source!==messages||virtualIndexCache.start!==start||virtualIndexCache.stop!==stop){
+  const logical=messages.slice(start,stop),keys=new Map();
+  const heights=logical.map((m,i)=>{const key=messageKey(m);if(!keys.has(key))keys.set(key,i);return estimateHeight(m);});
+  virtualIndexCache={source:messages,start,stop,keys,index:createVirtualRangeIndex(heights)};
+ }
+ return virtualIndexCache;
+}
+function viewportGeometry(w,anchor,rebuild=false){
  const option={min:lp.virtualRowsMin,max:lp.virtualRowsMax,overscan:lp.virtualOverscan};
- const heights=logical.map(estimateHeight);
+ const {index,keys}=currentVirtualIndex(rebuild);
  const header=w.querySelector('.older-messages:not(.newer-messages)');
  const lead=header?header.getBoundingClientRect().height+16:0;
  let scroll=Math.max(0,w.scrollTop-lead);
- const total=heights.reduce((sum,h)=>sum+h,0);
- if(virtualForceTail)scroll=Math.max(0,total-w.clientHeight);
- else if(anchor){const index=logical.findIndex(m=>messageKey(m)===anchor.key);if(index>=0)scroll=Math.max(0,heights.slice(0,index).reduce((sum,h)=>sum+h,0)-anchor.offset);}
- return virtualRange(heights,{...option,scroll,viewport:w.clientHeight});
+ if(virtualForceTail)scroll=Math.max(0,index.total-w.clientHeight);
+ else if(anchor){const position=keys.get(anchor.key);if(position!==undefined)scroll=Math.max(0,index.offset(position)-anchor.offset);}
+ return index.range({...option,scroll,viewport:w.clientHeight});
 }
 function scheduleVirtual(){
  if(virtualFrame!==null||disposed||view!=='chat'||!virtualSlice||messages.length<=lp.virtualRowsMax)return;
  virtualFrame=requestAnimationFrame(()=>{
   virtualFrame=null;if(disposed||view!=='chat'||!virtualSlice)return;
-  const w=$('workspace'),logical=messages.slice(chatWindowStart(),chatWindowStop());
-  const next=viewportGeometry(w,logical,null);
+  const w=$('workspace');
+  const next=viewportGeometry(w,null);
   if(next.start!==virtualSlice.start||next.end!==virtualSlice.end||Math.abs(next.top-virtualSlice.top)>1||Math.abs(next.bottom-virtualSlice.bottom)>1){
    virtualScrollPaint=true;try{renderMessages();}finally{virtualScrollPaint=false;}
   }
@@ -782,8 +791,9 @@ function measureVirtual(){
   const h=Math.ceil(row.getBoundingClientRect().height+runHeight);if(h<1||Math.abs(estimateHeight(m)-h)<2)continue;
   const key=messageKey(m);virtualHeights.delete(key);virtualHeights.set(key,h);changed=true;
  }
- while(virtualHeights.size>lp.virtualHeightEntries)virtualHeights.delete(virtualHeights.keys().next().value);
+ while(virtualHeights.size>lp.virtualHeightEntries){virtualHeights.delete(virtualHeights.keys().next().value);changed=true;}
  if(changed){
+  virtualIndexCache=null;
   if(follow)w.scrollTop=w.scrollHeight;
   else restoreVirtualAnchor(w,anchor);
   scheduleVirtual();
@@ -819,7 +829,7 @@ function renderMessages(options={}){
  if(!keepMedia){for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();}
  w.setAttribute('aria-label',t(view));
  if(view!=='chat'){
-  virtualObserver.disconnect();w.removeAttribute('data-virtual');virtualSlice=null;virtualAnchor=null;
+  virtualObserver.disconnect();w.removeAttribute('data-virtual');virtualSlice=null;virtualAnchor=null;virtualIndexCache=null;
   w.replaceChildren();
   const visible=libraryItems().slice(libraryOffset,libraryOffset+libraryLimit),files=visible.filter(item=>!isLibraryMessage(item)),grid=document.createElement('div');
   if(view==='images'&&!librarySelection())grid.className='gallery';
@@ -853,10 +863,11 @@ function renderMessages(options={}){
  const logical=messages.slice(chatWindowStart(),chatWindowStop());
  const anchored=(virtualRoom===chatId||(!virtualRoom&&view==='chat'))&&!virtualForceTail?captureViewAnchor(w):null;
  const wasVirtual=w.hasAttribute('data-virtual'),isVirtual=logical.length>lp.virtualRowsMax;
- if(virtualWidth&&virtualWidth!==w.clientWidth)virtualHeights.clear();
+ if(virtualWidth&&virtualWidth!==w.clientWidth){virtualHeights.clear();virtualIndexCache=null;}
  virtualWidth=w.clientWidth;virtualRoom=chatId;
  w.toggleAttribute('data-virtual',isVirtual);
- virtualSlice=isVirtual?viewportGeometry(w,logical,virtualScrollPaint?null:anchored):null;
+ virtualSlice=isVirtual?viewportGeometry(w,virtualScrollPaint?null:anchored,!virtualScrollPaint):null;
+ if(!isVirtual)virtualIndexCache=null;
  const desired=[],priorRows=new Map();
  for(const row of w.children){const meta=chatRowMeta.get(row);if(meta)priorRows.set(meta.message,row);else{const m=virtualIdentities.get(row);if(m&&streamPaint?.answer===m&&streamPaint.row===row)priorRows.set(m,row);}}
  if(chatWindowStart()>0||olderCursor!==null){
@@ -947,9 +958,9 @@ function paintStream(state,finished=false){
  const w=$('workspace'),follow=followsTail(w);
  if(state.added&&(!state.row||!state.row.isConnected)){
   // No attachments on the live assistant row; existing media is left intact.
-  if(virtualSlice||messages.slice(chatWindowStart(),chatWindowStop()).length>lp.virtualRowsMax){
+  if(virtualSlice||chatWindowStop()-chatWindowStart()>lp.virtualRowsMax){
    if(follow){virtualForceTail=true;renderMessages();}
-   else if(virtualSlice?.prefix.length!==messages.slice(chatWindowStart(),chatWindowStop()).length+1)renderMessages();
+   else if(virtualSlice?.prefix.length!==chatWindowStop()-chatWindowStart()+1)renderMessages();
   }else{appendMessageRow(w,state.answer,[]);state.runChanged=true;} // Re-anchor the newly mounted answer.
  }
  if(state.node?.isConnected&&state.pending){
@@ -1120,7 +1131,7 @@ for(const [l,values] of Object.entries(messagePagingWords)){
 const bottom=()=>{const w=$('workspace');w.scrollTop=w.scrollHeight;};
 function assignMessageStorageIds(){
  for(const m of messages){
-  if(!Number.isSafeInteger(m._seq))m._seq=nextMessageSeq++;
+  if(!Number.isSafeInteger(m._seq)){m._seq=nextMessageSeq++;virtualIndexCache=null;}
   for(const f of m.files)f._file||=crypto.randomUUID();
  }
  for(const f of pending)f._file||=crypto.randomUUID();

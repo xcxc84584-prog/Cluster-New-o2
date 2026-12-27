@@ -1,3 +1,4 @@
+import {validatePureModelRequest} from './pure-model-contract.mjs';
 import {createChatTransportClient} from './ai-transport.mjs';
 import {createExtensionDocuments} from './extension-documents.mjs';
 import {TERMINAL_TASK_STATES} from './ai-task-contract.mjs';
@@ -16,6 +17,7 @@ const fail = code => { throw Object.assign(Error(code), {code}); };
 export function createExtensionAiService({actorId, request, resolveProfile, pickDocuments, approveDocumentCloud}) {
   const tasks = new Map();
   const submissions = new Map();
+  const pureRequests = new Map();
   const transport = createChatTransportClient({
     fetchImpl: (_url, init) => request(JSON.parse(init.body), init.signal),
   });
@@ -97,6 +99,40 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
     releaseDocument: ({documentId}, ctx) => documents.release(documentId, ctx),
     dispose: () => documents.close(),
 
+    // One-shot key is sent only to authenticated host ingress. It is never
+    // bound to a Chat room, retained in a task, reused or looked up globally.
+    async requestModel(payload, ctx) {
+      requireModule(ctx);
+      const config = validatePureModelRequest(payload);
+      await ctx.revalidateAccess?.();
+      requireModule(ctx);
+      const now=Date.now();
+      for(const [id,expires] of pureRequests)if(expires<=now)pureRequests.delete(id);
+      const operation=JSON.stringify([moduleScope(ctx),ctx.sessionId,ctx.operationId||crypto.randomUUID()]);
+      // A failed/unknown paid call must not be dispatched again under the
+      // same operation identity; an explicit new user-approved call may run.
+      if(pureRequests.has(operation))fail('MODEL_DUPLICATE_REQUEST');
+      if(pureRequests.size>=MAX_TASKS)fail('MODEL_REQUEST_LIMIT');
+      pureRequests.set(operation,now+TASK_BINDING_MS);
+      try{
+        let response,json;
+        try{
+          response=await request({op:'model.request',...config},ctx.signal);
+          json=await response.json();
+        }catch{
+          throw Object.assign(Error('MODEL_REQUEST_FAILED'),{code:'MODEL_REQUEST_FAILED',outcome:'UNKNOWN_OUTCOME',retryable:false});
+        }
+        if(!response.ok){
+          const code=/^[A-Z0-9_]{1,64}$/.test(json?.error?.code||'')?json.error.code:'MODEL_REQUEST_FAILED';
+          const outcome=json?.error?.diagnostic?.submissionState==='NOT_SUBMITTED'?'NOT_SUBMITTED':'UNKNOWN_OUTCOME';
+          throw Object.assign(Error(code),{code,outcome,retryable:false});
+        }
+        if(json.output?.providerId!==config.providerId||json.output?.modelId!==config.modelId)fail('MODEL_MISMATCH');
+        await ctx.revalidateAccess?.();
+        requireModule(ctx);
+        return json.output;
+      }finally{config.apiKey=null;}
+    },
     async submitTask(payload, ctx) {
       requireModule(ctx);
       if (payload.modelProfileRef !== undefined || (payload.model !== undefined && payload.model !== 'web')) fail('MODULE_MODEL_NOT_CONFIGURED');

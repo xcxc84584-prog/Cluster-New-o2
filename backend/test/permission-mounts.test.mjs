@@ -127,3 +127,35 @@ test('mount capability reads use the actor and resource key and retire revoked h
  assert.throws(()=>owner.requestWrite('mount'),{message:'MOUNT_LOST'});
  assert.deepEqual(requests,[['owner','mount'],['owner','mount'],['owner','mount'],['other','mount'],['owner','mount']]);
 });
+
+test('module mount metadata is bounded, actor scoped and rechecks native and logical grants',async()=>{
+ const {listAuthorizedMountMetadata}=await import('../../modules/permission-registry/mounts.mjs');
+ const {createApiRegistry,registerCoreExtensionApis}=await import('../../modules/extensions/api-registry.mjs');
+ const {createMemoryExtensionStorage}=await import('../../modules/extensions/storage.mjs');
+ const rows=['a','b','c','d','e','f'].map(id=>({id,name:'name-'+id,kind:'directory',state:id==='f'?'recover':'granted'}));
+ const policies=new Map(rows.map(r=>[r.id,{R:r.id==='b'?'Q':'A'}]));
+ const rev=new Map(rows.map(r=>[r.id,1]));
+ const probes=[];
+ const mounts={list:async()=>rows,capability:async id=>({revision:rev.get(id),handle:{queryPermission:async()=>{
+  probes.push(id);if(id==='c')return 'prompt';if(id==='d')rev.set(id,2);
+  return 'granted';
+ },requestPermission(){throw Error('MUST_NOT_PROMPT');}}})};
+ const permissions={get:async id=>policies.get(id)};
+ const adapter=(payload)=>listAuthorizedMountMetadata({mounts,permissions,payload});
+ const registry=createApiRegistry({storage:createMemoryExtensionStorage(),actorId:'a',authorize:async()=>true});
+ registerCoreExtensionApis(registry,{mountList:adapter});
+ await registry.setApiPolicy('file.mount.list','08');
+ const ctx={moduleId:'notes',grantedApis:['file.mount.list']};
+ await assert.rejects(()=>registry.dispatch('file.mount.list',{}, {...ctx,grantedApis:[]}),e=>e.code==='MODULE_PERMISSION_NOT_GRANTED');
+ const first=await registry.dispatch('file.mount.list',{limit:1},ctx);
+ assert.deepEqual(first,{items:[{id:'a',name:'name-a',kind:'directory'}],nextCursor:'a'});
+ assert.equal(probes.includes('b'),false);
+ assert.equal(probes.includes('f'),false);
+ // A stale native grant, replaced handle, QUERY policy and recover state
+ // never enter the result, including on subsequent cursor pages.
+ policies.set('d',{R:'D'});
+ const second=await registry.dispatch('file.mount.list',{limit:1,cursor:first.nextCursor},ctx);
+ assert.deepEqual(second,{items:[{id:'e',name:'name-e',kind:'directory'}],nextCursor:null});
+ const controller=new AbortController();controller.abort();
+ await assert.rejects(listAuthorizedMountMetadata({mounts,permissions,signal:controller.signal}),e=>e.code==='CANCELLED');
+});

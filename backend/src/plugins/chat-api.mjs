@@ -10,6 +10,7 @@ import {createRemoteImagineProvider,preflightModelServerImage,imagineFailure} fr
 import {sanitizeCollabBudgetDiagnostic} from '../../../modules/core/execution-contract.mjs';
 import {createImagineBinaryResponse,IMAGINE_STREAM_TYPE,sanitizeStreamDiagnostic} from '../../../modules/imagine/image-stream.mjs';
 import {OPENAI_DEFAULT_ORIGIN,resolveAiGatewayBaseUrl,classifyTokenCountHttpError,classifyProviderHttpError,classifyTerminalFailure} from './ai-model-provider.mjs';
+import {runPureModelRequest} from './pure-model-api.mjs';
 import {createChatRepository,sha256Hex} from './chat-repository.mjs';
 import {sealTaskCredential} from './ai-credential.mjs';
 import {getEffectiveChatConfig,recordChatProviderObservation} from './chat-admin-registration.mjs';
@@ -431,20 +432,25 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    if(existing?.taskId!==body.taskId||existing?.roomId!==body.roomId)return err('CHAT_IDEMPOTENCY_CONFLICT',409,{stage:'ADMISSION',retryable:false});
    // A queued durable acceptance may have lost its initial dispatch acknowledgement.
    // Redispatch the same task only; runtime DB02 claim prevents duplicate execution.
+   let dispatchState='NOT_REQUIRED';
    if(existing.state==='QUEUED'&&existing.submissionState==='NOT_SUBMITTED'){
-    try{await dispatchAcceptedTask(env,cfg,options,actor.id,existing,{submissionState:'NOT_SUBMITTED'});}
-    catch{ return err('RUNTIME_UNAVAILABLE',503,{stage:'RUNTIME_DISPATCH',retryable:true,task_id:existing.taskId,dispatch_state:'UNKNOWN'}); }
+    try{await dispatchAcceptedTask(env,cfg,options,actor.id,existing,{submissionState:'NOT_SUBMITTED'});dispatchState='ACKNOWLEDGED';}
+    catch{ dispatchState='ACK_UNKNOWN'; }
    }
-   return Response.json({status:'OK',output:{taskId:existing.taskId,roomId:existing.roomId,status:existing.state,reused:true,runtimeId:existing.runtimeId,lastEventSeq:existing.lastEventSeq,acceptedAt:existing.createdAt}},{status:202,headers});
+   // Admission already committed. Preserve the task identity instead of
+   // returning a submission failure that can trigger a new paid task.
+   return Response.json({status:'OK',output:{taskId:existing.taskId,roomId:existing.roomId,status:existing.state,reused:true,runtimeId:dispatchState==='ACK_UNKNOWN'?null:existing.runtimeId,dispatchState,lastEventSeq:existing.lastEventSeq,acceptedAt:existing.createdAt}},{status:202,headers});
   }
   try{
    const dispatched=await dispatchAcceptedTask(env,cfg,options,actor.id,body,{submissionState:'NOT_SUBMITTED'});
    await auditBg('CHAT_BG_TASK_SUBMIT','SUCCESS',null,202);
-   return Response.json({status:'OK',output:{taskId:body.taskId,roomId:body.roomId,status:created.task?.state||'QUEUED',reused:false,runtimeId:dispatched.runtimeId,switched:dispatched.switched===true,lastEventSeq:created.task?.lastEventSeq||'0',acceptedAt:created.task?.createdAt||Date.now()}},{status:202,headers});
+   return Response.json({status:'OK',output:{taskId:body.taskId,roomId:body.roomId,status:created.task?.state||'QUEUED',reused:false,runtimeId:dispatched.runtimeId,dispatchState:'ACKNOWLEDGED',switched:dispatched.switched===true,lastEventSeq:created.task?.lastEventSeq||'0',acceptedAt:created.task?.createdAt||Date.now()}},{status:202,headers});
   }catch(e){
-   const code=typeof e?.code==='string'?e.code:'RUNTIME_UNAVAILABLE';
-   await auditBg('CHAT_BG_TASK_SUBMIT','ERROR',code,503);
-   return err(code,503,{stage:'RUNTIME_DISPATCH',retryable:true,task_id:body.taskId,dispatch_state:'UNKNOWN'});
+   // Distinguish the durable acceptance from an ambiguous wake ACK.
+   // The same task remains queryable and the v16 cron will wake it; do
+   // not claim that model execution started (or invite a new submission).
+   await auditBg('CHAT_BG_TASK_DISPATCH_PENDING','ERROR','RUNTIME_UNAVAILABLE',202);
+   return Response.json({status:'OK',output:{taskId:body.taskId,roomId:body.roomId,status:created.task?.state||'QUEUED',reused:false,runtimeId:null,dispatchState:'ACK_UNKNOWN',lastEventSeq:created.task?.lastEventSeq||'0',acceptedAt:created.task?.createdAt||Date.now()}},{status:202,headers});
   }
  }
  if(!uuid.test(body.taskId||''))return err('INVALID_REQUEST',400);
@@ -570,6 +576,8 @@ async function runChatRoute(request,env,db,options={},lease){
  try{({body,size:bodyBytes}=await boundedJson(request,lease));if(!body||typeof body!=='object'||Array.isArray(body))throw Error()}catch(e){return e?.code===PROFILE_ERRORS.request?err(e.code,413):e?.code===PROFILE_ERRORS.backpressure?err(e.code,429):err('INVALID_REQUEST',400)}
  // Bind a local chat snapshot to the same authenticated actor across tabs.
  if(typeof body.actorId!=='string'||body.actorId!==actor.id)return err('CHAT_ACTOR_MISMATCH',403);
+ // Pure BYOK calls never create Chat tasks, repositories or Agent context.
+ if(body.op==='model.request')return runPureModelRequest({request,body,actor,db,fetcher});
  const repo=options.chatRepository||createChatRepository(env,db,options.databasePluginFactory);
  let cfg;try{cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs,requireAuthoritative:body.op==='task.submit'||body.op==='stream'&&body.model==='web'});}catch{return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'CONFIG',retryable:true});}
  const guestLimit=cfg.guestDailyTokenLimit,memberLimit=cfg.memberDailyTokenLimit,upstream=resolveOpenAiUpstream(env);

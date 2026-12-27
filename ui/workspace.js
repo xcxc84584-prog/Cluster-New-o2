@@ -436,6 +436,11 @@ async function ensureExtensionWorkspace(){
     getPaletteVars:()=>ClusterPalette.derive($('bg').value).vars,
     commandCoreHooks:{
      refreshWps:()=>permissionWorkspace?.refreshWps(),
+     listMounts:async(payload,extra={})=>{
+      const workspace=await ensurePermissionWorkspace();
+      if(!live()||!workspace)throw Object.assign(Error('MOUNT_UNAVAILABLE'),{code:'MOUNT_UNAVAILABLE'});
+      return workspace.listAuthorizedMounts(payload,extra);
+     },
      executeWps:async(command,extra={})=>{
       const workspace=await ensurePermissionWorkspace();
       if(!live()||!workspace)throw Object.assign(Error('WPS_UNAVAILABLE'),{code:'WPS_UNAVAILABLE'});

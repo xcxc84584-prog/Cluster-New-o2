@@ -10,7 +10,8 @@ END $$;
 -- Inline admissions use the same table but cannot be run by a detached worker.
 ALTER TABLE cluster_db_plugin.chat_ai_tasks ADD COLUMN dispatch_retry_at timestamptz;
 CREATE INDEX chat_ai_tasks_dispatch_idx ON cluster_db_plugin.chat_ai_tasks((coalesce(dispatch_retry_at,created_at)), actor_id, task_id)
- WHERE state='QUEUED' AND submission_state='NOT_SUBMITTED' AND lease_epoch=0
+ WHERE submission_state='NOT_SUBMITTED' AND rounds=0
+   AND ((state='QUEUED' AND lease_epoch=0) OR state='RUNNING')
    AND snapshot ? 'authSessionHash' AND snapshot ? 'messages';
 
 CREATE FUNCTION cluster_db_plugin.chat_task_take_dispatches(p_instance uuid)
@@ -21,11 +22,18 @@ DECLARE
 BEGIN
   PERFORM cluster_db_plugin.assert_scheduler_target(p_instance);
   WITH candidates AS (
-    SELECT actor_id,task_id FROM cluster_db_plugin.chat_ai_tasks
-    WHERE state='QUEUED' AND submission_state='NOT_SUBMITTED' AND lease_epoch=0
-      AND snapshot ? 'authSessionHash' AND snapshot ? 'messages'
-      AND expires_at>t AND coalesce(dispatch_retry_at,created_at)<=t
-    ORDER BY coalesce(dispatch_retry_at,created_at),actor_id,task_id
+    SELECT q.actor_id,q.task_id FROM cluster_db_plugin.chat_ai_tasks q
+    WHERE q.submission_state='NOT_SUBMITTED' AND q.rounds=0
+      AND ((q.state='QUEUED' AND q.lease_epoch=0)
+        OR (q.state='RUNNING' AND q.lease_until IS NOT NULL AND q.lease_until<=t))
+      AND q.snapshot ? 'authSessionHash' AND q.snapshot ? 'messages'
+      AND q.expires_at>t AND coalesce(q.dispatch_retry_at,q.created_at)<=t
+      -- A crashed executor that claimed but never opened a round can be
+      -- woken after lease expiry. Never recover any existing round, even
+      -- an unmarked one: its facts must go through existing reconciliation.
+      AND NOT EXISTS(SELECT 1 FROM cluster_db_plugin.chat_ai_rounds r
+        WHERE r.actor_id=q.actor_id AND r.task_id=q.task_id)
+    ORDER BY coalesce(q.dispatch_retry_at,q.created_at),q.actor_id,q.task_id
     LIMIT 8 FOR UPDATE SKIP LOCKED
   ), reserved AS (
     UPDATE cluster_db_plugin.chat_ai_tasks q SET dispatch_retry_at=t+interval '30 seconds'

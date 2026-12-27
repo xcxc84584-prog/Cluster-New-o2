@@ -676,6 +676,27 @@ test('accepted task dispatch survives caller disconnect on submit, queued replay
   assert.equal(dispatches, 3);
 });
 
+test('durably accepted task returns its identity when dispatch ACK is lost and same-key replay never creates a new task', async () => {
+  const actorId = uuid(), roomId = uuid(), taskId = uuid(), requestId = uuid();
+  const db = {session:async()=>({id:actorId,kind:'member'}),recordSystemEvent:async()=>{}};
+  const env = {OPENAI_API_KEY:'sk-fixture',CHAT_DB02_ENABLED:'1'};
+  const repo = makeMemoryDb02Repo();
+  const body = {op:'task.submit', taskId,roomId,requestId,model:'web',messages:[{role:'user',content:'hello'}],tools:false};
+  let wakeAttempts=0;
+  const call=(input)=>chatRoute(makeChatReq('https://cluster.test',actorId,'__Host-cluster-o2='+'A'.repeat(43),input),env,db,{
+    chatRepository:repo,runtimeController:{async dispatch(){wakeAttempts++;throw Object.assign(Error('ack lost'),{code:'RUNTIME_UNAVAILABLE'});}},
+  });
+  const initial=await call(body);assert.equal(initial.status,202);
+  const receipt=(await initial.json()).output;
+  assert.equal(receipt.taskId,taskId);assert.equal(receipt.roomId,roomId);assert.equal(receipt.dispatchState,'ACK_UNKNOWN');
+  assert.equal(receipt.runtimeId,null);assert.equal(receipt.status,'QUEUED');assert.equal(receipt.reused,false);
+  const replay=await call(body);assert.equal(replay.status,202);
+  const retried=(await replay.json()).output;assert.equal(retried.taskId,taskId);assert.equal(retried.reused,true);assert.equal(retried.dispatchState,'ACK_UNKNOWN');
+  assert.equal(repo._tasks.size,1);assert.equal(wakeAttempts,2);
+  const status=await call({op:'task.status',taskId,roomId});assert.equal(status.status,200);
+  assert.equal((await status.json()).output.state,'QUEUED');
+});
+
 test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detached subscriber disconnect, cursor replay, cancel, cross-actor 404', async () => {
   const origin = 'https://cluster.test';
   const actorA = { id: uuid(), name: 'A', kind: 'member' };
@@ -883,6 +904,22 @@ test('S3 real PostgreSQL 16: DB02 v16 migration, ACL 42501, 2-conn claim race, s
       await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET dispatch_retry_at=now() WHERE task_id=$1",[orphan]);
       await recover(repo1);
       assert.equal(dispatches.length,2);
+
+      // A crash immediately after first claim must not strand a detached
+      // task forever. Never wake an active claimant, inline or paid round.
+      const claimedOrphan = uuid(), liveOwner=uuid();
+      await repo1.submitTask({actorId:actor,taskId:claimedOrphan,roomId:room,idempotencyKey:uuid(),
+        requestHash:hashA,snapshot:{authSessionHash:hashA,messages:[{role:'user',content:'fixture'}]},ttlMs:60000});
+      assert.equal((await repo1.claimTask({actorId:actor,taskId:claimedOrphan,ownerId:liveOwner,runtimeId:'cf',leaseMs:30000})).claimed,true);
+      assert.deepEqual(await repo2.takeDispatches(),[]);
+      await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET lease_until=now()-interval '1 second' WHERE task_id=$1",[claimedOrphan]);
+      const recovered=await repo2.takeDispatches();
+      assert.deepEqual(recovered,[{actorId:actor,taskId:claimedOrphan,roomId:room}]);
+      const reclaim=await repo2.claimTask({actorId:actor,taskId:claimedOrphan,ownerId:uuid(),runtimeId:'cf',leaseMs:30000});
+      assert.equal(reclaim.claimed,true);
+      assert.equal(reclaim.leaseEpoch,'2');
+      assert.deepEqual(await repo1.takeDispatches(),[]);
+      await repo2.requestTaskCancellation(actor,claimedOrphan,room);
 
       // Restart with only DB02 state, then deliver the recovered alarm twice.
       const detachedActor = uuid(), detachedTask = uuid();
