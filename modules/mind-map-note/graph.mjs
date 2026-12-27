@@ -83,7 +83,8 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    for(const f of entries){const prefix=f.id===null?key(id):[...key(id),f.id];if(await req(files.count(range(prefix)))!==Math.ceil(f.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING')}
    return {node:n};
   }),
-  ownedChunks:async(id,codec,begin=0,end=null,member=null)=>{
+  ownedChunks:async(id,codec,begin=0,end=null,member=null,{signal}={})=>{
+   signal?.throwIfAborted();
    const {node}=await transact('readonly',async(ns,es,state,trash,archived,files)=>{
     const n=await fetchNode(ns,id),f=ownedMember(n,member),prefix=member===null?key(id):[...key(id),member];
     if(await req(files.count(range(prefix)))!==Math.ceil(f.size/fileChunkBytes))throw fault('MINDMAP_ATTACHMENT_MISSING');return {node:n}
@@ -91,10 +92,12 @@ export function createGraphStore(db,actor,note,{onCommit=()=>{}}={}){
    end=end??f.size;if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||begin>end||end>f.size)throw fault('INVALID_RANGE');
    const result=[];
    for(let i=Math.floor(begin/fileChunkBytes);i<Math.ceil(end/fileChunkBytes);i++){
+    signal?.throwIfAborted();
     const at=i*fileChunkBytes,record=await req(db.transaction(F,'readonly').objectStore(F).get([...prefix,i])),bytes=record?await codec.open(i,record):null;
     if(!bytes||bytes.length!==Math.min(fileChunkBytes,f.size-at))throw fault('MINDMAP_ATTACHMENT_MISSING');result.push(bytes.subarray(Math.max(0,begin-at),Math.min(bytes.length,end-at)));
    }
    const current=await transact('readonly',async ns=>({node:await fetchNode(ns,id)})),latest=ownedMember(current.node,member);
+   signal?.throwIfAborted();
    if(latest.size!==f.size||latest.name!==f.name||latest.version!==f.version)throw fault('VERSION_CONFLICT');return {node,file:f,parts:result};
   },
   replaceOwned:(expected,id,version,upload,member=null)=>transact('readwrite',async(ns,es,state,trash,archived,files)=>{

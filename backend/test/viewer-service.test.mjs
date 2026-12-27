@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {resolveBuiltinViewer,openBuiltinViewer} from '../../modules/chat/viewer-service.mjs';
+import {createViewerReadSession} from '../../modules/chat/viewer-shell.mjs';
 
 test('built-in viewer routing keeps HTML and SVG in text mode and applies format limits',()=>{
  const imageAvailable=file=>file.name==='frame.png';
@@ -49,4 +50,35 @@ test('a locally loaded image preserves gallery order and rejects an invalid imag
  assert.equal(await openBuiltinViewer(request),true);
  assert.equal(files[1].data,undefined);
  assert.equal(await openBuiltinViewer({...request,readImage:async()=>null}),false);
+});
+
+test('viewer read session validates ranges, byte length and current authority',async()=>{
+ let authorized=true,calls=0;
+ const source=createViewerReadSession(3,async(begin,end)=>{
+  calls++;
+  return Uint8Array.of(7);
+ },{alive:()=>authorized});
+ assert.deepEqual(await source.read(3,3),new Uint8Array());
+ await assert.rejects(source.read(-1,0),/VIEWER_RANGE_INVALID/);
+ await assert.rejects(source.read(0,4),/VIEWER_RANGE_INVALID/);
+ assert.equal(calls,0);
+ assert.deepEqual(await source.read(1,2),Uint8Array.of(7));
+ await assert.rejects(source.read(0,3),/VIEWER_RANGE_INVALID/);
+ authorized=false;
+ await assert.rejects(source.read(1,2),/VIEWER_SESSION_CLOSED/);
+ assert.equal(calls,2);
+});
+
+test('closing a viewer aborts pending source work and drops late bytes',async()=>{
+ let finish,sourceSignal;
+ const pending=new Promise(resolve=>{finish=resolve;});
+ const source=createViewerReadSession(1,(_begin,_end,signal)=>{
+  sourceSignal=signal;
+  return pending;
+ });
+ const read=source.read(0,1);
+ source.close();
+ assert.equal(sourceSignal.aborted,true);
+ finish(Uint8Array.of(42));
+ await assert.rejects(read,/VIEWER_SESSION_CLOSED/);
 });

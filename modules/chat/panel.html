@@ -467,13 +467,14 @@ async function downloadNative(room,files){
   check();download(new Blob(parts,{type:fileMime(file)}),names[index]);
  }
 }
-async function readMapFileRange(file,begin=0,end=file.size){
+async function readMapFileRange(file,begin=0,end=file.size,signal){
+ signal?.throwIfAborted();
  const scope=file._mindMapUpload,{openDb}=await import('../mind-map-note/loading.mjs'),{createGraphStore,ownedMember}=await import('../mind-map-note/graph.mjs'),db=await openDb();
  try{
   if(disposed||!scope)throw Error('SESSION_CLOSED');
   const graph=createGraphStore(db,host.actor,scope.note),node=(await graph.ownedDescriptor(scope.id)).node,f=ownedMember(node,scope.member??null);
   if(f.version!==scope.version||f.size!==file.size||f.name!==file.name)throw Error('VERSION_CONFLICT');
-  const result=await graph.ownedChunks(scope.id,store.mindMapFileCodec(scope.note,scope.id,scope.version,scope.member??null),begin,end,scope.member??null);
+  const result=await graph.ownedChunks(scope.id,store.mindMapFileCodec(scope.note,scope.id,scope.version,scope.member??null),begin,end,scope.member??null,{signal});
   if(disposed||result.file.version!==scope.version)throw Error('VERSION_CONFLICT');
   return result.parts;
  }finally{db.close()}
@@ -525,16 +526,25 @@ async function readFullTextBytes(room,file){
  if(bytes.length!==file.size)throw Error('CHAT_ATTACHMENT_MISSING');
  return bytes;
 }
+function attachmentRange(file,room){
+ if(file._mindMapUpload)return async(begin,end,signal)=>{
+  const parts=await readMapFileRange(file,begin,end,signal),out=new Uint8Array(end-begin);
+  let offset=0;
+  for(const part of parts){out.set(part,offset);offset+=part.length;}
+  if(offset!==out.length)throw Error('CHAT_ATTACHMENT_RANGE');
+  return out;
+ };
+ if(file._blob instanceof Blob)return async(begin,end)=>new Uint8Array(await file._blob.slice(begin,end).arrayBuffer());
+ if(file._chunked)return (begin,end)=>store.fileRange(room,file,begin,end);
+ return null;
+}
 function openPagedTextFile(file,room,valid){
- const read=async(begin,end)=>{
-  if(!valid())throw Error('CHAT_ATTACHMENT_RANGE');
-  if(file._mindMapUpload){const parts=await readMapFileRange(file,begin,end),out=new Uint8Array(end-begin);let offset=0;for(const part of parts){out.set(part,offset);offset+=part.length}if(offset!==out.length)throw Error('CHAT_ATTACHMENT_RANGE');return out}
-  if(file._blob instanceof Blob)return new Uint8Array(await file._blob.slice(begin,end).arrayBuffer());
-  if(file._chunked)return store.fileRange(room,file,begin,end);
+ const read=attachmentRange(file,room)|| (async(begin,end,signal)=>{
   const loaded=await loadFile(file),data=loaded.data,comma=data.indexOf(','),lo=Math.floor(begin/3)*3,hi=Math.min(file.size,Math.ceil(end/3)*3);
+  signal.throwIfAborted();
   if(comma<0||!data.slice(0,comma).endsWith(';base64')||data.length-comma-1!==4*Math.ceil(file.size/3))throw Error('CHAT_ATTACHMENT_MISSING');
   const raw=atob(data.slice(comma+1+lo/3*4,comma+1+Math.ceil(hi/3)*4)),bytes=Uint8Array.from(raw,c=>c.charCodeAt(0));return bytes.subarray(begin-lo,end-lo)
- };
+ });
  return textViewer.open(file,{read,alive:valid,download:()=>{if(!valid())throw Error('CHAT_DOWNLOAD_CANCELLED');return downloadExactFile(file)}});
 }
 function createMindMapTextIo(file,valid){
@@ -624,15 +634,13 @@ function openTextFile(file,alive){
 }
 const markdownViewer=createMarkdownViewer({renderMarkdown:renderMD,download:downloadExactFile,save:saveMarkdownAttachment,language:lang});
 const pdfViewer=createPdfViewer({indexStore:()=>store.documentIndexStore(),indexReport:recordPdfIndex,
-language:lang,download:downloadExactFile,getRange:f=>{if(f._mindMapUpload)return async(begin,end)=>{const parts=await readMapFileRange(f,begin,end),out=new Uint8Array(end-begin);let offset=0;for(const part of parts){out.set(part,offset);offset+=part.length}return out};const room=chatId;return f._chunked||f._blob instanceof Blob?(begin,end)=>store.fileRange(room,f,begin,end):null},getBlob:async f=>{
- if(f._mindMapUpload)return new Blob(await readMapFileRange(f),{type:'application/pdf'});
- if(f._chunked||f._blob instanceof Blob)return store.markdownBlob(chatId,f);
+language:lang,download:downloadExactFile,getRange:f=>attachmentRange(f,chatId),getBlob:async f=>{
  const loaded=await loadFile(f),raw=atob(loaded.data.slice(loaded.data.indexOf(',')+1));
  if(raw.length!==f.size)throw Error('PDF_SIZE_MISMATCH');
  return new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/pdf'});
 }});
 const builtinViewers={
- pdf:file=>pdfViewer.open(file),
+ pdf:(file,{alive})=>pdfViewer.open(file,{alive}),
  text:(file,{alive})=>openTextFile(file,alive),
  markdown:(file,{text,editable})=>markdownViewer.open({file,text,editable:editable()}),
  image:(file,{files,index})=>imageViewer.open(files,index)

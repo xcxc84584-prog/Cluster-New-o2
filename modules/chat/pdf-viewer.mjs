@@ -1,6 +1,7 @@
 // PDF.js is pinned and served locally. Palette affects display only, not the Blob.
 import {createDocumentIndex} from './document-index.mjs';
 import {createPdfMemoryManager} from './pdf-memory.mjs';
+import {createViewerReadSession} from './viewer-shell.mjs';
 import {viewerZoom} from "./viewer-zoom.mjs";
 import {RENDER_POLICY,STORAGE_POLICY} from '../core/ai-main-core.mjs';
 export const isPdfFile=f=>/\.pdf$/i.test(f?.name||'')&&Number.isSafeInteger(f.size)&&f.size>0&&f.size<=STORAGE_POLICY.attachmentUploadBytes;
@@ -46,7 +47,7 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
  for(const [k,i] of [['settings',0],['download',1],['close',2],['prev',3],['next',4]]){
   const image=document.createElementNS(ns,'svg'),p=document.createElementNS(ns,'path');image.setAttribute('viewBox','0 0 24 24');image.setAttribute('aria-hidden','true');p.setAttribute('d',glyphs[i]);image.append(p);e(k).append(image);
  }
- let lang=language,doc,task,lib,file,generation=0,observer,resizeObserver,searchSeq=0,searchTimer,scrollFrame,rows=[],active=1,visible=new Set(),rendering=false,matches=[],matchIndex=-1,layoutWidth=0;
+ let lang=language,doc,task,lib,file,sourceSession,generation=0,observer,resizeObserver,searchSeq=0,searchTimer,scrollFrame,rows=[],active=1,visible=new Set(),rendering=false,matches=[],matchIndex=-1,layoutWidth=0;
  let palette=false;try{palette=localStorage.getItem('cluster-pdf-palette')==='true'}catch{}
  e('palette').checked=palette;
  const t=i=>(messages[lang]||messages.en)[i];
@@ -59,9 +60,9 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
  function jump(n){if(!Number.isInteger(n)||n<1||n>rows.length)return;setPage(n);if(document.activeElement!==e('page'))e('page').value=String(n);rows[n-1].el.scrollIntoView({block:'start',behavior:'instant'});}
  e('page').oninput=()=>jump(Number(e('page').value));e('page').onblur=()=>{e('page').value=String(active)};
  function release(row){memory.release(row);row.blocked=false;row.job?.cancel();row.textLayer?.cancel();row.job=null;row.textLayer=null;if(row.canvas){row.canvas.width=row.canvas.height=0;row.canvas=null}row.el.replaceChildren();row.surface=null;row.done=false;}
- function clear(){searchCancel?.abort();documentIndex=null;pinching=false;zoom.reset();clearTimeout(zoomTimer);renderScale=1;generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
+ function clear(){sourceSession?.close();sourceSession=null;searchCancel?.abort();documentIndex=null;pinching=false;zoom.reset();clearTimeout(zoomTimer);renderScale=1;generation++;searchSeq++;clearTimeout(searchTimer);observer?.disconnect();resizeObserver?.disconnect();cancelAnimationFrame(scrollFrame);for(const row of rows)release(row);rows=[];visible.clear();pages.replaceChildren();void task?.destroy().catch(()=>{});task=null;doc=null;file=null;matches=[];matchIndex=-1;layoutWidth=0;}
  function close(){clear();if(dialog.open)dialog.close();}
- e('close').onclick=close;dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
+ e('close').onclick=close;dialog.addEventListener('close',()=>{if(!dialog.open&&file)clear()});dialog.addEventListener('cancel',ev=>{ev.preventDefault();close()});
  e('download').onclick=()=>{if(file)Promise.resolve(download(file)).catch(()=>e('status').textContent=t(9))};
  function scroll(){cancelAnimationFrame(scrollFrame);scrollFrame=requestAnimationFrame(()=>{const mid=reader.getBoundingClientRect().top+reader.clientHeight*.4;let lo=0,hi=rows.length-1;while(lo<hi){const m=(lo+hi)>>1;if(rows[m].el.getBoundingClientRect().bottom<mid)lo=m+1;else hi=m}if(rows.length&&lo+1!==active){setPage(lo+1);for(const row of visible)row.blocked=false;void pump()}})}
  reader.addEventListener('scroll',scroll,{passive:true});
@@ -116,14 +117,17 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    }
   }finally{rendering=false;if(doc&&[...visible].some(r=>!r.done&&!r.failed&&!r.blocked))void pump()}
  }
- async function open(descriptor){
+ async function open(descriptor,{alive=()=>true}={}){
+  if(!alive())return false;
   clear();file=descriptor;const token=generation;e('name').textContent=file.name;e('size').textContent=(file.size/1024).toFixed(1)+' KiB';e('page').value='1';e('total').textContent='/ —';e('query').value='';e('count').textContent='';e('status').textContent=t(8);e('panel').hidden=true;active=1;dialog.showModal();updatePalette();
   try{
    const range=getRange?.(descriptor);
    const [loaded,blob]=await Promise.all([engine(),range?null:getBlob(descriptor)]);if(token!==generation)return;lib=loaded;
-   const read=range??(async(begin,end)=>new Uint8Array(await blob.slice(begin,end).arrayBuffer()));
+   if(!alive())return;
+   sourceSession=createViewerReadSession(descriptor.size,range??(async(begin,end)=>new Uint8Array(await blob.slice(begin,end).arrayBuffer())),{alive:()=>dialog.open&&alive()});
+   const {read}=sourceSession;
    const dir=new URL('../pdfjs/',import.meta.url).href;lib.GlobalWorkerOptions.workerSrc=dir+'pdf.worker.min.mjs';
-   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){Promise.resolve().then(()=>read(begin,end)).then(b=>{if(b.byteLength!==end-begin)throw Error('PDF_RANGE_SIZE');if(token===generation)this.onDataRange(begin,b)}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(descriptor.size,new Uint8Array(0),false);
+   const transport=new class extends lib.PDFDataRangeTransport{requestDataRange(begin,end){Promise.resolve().then(()=>read(begin,end)).then(b=>{if(token===generation)this.onDataRange(begin,b)}).catch(()=>{if(token===generation){e('status').textContent=t(9);void task?.destroy().catch(()=>{})}})}}(descriptor.size,new Uint8Array(0),false);
    task=lib.getDocument({range:transport,disableStream:true,disableAutoFetch:true,isEvalSupported:false,enableXfa:false,cMapUrl:dir+'cmaps/',cMapPacked:true,standardFontDataUrl:dir+'standard_fonts/',wasmUrl:dir+'wasm/',iccUrl:dir+'iccs/'});
    const pdf=await task.promise;if(token!==generation)return;doc=pdf;const first=await doc.getPage(1);if(token!==generation)return;const v=first.getViewport({scale:1});first.cleanup();
    let persist;try{persist=indexStore?.()}catch{}

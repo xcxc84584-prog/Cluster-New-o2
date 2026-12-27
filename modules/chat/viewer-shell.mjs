@@ -95,3 +95,26 @@ export function detectBgLuminance(el=document.documentElement){
  const [r,g,b]=[0,2,4].map(i=>parseInt(m[1].slice(i,i+2),16)/255).map(v=>v<=0.04045?v/12.92:((v+0.055)/1.055)**2.4);
  return 0.2126*r+0.7152*g+0.0722*b;
 }
+
+// A renderer borrows a byte-range reader for one open view. The source remains
+// responsible for checking ownership, authorization and the version it captured.
+export function createViewerReadSession(size,read,{alive=()=>true}={}){
+ if(!Number.isSafeInteger(size)||size<0||typeof read!=='function')throw Error('VIEWER_SOURCE_INVALID');
+ const controller=new AbortController(),{signal}=controller;
+ function check(){
+  signal.throwIfAborted();
+  if(!alive())throw Error('VIEWER_SESSION_CLOSED');
+ }
+ return Object.freeze({
+  async read(begin,end){
+   check();
+   if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||end<begin||end>size)throw Error('VIEWER_RANGE_INVALID');
+   if(begin===end)return new Uint8Array();
+   const bytes=await read(begin,end,signal);
+   check();
+   if(!(bytes instanceof Uint8Array)||bytes.byteLength!==end-begin)throw Error('VIEWER_RANGE_INVALID');
+   return bytes;
+  },
+  close(){controller.abort(Error('VIEWER_SESSION_CLOSED'))},
+ });
+}
