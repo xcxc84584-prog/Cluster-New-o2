@@ -123,11 +123,16 @@
 
 /* Chat's attachment and text-viewer CSS expects Chat palette token names.
    Alias only on these dialogs, not globally or on other workspaces. */
-:is(.extension-guide-attachment,.extension-guide-viewer){--ink:var(--fg);--line:var(--border);--surface:var(--panel)}
+:is(.extension-guide-attachment,.extension-guide-viewer){--ink:var(--fg);--line:var(--border);--surface:var(--panel);--soft:var(--hover)}
 .extension-guide-attachment{box-sizing:border-box;max-width:calc(100% - 24px);padding:16px;color:var(--fg);background:var(--panel);border:1px solid var(--border);border-radius:14px}
-.extension-guide-attachment header{position:static;max-width:none;width:100%;margin:0 0 10px;padding:0 0 8px;display:flex;align-items:center;border-bottom:1px solid var(--border);background:transparent;gap:8px}
-.extension-guide-attachment .attachment-title{font-size:16px;font-weight:600;flex:1}
+.extension-guide-attachment>header{position:static;box-sizing:border-box;max-width:none;width:100%!important;margin:0 0 12px!important;padding:0 0 10px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;flex:none;border-bottom:1px solid var(--border);background:transparent;gap:8px}
+.extension-guide-attachment .attachment-title{font-size:16px;font-weight:400;min-width:0;text-align:start}
+.extension-guide-attachment .attachment-header-actions{justify-self:end;margin:0}
+.extension-guide-attachment .attachment-summary{align-self:stretch;text-align:start}
+.extension-guide-attachment .attachment-list{align-self:stretch}
 .extension-guide-attachment svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
-.extension-guide-viewer .textv-header,.extension-guide-viewer .textv-footer{position:static;max-width:none;width:100%;margin:0;box-sizing:border-box}
+.extension-guide-viewer :is(.codev-top,.codev-main,.codev-bottom){position:relative;max-width:none;width:100%!important;margin:0!important;box-sizing:border-box}
+.extension-guide-viewer .codev-main{padding:0}
+.extension-guide-viewer #codev-save{display:none!important}
 .extension-guide-attachment .attachment-hit{cursor:pointer}
 @media(max-width:700px){.ext-modules-view #extModuleActions .ext-btn{height:34px}}

@@ -452,7 +452,7 @@ async function ensureExtensionWorkspace(){
    if(!document.querySelector('link[href="/assets/extensions/panel.css"]')){
     const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/extensions/panel.css';document.head.append(link);
    }
-   for(const href of ['/assets/chat/attachment-cards.css','/assets/chat/text-viewer.css']){
+   for(const href of ['/assets/chat/attachment-cards.css','/assets/chat/code-editor.css']){
     if(!document.querySelector('link[href="'+href+'"]')){const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);}
    }
    const {mountExtensionPanel}=await import('/assets/extensions/panel.mjs');

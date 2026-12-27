@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {deflateRawSync} from 'node:zlib';
+import {readFile} from 'node:fs/promises';
 import {makeWorker} from '../src/index.mjs';
 import {EXTENSION_ASSET_PATHS} from '../src/extension-assets.mjs';
 import {EXTENSION_POLICY} from '../../modules/core/ai-main-core.mjs';
@@ -18,13 +19,15 @@ test('developer guide is generated from the current validator and live unfiltere
  const registry=createApiRegistry({actorId:'guide-fixture'});
  registerCoreExtensionApis(registry);
  const options={locale:'en',clusterVersion:'V41'};
- const files=developerGuideFiles(registry,{...options,query:'storage.local'});
- assert.deepEqual(files.map(f=>f.name),['manifest.json','cluster-api-contracts.json']);
- const manifest=JSON.parse(await files[0].blob.text());
- assert.equal(manifest.min_cluster_version,options.clusterVersion);
- assert.equal(manifest.schema_version,EXTENSION_POLICY.schemaVersion);
- const validated=validateExtensionManifest(manifest,new Map(['index.html','cli.mjs','service.mjs'].map(f=>[f,true])));
- assert.equal(validated.id,manifest.id);
+ const source=await readFile(new URL('../../modules/extensions/manifest.mjs',import.meta.url));
+ const files=await developerGuideFiles(registry,{...options,query:'storage.local'},{fetchSource:async url=>{
+  assert.equal(url.href,new URL('../../modules/extensions/manifest.mjs',import.meta.url).href);
+  return new Response(source,{headers:{'Content-Type':'text/javascript'}});
+ }});
+ assert.deepEqual(files.map(f=>f.name),['manifest.mjs','cluster-api-contracts.json']);
+ assert.deepEqual(Buffer.from(await files[0].blob.arrayBuffer()),source);
+ assert.match(await files[0].blob.text(),/export function validateExtensionManifest/);
+ await assert.rejects(()=>developerGuideFiles(registry,options,{fetchSource:async()=>new Response('',{status:404})}),/GUIDE_MANIFEST_UNAVAILABLE/);
  const exported=JSON.parse(await files[1].blob.text()),live=exportExtensionContracts(registry,options);
  for(const f of files)assert.equal(f.size,f.blob.size);
  assert.equal(exported.cluster_version,options.clusterVersion);

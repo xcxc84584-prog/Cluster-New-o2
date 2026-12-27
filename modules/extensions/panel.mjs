@@ -5,7 +5,6 @@ import {createApiRegistry,registerCoreExtensionApis} from './api-registry.mjs';
 import {createExtensionManager} from './runtime.mjs';
 import {developerGuideFiles,exportExtensionContracts} from './developer-guide.mjs';
 import {createAttachmentCards} from '../chat/attachment-cards.mjs';
-import {createTextViewer} from '../chat/text-viewer.mjs';
 
 const I18N={
  apiTitle:['可用 API 清單','Available APIs','API disponibles','利用可能な API','APIs disponibles','उपलब्ध APIs'],
@@ -156,8 +155,8 @@ export async function mountExtensionPanel(host,{
     <span class="ext-count" id="extPageCount">0</span>
    </div>
    <div class="ext-head-actions" id="extModuleActions" hidden>
-    <button type="button" class="ext-btn ext-btn-primary" id="extMountBtn" hidden></button>
     <button type="button" class="ext-btn" id="extGuideBtn" hidden></button>
+    <button type="button" class="ext-btn ext-btn-primary" id="extMountBtn" hidden></button>
    </div>
   </div>
   <div class="ext-status" id="extStatus" role="status" aria-live="polite"></div>
@@ -531,26 +530,43 @@ export async function mountExtensionPanel(host,{
  // viewer. These blobs never enter a Chat room or the install pipeline.
  let guideCards=null,guideViewer=null,guideEpoch=0;
  const guideIcon=key=>ICONS[key]||ICONS.modules;
- function closeGuide(){guideEpoch++;guideViewer?.close();guideCards?.close();}
+ function closeGuide(){guideEpoch++;guideViewer?.dispose();guideViewer=null;guideCards?.close();}
  function downloadGuide(file){
   const url=URL.createObjectURL(file.blob),a=document.createElement('a');
   a.href=url;a.download=file.name;document.body.append(a);
   try{modalGuard.clickDownload(a)}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
  }
- q('extGuideBtn').onclick=()=>{
+ q('extGuideBtn').onclick=async()=>{
+  const button=q('extGuideBtn');
+  if(button.disabled)return;
+  const token=++guideEpoch;
+  button.disabled=true;
+  const alive=()=>token===guideEpoch&&activeView==='modules'&&host.isConnected&&!host.closest('[hidden]');
   try{
    if(!modalGuard||typeof clusterVersion!=='string'||!clusterVersion||activeView!=='modules')throw Error('GUIDE_UNAVAILABLE');
-   const files=developerGuideFiles(registry,{locale:LOCALES[lang]||'zh',clusterVersion});
-   const token=++guideEpoch;
+   const files=await developerGuideFiles(registry,{locale:LOCALES[lang]||'zh',clusterVersion});
+   if(!alive())return;
    if(!guideCards){
     guideCards=createAttachmentCards({language:()=>LOCALES[lang]||'zh',icon:guideIcon,guard:modalGuard,dialogClass:'extension-guide-attachment'});
-    guideViewer=createTextViewer({language:LOCALES[lang]||'zh',icon:guideIcon,openModal:d=>modalGuard.open(d),dialogClass:'extension-guide-viewer'});
    }
-   const alive=()=>token===guideEpoch&&activeView==='modules'&&host.isConnected&&!host.closest('[hidden]');
-   guideCards.openCollection(files,{name:tr('guide'),returnFocus:q('extGuideBtn'),previewFile:file=>{
-    if(alive())guideViewer.open(file,{alive,read:async(start,end)=>new Uint8Array(await file.blob.slice(start,end).arrayBuffer()),download:()=>downloadGuide(file)});
+   guideCards.openCollection(files,{name:tr('guide'),returnFocus:button,previewFile:async file=>{
+    const visible=()=>alive()&&!!document.querySelector('dialog.extension-guide-attachment[open]');
+    if(!visible())return;
+    try{
+     const {createCodeEditor}=await import('../chat/code-editor.mjs');
+     if(!visible())return;
+     if(!guideViewer){
+      guideViewer=createCodeEditor({language:LOCALES[lang]||'zh',openModal:d=>modalGuard.open(d)});
+      guideViewer.getDialog().classList.add('extension-guide-viewer');
+     }
+     const io=Object.freeze({
+      async read(_file,{signal}={}){signal?.throwIfAborted();if(!visible())throw Error('GUIDE_CLOSED');const bytes=new Uint8Array(await file.blob.arrayBuffer());signal?.throwIfAborted();return {bytes,editable:false};},
+      async download(){if(!visible())throw Error('GUIDE_CLOSED');downloadGuide(file);}
+     });
+     await guideViewer.open({file,io,editable:false});
+    }catch{if(visible())setStatus(tr('guideUnavailable'),'error')}
    }});
-  }catch{setStatus(tr('guideUnavailable'),'error')}
+  }catch{if(alive())setStatus(tr('guideUnavailable'),'error')}finally{button.disabled=false}
  };
  function renderModules(){
   const query=q('extModSearch').value.trim().toLowerCase();
@@ -885,7 +901,7 @@ export async function mountExtensionPanel(host,{
   mountUiFrame:manager.mountUiFrame,
   unmountUiFrame:manager.unmountUiFrame,
   dispose(){
-   closeGuide();guideViewer?.dispose();guideCards?.dispose();
+   closeGuide();guideCards?.dispose();
    finishConsent(false);
    consentDialog.remove();
    chatAiServices?.aiService?.dispose?.();
