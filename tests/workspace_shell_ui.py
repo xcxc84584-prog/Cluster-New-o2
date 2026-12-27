@@ -1,5 +1,6 @@
 """V42: one Explorer toggle, adaptive split and overlay layouts, editable toolbar title."""
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -156,7 +157,9 @@ def main():
             page.locator('#appearanceStyleTab').click()
             page.locator('#appearanceStyle-starlight').click()
             expect(f.locator('html')).to_have_attribute('data-cluster-style','starlight')
-            expect(f.locator('body')).not_to_have_css('background-image','none')
+            expect(f.locator('canvas[data-cluster-starlight]')).to_be_visible()
+            expect(page.locator('canvas[data-cluster-starlight]')).to_be_hidden()
+            expect(f.locator('#composerCard')).to_have_css('box-shadow', re.compile(r'22px'))
             expect(f.locator('#composerCard')).not_to_have_attribute('data-starlight','running')
             page.locator('#appearancePaletteTab').click()
             page.locator('[data-preset="1"]').click()
@@ -165,7 +168,7 @@ def main():
             page.locator('#appearanceStyleTab').click()
             page.locator('#appearanceStyle-none').click()
             expect(f.locator('html')).to_have_attribute('data-cluster-style','none')
-            expect(f.locator('body')).to_have_css('background-image','none')
+            expect(f.locator('canvas[data-cluster-starlight]')).to_have_count(0)
             assert chat_doc.evaluate("window.__appearance_test_marker") is True
             page.locator('#appearancePaletteTab').click()
             page.evaluate('color=>apply(rgb(color))',initial_palette)

@@ -191,7 +191,7 @@ def build(*, pages_only=False, worker_only=False):
         (out/"assets").mkdir(parents=True,exist_ok=True)
         (out/("index.html" if pages else "signin.html")).write_text(render(pages,origin if pages else ""),encoding="utf-8")
         shutil.copyfile(ROOT/"ui"/"theme.js",out/"assets"/"theme.js")
-        for name in ("style.js","appearance.css","starlight.css"):
+        for name in ("style.js","appearance.css","starlight.css","starlight.js"):
             shutil.copyfile(ROOT/"ui"/name,out/"assets"/name)
         shutil.copyfile(ROOT/"ui"/"portal.js",out/"assets"/"portal.js")
         shutil.copyfile(ROOT/"ui"/"favicon.svg",out/"assets"/"favicon.svg")

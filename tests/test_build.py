@@ -42,7 +42,7 @@ class BuildTests(unittest.TestCase):
             self.assertNotIn("{{APP_VERSION}}",markup)
         self.assertIn(f'class="brand-version">{version}</small>',(root/"backend/dist/workspace.html").read_text())
         for out in ("pages-dist", "backend/dist"):
-            for name in ("style.js", "appearance.css", "starlight.css"):
+            for name in ("style.js", "appearance.css", "starlight.css", "starlight.js"):
                 self.assertEqual((root/out/"assets"/name).read_bytes(), (root/"ui"/name).read_bytes())
         self.assertTrue((root/"backend/dist/assets/permission-registry/panel.mjs").is_file())
         self.assertFalse((root/"pages-dist/assets/permission-registry").exists())

@@ -60,6 +60,7 @@ def main():
                 expect(page.locator("#appearancePaletteTab")).to_have_attribute("aria-pressed","true")
                 expect(page.locator("#palGrid .palitem")).to_have_count(9)
                 assert page.locator("link[data-cluster-style-sheet]").count()==0
+                assert page.locator("script[data-cluster-style-renderer]").count()==0
                 page.locator("#appearanceStyleTab").click()
                 expect(page.locator("#appearanceStyleGrid > *")).to_have_count(9)
                 expect(page.locator("#appearanceStyleGrid [data-style-option]")).to_have_count(2)
@@ -67,7 +68,17 @@ def main():
                 expect(page.locator("#appearanceNext")).to_be_disabled()
                 page.locator("#appearanceStyle-starlight").click()
                 expect(page.locator("html")).to_have_attribute("data-cluster-style","starlight")
-                expect(page.locator("body")).not_to_have_css("background-image","none")
+                sky=page.locator("canvas[data-cluster-starlight]")
+                expect(sky).to_be_visible()
+                assert sky.evaluate("e=>e.getContext('2d').getImageData(0,0,e.width,e.height).data.some((v,i)=>i%4===3&&v>24)")
+                # Reduced motion paints once; no global CSS twinkle.
+                before=sky.evaluate("e=>e.toDataURL()")
+                page.wait_for_timeout(150)
+                assert sky.evaluate("e=>e.toDataURL()")==before
+                if width==375:
+                    page.emulate_media(reduced_motion="no-preference")
+                    page.wait_for_function("before=>document.querySelector('canvas[data-cluster-starlight]').toDataURL()!==before",arg=before)
+                    page.emulate_media(reduced_motion="reduce")
                 expect(page.locator("body")).to_have_css("animation-name","none")
                 for index in range(9):
                     page.locator("#appearancePaletteTab").click()
@@ -93,7 +104,7 @@ def main():
                 page.locator("#appearanceStyleTab").click()
                 page.locator("#appearanceStyle-none").click()
                 expect(page.locator("html")).to_have_attribute("data-cluster-style","none")
-                expect(page.locator("body")).to_have_css("background-image","none")
+                expect(page.locator("canvas[data-cluster-starlight]")).to_have_count(0)
                 expect(page.locator("body")).to_have_css("background-color","rgb(34, 68, 102)")
                 assert not errors, errors
                 page.close()

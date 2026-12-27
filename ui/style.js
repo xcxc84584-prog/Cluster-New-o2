@@ -14,10 +14,22 @@
   };
   const source=document.currentScript?.src||document.baseURI;
   const normalize=id=>styles.some(s=>s.id===id)?id:'none';
-  let current='none',listening=false,surfaceVisible=true;
+  let current='none',listening=false,surfaceVisible=true,rendererLoading=false;
+  function syncRenderer(){
+    if(current!=='starlight'){root.ClusterStarlight?.stop();return}
+    if(root.ClusterStarlight){root.ClusterStarlight.start(surfaceVisible);return}
+    if(rendererLoading)return;
+    rendererLoading=true;
+    const script=document.createElement('script');
+    script.src=new URL('starlight.js',source).href;script.async=true;script.dataset.clusterStyleRenderer='starlight';
+    script.addEventListener('load',()=>{rendererLoading=false;if(root.ClusterStarlight)syncRenderer()},{once:true});
+    script.addEventListener('error',()=>{rendererLoading=false;script.remove()},{once:true});
+    document.head.append(script);
+  }
   function syncVisibility(){
     if(!surfaceVisible||document.hidden)document.documentElement.dataset.clusterStylePaused='';
     else delete document.documentElement.dataset.clusterStylePaused;
+    root.ClusterStarlight?.setVisible(surfaceVisible);
   }
   document.addEventListener?.('visibilitychange',syncVisibility);
   function setVisible(value){surfaceVisible=Boolean(value);syncVisibility()}
@@ -34,6 +46,7 @@
     }
     const changed=current!==id||document.documentElement.dataset.clusterStyle!==id;
     current=id;document.documentElement.dataset.clusterStyle=id;
+    syncRenderer();
     if(persist)try{localStorage.setItem(storageKey,id)}catch{}
     if(changed)document.dispatchEvent(new CustomEvent('cluster-style-change',{detail:id}));
     return id;
