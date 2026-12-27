@@ -634,7 +634,7 @@ function syncChatTheme(){
  const label=panel.dataset.chatState==='error'&&chatOldTab?(chatOldTabText[language]||chatOldTabText[1]):words[panel.dataset.chatState==='error'?1:0];
  if($('chatStartupText').textContent!==label)$('chatStartupText').textContent=label;
  if($('chatRetry').textContent!==words[2])$('chatRetry').textContent=words[2];
- const style=ClusterStyle.getCurrent(),stamp=language+':'+bg+':'+style;
+ const style=ClusterStyle.getCurrent(),stamp=language+':'+bg+':'+style+':'+JSON.stringify(ClusterStyle.getSettings('starlight'));
  if(stamp!==chatThemeStamp&&frame.contentDocument?.body?.dataset.ready==='true'){
   chatThemeStamp=stamp;
   frame.contentWindow?.clusterChatTheme?.(language,ClusterPalette.derive(bg).vars,style);
@@ -830,7 +830,7 @@ $('lang').addEventListener('change',()=>noteWorkspace?.setLanguage(+$('lang').va
 $('lang').addEventListener('change',()=>{extensionWorkspace?.setLanguage(+$('lang').value);renderExtensionModuleNav(extSidebarEntries);});
 $('bg').addEventListener('input',()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent()));
 new MutationObserver(()=>extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent())).observe(document.documentElement,{attributes:true,attributeFilter:['style']});
-document.addEventListener('cluster-style-change',()=>{syncChatTheme();extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent());});
+for(const event of ['cluster-style-change','cluster-style-settings-change'])document.addEventListener(event,()=>{syncChatTheme();extensionWorkspace?.syncTheme(ClusterPalette.derive($('bg').value).vars,ClusterStyle.getCurrent());});
 addEventListener('pagehide',closePermissions);addEventListener('pageshow',e=>{if(e.persisted)location.reload();});
 const workspaceHeader=document.querySelector('body > header');
 function syncNavAnchor(){

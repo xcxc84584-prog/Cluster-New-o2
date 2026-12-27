@@ -175,6 +175,15 @@ def main():
                                   ('.tool-shell .tools','container')]:
                 expect(f.locator(selector)).to_have_css('background-color',chat_doc.evaluate(
                     "(role)=>getComputedStyle(document.documentElement).getPropertyValue('--tone-'+role).trim()",role))
+            # Saving a profile has paint-only synchronization, without changing the palette.
+            page.locator('#appearanceStyle-starlight').click(button='right')
+            expect(page.locator('#styleToneDialog')).to_be_visible()
+            page.locator('#styleTone-hue').fill('90')
+            page.locator('#styleTone-glow').fill('40')
+            page.locator('#styleToneSave').click()
+            expect(f.locator('html')).to_have_css('--tone-glow-strength','40%')
+            assert page.locator('#bg').input_value()==initial_palette
+            assert chat_doc.evaluate("window.__appearance_test_marker") is True
             expect(f.locator('#composerCard')).not_to_have_attribute('data-starlight','running')
             page.locator('#appearancePaletteTab').click()
             page.locator('[data-preset="1"]').click()
