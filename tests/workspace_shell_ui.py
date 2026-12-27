@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
+from explorer_navigation import expand_command_group
 
 ROOT = Path(__file__).resolve().parents[1]
 LAYOUT = """() => {
@@ -54,6 +55,40 @@ def main():
             new=page.locator('#workspaceNewChat')
             settings=page.locator('#settingsToggle')
             expect(page.locator('#sidebarEdge,#navShade,#workspaceChatSearch')).to_have_count(0)
+            # Built-in commands are grouped under one collapsed Explorer item.
+            command_toggle=page.locator('#commandToggle')
+            command_items=page.locator('#commandItems')
+            toggle.tap()
+            expect(command_toggle).to_have_accessible_name('命令與權限')
+            expect(command_toggle).to_have_attribute('aria-expanded','false')
+            expect(command_items).to_be_hidden()
+            expect(command_toggle).to_have_attribute('data-current','')
+            expect(page.locator('#logNav')).to_have_attribute('aria-current','page')
+            assert page.locator('#sidebar nav > *:not([hidden])').evaluate_all('nodes=>nodes.map(node=>node.id)') == [
+                'chatNav','notesNav','commandNavGroup','extensionNavGroup']
+            assert command_items.locator(':scope > a').evaluate_all('nodes=>nodes.map(node=>node.id)') == [
+                'logNav','permissionNav','wpsNav','lpsNav']
+            # Same theme and indentation as the Extension disclosure; each row stays in its bounds.
+            for width in (320,390,768,1280):
+                page.set_viewport_size({'width':width,'height':760})
+                expand_command_group(page)
+                assert page.locator('#commandItems .navitem').evaluate_all("""rows=>rows.every(row=>{
+                    const b=row.getBoundingClientRect(),i=row.querySelector('svg').getBoundingClientRect(),t=row.querySelector('span').getBoundingClientRect();
+                    return getComputedStyle(row).borderBottomWidth==='1px'&&i.width===18&&i.height===18&&t.left>=i.right&&t.right<=b.right&&row.scrollWidth<=row.clientWidth;
+                })""")
+                assert page.evaluate("""()=>{
+                    const box=s=>document.querySelector(s).getBoundingClientRect();
+                    return Math.abs(box('#commandToggle svg').left-box('#extensionToggle svg').left)<=1&&Math.abs(box('#commandToggle span').left-box('#extensionToggle span').left)<=1;
+                }""")
+                command_toggle.press('Enter')
+                expect(command_items).to_be_hidden()
+                expect(page.locator('#logPage')).to_be_visible()
+            # Collapsing the active group keeps the active route and visible theme highlight.
+            palette=page.evaluate("ClusterPalette.derive(document.getElementById('bg').value).vars")
+            expect(command_toggle).to_have_css('background-color',palette['selected'])
+            expect(command_toggle).to_have_css('color',palette['selected-fg'])
+            toggle.tap()
+            page.set_viewport_size({'width':390,'height':760})
             for item in (history,title,new):expect(item).to_be_hidden()
             assert toggle.bounding_box()['x'] < settings.bounding_box()['x']
             overlay=page.locator('body[data-sidebar-overlay]')
@@ -132,6 +167,17 @@ def main():
                 settings.click();page.locator('#languageOpen').click()
                 page.locator(f'[data-lang-choice="{lang}"]').click()
                 expect(history).to_have_accessible_name(label)
+                page.set_viewport_size({'width':320,'height':760})
+                toggle.tap()
+                expect(command_toggle).to_have_accessible_name(['命令與權限','Commands & permissions','Commandes et droits','コマンドと権限','Comandos y permisos','कमांड और अनुमतियाँ'][lang])
+                expect(command_toggle).not_to_have_attribute('data-current','')
+                assert command_toggle.evaluate('e=>e.scrollWidth<=e.clientWidth')
+                expand_command_group(page)
+                assert command_items.locator(':scope > a').evaluate_all('rows=>rows.every(e=>e.scrollWidth<=e.clientWidth)')
+                command_toggle.tap()
+                expect(command_items).to_be_hidden()
+                toggle.tap()
+                page.set_viewport_size({'width':1280,'height':740})
             history.click()
             expect(f.locator('#chatHistory')).to_be_visible()
             expect(f.locator('#historyList')).to_contain_text('V42 workspace title')
@@ -141,7 +187,10 @@ def main():
             new.click()
             expect(title).to_have_value('')
             toggle.click()
+            expand_command_group(page)
             page.locator('#logNav').click()
+            expect(command_toggle).to_have_attribute('data-current','')
+            expect(page.locator('#logNav')).to_have_attribute('aria-current','page')
             expect(toggle).to_have_attribute('aria-expanded','true')
             for item in (history,title,new):expect(item).to_be_hidden()
             # Resizing the Explorer itself can trigger fallback at the same viewport width.

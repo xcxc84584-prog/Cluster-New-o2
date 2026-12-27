@@ -6,6 +6,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 from playwright.sync_api import expect, sync_playwright
+from explorer_navigation import expand_command_group
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -231,6 +232,7 @@ def main():
             page.wait_for_function("()=>!document.querySelector('#globalToolbar').hasAttribute('data-transitioning')")
             # Leaving Chat restores the workspace chrome and the log page's normal scrolling.
             page.locator('#explorerToggle').click()
+            expand_command_group(page)
             page.locator('#logNav').click(); page.locator('#explorerToggle').click()
             expect(page.locator('#logPage')).to_be_visible()
             assert page.locator('body').evaluate('el=>getComputedStyle(el).overflowY!=="hidden"')

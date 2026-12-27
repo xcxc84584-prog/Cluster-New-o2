@@ -7,8 +7,26 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright, expect
+from explorer_navigation import expand_command_group
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def assert_relay_device_row(dialog, context):
+    """The actual permission modal must keep both enrollment controls visible on one row."""
+    metrics = dialog.locator(".lps-relay-device-row").evaluate("""e=>{
+        const row=e.getBoundingClientRect();
+        const field=e.querySelector('select').getBoundingClientRect();
+        const button=e.querySelector('button').getBoundingClientRect();
+        const modal=e.closest('dialog');
+        return {
+            noOverflow:modal.scrollWidth<=modal.clientWidth+1&&e.scrollWidth<=e.clientWidth+1,
+            singleRow:Math.abs(field.top-button.top)<=1&&Math.abs(field.bottom-button.bottom)<=1,
+            fits:field.left>=row.left-1&&field.right<=button.left+1&&button.right<=row.right+1,
+            readable:field.width>=70&&button.width>=70&&field.height>=36&&button.height>=36,
+        };
+    }""")
+    assert all(metrics.values()), (context, metrics)
 
 
 def main():
@@ -44,6 +62,8 @@ def main():
                 toggle.click()
                 nav_ids = page.locator("#sidebar nav .navitem").evaluate_all("es=>es.map(e=>e.id)")
                 assert nav_ids == ["chatNav", "notesNav", "logNav", "permissionNav", "wpsNav", "lpsNav"], nav_ids
+                expect(page.locator("#commandToggle")).to_have_attribute("aria-expanded", "false")
+                expand_command_group(page)
                 lps_nav = page.locator("#lpsNav")
                 expect(lps_nav).to_be_visible()
                 expect(lps_nav.locator(".nav-primary")).to_have_text("本地命令功能")
@@ -254,8 +274,17 @@ def main():
                 expect(perm_dialog.locator('[data-id="relayDefinition"]')).to_contain_text('"executable": "node"')
                 selector = perm_dialog.locator('[data-id="relayDevice"]')
                 expect(selector.locator('option')).to_have_count(2)
+                # A paired device's name plus UUID exceeds the mobile control's width.
+                # Selection and authorization must remain side by side, even at 320px.
+                expect(perm_dialog.locator('[data-id="relayEnroll"]')).to_be_disabled()
+                for width in (320, 375, 768, 1280):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    assert_relay_device_row(perm_dialog, ("placeholder", width))
                 selector.select_option(index=1)
                 expect(perm_dialog.locator('[data-id="relayEnroll"]')).to_be_enabled()
+                for width in (320, 375, 768, 1280):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    assert_relay_device_row(perm_dialog, ("selected device", width))
                 device_id = selector.input_value()
                 perm_dialog.locator('[data-id="relayEnroll"]').click()
                 expect(perm_dialog).to_be_hidden()
@@ -355,6 +384,7 @@ def main():
 
                 # Switch to WPS and verify WPS independent scroll container keeps tabs fixed.
                 toggle.click()
+                expand_command_group(page)
                 page.locator("#wpsNav").click()
                 toggle.click()
                 expect(page.locator("#wpsWorkspace")).to_be_visible()
@@ -373,6 +403,7 @@ def main():
 
                 # Responsive check across mobile (375x760), tablet (768x1024), desktop (1280x800).
                 toggle.click()
+                expand_command_group(page)
                 page.locator("#lpsNav").click()
                 if page.evaluate("document.body.hasAttribute('data-sidebar-open')"):
                     toggle.click()
@@ -397,6 +428,19 @@ def main():
                     expected_label = ['本地命令功能', 'Local commands', 'Commandes locales', 'ローカルコマンド', 'Comandos locales', 'स्थानीय कमांड'][idx]
                     expect(page.locator('#lpsWorkspace .workspace-title span')).to_have_text(expected_label)
                     assert page.locator("#lpsHost .wps-tabs").evaluate("e=>e.scrollWidth<=e.clientWidth+1")
+                    page.locator('#lpsHost .lps-cmd-row[data-command="root_cmd_02"] .wps-mode').click()
+                    expect(perm_dialog).to_be_visible()
+                    expect(perm_dialog.locator('[data-id="relayEnroll"]')).to_have_text(
+                        ['授權至裝置', 'Authorize device', 'Autoriser l’appareil', '端末を許可', 'Autorizar dispositivo', 'डिवाइस अधिकृत करें'][idx]
+                    )
+                    expect(perm_dialog.locator('[data-id="relayDevice"]')).to_have_attribute(
+                        "aria-label", ['選擇裝置', 'Select device', 'Choisir un appareil', '端末を選択', 'Elegir dispositivo', 'डिवाइस चुनें'][idx]
+                    )
+                    for width in (320, 375):
+                        page.set_viewport_size({"width": width, "height": 760})
+                        assert_relay_device_row(perm_dialog, ("language", idx, width))
+                    perm_dialog.locator('[data-id="permClose"]').click()
+                    expect(perm_dialog).to_have_attribute("data-modal-state", "CLOSED")
 
                 # Palette contrast verification on LPS controls across 4 Cluster themes.
                 for color in ("#000000", "#f7f4e6", "#8450d8", "#787878"):
@@ -412,6 +456,8 @@ def main():
                 # Confirm existing pages remain healthy without page errors.
                 for nav_id, main_id in (("#logNav", "#logPage"), ("#notesNav", "#notesWorkspace"), ("#permissionNav", "#permissionWorkspace"), ("#chatNav", "#chatWorkspace")):
                     toggle.click()
+                    if nav_id in ("#logNav", "#permissionNav"):
+                        expand_command_group(page)
                     page.locator(nav_id).click()
                     if page.evaluate("document.body.hasAttribute('data-sidebar-open')"):
                         toggle.click()
@@ -420,6 +466,7 @@ def main():
                 # Verify admin mode (/database) hides #lpsNav.
                 page.goto(origin + "/database")
                 expect(page.locator("#databaseLogin")).to_be_visible()
+                expect(page.locator("#commandNavGroup")).to_be_hidden()
                 expect(page.locator("#lpsNav")).to_be_hidden()
 
                 assert not errors, errors

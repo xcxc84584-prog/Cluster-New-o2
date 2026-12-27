@@ -144,6 +144,12 @@ html:has(.wps-approval-host dialog[data-reserve-gutter]:modal){scrollbar-gutter:
 .lps-empty strong{color:var(--fg);font-size:14px}
 .lps-empty small{font-size:12px;line-height:1.5;max-width:44ch}
 .lps-note{font-size:12px;color:var(--muted);line-height:1.5;margin:6px 0}
+/* Keep the LPS device selector and its grant action in one bounded row.
+   Device names + UUIDs must not determine the native select's minimum width. */
+.lps-relay-device-row{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);align-items:stretch;gap:7px;min-width:0;margin-bottom:8px}
+.lps-relay-device-row>*{width:100%;min-width:0;max-width:100%;min-height:40px;box-sizing:border-box}
+.lps-relay-device-row select{white-space:nowrap;text-overflow:ellipsis}
+.lps-panel .lps-relay-device-row button{white-space:normal;overflow-wrap:anywhere;padding-inline:7px}
 .lps-danger{border-color:var(--error)!important;color:var(--error)!important}
 .lps-danger:disabled{opacity:.45}
 .lps-primary{background:var(--selected)!important;color:var(--selected-fg)!important;border-color:var(--selected-edge)!important}
