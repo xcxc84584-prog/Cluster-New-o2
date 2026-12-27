@@ -14,6 +14,14 @@ const appendWords = {
  es:['Añadir adjuntos','No se pudieron añadir los archivos.','Límite: {file} MiB por archivo y {total} MiB en total.'],
  hi:['अटैचमेंट जोड़ें','फ़ाइलें नहीं जोड़ी जा सकीं।','सीमा: प्रति फ़ाइल {file} MiB, कुल {total} MiB।'],
 };
+const downloadWords = {
+ zh:['下載全部 ZIP','無法下載全部附件。'],
+ en:['Download all as ZIP','Could not download all attachments.'],
+ fr:['Tout télécharger en ZIP','Impossible de télécharger toutes les pièces jointes.'],
+ ja:['すべて ZIP でダウンロード','すべての添付ファイルをダウンロードできませんでした。'],
+ es:['Descargar todo en ZIP','No se pudieron descargar todos los adjuntos.'],
+ hi:['सब कुछ ZIP में डाउनलोड करें','सभी अटैचमेंट डाउनलोड नहीं हो सके।'],
+};
 const languageTag = l => l === 'zh' ? 'zh-TW' : l;
 const ext = file => /\.([a-z0-9]{1,8})$/i.exec(file.name || '')?.[1].toUpperCase() || '';
 export function attachmentBadge(file) {
@@ -48,7 +56,7 @@ export function attachmentGroupContent(files,language,{name=(words[language]||wo
  title.textContent=name;title.title=name;desc.textContent=attachmentGroupSummary(files,language);info.append(title,desc);
  if(!arrow)return [stack,info];const chevron=make('span','attachment-arrow');chevron.innerHTML=icon('expandFile');return [stack,info,chevron];
 }
-export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits, dialogClass}) {
+export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits, dialogClass, downloadCollection}) {
  const label = (i,n) => (words[language()] || words.en)[i].replace('{n}',String(n ?? ''));
  const size=n=>attachmentSize(n,language());
  const dialog = make('dialog','attachment-dialog');
@@ -66,17 +74,30 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   picking=active;input.value='';input.click();
  });
  add.classList.add('attachment-append');
+ const download=typeof downloadCollection==='function'?action('download',3,()=>{
+  const target=active;
+  if(!dialog.open||!target||download.disabled)return;
+  void guard.process(dialog,async()=>{
+   download.disabled=true;downloadError=false;showAppendStatus();
+   try{
+    const current=()=>dialog.open&&active===target;
+    await downloadCollection(target.files,current);
+   }catch{if(dialog.open&&active===target){downloadError=true;showAppendStatus()}}
+   finally{download.disabled=false;}
+  });
+ }):null;
+ if(download)download.classList.add('attachment-download-all');
  const status=make('p','attachment-append-status');status.setAttribute('role','status');status.hidden=true;
  const summary = make('p','attachment-summary');
  const list = make('div','attachment-list');
- tools.append(add,close);header.append(title,tools);dialog.append(header,summary,status,list,input);document.body.append(dialog);
- let active, owner, picking, appendError='';
+ tools.append(add);if(download)tools.append(download);tools.append(close);header.append(title,tools);dialog.append(header,summary,status,list,input);document.body.append(dialog);
+ let active, owner, picking, appendError='',downloadError=false;
  function showAppendStatus(){
   const [,failed,limit]=appendWords[language()]||appendWords.en;
-  status.textContent=appendError==='ATTACHMENT_LIMIT'
+  status.textContent=downloadError?(downloadWords[language()]||downloadWords.en)[1]:appendError==='ATTACHMENT_LIMIT'
    ?limit.replace('{file}',String(limits.file/1024**2)).replace('{total}',String(limits.total/1024**2))
    :appendError?failed:'';
-  status.hidden=!appendError;
+  status.hidden=!appendError&&!downloadError;
  }
  input.addEventListener('cancel',()=>{picking=null;});
  input.onchange=()=>{
@@ -123,6 +144,7 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   title.textContent = active.name||label(0);summary.textContent = summarize(active.files);
   close.setAttribute('aria-label',label(3));close.title = label(3);
   add.hidden=!active.canAppend;add.title=addLabel();add.setAttribute('aria-label',addLabel());
+  if(download){download.title=(downloadWords[language()]||downloadWords.en)[0];download.setAttribute('aria-label',download.title)}
   showAppendStatus();
   const scroll=list.scrollTop;
   list.replaceChildren(...active.files.map((f,i)=>row(f,active,i,true)));list.scrollTop=scroll;
@@ -137,9 +159,9 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   if (!readonly) {
    group.type = 'button';group.setAttribute('aria-haspopup','dialog');group.setAttribute('aria-label',label(2)+' · '+desc.textContent);
    guard.bind(group,{canHold:()=>!!(onHold||message),hold:()=>onHold?onHold():manage(message,null)});
-   group.onclick = () => {active=options;owner=group;appendError='';renderDialog();guard.open(dialog);};
+   group.onclick = () => {active=options;owner=group;appendError='';downloadError=false;renderDialog();guard.open(dialog);};
   }
   card.append(group);return card;
  }
- return {render,openCollection(files,{name,previewFile,onHold,returnFocus=null}={}){if(!files.length||dialog.open)return false;active={files,name,previewFile,onHold,canAppend:false};owner=returnFocus;appendError='';renderDialog();guard.open(dialog);return true},updateCollection(files){if(dialog.open&&active?.previewFile){active.files=files;renderDialog()}},update(message,files){if(!dialog.open||active?.message!==message)return;active.files=files;if(files.length)renderDialog();else dialog.close()},localize(){if(dialog.open&&active)renderDialog()},close(){if(dialog.open)dialog.close()},dispose(){dialog.remove()}};
+ return {render,openCollection(files,{name,previewFile,onHold,returnFocus=null}={}){if(!files.length||dialog.open)return false;active={files,name,previewFile,onHold,canAppend:false};owner=returnFocus;appendError='';downloadError=false;renderDialog();guard.open(dialog);return true},updateCollection(files){if(dialog.open&&active?.previewFile){active.files=files;renderDialog()}},update(message,files){if(!dialog.open||active?.message!==message)return;active.files=files;if(files.length)renderDialog();else dialog.close()},localize(){if(dialog.open&&active)renderDialog()},close(){if(dialog.open)dialog.close()},dispose(){dialog.remove()}};
 }

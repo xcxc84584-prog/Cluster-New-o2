@@ -310,7 +310,9 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page.locator("#extGuideBtn").tap()
                 guide = page.locator("dialog.extension-guide-attachment")
                 expect(guide).to_be_visible()
-                expect(guide.locator(".attachment-row")).to_have_count(2)
+                sources = {p.name: p.read_bytes() for p in (ROOT / "modules/extensions").iterdir() if p.is_file()}
+                expect(guide.locator(".attachment-row")).to_have_count(len(sources) + 1)
+                assert set(guide.locator(".attachment-meta strong").all_text_contents()) == set(sources) | {"cluster-api-contracts.json"}
                 expect(guide.locator(".attachment-append")).to_be_hidden()
                 header = guide.locator("header").bounding_box()
                 title = guide.locator(".attachment-title").bounding_box()
@@ -319,6 +321,22 @@ document.getElementById('btnDomProbe').onclick = () => {
                 assert abs(header["x"] - title["x"]) <= 1
                 assert abs(header["x"] + header["width"] - close["x"] - close["width"]) <= 1
                 assert abs(header["width"] - summary["width"]) <= 1
+                download_all = guide.locator(".attachment-download-all")
+                download_rect = download_all.bounding_box()
+                assert abs(download_rect["height"] - close["height"]) <= 1
+                assert abs(download_rect["width"] - close["width"]) <= 1
+                assert download_rect["x"] + download_rect["width"] <= close["x"] + 1
+                assert abs(download_rect["y"] - close["y"]) <= 1
+                with page.expect_download() as zip_download:
+                    download_all.tap()
+                assert zip_download.value.suggested_filename == "cluster-extension-developer-guide.zip"
+                with zipfile.ZipFile(zip_download.value.path()) as archive:
+                    assert archive.testzip() is None
+                    assert set(archive.namelist()) == set(sources) | {"cluster-api-contracts.json"}
+                    for name, data in sources.items():
+                        assert archive.read(name) == data
+                    assert json.loads(archive.read("cluster-api-contracts.json"))["apis"] == live_catalog["apis"]
+                expect(guide).to_be_visible()
                 viewer = page.locator("dialog.extension-guide-viewer")
                 guide.locator(".attachment-hit", has_text="manifest.mjs").tap()
                 expect(viewer).to_be_visible()
@@ -329,6 +347,11 @@ document.getElementById('btnDomProbe').onclick = () => {
                     viewer.locator("#codev-download").click()
                 assert manifest_download.value.suggested_filename == "manifest.mjs"
                 assert Path(manifest_download.value.path()).read_bytes() == (ROOT / "modules/extensions/manifest.mjs").read_bytes()
+                viewer.locator("#codev-close").click()
+                expect(guide).to_be_visible()
+                guide.locator(".attachment-hit", has_text="sandbox-frame.html").tap()
+                expect(viewer.locator(".cm-content")).to_contain_text("<!doctype html>", ignore_case=True)
+                expect(viewer.locator(".cm-content")).to_have_attribute("contenteditable", "false")
                 viewer.locator("#codev-close").click()
                 expect(guide).to_be_visible()
                 guide.locator(".attachment-hit", has_text="cluster-api-contracts.json").tap()

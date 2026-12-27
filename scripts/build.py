@@ -33,6 +33,29 @@ def app_version():
     return re.search(r"export const APP_VERSION = '([^']+)';", source).group(1)
 
 
+def write_extension_guide(destination):
+    """Bundle only public extension source from the same release, in one request."""
+    source = ROOT / "modules" / "extensions"
+    whitelist = (ROOT / "backend" / "src" / "extension-assets.mjs").read_text(encoding="utf-8")
+    names = sorted(re.findall(r"'/assets/extensions/([^/']+)'", whitelist))
+    names.remove("developer-guide-sources.json")
+    # New source files must be publicly registered before they can enter the guide.
+    actual = sorted(p.relative_to(source).as_posix() for p in source.rglob("*") if p.is_file())
+    if names != actual:
+        raise ValueError("Extension source guide must match the public asset whitelist")
+    files = []
+    for name in names:
+        path = source / name
+        if path.is_symlink():
+            raise ValueError("Extension source guide refuses symbolic links")
+        raw = path.read_bytes()
+        files.append({"name": name, "size": len(raw), "sha256": sha256(raw).hexdigest(),
+                      "content": raw.decode("utf-8")})
+    (destination / "developer-guide-sources.json").write_text(
+        json.dumps({"format": 1, "cluster_version": app_version(), "files": files},
+                   ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
+
+
 def toolbar_collapse_ms():
     source = (ROOT/"backend"/"src"/"core"/"main-core.mjs").read_text(encoding="utf-8")
     return int(re.search(r"export const TOOLBAR_COLLAPSE_MS = (\d+);", source).group(1))
@@ -203,6 +226,7 @@ def build(*, pages_only=False, worker_only=False):
             shutil.copytree(ROOT/"modules"/"web",out/"assets"/"web",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"code-editor",out/"assets"/"code-editor",dirs_exist_ok=True)
             shutil.copytree(ROOT/"modules"/"extensions",out/"assets"/"extensions",dirs_exist_ok=True)
+            write_extension_guide(out/"assets"/"extensions")
             lps_out=out/"assets"/"lps"
             shutil.copytree(ROOT/"modules"/"lps",lps_out,dirs_exist_ok=True)
             ps_bytes=(ROOT/"scripts"/"lps-windows-runtime.ps1").read_bytes()

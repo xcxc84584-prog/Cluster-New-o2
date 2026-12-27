@@ -547,7 +547,15 @@ export async function mountExtensionPanel(host,{
    const files=await developerGuideFiles(registry,{locale:LOCALES[lang]||'zh',clusterVersion});
    if(!alive())return;
    if(!guideCards){
-    guideCards=createAttachmentCards({language:()=>LOCALES[lang]||'zh',icon:guideIcon,guard:modalGuard,dialogClass:'extension-guide-attachment'});
+    guideCards=createAttachmentCards({language:()=>LOCALES[lang]||'zh',icon:guideIcon,guard:modalGuard,dialogClass:'extension-guide-attachment',downloadCollection:async(files,current)=>{
+     const {buildNativeFilesZip}=await import('../chat/history-zip.mjs');
+     if(!current())return;
+     const blob=await buildNativeFilesZip(files,async file=>{
+      if(!current())throw Error('GUIDE_CLOSED');
+      return [new Uint8Array(await file.blob.arrayBuffer())];
+     });
+     if(current())downloadGuide({name:'cluster-extension-developer-guide.zip',blob});
+    }});
    }
    guideCards.openCollection(files,{name:tr('guide'),returnFocus:button,previewFile:async file=>{
     const visible=()=>alive()&&!!document.querySelector('dialog.extension-guide-attachment[open]');

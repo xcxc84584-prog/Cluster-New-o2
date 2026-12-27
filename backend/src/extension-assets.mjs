@@ -8,6 +8,7 @@ export const EXTENSION_ASSET_PATHS=Object.freeze([
  '/assets/extensions/runtime.mjs',
  '/assets/extensions/panel.mjs',
  '/assets/extensions/developer-guide.mjs',
+ '/assets/extensions/developer-guide-sources.json',
  '/assets/extensions/panel.css',
  '/assets/extensions/sandbox-frame.html',
 ]);
