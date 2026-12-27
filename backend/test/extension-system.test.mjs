@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {deflateRawSync} from 'node:zlib';
-import {readFile} from 'node:fs/promises';
+import {readFile,readdir} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
 import {makeWorker} from '../src/index.mjs';
 import {EXTENSION_ASSET_PATHS} from '../src/extension-assets.mjs';
 import {EXTENSION_POLICY} from '../../modules/core/ai-main-core.mjs';
@@ -15,20 +16,35 @@ import {createExtensionManager} from '../../modules/extensions/runtime.mjs';
 import {createCommandCore} from '../../modules/command-core/index.mjs';
 import {parse,getExtensionCommands,registerExtensionCommands,validateExtensionCommands,unregisterExtensionCommands} from '../../modules/command-core/registry.mjs';
 
-test('developer guide is generated from the current validator and live unfiltered public API catalogue',async()=>{
+test('developer guide contains every shipped source and the unfiltered current API catalogue',async()=>{
  const registry=createApiRegistry({actorId:'guide-fixture'});
  registerCoreExtensionApis(registry);
  const options={locale:'en',clusterVersion:'V41'};
- const source=await readFile(new URL('../../modules/extensions/manifest.mjs',import.meta.url));
+ const root=new URL('../../modules/extensions/',import.meta.url);
+ const names=(await readdir(root)).sort();
+ const sources=await Promise.all(names.map(async name=>{
+  const raw=await readFile(new URL(name,root));
+  return {name,size:raw.length,sha256:createHash('sha256').update(raw).digest('hex'),content:raw.toString('utf8')};
+ }));
+ const snapshot={format:1,cluster_version:options.clusterVersion,files:sources};
  const files=await developerGuideFiles(registry,{...options,query:'storage.local'},{fetchSource:async url=>{
-  assert.equal(url.href,new URL('../../modules/extensions/manifest.mjs',import.meta.url).href);
-  return new Response(source,{headers:{'Content-Type':'text/javascript'}});
+  assert.equal(url.href,new URL('developer-guide-sources.json',root).href);
+  return Response.json(snapshot);
  }});
- assert.deepEqual(files.map(f=>f.name),['manifest.mjs','cluster-api-contracts.json']);
- assert.deepEqual(Buffer.from(await files[0].blob.arrayBuffer()),source);
- assert.match(await files[0].blob.text(),/export function validateExtensionManifest/);
- await assert.rejects(()=>developerGuideFiles(registry,options,{fetchSource:async()=>new Response('',{status:404})}),/GUIDE_MANIFEST_UNAVAILABLE/);
- const exported=JSON.parse(await files[1].blob.text()),live=exportExtensionContracts(registry,options);
+ assert.deepEqual(files.map(f=>f.name),[...names,'cluster-api-contracts.json']);
+ for(const f of files.slice(0,-1)){
+  assert.deepEqual(Buffer.from(await f.blob.arrayBuffer()),await readFile(new URL(f.name,root)));
+ }
+ await assert.rejects(()=>developerGuideFiles(registry,options,{fetchSource:async()=>new Response('',{status:404})}),/GUIDE_SOURCE_UNAVAILABLE/);
+ for(const invalid of [
+  {...snapshot,cluster_version:'wrong'},
+  {...snapshot,files:[{...sources[0],content:'tampered'}]},
+  {...snapshot,files:[{...sources[0],name:'../unsafe.mjs'}]},
+  {...snapshot,files:[sources[0],sources[0]]}
+ ]){
+  await assert.rejects(()=>developerGuideFiles(registry,options,{fetchSource:async()=>Response.json(invalid)}),/GUIDE_SOURCE_INVALID/);
+ }
+ const exported=JSON.parse(await files.at(-1).blob.text()),live=exportExtensionContracts(registry,options);
  for(const f of files)assert.equal(f.size,f.blob.size);
  assert.equal(exported.cluster_version,options.clusterVersion);
  assert.equal(exported.record_count,live.record_count);

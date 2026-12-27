@@ -78,10 +78,19 @@ class BuildTests(unittest.TestCase):
         self.assertTrue((root/"backend/dist/assets/extensions/panel.mjs").is_file())
         self.assertTrue((root/"backend/dist/assets/extensions/sandbox-frame.html").is_file())
         self.assertTrue((root/"backend/dist/assets/extensions/runtime.mjs").is_file())
+        import hashlib, json
+        guide = json.loads((root/"backend/dist/assets/extensions/developer-guide-sources.json").read_text(encoding="utf-8"))
+        source = root/"modules/extensions"
+        files = {p.relative_to(source).as_posix(): p.read_bytes() for p in source.rglob("*") if p.is_file()}
+        self.assertEqual(set(files), {f["name"] for f in guide["files"]})
+        for entry in guide["files"]:
+            raw = files[entry["name"]]
+            self.assertEqual(entry["content"].encode("utf-8"), raw)
+            self.assertEqual(entry["size"], len(raw))
+            self.assertEqual(entry["sha256"], hashlib.sha256(raw).hexdigest())
         self.assertTrue((root/"backend/dist/assets/lps/runtime.ps1").is_file())
         manifest_path = root/"backend/dist/assets/lps/runtime-manifest.json"
         self.assertTrue(manifest_path.is_file())
-        import hashlib, json
         manifest = json.loads(manifest_path.read_text())
         self.assertEqual(manifest["sha256"], hashlib.sha256((root/"backend/dist/assets/lps/runtime.ps1").read_bytes()).hexdigest())
         self.assertFalse((root/"pages-dist/assets/lps").exists())
