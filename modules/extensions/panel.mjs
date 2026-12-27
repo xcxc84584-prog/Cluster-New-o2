@@ -3,6 +3,9 @@ import {OPERATIONS,encodeHex} from '../permission-registry/index.mjs';
 import {openExtensionStorage} from './storage.mjs';
 import {createApiRegistry,registerCoreExtensionApis} from './api-registry.mjs';
 import {createExtensionManager} from './runtime.mjs';
+import {developerGuideFiles,exportExtensionContracts} from './developer-guide.mjs';
+import {createAttachmentCards} from '../chat/attachment-cards.mjs';
+import {createTextViewer} from '../chat/text-viewer.mjs';
 
 const I18N={
  apiTitle:['可用 API 清單','Available APIs','API disponibles','利用可能な API','APIs disponibles','उपलब्ध APIs'],
@@ -11,6 +14,8 @@ const I18N={
  modSearch:['搜尋模組','Search modules','Rechercher des modules','モジュールを検索','Buscar módulos','मॉड्यूल खोजें'],
  batchPerm:['權限統一設定','Batch permissions','Permissions groupées','権限一括設定','Permisos por lotes','बैच अनुमतियाँ'],
  download:['下載','Export','Exporter','出力','Exportar','निर्यात'],
+ guide:['開發者指南','Developer guide','Guide développeur','開発者ガイド','Guía de desarrollo','डेवलपर गाइड'],
+ guideUnavailable:['開發者指南無法載入','Developer guide unavailable','Guide développeur indisponible','開発者ガイドを読み込めません','Guía no disponible','डेवलपर गाइड उपलब्ध नहीं'],
  mount:['掛載模組','Install module','Installer','モジュールを追加','Instalar','मॉड्यूल जोड़ें'],
  backup:['備份','Backup','Sauvegarde','バックアップ','Respaldo','बैकअप'],
  restore:['還原','Restore','Restaurer','復元','Restaurar','पुनर्स्थापित'],
@@ -90,6 +95,8 @@ const I18N={
 const ICONS={
  api:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 14l-2 2 2 2M16 14l2 2-2 2M13 13l-2 6"/></svg>',
  modules:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7m-3.5-3.5h7"/></svg>',
+ guide:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6a2 2 0 0 1 2 2 2 2 0 0 1 2-2h6v14h-6a2 2 0 0 0-2 2 2 2 0 0 0-2-2H4zM12 7v14M6.5 9H9m6 0h2.5M6.5 13H9m6 0h2.5"/></svg>',
+ back:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m14 6-6 6 6 6"/></svg>',
  plus:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
  shield:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>',
  download:'<svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>',
@@ -128,6 +135,8 @@ export async function mountExtensionPanel(host,{
  getPermissionMode=null,
  chatAiHooks=null,
  onSidebarChange=null,
+ modalGuard=null,
+ clusterVersion=null,
 }){
  let lang=language;
  let activeView='api';
@@ -146,8 +155,9 @@ export async function mountExtensionPanel(host,{
     <h2 id="extPageTitle"></h2>
     <span class="ext-count" id="extPageCount">0</span>
    </div>
-   <div class="ext-head-actions">
+   <div class="ext-head-actions" id="extModuleActions" hidden>
     <button type="button" class="ext-btn ext-btn-primary" id="extMountBtn" hidden></button>
+    <button type="button" class="ext-btn" id="extGuideBtn" hidden></button>
    </div>
   </div>
   <div class="ext-status" id="extStatus" role="status" aria-live="polite"></div>
@@ -320,6 +330,9 @@ export async function mountExtensionPanel(host,{
   q('extApiPanel').hidden=!isApi;
   q('extModPanel').hidden=isApi;
   q('extMountBtn').hidden=isApi;
+  q('extGuideBtn').hidden=isApi;
+  q('extModuleActions').hidden=isApi;
+  root.classList.toggle('ext-modules-view',!isApi);
 
   q('extApiSearch').placeholder=tr('apiSearch');
   q('extApiSearch').setAttribute('aria-label',tr('apiSearch'));
@@ -329,10 +342,11 @@ export async function mountExtensionPanel(host,{
   q('extApiBatch').replaceChildren(svg('shield'),el('span','',tr('batchPerm')));
   q('extApiDownload').replaceChildren(svg('download'),el('span','',tr('download')));
   q('extMountBtn').replaceChildren(svg('plus'),el('span','',tr('mount')));
+  q('extGuideBtn').replaceChildren(svg('guide'),el('span','',tr('guide')));
   q('extBackupBtn').replaceChildren(svg('download'),el('span','',tr('backup')));
   q('extRestoreBtn').replaceChildren(svg('upload'),el('span','',tr('restore')));
   // Compact layouts can hide labels without hiding their accessible names.
-  for(const [id,key] of [['extApiBatch','batchPerm'],['extApiDownload','download'],['extMountBtn','mount'],['extBackupBtn','backup'],['extRestoreBtn','restore']]){
+  for(const [id,key] of [['extApiBatch','batchPerm'],['extApiDownload','download'],['extMountBtn','mount'],['extGuideBtn','guide'],['extBackupBtn','backup'],['extRestoreBtn','restore']]){
    const button=q(id);button.title=tr(key);button.setAttribute('aria-label',tr(key));
   }
 
@@ -501,7 +515,7 @@ export async function mountExtensionPanel(host,{
 
  q('extApiDownload').onclick=()=>{
   const query=q('extApiSearch').value.trim();
-  const payload=registry.exportContracts({query,includeInternal:false,includeReserved:true,locale:LOCALES[lang]||'zh'});
+  const payload=exportExtensionContracts(registry,{query,locale:LOCALES[lang]||'zh',clusterVersion});
   if(!payload.record_count)return;
   const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json;charset=utf-8'});
   const url=URL.createObjectURL(blob);
@@ -512,6 +526,32 @@ export async function mountExtensionPanel(host,{
   setTimeout(()=>URL.revokeObjectURL(url),1000);
  };
 
+
+ // Guide uses the Chat attachment collection and its native read-only text
+ // viewer. These blobs never enter a Chat room or the install pipeline.
+ let guideCards=null,guideViewer=null,guideEpoch=0;
+ const guideIcon=key=>ICONS[key]||ICONS.modules;
+ function closeGuide(){guideEpoch++;guideViewer?.close();guideCards?.close();}
+ function downloadGuide(file){
+  const url=URL.createObjectURL(file.blob),a=document.createElement('a');
+  a.href=url;a.download=file.name;document.body.append(a);
+  try{modalGuard.clickDownload(a)}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
+ }
+ q('extGuideBtn').onclick=()=>{
+  try{
+   if(!modalGuard||typeof clusterVersion!=='string'||!clusterVersion||activeView!=='modules')throw Error('GUIDE_UNAVAILABLE');
+   const files=developerGuideFiles(registry,{locale:LOCALES[lang]||'zh',clusterVersion});
+   const token=++guideEpoch;
+   if(!guideCards){
+    guideCards=createAttachmentCards({language:()=>LOCALES[lang]||'zh',icon:guideIcon,guard:modalGuard,dialogClass:'extension-guide-attachment'});
+    guideViewer=createTextViewer({language:LOCALES[lang]||'zh',icon:guideIcon,openModal:d=>modalGuard.open(d),dialogClass:'extension-guide-viewer'});
+   }
+   const alive=()=>token===guideEpoch&&activeView==='modules'&&host.isConnected&&!host.closest('[hidden]');
+   guideCards.openCollection(files,{name:tr('guide'),returnFocus:q('extGuideBtn'),previewFile:file=>{
+    if(alive())guideViewer.open(file,{alive,read:async(start,end)=>new Uint8Array(await file.blob.slice(start,end).arrayBuffer()),download:()=>downloadGuide(file)});
+   }});
+  }catch{setStatus(tr('guideUnavailable'),'error')}
+ };
  function renderModules(){
   const query=q('extModSearch').value.trim().toLowerCase();
   const all=manager.getModules();
@@ -807,6 +847,7 @@ export async function mountExtensionPanel(host,{
  });
 
  function setView(view){
+  if(view!=='modules')closeGuide();
   activeView=view==='modules'?'modules':'api';
   renderStaticLabels();
   if(activeView==='api')renderApis();
@@ -818,6 +859,8 @@ export async function mountExtensionPanel(host,{
   renderStaticLabels();
   renderApis();
   renderModules();
+  guideCards?.localize();
+  guideViewer?.setLanguage(LOCALES[lang]||'zh');
   manager.syncLanguage(nextLang);
  }
 
@@ -835,12 +878,14 @@ export async function mountExtensionPanel(host,{
   manager,
   registry,
   setView,
+  closeGuide,
   setLanguage,
   syncTheme,
   getSidebarEntries:manager.getSidebarEntries,
   mountUiFrame:manager.mountUiFrame,
   unmountUiFrame:manager.unmountUiFrame,
   dispose(){
+   closeGuide();guideViewer?.dispose();guideCards?.dispose();
    finishConsent(false);
    consentDialog.remove();
    chatAiServices?.aiService?.dispose?.();

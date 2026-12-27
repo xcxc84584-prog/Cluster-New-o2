@@ -48,10 +48,11 @@ export function attachmentGroupContent(files,language,{name=(words[language]||wo
  title.textContent=name;title.title=name;desc.textContent=attachmentGroupSummary(files,language);info.append(title,desc);
  if(!arrow)return [stack,info];const chevron=make('span','attachment-arrow');chevron.innerHTML=icon('expandFile');return [stack,info,chevron];
 }
-export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits}) {
+export function createAttachmentCards({language, icon, canPreview, preview, remove, guard, unsupported, manage, appendFiles, limits, dialogClass}) {
  const label = (i,n) => (words[language()] || words.en)[i].replace('{n}',String(n ?? ''));
  const size=n=>attachmentSize(n,language());
  const dialog = make('dialog','attachment-dialog');
+ if(dialogClass)dialog.classList.add(dialogClass);
  dialog.setAttribute('aria-labelledby','attachment-title');
  const header = document.createElement('header'), title = make('span','attachment-title');
  title.id = 'attachment-title';
@@ -140,5 +141,5 @@ export function createAttachmentCards({language, icon, canPreview, preview, remo
   }
   card.append(group);return card;
  }
- return {render,openCollection(files,{name,previewFile,onHold}={}){if(!files.length||dialog.open)return false;active={files,name,previewFile,onHold,canAppend:false};owner=null;appendError='';renderDialog();guard.open(dialog);return true},updateCollection(files){if(dialog.open&&active?.previewFile){active.files=files;renderDialog()}},update(message,files){if(!dialog.open||active?.message!==message)return;active.files=files;if(files.length)renderDialog();else dialog.close()},localize(){if(dialog.open&&active)renderDialog()},close(){if(dialog.open)dialog.close()},dispose(){dialog.remove()}};
+ return {render,openCollection(files,{name,previewFile,onHold,returnFocus=null}={}){if(!files.length||dialog.open)return false;active={files,name,previewFile,onHold,canAppend:false};owner=returnFocus;appendError='';renderDialog();guard.open(dialog);return true},updateCollection(files){if(dialog.open&&active?.previewFile){active.files=files;renderDialog()}},update(message,files){if(!dialog.open||active?.message!==message)return;active.files=files;if(files.length)renderDialog();else dialog.close()},localize(){if(dialog.open&&active)renderDialog()},close(){if(dialog.open)dialog.close()},dispose(){dialog.remove()}};
 }

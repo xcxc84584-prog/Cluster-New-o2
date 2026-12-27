@@ -113,3 +113,21 @@
 }
 
 .ext-document-preview{max-height:36vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;color:var(--fg);margin:0 0 12px}
+
+/* Installed modules: dedicated title row and equal-size action row. */
+.ext-modules-view .ext-head{flex-direction:column;align-items:stretch;gap:8px}
+.ext-modules-view .ext-title-wrap{width:100%}
+.ext-modules-view #extModuleActions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:8px}
+.ext-modules-view #extModuleActions .ext-btn{width:100%;min-width:0;max-width:none;height:36px;padding-inline:8px}
+.ext-modules-view #extModuleActions .ext-btn span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+/* Chat's attachment and text-viewer CSS expects Chat palette token names.
+   Alias only on these dialogs, not globally or on other workspaces. */
+:is(.extension-guide-attachment,.extension-guide-viewer){--ink:var(--fg);--line:var(--border);--surface:var(--panel)}
+.extension-guide-attachment{box-sizing:border-box;max-width:calc(100% - 24px);padding:16px;color:var(--fg);background:var(--panel);border:1px solid var(--border);border-radius:14px}
+.extension-guide-attachment header{position:static;max-width:none;width:100%;margin:0 0 10px;padding:0 0 8px;display:flex;align-items:center;border-bottom:1px solid var(--border);background:transparent;gap:8px}
+.extension-guide-attachment .attachment-title{font-size:16px;font-weight:600;flex:1}
+.extension-guide-attachment svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.extension-guide-viewer .textv-header,.extension-guide-viewer .textv-footer{position:static;max-width:none;width:100%;margin:0;box-sizing:border-box}
+.extension-guide-attachment .attachment-hit{cursor:pointer}
+@media(max-width:700px){.ext-modules-view #extModuleActions .ext-btn{height:34px}}

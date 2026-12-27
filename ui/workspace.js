@@ -382,6 +382,7 @@ function switchPage(page){
  if(currentPage==='database-management'&&page!=='database-management')closeDatabaseManagement();
  if(currentPage==='notes'&&page!=='notes'){if(noteAttachmentVisible()){$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();noteChatSuspended=true;noteAttachmentOpened=false}closeNotes()}
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
+ if(currentPage==='ext-modules'&&page!=='ext-modules')extensionWorkspace?.closeGuide();
  if(currentPage==='ext-view'&&page!=='ext-view'){extensionWorkspace?.unmountUiFrame();activeExtModuleId=null;}
  currentPage=page;document.body.dataset.workspaceView=page;syncMapAttachmentLayer();
  if(workspaceViewKey&&page!=='ext-view')try{localStorage.setItem(workspaceViewKey,page)}catch{}
@@ -451,10 +452,15 @@ async function ensureExtensionWorkspace(){
    if(!document.querySelector('link[href="/assets/extensions/panel.css"]')){
     const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/extensions/panel.css';document.head.append(link);
    }
+   for(const href of ['/assets/chat/attachment-cards.css','/assets/chat/text-viewer.css']){
+    if(!document.querySelector('link[href="'+href+'"]')){const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);}
+   }
    const {mountExtensionPanel}=await import('/assets/extensions/panel.mjs');
    if(!live())return null;
    const mounted=await mountExtensionPanel($('extensionHost'),{
     actorId:actor,
+    modalGuard:await workspaceModalGuard,
+    clusterVersion:document.querySelector('.brand-version')?.textContent?.trim()||null,
     getPermissionMode:async()=>{if(!live())throw Error('SESSION_CLOSED');const s=(await permissionPolicyFor(actor)).read();return {enabled:s.fullPermission,revision:s.revision};},
     language:+$('lang').value,
     audit:event=>collector?.addEvent(event),
