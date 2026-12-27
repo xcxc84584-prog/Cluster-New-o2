@@ -71,6 +71,18 @@ async function audit(db,event,status){
  const item=systemEnvelope(null,event,status,{source:'backend/src/plugins/database-admin-api.mjs'});
  await db.recordSystemEvent({...item,plugin_id:'database-admin',task_id:'database.admin',chain_id:null,trace_id:null,span_id:null});
 }
+async function auditProbe(db,sample){
+ if(!sample?.observedAt||!/^DB0[0-3]-[0-9]{2}$/.test(sample.id))return;
+ const trace=crypto.randomUUID(),available=sample.health==='healthy';
+ const envelope=systemEnvelope(null,'DATABASE_PROBE',available?'SUCCESS':'ERROR',{
+  task:'database.probe',trace,chainId:'DATABASE_PROBE',plugin:'database',category:'EC',
+  error:available?null:sample.health==='timeout'?'DB_PLUGIN_TIMEOUT':'DB_PLUGIN_UNAVAILABLE',source:'backend/src/plugins/database-admin-api.mjs',
+ });
+ await db.recordSystemEvent({...envelope,task_id:'database.probe.'+sample.id,
+  parent_span_id:null,duration_ms:sample.durationMs,
+  attributes:{...envelope.attributes,observation_source:'probe',provider_id:'neon',database_id:sample.cluster,node_id:sample.id,schema_status:sample.schemaStatus},
+ });
+}
 // Cache aggregates only, not raw logs. SQL checks authorization on misses;
  // cache hits recheck the live session and cannot extend its lifetime.
 async function readSummary(db,origin,hash,fs,and,marks,fresh){
@@ -97,7 +109,7 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
 export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor,catalogFor=adminCatalogsFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
  const catalog=adminCatalogOperation(op);
- if(!catalog&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ if(!catalog&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-probe-intent','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');
@@ -149,6 +161,10 @@ export async function databaseAdminRoute(request,env,db,pluginFor=databasePlugin
    if(env.DATABASE_PLUGIN_ENABLED==='0')return error(503,'DB_PLUGIN_DISABLED');
    if(!await db.admin.valid(hash))return authError();
    const result=await pluginFor(env).execute(op.slice('management-'.length),body,{authorized:true,signal:request.signal});
+   if(op==='management-probe'||op==='management-probe-intent'&&result.probed){
+    const sample=op==='management-probe'?result:result.items.find(row=>row.id===result.probed);
+    await auditProbe(db,sample).catch(()=>console.warn('DATABASE_PROBE_AUDIT_FAILED'));
+   }
    // A revoked session must not receive a completed probe or metrics response.
    if(!await db.admin.valid(hash))return authError();
    return ok(result);

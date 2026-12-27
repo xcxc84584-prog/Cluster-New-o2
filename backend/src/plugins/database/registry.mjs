@@ -63,6 +63,15 @@ export function bootstrapRegistry(env) {
   return Object.freeze(entries);
 }
 
+// Management projection only. DB00 does not enter bootstrapRegistry, the
+// provisioner or any DB01/02/03 control and data plane router.
+export function legacyManagementNode(env){
+ const binding='O2_DATABASE_URL',value=env[binding];
+ return Object.freeze({
+  id:'DB00',nodeId:'DB00-01',binding,role:'stateful',
+  configuration:!value?'missing':endpointIdentity(value)?'configured':'invalid',legacy:true,
+ });
+}
 export function publicNode(entry) {
   return {id:entry.nodeId, cluster:entry.id, role:entry.role, binding:entry.binding,
     lifecycle:'REGISTERED', configuration:entry.configuration, health:'unknown', schemaVerified:false};

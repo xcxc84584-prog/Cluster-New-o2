@@ -44,7 +44,7 @@ const safeCode=e=>{
 // configuration are retriable, not evidence that the event itself is corrupt.
 const poison=new Set(['SYNC_EVENT_INVALID','SYNC_EVENT_CONFLICT','INDEX_SOURCE_CONFLICT','SYNC_PAYLOAD_CONFLICT','SYNC_INDEX_ID_CONFLICT']);
 const empty=(source,consumer,status)=>({source,consumer,status,claimed:0,applied:0,duplicates:0,acked:0,retry:0,poison:0,unknown:0,backlog:null,backlogLowerBound:false,poisonBacklog:null,poisonLowerBound:false});
-export function createSyncEngine(env,{adapter=neonSyncAdapter,coordinatorFactory,controller,now=Date.now}={}){
+export function createSyncEngine(env,{adapter,adapterForNode=connection=>neonSyncAdapter(connection),coordinatorFactory,controller,now=Date.now}={}){
  const policy=deriveExecutionPolicy(env), entries=bootstrapRegistry(env);
  const owner=crypto.randomUUID(), nodes=new Map(), profiles=new Map();
  const enabled=env.DATABASE_PLUGIN_ENABLED!=='0'&&env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_SYNC_ENABLED==='1'&&!!endpointIdentity(env.O2_DATABASE_URL);
@@ -52,7 +52,8 @@ export function createSyncEngine(env,{adapter=neonSyncAdapter,coordinatorFactory
   const instance=expectedIdentity(env,e);
   if(e.configuration!=='configured'||!instance)continue;
   const coord=coordinatorFactory?.(e.id,originPools[e.id])||createPermitCoordinator(env,{poolId:originPools[e.id],now});
-  nodes.set(e.id,{instance,api:()=>boundControlAdapter(adapter(env[e.binding]),{
+  const load=adapter?()=>adapter(env[e.binding]):()=>adapterForNode(env[e.binding],e.nodeId);
+  nodes.set(e.id,{instance,api:()=>boundControlAdapter(load(),{
     coordinator:coord,policy,controller,poolId:originPools[e.id],cluster:e.id,now,operations:{
       ...(e.id==='DB03'?{}:{claim:{name:'sync.claim',tenant:false},finish:{name:'sync.finish',tenant:false},status:{name:'sync.status',tenant:false}}),
       ...(e.id==='DB01'?{}:{apply:{name:'sync.apply',tenant:p=>{try{return JSON.parse(p[1]).tenantId}catch{return null}}}})

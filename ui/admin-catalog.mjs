@@ -102,6 +102,19 @@ export function mountAdminCatalog(root,{page,request,language}){
   busy=true;message='';indicator();
   try{data=await call(isProvider?'provider-list':'parameter-list');dataEpoch++;details.clear();pending.clear();for(const key of expanded)showDetails(key);}catch(err){if(!disposed)message=error(err);}
   finally{busy=false;if(!disposed)render();}
+  if(disposed||!isProvider||!data?.items.some(row=>row.services.some(s=>s.id==='google.cloud_run_health'&&s.status==='UNKNOWN')))return;
+  const epoch=dataEpoch;
+  try{
+   const {item}=await call('provider-probe-intent');
+   if(disposed||epoch!==dataEpoch||!item)return;
+   const google=data.items.find(row=>row.id===item.providerId);
+   if(!google)return;
+   google.services=google.services.map(service=>service.id===item.id?item:service);
+   const key='service:'+item.id;
+   details.delete(key);
+   if(expanded.has(key))showDetails(key);
+   render();
+  }catch{/* The existing provider snapshot stays available. */}
  }
  function button(key,handler,{iconOnly=false}={}){
   const b=el('button',iconOnly?'catalog-icon-button':'catalog-button',iconOnly?undefined:t(key));b.type='button';b.onclick=handler;

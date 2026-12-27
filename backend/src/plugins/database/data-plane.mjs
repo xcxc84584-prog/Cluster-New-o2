@@ -1,6 +1,6 @@
 import {neon} from '@neondatabase/serverless';
 import {bootstrapRegistry,expectedIdentity,endpointIdentity} from './registry.mjs';
-import {classifyExecutionError,deriveExecutionPolicy,createAdaptiveController} from './adaptive.mjs';
+import {classifyExecutionError,dataOperationBudget,deriveExecutionPolicy,createAdaptiveController} from './adaptive.mjs';
 
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const BIGINT=/^[1-9][0-9]{0,18}$/;
@@ -143,11 +143,11 @@ export function createDatabaseDataPlane(env,{
  const routingEnabled=env.DATABASE_PLUGIN_ROUTING_ENABLED==='1';
  const resolveRoute=routingEnabled&&control.configuration==='configured'&&controlId?
    routeAdapter(env[control.binding],controlId):null;
- const maxBudget=Number(env.DATABASE_PLUGIN_OPERATION_BUDGET_MS);
+ const maxBudget=dataOperationBudget(env);
  const ready=env.DATABASE_PLUGIN_DATA_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0'&&
    entry.configuration==='configured'&&!!endpointIdentity(env.O2_DATABASE_URL)&&!!instance&&typeof authorize==='function'&&
-   Number.isSafeInteger(maxBudget)&&maxBudget>0&&maxBudget<=2147483647;
- const policy=controller?.policy?.()||deriveExecutionPolicy({...env,DATABASE_PLUGIN_OPERATION_BUDGET_MS:Number.isSafeInteger(maxBudget)&&maxBudget>0?String(maxBudget):undefined});
+   maxBudget!==null;
+ const policy=controller?.policy?.()||deriveExecutionPolicy({...env,DATABASE_PLUGIN_OPERATION_BUDGET_MS:maxBudget===null?undefined:String(maxBudget)});
  const ctrl=controller||createAdaptiveController({policy,now});
  const retryEnabled=Boolean(retry)||env.DATABASE_PLUGIN_RETRY_ENABLED==='1';
 

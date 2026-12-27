@@ -1,3 +1,5 @@
+import {providerEvidenceFor,queryObservations} from '../observations.mjs';
+import {createGoogleCloudRunRuntimeAdapter} from './ai-runtime-provider.mjs';
 import {createParameterRegistry,createProviderRegistry} from './admin-catalogs.mjs';
 import {databasePluginFor} from './database/index.mjs';
 import {createDb02ChatRepository} from './chat-repository.mjs';
@@ -18,7 +20,21 @@ export function adminCatalogsFor(env,pluginFor=databasePluginFor){
   const readProviderMetrics=env.CHAT_DB02_ENABLED==='1'
    ?signal=>createDb02ChatRepository(env,pluginFor,{realtime:Boolean(signal)}).listProviderMetrics(signal)
    :null;
-  current=Object.freeze({readProviderMetrics,providers:createProviderRegistry({onError:audit}),parameters:createParameterRegistry({persistence:storage,onError:audit})});
+  const evidence=providerEvidenceFor(env);
+  const runtime=createGoogleCloudRunRuntimeAdapter(env);
+  let probeStarted=-Infinity;
+  let probing=false;
+  const probeProvider=async signal=>{
+   if(!runtime.capabilities().configured||probing)return;
+   const now=Date.now();
+   const live=evidence.summary('google.cloud_run_runtime');
+   const health=evidence.summary('google.cloud_run_health','probe');
+   if((live&&!live.stale&&live.successRate===1)||now-probeStarted<(health?.successRate===0?120000:60000))return;
+   probing=true;probeStarted=now;
+   const timeout=AbortSignal.timeout(health?.successRate>0?Math.min(8000,Math.max(1000,Math.ceil(health.p95Ms*3))):8000);
+   try{await runtime.health(signal?AbortSignal.any([signal,timeout]):timeout);}finally{probing=false;}
+  };
+  current=Object.freeze({readProviderMetrics,evidence,probeProvider,observeDb00:()=>queryObservations(env).summary('DB00-01'),providers:createProviderRegistry({onError:audit}),parameters:createParameterRegistry({persistence:storage,onError:audit})});
   ensureChatAdminCatalogs(env,current);
   registerMainCoreCatalogs(env,current);
   catalogs.set(env,current);
@@ -53,18 +69,39 @@ function observedService(service,observations){
   return value===null?metric:{...metric,value,updatedAt:row.updatedAt,from:row.windowStartedAt,to:row.updatedAt};
  })};
 }
+function projectService(service,catalog,observations){
+ const row=service.id==='cluster.db00_neon'?catalog.observeDb00?.():catalog.evidence?.summary(service.id,service.id==='google.cloud_run_health'?'probe':'passive');
+ if(!row)return observedService(service,observations);
+ if(['UNCONFIGURED','DISABLED'].includes(service.status))return service;
+ const stale=row.to-row.lastObservedAt>60000,errors=row.errors??row.sampleCount-(row.counts.success??0);
+ const status=stale?'UNKNOWN':row.successRate===1?'HEALTHY':row.successRate>0?'DEGRADED':row.counts?'UNAVAILABLE':'UNKNOWN';
+ const sampleFields={updatedAt:row.lastObservedAt,from:row.from,to:row.to};
+ const outcomeMetrics=row.counts?[{id:'success_rate',name:localizedMetric('成功率','Success rate','Taux de réussite','成功率','Tasa de éxito','सफलता दर'),value:row.successRate,format:'percent',precision:1,...sampleFields},
+  {id:'timeouts',name:localizedMetric('逾時次數','Timeouts','Délais expirés','タイムアウト','Tiempos de espera agotados','समय समाप्ति'),value:row.counts.timeout??0,precision:0,...sampleFields}]:[];
+ return {...service,status,updatedAt:row.lastObservedAt,
+  metadata:{...service.metadata,observation:row.source,scope:row.scope,stale,coverage:'observed-events-only',latency:'p95',...(row.byteMethod?{byteMethod:row.byteMethod}:{outcomes:row.counts})},
+  metrics:[...service.metrics.map(metric=>({...metric,...sampleFields,
+   value:({latency_ms:row.p95Ms,success_count:row.sampleCount-errors,error_count:errors})[metric.id]??metric.value})),...outcomeMetrics]};
+}
+const localizedMetric=(zh,en,fr,ja,es,hi)=>({'zh-TW':zh,en,fr,ja,es,hi});
 const operations=Object.freeze({
+ 'provider-probe-intent':{run:async(catalog,body,signal)=>{
+  if(Object.keys(body).length)throw Object.assign(Error(),{code:'CATALOG_INVALID'});
+  await catalog.probeProvider?.(signal);
+  const item=catalog.providers.getService('google.cloud_run_health');
+  return {item:item?providerSummary(projectService(item,catalog,new Map())):null};
+ }},
  'provider-list':{run:async(catalog,_body,signal)=>{
   const observations=await providerObservations(catalog,signal);
   return {items:catalog.providers.listProviders().map(({services,...row})=>({
-   ...providerSummary(row),services:services.map(service=>providerSummary(observedService(service,observations)))
+   ...providerSummary(row),services:services.map(service=>providerSummary(projectService(service,catalog,observations)))
   }))};
  }},
  'provider-detail':{run:async(catalog,body,signal)=>{
   const {providers}=catalog;
   const item=body.kind==='service'?providers.getService(body.id):body.kind==='provider'?providers.getProvider(body.id):null;
   if(!item||body.kind!=='service')return {item};
-  return {item:observedService(item,await providerObservations(catalog,signal))};
+  return {item:projectService(item,catalog,await providerObservations(catalog,signal))};
  }},
  'parameter-list':{run:async({parameters},_body,signal)=>{const result=await parameters.listParameters(signal);return {...result,items:result.items.map(parameterSummary)};}},
  'parameter-detail':{run:async({parameters},body,signal)=>({item:await parameters.getParameter(body.id,signal)})},

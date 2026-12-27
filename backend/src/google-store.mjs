@@ -1,4 +1,5 @@
 import {createSessionRuntimeStore} from './collab-runtime-store.mjs';
+import {queryObservations} from './observations.mjs';
 import {databaseAdminStore} from './plugins/database-admin-store.mjs';
 import {agentStore} from './agent-store.mjs';
 import {lpsStore} from './lps-store.mjs';
@@ -18,19 +19,23 @@ export function configured(env) {
       !!db.password && !!db.pathname.slice(1);
   } catch { return false; }
 }
-export const storeFor = env => makeStore(neon(env.O2_DATABASE_URL),env.O2_FLOW_KEY);
+export const storeFor = env => makeStore(neon(env.O2_DATABASE_URL),env.O2_FLOW_KEY,queryObservations(env));
 
-export function makeStore(sql,runtimeKey) {
-  const query = (text, values = []) => sql.query(text,values,{fetchOptions:{signal:AbortSignal.timeout(6000)}});
+export function makeStore(sql,runtimeKey,observations=null) {
+  const execute=(text,values=[])=>sql.query(text,values,{fetchOptions:{signal:AbortSignal.timeout(6000)}});
+  const query = (text, values = []) => {
+    const run=()=>execute(text,values);
+    return observations?observations.observe('DB00-01',text,values,run):run();
+  };
   const compactAvailable=async()=> (await query("SELECT to_regprocedure('cluster_o2_log.append_auth_events(jsonb,uuid)') IS NOT NULL AS enabled"))[0]?.enabled;
   let systemDictionaryReady=false;
   const recordSystemEvents=async events=>{
-    if(!systemDictionaryReady)systemDictionaryReady=(await query("SELECT to_regprocedure('cluster_o2_log.append_system_events(jsonb)') IS NOT NULL AS enabled"))[0]?.enabled===true;
+    if(!systemDictionaryReady)systemDictionaryReady=(await execute("SELECT to_regprocedure('cluster_o2_log.append_system_events(jsonb)') IS NOT NULL AS enabled"))[0]?.enabled===true;
     if(systemDictionaryReady){
       // Chunk within one SQL statement/transaction rather than dropping a large audit batch.
-      return query("SELECT cluster_o2_log.append_system_events(jsonb_agg(value ORDER BY ordinality)) FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS e(value,ordinality) GROUP BY (ordinality-1)/$2::int ORDER BY (ordinality-1)/$2::int",[JSON.stringify(events),POLICY.logWriteBatch]);
+      return execute("SELECT cluster_o2_log.append_system_events(jsonb_agg(value ORDER BY ordinality)) FROM jsonb_array_elements($1::jsonb) WITH ORDINALITY AS e(value,ordinality) GROUP BY (ordinality-1)/$2::int ORDER BY (ordinality-1)/$2::int",[JSON.stringify(events),POLICY.logWriteBatch]);
     }
-    return query("INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) SELECT (raw->>'event_id')::uuid,(raw->>'timestamp_utc')::timestamptz,raw FROM jsonb_array_elements($1::jsonb) AS payload(raw)",[JSON.stringify(events)]);};
+    return execute("INSERT INTO cluster_o2_log.events(event_id,occurred_at,envelope) SELECT (raw->>'event_id')::uuid,(raw->>'timestamp_utc')::timestamptz,raw FROM jsonb_array_elements($1::jsonb) AS payload(raw)",[JSON.stringify(events)]);};
   const recordSystemEvent=event=>recordSystemEvents([event]);
   return {
     async collabReady(){

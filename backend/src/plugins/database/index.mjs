@@ -1,11 +1,12 @@
-import {bootstrapRegistry,candidateConfiguration,candidateDefinition,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
-import {neonAdminParameterAdapter,neonChatAiAdapter,neonHealthAdapter,neonSchedulerAdapter} from './provider.mjs';
-import {createDatabaseDataPlane} from './data-plane.mjs';
-import {createDatabaseStatePlane} from './state-plane.mjs';
+import {queryObservations} from '../../observations.mjs';
+import {bootstrapRegistry,legacyManagementNode,candidateConfiguration,candidateDefinition,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
+import {neonAdminParameterAdapter,neonChatAiAdapter,neonHealthAdapter,neonSchedulerAdapter,observedNeon} from './provider.mjs';
+import {createDatabaseDataPlane,neonResourceAdapter,neonResourceRouteAdapter} from './data-plane.mjs';
+import {createDatabaseStatePlane,neonStateAdapter} from './state-plane.mjs';
 import {createDatabaseCache,neonCacheAdapter} from './cache.mjs';
 import {createIndexPlane,neonIndexAdapter} from './index-plane.mjs';
 import {boundControlAdapter} from './control-budget.mjs';
-import {createSyncEngine} from './sync.mjs';
+import {createSyncEngine,neonSyncAdapter} from './sync.mjs';
 import {adaptiveDeadline,probeBudget,PROBE_SAFETY,deriveExecutionPolicy,createAdaptiveController} from './adaptive.mjs';
 import {createPermitCoordinator,createFairQueue,createAdaptiveBatcher,createJobScheduler} from './scheduler.mjs';
 
@@ -13,7 +14,7 @@ const instances=new WeakMap();
 const fail=code=>Object.assign(Error(code),{code});
 const keysOnly=(body,allowed)=>Object.keys(body).every(k=>allowed.includes(k));
 const validRange=(from,to)=>Number.isSafeInteger(from)&&Number.isSafeInteger(to)&&from<to;
-const METRICS=Object.freeze(['latency','requests','errors','timeout']);
+const METRICS=Object.freeze(['latency','requests','errors','timeout','storageBytes']);
 const EXEC_METRICS=Object.freeze(['latency','queueWait','permitLatency','requests','errors','unknown','batchSize','roundTrips']);
 
 // S0 registry is a deny-by-default management operation registry, not a public
@@ -23,7 +24,12 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   const lifecycle=new AbortController();
   const joinedSignal=signal=>signal?AbortSignal.any([signal,lifecycle.signal]):lifecycle.signal;
   const entries=bootstrapRegistry(env), samples=[], running=new Map(), dataOperations=new Set(), caches=new Set();
-  const nodeIds=new Set(entries.map(e=>e.nodeId));
+  const managementEntries=[legacyManagementNode(env),...entries];
+  const nodeIds=new Set(managementEntries.map(e=>e.nodeId));
+  const latestProbes=new Map(),queryEvidence=queryObservations(env,{now});
+  const db01Client=observedNeon(queryEvidence,'DB01-01');
+  const db02Client=observedNeon(queryEvidence,'DB02-01');
+  let lastAutoProbe=-Infinity;
   const budget=probeBudget(env);
   const execPolicy=deriveExecutionPolicy(env);
   const controller=createAdaptiveController({policy:execPolicy,now});
@@ -32,7 +38,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   const schedulerEnabled=env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0';
   const stateEnabled=schedulerEnabled&&env.DATABASE_PLUGIN_STATE_ENABLED==='1';
   const syncEnabled=schedulerEnabled&&env.DATABASE_PLUGIN_SYNC_ENABLED==='1';
-  const syncEngine=createSyncEngine(env,{adapter:syncAdapter,coordinatorFactory:syncCoordinatorFactory,controller,now});
+  const syncEngine=createSyncEngine(env,{adapter:syncAdapter,adapterForNode:(connection,node)=>neonSyncAdapter(connection,observedNeon(queryEvidence,node)),coordinatorFactory:syncCoordinatorFactory,controller,now});
   const stateEntry=entries.find(e=>e.id==='DB02');
   const stateInstance=expectedIdentity(env,stateEntry);
   function requireState(){
@@ -52,9 +58,10 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   function controlAdapter(adapter,coordinator,operations,realtime=false){
     return boundControlAdapter(adapter,{coordinator,policy:execPolicy,controller,operations,realtime,now});
   }
-  const select=(id)=>entries.find(e=>e.nodeId===id);
+  const select=(id)=>managementEntries.find(e=>e.nodeId===id);
+  const probeEvidence=(row,at=now())=>row?{...row,stale:at-row.observedAt>(row.health==='healthy'?60000:120000)}:null;
   function snapshot(){
-    return {version:1,scope:'isolate',clusters:entries.map(e=>({id:e.id,role:e.role,nodes:[publicNode(e)]})),
+    return {version:1,scope:'isolate',clusters:managementEntries.map(e=>({id:e.id,role:e.role,passive:queryEvidence.summary(e.id),nodes:[{...publicNode(e),legacy:e.legacy===true,probe:probeEvidence(latestProbes.get(e.nodeId)),passive:queryEvidence.summary(e.nodeId)}]})),
       features:{writes:false,state:false,backup:false,history:false,scheduler:schedulerEnabled},
       metrics:METRICS,executionMetrics:EXEC_METRICS,probeBudgetMs:budget,
       execution:{policy:controller.policy(),profile:controller.profile(),runtime:controller.runtime()}};
@@ -63,7 +70,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     samples.push(sample);
     while(samples.length>PROBE_SAFETY.maxSamples)samples.shift();
   }
-  async function probe(entry, signal, candidate) {
+  async function probe(entry, signal, candidate, {includeStorage=false}={}) {
     const node={...publicNode(entry),...(candidate?{lifecycle:candidate.lifecycle}:null)};
     if(entry.configuration!=='configured')return node;
     if(budget===null)throw fail('DB_PLUGIN_POLICY_INVALID');
@@ -75,24 +82,33 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     const joined=signal?AbortSignal.any([signal,deadline]):deadline;
     const started=now();
     const operation=(async()=>{
-      let ok=false,schemaStatus='unverified';
+      let ok=false,schemaStatus=entry.legacy?'not-applicable':'unverified',storageBytes=null;
       try {
         const provider=adapter(candidate?.connection??env[entry.binding]);
         await provider.health(joined);
         ok=!joined.aborted;
-        const expected=candidate?.id??expectedIdentity(env,entry);
+        const expected=entry.legacy?null:candidate?.id??expectedIdentity(env,entry);
         if(ok&&expected){
           try{
             const row=await provider.identity(joined);
             schemaStatus=joined.aborted?'unavailable':matchesIdentity(row,entry,expected)?'verified':'mismatch';
           }catch{schemaStatus='unavailable';}
         }
+        if(ok&&includeStorage&&typeof provider.storage==='function'&&!joined.aborted){
+          try{storageBytes=await provider.storage(joined);}catch{/* Optional measurement can stay unknown. */}
+        }
       } catch { /* provider messages may contain connection details; do not expose */ }
       if(signal?.aborted)throw fail('DB_PLUGIN_ABORTED');
       const observedAt=now(),durationMs=Math.max(0,observedAt-started);
       const health=ok?'healthy':deadline.aborted?'timeout':'unavailable';
-      record({node:entry.nodeId,cluster:entry.id,at:observedAt,durationMs,timeoutMs,ok});
-      return {...node,health,schemaStatus,schemaVerified:schemaStatus==='verified',observedAt,durationMs,timeoutMs};
+      record({node:entry.nodeId,cluster:entry.id,at:observedAt,durationMs,timeoutMs,ok,storageBytes});
+      const previous=latestProbes.get(entry.nodeId);
+      const evidence={...node,health,schemaStatus,schemaVerified:schemaStatus==='verified',observedAt,durationMs,timeoutMs,
+        source:'probe',scope:'isolate',legacy:entry.legacy===true,
+        storage:storageBytes===null?previous?.storage??null:{bytes:storageBytes,at:observedAt,method:'pg_database_size'}};
+      latestProbes.set(entry.nodeId,evidence);
+      if(latestProbes.size>32)latestProbes.delete(latestProbes.keys().next().value);
+      return evidence;
     })();
     running.set(entry.nodeId,operation);
     try{return await operation;}finally{running.delete(entry.nodeId);}
@@ -104,13 +120,30 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     },
     'probe':async(body,signal)=>{
       if(!keysOnly(body,['node'])||typeof body.node!=='string')throw fail('DB_PLUGIN_INVALID');
-      if(nodeIds.has(body.node))return probe(select(body.node),signal);
+      if(nodeIds.has(body.node))return probe(select(body.node),signal,undefined,{includeStorage:true});
       const entry=candidateDefinition(body.node);
       if(!entry)throw fail('DB_PLUGIN_INVALID');
       const candidate=await operations.registry({},signal,entry.nodeId);
       const config=candidateConfiguration(env,entry);
       if(!config||config.id!==candidate.instance||!['VALIDATING','READY','DRAINING'].includes(candidate.lifecycle))throw fail('DB_PLUGIN_NOT_READY');
-      return probe({...entry,configuration:'configured'},signal,{...config,lifecycle:candidate.lifecycle});
+      return probe({...entry,configuration:'configured'},signal,{...config,lifecycle:candidate.lifecycle},{includeStorage:true});
+    },
+    'probe-intent':async(body,signal)=>{
+      if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
+      const at=now();
+      const status=(probed=null)=>({scope:'isolate',probed,items:[...latestProbes.values()].filter(row=>nodeIds.has(row.id)).map(row=>probeEvidence(row))});
+      if(budget===null||at-lastAutoProbe<10000||running.size)return status();
+      const eligible=managementEntries.filter(entry=>{
+        if(entry.configuration!=='configured')return false;
+        const cached=latestProbes.get(entry.nodeId);
+        const passive=queryEvidence.summary(entry.nodeId,at-60000,at);
+        if(passive?.successRate===1)return false;
+        return !cached||at-cached.observedAt>(cached.health==='healthy'?60000:120000);
+      });
+      const target=eligible.find(entry=>!latestProbes.has(entry.nodeId))??eligible.sort((a,b)=>latestProbes.get(a.nodeId).observedAt-latestProbes.get(b.nodeId).observedAt)[0];
+      if(!target)return status();
+      lastAutoProbe=at;
+      return status((await probe(target,signal)).id);
     },
     'registry':async(body,signal,requestedCandidate)=>{
       if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
@@ -193,7 +226,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       const candidate=candidateDefinition(body.node),observedCandidate=candidate&&samples.some(sample=>sample.node===body.node);
       if(!keysOnly(body,['metric','module','cluster','node','from','to'])||
         !validRange(body.from,body.to)||
-        !(body.cluster==='all'||entries.some(e=>e.id===body.cluster))||
+        !(body.cluster==='all'||managementEntries.some(e=>e.id===body.cluster))||
         !(body.node==='all'||nodeIds.has(body.node)||body.module==='health'&&observedCandidate)||
         (body.node!=='all'&&body.cluster!=='all'&&(candidate||select(body.node)).id!==body.cluster))throw fail('DB_PLUGIN_INVALID');
       if(body.module==='execution'){
@@ -203,8 +236,10 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       if(!METRICS.includes(body.metric)||body.module!=='health')throw fail('DB_PLUGIN_INVALID');
       const selected=samples.filter(s=>s.at>=body.from&&s.at<=body.to&&(body.cluster==='all'||body.cluster===s.cluster)&&(body.node==='all'||body.node===s.node));
       // Raw probe observations only; never pretend this isolate is global history.
-      const points=selected.map(s=>({at:s.at,node:s.node,value:body.metric==='latency'?s.durationMs:body.metric==='timeout'?s.timeoutMs:body.metric==='requests'?1:Number(!s.ok)})).sort((a,b)=>a.at-b.at);
-      return {version:1,scope:'isolate',module:'health',metric:body.metric,points,unit:['latency','timeout'].includes(body.metric)?'ms':'count',truncated:samples.length===PROBE_SAFETY.maxSamples};
+      const points=selected.map(s=>({at:s.at,node:s.node,value:body.metric==='latency'?s.durationMs:body.metric==='timeout'?s.timeoutMs:body.metric==='requests'?1:body.metric==='storageBytes'?
+        s.storageBytes===null?null:Number(s.storageBytes):Number(!s.ok)})).filter(point=>point.value!==null&&
+        (body.metric!=='storageBytes'||Number.isSafeInteger(point.value))).sort((a,b)=>a.at-b.at);
+      return {version:1,scope:'isolate',module:'health',metric:body.metric,points,unit:body.metric==='storageBytes'?'bytes':['latency','timeout'].includes(body.metric)?'ms':'count',truncated:samples.length===PROBE_SAFETY.maxSamples};
     }
   });
   function jobScheduler(options={}){
@@ -217,7 +252,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     jobScheduler,
     adminParameterStore(options={}){
       requireState();
-      const port=controlAdapter(neonAdminParameterAdapter(env[stateEntry.binding]),stateCoordinator({}),{
+      const port=controlAdapter(neonAdminParameterAdapter(env[stateEntry.binding],db02Client),stateCoordinator({}),{
         read:{name:'parameter.read',tenant:false},write:{name:'parameter.write',tenant:false}
       },options.realtime===true);
       return Object.freeze({
@@ -227,7 +262,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     },
     chatAiStore(options={}){
       requireState();
-      const raw=options.adapter||neonChatAiAdapter(env[stateEntry.binding]);
+      const raw=options.adapter||neonChatAiAdapter(env[stateEntry.binding],db02Client);
       const coordinator=stateCoordinator(options);
       const port=controlAdapter(raw,coordinator,{
         submitTask:{name:'chat.submit',tenant:false},
@@ -277,6 +312,8 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       const permitCoordinator=options.permitCoordinator||(schedulerEnabled?createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:options.poolId||'db01.data',now}):null);
       const gateway=createDatabaseDataPlane(env,{
         ...options,
+        adapter:options.adapter||(connection=>neonResourceAdapter(connection,db01Client)),
+        routeAdapter:options.routeAdapter||((connection,instance)=>neonResourceRouteAdapter(connection,instance,db02Client)),
         controller:options.controller||controller,
         permitCoordinator,
         fairQueue:options.fairQueue||(permitCoordinator?fairQueue:null),
@@ -298,7 +335,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     // activation or caller migration happens merely by installing schema v6.
     statePlane(options={}){
       requireState();
-      const gateway=createDatabaseStatePlane(env,{...options,permitCoordinator:stateCoordinator(options),now,telemetrySink:sample=>{controller.recordPhysical({cluster:"DB02",node:"DB02-01",...sample});options.telemetrySink?.(sample);}});
+      const gateway=createDatabaseStatePlane(env,{...options,adapter:options.adapter||(connection=>neonStateAdapter(connection,db02Client)),permitCoordinator:stateCoordinator(options),now,telemetrySink:sample=>{controller.recordPhysical({cluster:"DB02",node:"DB02-01",...sample});options.telemetrySink?.(sample);}});
       return Object.freeze({async execute(request,context,execution={}){
         return tracked(()=>gateway.execute(request,context,{...execution,signal:joinedSignal(execution.signal)}));
       }});
@@ -307,7 +344,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       requireState();
       if(caches.size>=execPolicy.maxQueueDepth)throw fail('DB_PLUGIN_OVERLOADED');
       const coordinator=stateCoordinator(options);
-      const adapter=controlAdapter(options.adapter||neonCacheAdapter(env[stateEntry.binding]),coordinator,{
+      const adapter=controlAdapter(options.adapter||neonCacheAdapter(env[stateEntry.binding],db02Client),coordinator,{
         claim:{name:'cache.claim'},publish:{name:'cache.publish'},invalidate:{name:'cache.invalidate'}
       });
       const impl=createDatabaseCache({...options,enabled:true,instance:stateInstance,adapter,now,signal:lifecycle.signal,
@@ -323,7 +360,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     indexPlane(options={}){
       requireState();
       const coordinator=stateCoordinator(options);
-      const create=options.adapter||neonIndexAdapter;
+      const create=options.adapter||(connection=>neonIndexAdapter(connection,db02Client));
       const adapter=connectionString=>controlAdapter(create(connectionString),coordinator,{
         mapping:{name:'index.mapping',tenant:false},page:{name:'index.page'},apply:{name:'index.apply'}
       });
@@ -386,7 +423,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     async dispose(options){
       const result=await this.drain(options);
       if(result.status!=='drained')return result;
-      samples.length=0;state='disposed';return result;
+      samples.length=0;latestProbes.clear();state='disposed';return result;
     },
     async execute(operation,body, {authorized=false,signal}={}){
       if(!authorized)throw fail('DB_PLUGIN_DENIED');

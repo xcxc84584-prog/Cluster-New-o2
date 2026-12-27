@@ -1,5 +1,14 @@
 import {neon} from '@neondatabase/serverless';
 
+// Query-only adapter ports use this factory. Keep Neon transactions on their
+// original client so admission, fencing, and rollback semantics are unchanged.
+export function observedNeon(evidence,node,createClient=neon){
+ return connectionString=>{
+  const client=createClient(connectionString);
+  return {query:(sql,params,options)=>evidence.observe(node,sql,params,()=>client.query(sql,params,options))};
+ };
+}
+
 export function neonAdminParameterAdapter(connectionString,createClient=neon){
  const sql={read:'SELECT cluster_db_plugin.admin_parameters_read($1::uuid) AS value',
   write:'SELECT cluster_db_plugin.admin_parameters_write($1::uuid,$2::bigint,$3::jsonb) AS value'};
@@ -20,6 +29,12 @@ export function neonHealthAdapter(connectionString, createClient = neon) {
       const client = createClient(connectionString);
       const rows = await client.query('SELECT 1 AS healthy', [], {fetchOptions:{signal}});
       if (rows?.[0]?.healthy !== 1) throw Error('PROBE_INVALID_RESULT');
+    },
+    async storage(signal){
+      const rows=await createClient(connectionString).query(
+        'SELECT pg_database_size(current_database())::text AS storage_bytes',[],{fetchOptions:{signal}});
+      const value=rows?.[0]?.storage_bytes;
+      return typeof value==='string'&&/^\d{1,19}$/.test(value)?value:null;
     },
     async identity(signal) {
       const client=createClient(connectionString);

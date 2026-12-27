@@ -195,6 +195,14 @@ export function ensureChatAdminCatalogs(env, catalogs) {
     metrics: emptyMetrics(),
     metadata: { envVar: 'CHAT_GCP_RUNTIME_URL', maxHttpTimeoutMs: 3600000 },
   });
+  providers.registerService('google', {
+    id: 'google.cloud_run_health',
+    name: L('Cloud Run 回應檢查', 'Cloud Run reachability', 'Disponibilité de Cloud Run', 'Cloud Run 到達性', 'Disponibilidad de Cloud Run', 'Cloud Run पहुँच'),
+    status: hasGcpStandby ? 'UNKNOWN' : 'UNCONFIGURED',
+    icon: ICON_SERVICE,
+    metrics: emptyMetrics(),
+    metadata: { endpoint: '/health', envVar: 'CHAT_GCP_RUNTIME_URL', requestMethod: 'GET' },
+  });
 
   const params = catalogs.parameters.forModule('chat-ai');
   params.registerCategory({ id: 'chat.ai.runtime', name: L('Chat/AI 執行環境', 'Chat/AI Runtime', 'Exécution Chat/AI', 'Chat/AI 実行環境', 'Ejecución Chat/AI', 'Chat/AI रनटाइम'), icon: ICON_CAT });
@@ -372,7 +380,6 @@ export async function recordChatProviderObservation(env, {
             { id: 'error_count', name: L('錯誤次數', 'Errors', 'Erreurs', 'エラー回数', 'Errores', 'त्रुटियाँ'), value: next.errorCount, precision: 0, updatedAt: ts, order: 3 },
           ],
         });
-        handle.providers.updateStatus('provider', providerId, status);
       } catch { /* catalog update must never break request path */ }
     }
   }
