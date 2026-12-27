@@ -256,6 +256,7 @@ import {createAttachmentCards} from "./attachment-cards.mjs";
 import {isViewableImage,createImageViewer} from "./image-viewer.mjs";
 import {createMarkdownViewer} from "./markdown-viewer.mjs";
 import {createTextViewer} from "./text-viewer.mjs";
+import {resolveBuiltinViewer,openBuiltinViewer} from "./viewer-service.mjs";
 import {classifyCodeEditorFile} from "../code-editor/core.mjs";
 import {createPdfViewer,isPdfFile} from "./pdf-viewer.mjs";
 import {artifactDigest} from "../artifact/markdown.mjs";
@@ -493,7 +494,7 @@ function canPreviewImage(file){
  if(!previewable.has(file))previewable.set(file,file._file && !file.data ? file._viewable===true : isViewableImage(file));
  return previewable.get(file)
 }
-function canPreview(file){return isPdfFile(file)||isMarkdownFile(file)||isTextFile(file)||canPreviewImage(file)}
+function canPreview(file){return resolveBuiltinViewer(file,canPreviewImage)!==null}
 const textViewer=createTextViewer({language:lang,icon,openModal:dialog=>modalGuard.open(dialog)});
 let codeEditor=null,codeEditorPromise=null,createArtifactTextIo=null;
 const pendingTextEdits=new WeakMap();
@@ -630,20 +631,24 @@ language:lang,download:downloadExactFile,getRange:f=>{if(f._mindMapUpload)return
  if(raw.length!==f.size)throw Error('PDF_SIZE_MISMATCH');
  return new Blob([Uint8Array.from(raw,c=>c.charCodeAt(0))],{type:'application/pdf'});
 }});
-function preview(files,index){
+const builtinViewers={
+ pdf:file=>pdfViewer.open(file),
+ text:(file,{alive})=>openTextFile(file,alive),
+ markdown:(file,{text,editable})=>markdownViewer.open({file,text,editable:editable()}),
+ image:(file,{files,index})=>imageViewer.open(files,index)
+};
+let previewGeneration=0;
+function preview(files,index,sourceAlive=()=>true){
  if(selectionMode||!files[index])return;
- const file=files[index];
- auditAttachment('OPEN');
- if(isPdfFile(file)){void pdfViewer.open(file);return;}
- if(isTextFile(file)){openTextFile(file,()=>true);return;}
- if(!isMarkdownFile(file)){imageViewer.open(files,index);return;}
- const room=chatId;
- const previewText=file._chunked||file._blob instanceof Blob?store.markdownPreview(room,file)
-  :loadFile(file).then(full=>markdownText(full,{preview:true}));
- void previewText.then(text=>{
-  if(disposed||room!==chatId)return;
-  markdownViewer.open({file,text,editable:!roomObserver&&!hasWork()&&libraryOwnerRows().some(m=>m.files?.includes(file))});
- }).catch(()=>{if(!disposed&&room===chatId)setNotice('error');});
+ const room=chatId,view=viewGeneration,generation=++previewGeneration;
+ const alive=()=>!disposed&&room===chatId&&view===viewGeneration&&generation===previewGeneration&&sourceAlive();
+ void openBuiltinViewer({
+  files,index,alive,viewers:builtinViewers,imageAvailable:canPreviewImage,
+  onOpen:()=>auditAttachment('OPEN'),
+  readMarkdown:file=>file._chunked||file._blob instanceof Blob?store.markdownPreview(room,file)
+   :loadFile(file).then(full=>markdownText(full,{preview:true})),
+  editable:file=>!roomObserver&&!hasWork()&&libraryOwnerRows().some(m=>m.files?.includes(file))
+ }).catch(()=>{if(alive())setNotice('error');});
 }
 let lastPdfIndexAudit=-Infinity;
 function recordPdfIndex({memory,disk,parsed}){
@@ -3168,17 +3173,18 @@ let mapPreviewGeneration=0;
 const mapPreviewCurrent=g=>!disposed&&g===mapPreviewGeneration&&document.documentElement.hasAttribute('data-map-attachment');
 async function previewMapFile(file,files=[file],generation=mapPreviewGeneration){
  if(!mapPreviewCurrent(generation))return false;
- if(isPdfFile(file)){auditAttachment('OPEN');void pdfViewer.open(file);return true}
- if(isTextFile(file)){auditAttachment('OPEN');return openTextFile(file,()=>mapPreviewCurrent(generation))}
- if(isMarkdownFile(file)){
-  const limit=file.size<=RENDER_POLICY.markdownRenderBytes?file.size:RENDER_POLICY.markdownSourcePreviewBytes,text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await new Blob(await readMapFileRange(file,0,Math.min(file.size,limit))).arrayBuffer(),{stream:file.size>limit});
-  if(!mapPreviewCurrent(generation))return false;auditAttachment('OPEN');return markdownViewer.open({file,text,editable:true})!==false;
- }
- if(file._viewable){
-  const loaded=await loadFile(file);if(!mapPreviewCurrent(generation)||!isViewableImage(loaded))return false;auditAttachment('OPEN');
-  return imageViewer.open(files.map(f=>f===file?loaded:f),files.indexOf(file))!==false;
- }
- return false;
+ const attempt=++previewGeneration;
+ return openBuiltinViewer({
+  files,index:files.indexOf(file),alive:()=>mapPreviewCurrent(generation)&&attempt===previewGeneration,viewers:builtinViewers,
+  imageAvailable:entry=>entry._viewable===true,
+  readImage:async entry=>{const loaded=await loadFile(entry);return isViewableImage(loaded)?loaded:null;},
+  readMarkdown:async entry=>{
+   const limit=entry.size<=RENDER_POLICY.markdownRenderBytes?entry.size:RENDER_POLICY.markdownSourcePreviewBytes;
+   const blob=new Blob(await readMapFileRange(entry,0,limit));
+   return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(await blob.arrayBuffer());
+  },
+  editable:()=>true,onOpen:()=>auditAttachment('OPEN')
+ });
 }
 window.clusterMindMapOverlay=(active,scheme)=>{if(active)document.documentElement.style.setProperty('--map-embedding-scheme',scheme==='dark'?'dark':'light');if(!active&&document.documentElement.hasAttribute('data-map-attachment'))mapPreviewGeneration++;document.documentElement.toggleAttribute('data-map-attachment',Boolean(active))};
 window.clusterMindMapClosePreview=()=>{mapPreviewGeneration++;if(mapFileActions?.open)mapFileActions.close();imageViewer.close();pdfViewer.close();markdownViewer.close();textViewer.close();codeEditor?.close();attachmentCards.close()};
@@ -3200,7 +3206,7 @@ window.clusterMindMapPreview=async function(node){
  const file=await store.attachmentDescriptor(ref.roomId,ref.seq,ref.fileId);
  if(!mapPreviewCurrent(generation))return false;
  if(!canPreview(file)){setNotice('attachmentUnsupported');return false;}
- preview([file],0);return true;
+ preview([file],0,()=>mapPreviewCurrent(generation));return true;
 };
 window.clusterChatInit=async function(init){
  if(host)return;host=init;
