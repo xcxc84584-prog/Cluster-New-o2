@@ -2,7 +2,7 @@
    Palette tokens remain owned by ClusterPalette; no content or layout changes. */
 (function(root){
   'use strict';
-  let canvas,ctx,observer,media,frame=null,visible=true,stars=[],w=0,h=0,dpr=0,accent,ink,nebula;
+  let canvas,ctx,observer,media,frame=null,visible=true,stars=[],w=0,h=0,dpr=0,accent,ink,nebulaColor,nebulaAlpha,nebula;
   const document=root.document;
   function cancel(){if(frame!==null){root.cancelAnimationFrame(frame);frame=null}}
   function resize(){
@@ -19,19 +19,23 @@
   function colors(){
     const css=root.getComputedStyle(document.documentElement);
     const fg=css.getPropertyValue('--fg').trim()||css.getPropertyValue('--ink').trim();
-    const nextAccent=css.getPropertyValue('--accent').trim()||fg;
-    // Retain the reference's cool-white small stars on dark palettes;
-    // light palettes use their contrast-safe foreground for visibility.
-    ink=css.colorScheme==='dark'||/^rgb\(255,\s*255,\s*255\)$|^#(?:fff|ffffff)$/i.test(fg)?'#e9edff':fg;
-    if(accent!==nextAccent||!nebula){
-      accent=nextAccent;
+    const dark=css.colorScheme==='dark'||/^rgb\(255,\s*255,\s*255\)$|^#(?:fff|ffffff)$/i.test(fg);
+    // Same decorative tokens drive the appearance thumbnail, UI and Canvas.
+    // Fallback colors are for the brief pre-palette initialization only.
+    accent=css.getPropertyValue('--starlight-accent').trim()||(dark?'#82aeff':'#285bad');
+    ink=css.getPropertyValue('--starlight-star').trim()||(dark?'#d2e2ff':'#285bad');
+    const nextNebula=css.getPropertyValue('--starlight-nebula').trim()||(dark?'#356fef':'#376ed0');
+    const opacity=css.getPropertyValue('--starlight-nebula-alpha').trim();
+    nebulaAlpha=opacity?Math.max(0,Math.min(.18,Number(opacity)||0)):(dark?.18:.10);
+    if(nebulaColor!==nextNebula||!nebula){
+      nebulaColor=nextNebula;
       nebula=ctx.createRadialGradient(w*.8,h*.22,0,w*.8,h*.22,Math.max(w,h)*.65);
-      nebula.addColorStop(0,accent);nebula.addColorStop(1,'transparent');
+      nebula.addColorStop(0,nebulaColor);nebula.addColorStop(1,'transparent');
     }
   }
   function draw(t){
     ctx.clearRect(0,0,w,h);
-    ctx.globalAlpha=22/255;ctx.fillStyle=nebula;ctx.fillRect(0,0,w,h);
+    ctx.globalAlpha=nebulaAlpha;ctx.fillStyle=nebula;ctx.fillRect(0,0,w,h);
     for(const s of stars){
       const a=.22+.5*(.5+.5*Math.sin(t*.001*s.v+s.p));
       ctx.globalAlpha=a;ctx.fillStyle=s.r>1?accent:ink;

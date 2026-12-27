@@ -1,5 +1,6 @@
 """Mind Map Note V2 through the authenticated Worker workspace (Chromium fixture)."""
 import os
+import re
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -159,6 +160,13 @@ def main():
             expect(note.locator('.note-head')).to_be_visible()
             expect(back).to_be_hidden()
             expect(note.locator('.note-card')).to_have_count(1)
+            # Lazy-mounted Notes receives the same style, including inner cards.
+            page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
+            expect(note.locator('.note-grid')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(note.locator('.note-card-icon').first).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(note.locator('button[data-action=create-note]')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            page.evaluate("ClusterStyle.apply('none',{persist:false})")
+            expect(note.locator('.note-grid')).to_have_css('background-image','none')
             # The management view must also be remembered; no automatic reopen.
             page.locator('#logNav').evaluate('e=>e.click()')
             nav.evaluate('e=>e.click()')

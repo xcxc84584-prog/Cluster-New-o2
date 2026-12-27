@@ -160,6 +160,12 @@ def main():
             expect(f.locator('canvas[data-cluster-starlight]')).to_be_visible()
             expect(page.locator('canvas[data-cluster-starlight]')).to_be_hidden()
             expect(f.locator('#composerCard')).to_have_css('box-shadow', re.compile(r'22px'))
+            expect(page.locator('#sidebar')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(page.locator('#chatNav')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(page.locator('#workspaceChatName')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(page.locator('#settingsMenu')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            assert chat_doc.evaluate("""()=>getComputedStyle(document.documentElement).getPropertyValue('--starlight-nebula').trim()""")==page.evaluate(
+                """()=>getComputedStyle(document.documentElement).getPropertyValue('--starlight-nebula').trim()""")
             expect(f.locator('#composerCard')).not_to_have_attribute('data-starlight','running')
             page.locator('#appearancePaletteTab').click()
             page.locator('[data-preset="1"]').click()
@@ -233,6 +239,13 @@ def main():
             divider.press('ArrowLeft')
             page.wait_for_function(LAYOUT)
             expect(overlay).to_have_count(0)
+            # Actual log cards, selected scope, and navigation respond to style only.
+            page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
+            expect(page.locator('#logPage .metrics>div').first).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(page.locator('#logPage .logs')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            expect(page.locator('#userTab')).to_have_css('background-image',re.compile(r'linear-gradient'))
+            page.evaluate("ClusterStyle.apply('none',{persist:false})")
+            expect(page.locator('#logPage .logs')).to_have_css('background-image','none')
             assert not errors,errors
             browser.close()
         finally:

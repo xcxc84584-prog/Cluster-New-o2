@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import subprocess
 import zipfile
 from uuid import UUID
@@ -259,6 +260,13 @@ document.getElementById('btnDomProbe').onclick = () => {
                 initial_api_count = page.locator("#extApiList .ext-entry").count()
                 assert initial_api_count >= 13
 
+                # API list, download action and row icon receive the shared style.
+                page.evaluate("ClusterStyle.apply('starlight',{persist:false})")
+                expect(page.locator("#extApiPanel")).to_have_css("background-image",re.compile(r'linear-gradient'))
+                expect(page.locator("#extApiDownload")).to_have_css("background-image",re.compile(r'linear-gradient'))
+                expect(page.locator("#extApiList .ext-ico").first).to_have_css("background-image",re.compile(r'linear-gradient'))
+                page.evaluate("ClusterStyle.apply('none',{persist:false})")
+                expect(page.locator("#extApiPanel")).to_have_css("background-image","none")
                 # Search & expand API contract.
                 page.locator("#extApiSearch").fill("storage.local")
                 expect(page.locator("#extApiList .ext-entry")).to_have_count(3)

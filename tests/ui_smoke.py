@@ -61,6 +61,7 @@ def main():
                 expect(page.locator("#palGrid .palitem")).to_have_count(9)
                 assert page.locator("link[data-cluster-style-sheet]").count()==0
                 assert page.locator("script[data-cluster-style-renderer]").count()==0
+                page.locator('[data-preset="0"]').click()
                 page.locator("#appearanceStyleTab").click()
                 expect(page.locator("#appearanceStyleGrid > *")).to_have_count(9)
                 expect(page.locator("#appearanceStyleGrid [data-style-option]")).to_have_count(2)
@@ -71,6 +72,13 @@ def main():
                 sky=page.locator("canvas[data-cluster-starlight]")
                 expect(sky).to_be_visible()
                 assert sky.evaluate("e=>e.getContext('2d').getImageData(0,0,e.width,e.height).data.some((v,i)=>i%4===3&&v>24)")
+                # Sample the nebula itself: saturated blue, not the old grey palette accent.
+                assert sky.evaluate("""e=>{
+                    const d=e.getContext('2d').getImageData(Math.floor(e.width*.8),Math.floor(e.height*.22),1,1).data;
+                    return d[2]>d[0]+30&&d[3]>=30
+                }""")
+                assert page.locator("#appearanceStyle-starlight .appearance-mini-button").evaluate(
+                    r"e=>{const c=getComputedStyle(e).backgroundColor.match(/\d+/g).map(Number);return c[2]>c[0]}")
                 # Reduced motion paints once; no global CSS twinkle.
                 before=sky.evaluate("e=>e.toDataURL()")
                 page.wait_for_timeout(150)
