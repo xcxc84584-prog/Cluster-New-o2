@@ -312,7 +312,7 @@ export function ensureChatAdminCatalogs(env, catalogs) {
   return handle;
 }
 
-export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.now, requireAuthoritative = false, fresh = false } = {}) {
+export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.now, requireAuthoritative = false, fresh = false, signal } = {}) {
   if (!catalogs?.parameters?.listParameters) {
     if(requireAuthoritative&&fresh)throw Object.assign(Error('CHAT_STORAGE_UNAVAILABLE'),{code:'CHAT_STORAGE_UNAVAILABLE'});
     return DEFAULT_CHAT_EFFECTIVE_CONFIG;
@@ -322,7 +322,7 @@ export async function getEffectiveChatConfig(env, { catalogs = null, now = Date.
   const cached = configCacheByCatalog.get(catalogs);
   if (!fresh && cached && ts - cached.loadedAt < CACHE_TTL_MS) return cached.config;
   try {
-    const snap = await catalogs.parameters.listParameters();
+    const snap = await catalogs.parameters.listParameters(signal);
     const map = Object.create(null);
     for (const item of snap?.items || []) {
       if (item && item.moduleId === 'chat-ai' && !item.sensitive) {

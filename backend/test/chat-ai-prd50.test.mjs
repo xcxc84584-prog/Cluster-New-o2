@@ -807,7 +807,7 @@ test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detach
 });
 
 // --- S3 REAL POSTGRESQL 16 ---
-test('S3 real PostgreSQL 16: DB02 v16 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
+test('S3 real PostgreSQL 16: DB02 v17 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
   { skip: !process.env.O2_TEST_PG_URL }, async () => {
     const origin = process.env.O2_TEST_PG_URL;
     const admin = new Client({ connectionString: origin });
@@ -835,7 +835,7 @@ test('S3 real PostgreSQL 16: DB02 v16 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 16);
+      assert.equal(Number(ver.rows[0].schema_version), 17);
 
       const ru = new URL(dbUrl);
       ru.username = role;

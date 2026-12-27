@@ -38,7 +38,7 @@ test('real PostgreSQL: typed state CAS, lease/fence and permit, authoritative re
   worker=new Client({connectionString:u.toString()});await worker.connect();
   const user=(await db.query('SELECT current_user AS u')).rows[0].u;
   await provisionDatabase(db,{cluster:'DB02',node:'DB02-01',instance,database:name,owner:user,role,budget:30000});
-  await db.query("SELECT cluster_db_plugin.register_permit_pool('db02.state','DB02',4,3,10000,100,1,1,600000)");
+  await db.query("SELECT cluster_db_plugin.register_permit_pool('db02.state','DB02',7,6,10000,100,1,1,600000)");
   for(const t of [tenant,other]){
    await db.query("SELECT cluster_db_plugin.register_partition('database.state',$1,60000)",[t]);
    await db.query("SELECT * FROM cluster_db_plugin.acquire_lease('database.state',$1,1,$2,60000)",[t,owner]);
@@ -85,24 +85,29 @@ test('real PostgreSQL: typed state CAS, lease/fence and permit, authoritative re
   assert.equal((await gateway.execute(request('create',{kind:'task',stateId:task,subjectId:id(),expiresAt:Date.now()+10000,securityDeadline:Date.now()+10000},id()),{})).status,'committed');
   assert.equal((await gateway.execute(request('transition',{kind:'task',stateId:task,expectedVersion:'1',status:'succeeded'},id()),{})).code,'STATE_TRANSITION_REJECTED');
   assert.equal((await gateway.execute(request('transition',{kind:'task',stateId:task,expectedVersion:'1',status:'running'},id()),{})).status,'committed');
-  // Exhaust ordinary capacity without proving rollback; reconciliation keeps
-  // its reserved slot, but a missing receipt must never clear a quarantined permit.
+  // Six ordinary slots, one reconciliation reserve. An actively held execution
+  // fence still occupies physical capacity even after moving to pending release.
   const held=[];
-  for(let n=0;n<3;n++){
-   const g=await permit.acquirePermit({tenantId:tenant,operationId:id(),operationName:'state.mutate',units:1,ttlMs:8000});
+  for(let n=0;n<6;n++){
+   const g=await permit.acquirePermit({tenantId:tenant,operationId:n<3?id():null,operationName:n<3?'state.mutate':'state.read',realtime:n>=3,units:1,ttlMs:8000});
    assert.equal(g.granted,true);held.push(g);
   }
+  await db.query('BEGIN');
+  await db.query('SELECT pg_advisory_xact_lock(cluster_db_plugin.permit_fence_key($1))',[held[0].permitId]);
   assert.equal((await permit.releasePermit({permitId:held[0].permitId,token:held[0].token,outcome:'unknown'})).status,'QUARANTINED');
-  assert.equal((await permit.acquirePermit({tenantId:tenant,operationName:'state.read',units:1,ttlMs:8000})).granted,false);
+  assert.equal((await permit.acquirePermit({tenantId:tenant,operationName:'state.read',realtime:true,units:1,ttlMs:8000})).granted,false);
   const lookup=await permit.acquirePermit({tenantId:tenant,operationName:'state.lookup',units:1,ttlMs:8000});assert.equal(lookup.granted,true);
   assert.equal((await permit.acquirePermit({tenantId:tenant,operationName:'state.lookup',units:1,ttlMs:8000})).granted,false);
   await permit.releasePermit({permitId:lookup.permitId,token:lookup.token,outcome:'ok'});
   assert.equal((await gateway.execute(request('lookup',{},id()),{})).status,'unknown');
-  assert.equal((await permit.acquirePermit({tenantId:tenant,operationName:'state.read',units:1,ttlMs:8000})).granted,false);
+  assert.equal((await permit.acquirePermit({tenantId:tenant,operationName:'state.read',realtime:true,units:1,ttlMs:8000})).granted,false);
+  assert.equal((await permit.poolStatus()).pendingReleaseUnits,1);
+  await db.query('COMMIT');
+  assert.equal((await permit.sweepPermits()).released,1);
   for(const g of held.slice(1))await permit.releasePermit({permitId:g.permitId,token:g.token,outcome:'ok'});
   await db.query("SELECT cluster_db_plugin.fence_partition('database.state',$1,1)",[tenant]);
   assert.equal((await gateway.execute(read,{})).code,'FENCE_REJECTED');
  }finally{
-  await worker?.end();await db?.end();await admin.query('DROP DATABASE IF EXISTS '+name);await admin.query('DROP ROLE IF EXISTS '+role);await admin.end();
+  await worker?.end();if(db)await db.query('ROLLBACK').catch(()=>{});await db?.end();await admin.query('DROP DATABASE IF EXISTS '+name);await admin.query('DROP ROLE IF EXISTS '+role);await admin.end();
  }
 });

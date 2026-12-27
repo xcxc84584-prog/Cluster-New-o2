@@ -12,11 +12,11 @@ export function adminCatalogsFor(env,pluginFor=databasePluginFor){
  if(!current){
   const audit=event=>console.warn(JSON.stringify({event,source:'admin-catalogs'}));
   const storage={
-   read:signal=>pluginFor(env).adminParameterStore().read(signal),
-   write:(revision,values,signal)=>pluginFor(env).adminParameterStore().write(revision,values,signal)
+   read:signal=>pluginFor(env).adminParameterStore({realtime:Boolean(signal)}).read(signal),
+   write:(revision,values,signal)=>pluginFor(env).adminParameterStore({realtime:Boolean(signal)}).write(revision,values,signal)
   };
   const readProviderMetrics=env.CHAT_DB02_ENABLED==='1'
-   ?signal=>createDb02ChatRepository(env,pluginFor).listProviderMetrics(signal)
+   ?signal=>createDb02ChatRepository(env,pluginFor,{realtime:Boolean(signal)}).listProviderMetrics(signal)
    :null;
   current=Object.freeze({readProviderMetrics,providers:createProviderRegistry({onError:audit}),parameters:createParameterRegistry({persistence:storage,onError:audit})});
   ensureChatAdminCatalogs(env,current);

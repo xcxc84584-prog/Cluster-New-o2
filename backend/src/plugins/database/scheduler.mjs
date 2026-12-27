@@ -265,11 +265,11 @@ export function createPermitCoordinator(env,{adapter=neonSchedulerAdapter,poolId
     ready,
     poolId,
     ownerId:owner,
-    async acquirePermit({tenantId=null,operationId=null,operationName=null,units=1,ttlMs,effectiveLimit=null,signal}={}){
+    async acquirePermit({tenantId=null,operationId=null,operationName=null,units=1,ttlMs,effectiveLimit=null,realtime=false,signal}={}){
       const start=now();
       try{
         const res=await abortPromise(
-          client(signal).acquirePermit([instance,poolId,owner,uuid(tenantId),uuid(operationId),operationName||null,units,ttlMs,effectiveLimit??null],signal),
+          client(signal).acquirePermit([instance,poolId,owner,uuid(tenantId),uuid(operationId),operationName||null,units,ttlMs,effectiveLimit??null,realtime===true],signal),
           signal
         );
         const permitMs=Math.max(0,now()-start);
@@ -282,6 +282,22 @@ export function createPermitCoordinator(env,{adapter=neonSchedulerAdapter,poolId
           throw fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
         return {...res,permitMs,permitRoundTrips:1};
       }catch(err){throw mapError(err);}
+    },
+    async executeFenced({permitId,token,operationName,params,timeoutMs=15000,signal}={}){
+      if(poolId!=='db02.state'||!uuid(permitId)||!positiveBigint(String(token))||!Array.isArray(params))throw fail('PERMIT_INPUT_INVALID');
+      // Keep SQL error codes intact for existing state/control diagnostics.
+      // The SQL gateway alone selects the fixed operation and consumes its grant.
+      return abortPromise(client(signal).executeFenced([instance,uuid(permitId),owner,String(token),operationName,JSON.stringify(params)],signal,timeoutMs),signal);
+    },
+    async transferPermit({permitId,token,lane,signal}={}){
+      if(poolId!=='db02.state'||!uuid(permitId)||!positiveBigint(String(token)))throw fail('PERMIT_INPUT_INVALID');
+      try{return await abortPromise(client(signal).transferPermit([instance,uuid(permitId),owner,String(token),lane],signal),signal);}
+      catch(e){throw mapError(e);}
+    },
+    async sweepPermits({signal}={}){
+      if(poolId!=='db02.state')throw fail('PERMIT_INPUT_INVALID');
+      try{return await abortPromise(client(signal).sweepPermits([instance],signal),signal);}
+      catch(e){throw mapError(e);}
     },
     async renewPermit({permitId,token,ttlMs,signal}={}){
       try{

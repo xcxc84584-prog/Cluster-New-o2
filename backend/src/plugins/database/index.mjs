@@ -49,8 +49,8 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   }
   // One authority-owned pool covers all data-bearing DB02 operations. Registry
   // and scheduler control RPCs never recurse through this data pool.
-  function controlAdapter(adapter,coordinator,operations){
-    return boundControlAdapter(adapter,{coordinator,policy:execPolicy,controller,operations,now});
+  function controlAdapter(adapter,coordinator,operations,realtime=false){
+    return boundControlAdapter(adapter,{coordinator,policy:execPolicy,controller,operations,realtime,now});
   }
   const select=(id)=>entries.find(e=>e.nodeId===id);
   function snapshot(){
@@ -124,7 +124,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,expectedSchemaVersion.DB02]},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
@@ -215,11 +215,11 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     validate(){return snapshot();},
     controller:()=>controller,
     jobScheduler,
-    adminParameterStore(){
+    adminParameterStore(options={}){
       requireState();
       const port=controlAdapter(neonAdminParameterAdapter(env[stateEntry.binding]),stateCoordinator({}),{
         read:{name:'parameter.read',tenant:false},write:{name:'parameter.write',tenant:false}
-      });
+      },options.realtime===true);
       return Object.freeze({
         read:signal=>tracked(()=>port.read([stateInstance],joinedSignal(signal))),
         write:(revision,values,signal)=>tracked(()=>port.write([stateInstance,revision,JSON.stringify(values)],joinedSignal(signal)))
@@ -248,7 +248,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         sweep:{name:'chat.sweep',tenant:false},
         recordProviderMetric:{name:'chat.metrics.record',tenant:false},
         listProviderMetrics:{name:'chat.metrics.list',tenant:false}
-      });
+      },options.realtime===true);
       return Object.freeze({
         submitTask:(a,s)=>tracked(()=>port.submitTask([stateInstance,a.actorId,a.taskId,a.roomId,a.idempotencyKey,a.requestHash,JSON.stringify(a.snapshot),a.credentialRef??null,String(a.ttlMs??86400000)],joinedSignal(s))),
         claimTask:(a,s)=>tracked(()=>port.claimTask([stateInstance,a.actorId,a.taskId,a.ownerId,a.runtimeId??null,a.leaseMs??30000],joinedSignal(s))),
@@ -349,12 +349,15 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       // Independent sync lanes run even when the job registry has no handler
       // or a job tick fails. DB00 remains independently scheduled.
       const tasks=[jobWork];
+      const cleanup=stateEnabled?stateCoordinator(options).sweepPermits({signal:AbortSignal.any([joinedSignal(options.signal),AbortSignal.timeout(bounded(options.budgetMs,budgetCeiling))])}):null;
       if(syncEnabled)tasks.push(syncEngine.runTick({budgetMs:bounded(options.budgetMs,budgetCeiling),signal:joinedSignal(options.signal)}));
       // Chat expiry/retention is independently scheduled by the Worker using
       // the authoritative admin retention parameter; do not sweep again here.
-      const work=tasks.length===1?jobWork:Promise.allSettled(tasks).then(([job,second])=>({
+      if(cleanup)tasks.push(cleanup);
+      const work=tasks.length===1?jobWork:Promise.allSettled(tasks).then(([job,second,third])=>({
         ...(job.status==='fulfilled'?job.value:idle('unknown')),
-        ...(syncEnabled?{sync:second?.status==='fulfilled'?second.value:{status:'unknown',lanes:[]}}:{})
+        ...(syncEnabled?{sync:second?.status==='fulfilled'?second.value:{status:'unknown',lanes:[]}}:{}),
+        ...(cleanup?{permitRecovery:(syncEnabled?third:second)?.status==='fulfilled'?(syncEnabled?third:second).value:{status:'unknown'}}:{})
       }));
       scheduledTick=work;
       dataOperations.add(work);
