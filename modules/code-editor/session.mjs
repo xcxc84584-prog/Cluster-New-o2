@@ -582,6 +582,45 @@ export function createMountedFileIoAdapter({
  return Object.freeze({
   sourceKind:'mount',
   resourceId:fullResourceId,
+  async openPreview({signal}={}){
+   signal?.throwIfAborted();
+   const {cap,handle,policy}=await verifyAccess('R');
+   boundRoot=cap.handle;
+   boundRevision=cap.revision;
+   const verify=async requestSignal=>{
+    signal?.throwIfAborted();
+    requestSignal?.throwIfAborted();
+    const {R}=await permissions.get(fullResourceId);
+    if(R!==policy.R)throw Error('RWXD_DENIED');
+    const current=await resolveEntry();
+    if(!await handle.isSameEntry(current.handle))throw Error('MOUNT_CHANGED');
+    if(await cap.handle.queryPermission({mode:'read'})!=='granted')throw Error('BROWSER_PERMISSION_REQUIRED');
+    signal?.throwIfAborted();
+    requestSignal?.throwIfAborted();
+   };
+   const snapshot=await readMountedSnapshot({handle,resolve:resolveHandleOnly,verify});
+   const metadata={name:snapshot.name,type:snapshot.type,size:snapshot.size};
+   const checkVersion=async requestSignal=>{
+    await verify(requestSignal);
+    const live=await handle.getFile();
+    if(live.name!==snapshot.name||stampOf(live)!==stampOf(snapshot))throw Error('VERSION_CONFLICT');
+    requestSignal?.throwIfAborted();
+   };
+   return Object.freeze({
+    file:Object.freeze(metadata),
+    async read(begin,end,requestSignal){
+     if(!Number.isSafeInteger(begin)||!Number.isSafeInteger(end)||begin<0||end<begin||end>snapshot.size)throw Error('VIEWER_RANGE_INVALID');
+     await checkVersion(requestSignal);
+     const bytes=new Uint8Array(await snapshot.slice(begin,end).arrayBuffer());
+     await checkVersion(requestSignal);
+     return bytes;
+    },
+    async download(){
+     await checkVersion();
+     return snapshot;
+    },
+   });
+  },
   async checkAccess(){
    try{
     const readP=await permissions.get(fullResourceId);

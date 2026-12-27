@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 import threading
 
 from playwright.sync_api import expect, sync_playwright
+from pdf_viewer_ui import fixture_pdf
 
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / 'backend' / 'dist'
@@ -134,6 +135,18 @@ window.testOpfsMount = async () => {
   let deniedCode = null;
   try { await io.read({name: 'opfs-code-test.js'}); } catch (e) { deniedCode = e.code; }
   // 2. Read-only grant on mount root allows read (readonlyReason: RWXD_READ_ONLY) and blocks save with RWXD_DENIED
+  await registry.set(mounted.id, {R: 'A', W: '-', X: '-', D: '-'});
+  const preview = await io.openPreview();
+  if (preview.file.name !== 'opfs-code-test.js' || new TextDecoder().decode(await preview.read(0, 6)) !== 'export') {
+    throw new Error('Mounted Viewer did not read its authorized byte range');
+  }
+  await registry.set(mounted.id, {R: '-', W: '-', X: '-', D: '-'});
+  try {
+    await preview.read(0, 6);
+    throw new Error('Mounted Viewer returned bytes after revocation');
+  } catch (error) {
+    if (error.message !== 'RWXD_DENIED') throw error;
+  }
   await registry.set(mounted.id, {R: 'A', W: '-', X: '-', D: '-'});
   const roSession = createDocumentSession({io, actorId: 'ce-opfs-test', source: 'test'});
   const roOpened = await roSession.open({name: 'opfs-code-test.js', size: 22, type: 'text/javascript'}, {editable: true});
@@ -350,6 +363,56 @@ def test_standalone_v4(browser):
         assert opfs_result['roReason'] == 'RWXD_READ_ONLY', opfs_result
         assert opfs_result['initial'] == 'export const opfs = 1;', opfs_result
         assert opfs_result['after'] == 'export const opfs = 2;', opfs_result
+
+        # The Permission host opens both viewers on authorized mounted files.
+        page.evaluate('''async pdf => {
+          const {createPermissionWorkspace}=await import('/assets/permission-host.mjs');
+          const {openPermissionStorage}=await import('/assets/permission-registry/storage.mjs');
+          const {createPermissionRegistry}=await import('/assets/permission-registry/index.mjs');
+          const root=await navigator.storage.getDirectory();
+          const actor='["google","viewer-fixture"]';
+          const store=await openPermissionStorage();
+          const registry=createPermissionRegistry({store,actorId:actor});
+          const rows=[];
+          for(const [name,bytes] of [
+            ['mounted-preview.md','# Mounted preview'],
+            ['mounted-preview.pdf',Uint8Array.from(atob(pdf), c=>c.charCodeAt(0))]
+          ]){
+            const file=await root.getFileHandle(name,{create:true});
+            const writer=await file.createWritable();
+            await writer.write(bytes);
+            await writer.close();
+            await registry.set(name,{R:'A',W:'-',X:'-',D:'-'});
+            const handle={kind:'file',name,queryPermission:async()=> 'granted',
+              getFile:()=>file.getFile(),isSameEntry:async other=>other===handle};
+            rows.push({id:name,actor,kind:'file',name,handle,handleRevision:'fixture',state:'granted'});
+          }
+          registry.dispose();
+          store.close();
+          const workspace=await createPermissionWorkspace({
+            account:{id:'viewer-fixture',kind:'google'},language:1,
+            openMounts:async()=>({list:async()=>rows.map(row=>({...row})),close(){}})
+          });
+          const host=document.createElement('section');
+          document.body.append(host);
+          await workspace.mountViews({host});
+          window.disposeMountViewer=async()=>{
+            workspace.dispose();
+            host.remove();
+            for(const row of rows)await root.removeEntry(row.name);
+          };
+        }''', base64.b64encode(fixture_pdf()).decode('ascii'))
+        page.get_by_role('button', name='mounted-preview.md', exact=True).click()
+        expect(page.locator('dialog.mdv')).to_be_visible()
+        expect(page.locator('#mdv-document')).to_contain_text('Mounted preview')
+        page.locator('#mdv-mode').click()
+        expect(page.locator('#mdv-source')).to_have_attribute('readonly','')
+        page.locator('#mdv-close').click()
+        page.get_by_role('button', name='mounted-preview.pdf', exact=True).click()
+        expect(page.locator('dialog.pdfv')).to_be_visible()
+        expect(page.locator('dialog.pdfv [data-p=total]')).to_contain_text('/ 2')
+        page.evaluate('window.disposeMountViewer()')
+        expect(page.locator('dialog.mdv')).to_have_count(0)
 
         assert not errors, errors
         ctx.close()

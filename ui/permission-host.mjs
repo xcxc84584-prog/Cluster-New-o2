@@ -11,6 +11,7 @@ import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {parseArtifactCommand} from './artifact/cli.mjs';
 import {isValidTextAttachment} from './artifact/text-engine.mjs';
+import {RENDER_POLICY} from './core/ai-main-core.mjs';
 import {createMindMapApi} from './mind-map-note/cli.mjs';
 import {createWps} from './wps/index.mjs';
 import {createWpsApproval,mountWpsPanel} from './wps/panel.mjs';
@@ -25,6 +26,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
  const actorId=JSON.stringify([account.kind||'google',account.id]);
  let store,memory,registry,mounts,bridge,panel,wps,lps,lpsStore,lpsGateway,lpsClient,core,agent,approval;
  let mountEditor=null,mountEditorPromise=null,viewLoading=null,viewEpoch=0,closed=false,currentLanguage=language;
+ let mountPreview=null,mountPreviewAction=null;
  const remoteArtifacts=new Map();
  const denied=()=>Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
  const requireCore=()=>{
@@ -45,6 +47,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
  function unmountViews(){
   viewEpoch++;
   viewLoading=null;
+  mountPreviewAction?.abort();mountPreview?.dispose();mountPreview=null;
   mountEditor?.dispose();mountEditor=null;mountEditorPromise=null;
   wps?.dispose();wps=null;
   lps?.dispose();lps=null;
@@ -65,10 +68,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
     if(!document.querySelector('link[href="/assets/chat/code-editor.css"]')){
      const link=document.createElement('link');link.rel='stylesheet';link.href='/assets/chat/code-editor.css';document.head.append(link);
     }
-    const [{createCodeEditor},{createMountedFileIoAdapter}]=await Promise.all([
-     import('/assets/chat/code-editor.mjs'),
-     import('/assets/code-editor/session.mjs'),
-    ]);
+    const {createCodeEditor}=await import('/assets/chat/code-editor.mjs');
     if(closed||epoch!==viewEpoch)throw denied();
     mountEditor=createCodeEditor({
      language:currentLanguage,
@@ -76,7 +76,6 @@ export async function createPermissionWorkspace({account,language,collector,exec
      source:'mount',
      audit:event=>collector?.addEvent(event),
     });
-    mountEditor._createIo=createMountedFileIoAdapter;
     return mountEditor;
    })().catch(err=>{if(epoch===viewEpoch)mountEditorPromise=null;throw err;});
   }
@@ -86,9 +85,12 @@ export async function createPermissionWorkspace({account,language,collector,exec
   if(!item||item.kind!=='file'||item.state!=='granted')return;
   const epoch=viewEpoch;
   const parts=resourceParts(item.id);
-  const editor=await getMountEditor();
-  if(closed||epoch!==viewEpoch)return;
-  const io=editor._createIo({
+  mountPreviewAction?.abort();mountPreview?.close();
+  const action=mountPreviewAction=new AbortController();
+  const alive=()=>!closed&&epoch===viewEpoch&&!action.signal.aborted;
+  const {createMountedFileIoAdapter}=await import('/assets/code-editor/session.mjs');
+  if(!alive())return;
+  const io=createMountedFileIoAdapter({
    mountRootId:parts.root,
    relativePath:parts.path,
    resourceId:item.id,
@@ -101,15 +103,69 @@ export async function createPermissionWorkspace({account,language,collector,exec
      kind:'resource',onceOnly:true,actorId,operation,deadlineMs,
      request:{action,command:'wps direct '+action.replace('.',' '),args:{resource}},
     });
-    return !closed&&epoch===viewEpoch&&decision==='once';
+    return alive()&&decision==='once';
    },
   });
+  if(/\.(pdf|md|markdown)$/i.test(item.name)){
+   await openMountedPreview(io,action,alive);return;
+  }
+  const editor=await getMountEditor();
+  if(!alive())return;
   await editor.open({
+   signal:action.signal,
    file:{name:item.name,size:0,type:''},
    io,
    source:'mount',
    editable:true,
   });
+ }
+ async function openMountedPreview(io,action,alive){
+  const source=await io.openPreview({signal:action.signal});
+  if(!alive())return;
+  const [{resolveBuiltinViewer},{createViewerReadSession,normalizeViewerLang}]=await Promise.all([
+   import('/assets/chat/viewer-service.mjs'),import('/assets/chat/viewer-shell.mjs'),
+  ]);
+  const kind=resolveBuiltinViewer(source.file,()=>false);
+  if(!['pdf','markdown'].includes(kind))throw Error('VIEWER_SOURCE_INVALID');
+  function loadStyle(name){
+   const href='/assets/chat/'+name+'.css';
+   if(document.querySelector(`link[href="${href}"]`))return;
+   const link=document.createElement('link');link.rel='stylesheet';link.href=href;document.head.append(link);
+  }
+  loadStyle('markdown-viewer');
+  if(kind==='pdf')loadStyle('pdf-viewer');
+  const language=normalizeViewerLang(currentLanguage);
+  const download=async()=>{
+   const file=await source.download();
+   if(!alive())return;
+   const url=URL.createObjectURL(file),link=document.createElement('a');
+   link.href=url;link.download=file.name;link.click();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+  };
+  if(kind==='pdf'){
+   const {createPdfViewer}=await import('/assets/chat/pdf-viewer.mjs');
+   if(!alive())return;
+   mountPreview?.dispose();
+   mountPreview=createPdfViewer({getRange:()=>source.read,download,language});
+   await mountPreview.open(source.file,{alive});
+  }else{
+   const [{createMarkdownViewer},{renderMarkdown}]=await Promise.all([
+    import('/assets/chat/markdown-viewer.mjs'),import('/assets/chat/markdown-parser/task.mjs'),
+   ]);
+   if(!alive())return;
+   const view=createViewerReadSession(source.file.size,source.read,{alive});
+   let text;
+   try{
+    const size=source.file.size;
+    const limit=size>RENDER_POLICY.markdownRenderBytes?RENDER_POLICY.markdownSourcePreviewBytes:size;
+    const bytes=await view.read(0,limit);
+    text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes,{stream:limit<size});
+   }finally{view.close();}
+   if(!alive())return;
+   mountPreview?.dispose();
+   mountPreview=createMarkdownViewer({renderMarkdown,download,language});
+   mountPreview.open({file:source.file,text});
+  }
  }
  try{
    store=await openPermissions();memory=await openMounts();onProgress();
@@ -233,7 +289,8 @@ export async function createPermissionWorkspace({account,language,collector,exec
     const job=(async()=>{
      const view=await mountPermissionPanel(host,{registry,mounts,language:currentLanguage,
       viewKey:'cluster-o2:permission-view:'+actorId,
-      canOpenFile:r=>r.kind==='file'&&isValidTextAttachment({name:r.name,size:0}),openFile:r=>void openMountedFile(r),
+      canOpenFile:r=>r.kind==='file'&&(/\.(pdf|md|markdown)$/i.test(r.name)||isValidTextAttachment({name:r.name,size:0})),
+      openFile:openMountedFile,
       audit:(event,status)=>collector?.addEvent({plugin_id:'permission-registry',task_id:event,category:'SECURITY',event_type:event,status,message:event,attributes:{source:'modules/permission-registry/panel.mjs'}})
      });
      if(closed||epoch!==viewEpoch){view.dispose();throw denied();}
@@ -284,6 +341,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
     setLanguage(i){
      currentLanguage=i;
      mountEditor?.setLanguage(i);
+     mountPreview?.setLanguage(['zh','en','fr','ja','es','hi'][i]??'en');
      panel?.setLanguage(i);
      approval?.setLanguage(i);
      wps?.setLanguage(i);
