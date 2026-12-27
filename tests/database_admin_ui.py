@@ -134,6 +134,35 @@ def main():
                     assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'),('cluster',width,height,lang)
                     assert management.locator('.db-search-row').evaluate('e=>e.scrollWidth<=e.clientWidth'),(width,height,lang)
                     assert management.locator('.db-scroll').evaluate('e=>e.scrollWidth<=e.clientWidth && e.clientHeight>=50'),(width,height,lang)
+            # DB00 has passive SQL measurements, unlike the original DB01 test.
+            # All five metrics must use the full node width, not the status column.
+            search.fill('DB00')
+            db00=management.locator('.db-cluster[data-cluster=DB00] .db-node')
+            observations=db00.locator('.db-node-observations')
+            expect(observations.locator('dl>div')).to_have_count(5)
+            expect(observations.locator('.db-figure-detail').first).to_have_text('(3/3)')
+            expect(observations.locator('.db-figure-detail').last).to_have_text('(2/3)')
+            for width,height in ((320,740),(375,740),(390,844),(640,360),(768,900),(1280,740),(1920,1080)):
+                page.set_viewport_size({'width':width,'height':height})
+                for lang in range(6):
+                    page.evaluate("lang=>{const l=document.querySelector('#lang');l.value=String(lang);l.dispatchEvent(new Event('change'))}",lang)
+                    bounds=observations.evaluate("""e=>{
+                        const node=e.closest('.db-node'),metrics=e.querySelector('dl');
+                        const n=node.getBoundingClientRect(),m=metrics.getBoundingClientRect();
+                        const cells=[...metrics.children].map(c=>c.getBoundingClientRect());
+                        const siblings=[...node.children].filter(c=>c!==e).map(c=>c.getBoundingClientRect());
+                        return {full:m.width>=n.width-2&&m.left>=n.left-1&&m.right<=n.right+1,
+                            below:siblings.every(c=>c.bottom<=m.top+1),
+                            fits:[...metrics.children].every(c=>c.scrollWidth<=c.clientWidth+1),
+                            rows:cells.map(c=>Math.round(c.top)),wide:m.width>=622};
+                    }""")
+                    assert bounds['full'] and bounds['below'] and bounds['fits'],(width,lang,bounds)
+                    rows=bounds['rows']
+                    assert len(set(rows))==(1 if bounds['wide'] else 2),(width,lang,bounds)
+                    if not bounds['wide']:
+                        assert rows[0]==rows[1] and rows[2]==rows[3]==rows[4],(width,lang,bounds)
+                    assert management.locator('.db-scroll').evaluate('e=>e.scrollWidth<=e.clientWidth'),('DB00',width,lang)
+            search.fill('')
             page.set_viewport_size({'width':375,'height':740})
             page.evaluate("()=>{const l=document.querySelector('#lang');l.value='0';l.dispatchEvent(new Event('change'))}")
             # Opening Charts starts an asynchronous all-cluster query. Capture and

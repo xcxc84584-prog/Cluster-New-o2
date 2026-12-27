@@ -30,6 +30,8 @@ const strings={
   passiveEstimate:['業務請求 · 本 Worker · JSON 位元組估算','Business requests · this Worker · estimated JSON bytes','Requêtes métier · ce Worker · octets JSON estimés','業務要求・この Worker・JSON バイト推定','Solicitudes de negocio · este Worker · bytes JSON estimados','व्यावसायिक अनुरोध · यह Worker · अनुमानित JSON बाइट'],
   observedInput:['估算輸入','Estimated input','Entrée estimée','推定入力','Entrada estimada','अनुमानित इनपुट'],
   observedOutput:['估算輸出','Estimated output','Sortie estimée','推定出力','Salida estimada','अनुमानित आउटपुट'],
+  observedRequests:['請求次數','Requests','Requêtes','要求回数','Solicitudes','अनुरोध'],
+  observedErrors:['請求失敗','Failed requests','Échecs de requête','要求失敗','Solicitudes fallidas','विफल अनुरोध'],
   storageMeasured:['資料庫實測存儲量','Measured database size','Taille mesurée de la base','データベース実測サイズ','Tamaño medido de la base','डेटाबेस का मापा आकार'],
   'state-index':['有狀態、快取、索引集群','State, cache & index cluster','Cluster état, cache et index','状態・キャッシュ・索引クラスター','Clúster de estado, caché e índice','स्थिति, कैश और इंडेक्स क्लस्टर'],
   'backup':['備份','Backup','Sauvegarde','バックアップ','Copia','बैकअप'],
@@ -163,7 +165,7 @@ export function mountDatabaseManagement(root,{request,language}){
   const cardHead=(title)=>{const head=el('div','db-cardhead');head.append(el('h2','',title));return head;};
   function figures(items,featured=false){
     const out=el('dl',featured?'db-figures db-figures-featured':'db-figures');
-    for(const [label,value] of items){const item=el('div');item.append(el('dt','',tr(label)),el('dd','',value));out.append(item);}
+    for(const [label,value,detail] of items){const item=el('div');const data=el('dd','',value);if(detail!=null)data.append(el('small','db-figure-detail',detail));item.append(el('dt','',tr(label)),data);out.append(item);}
     return out;
   }
   function button(label,click,iconName){const b=el('button','db-button');b.type='button';b.dataset.dbFocus=label;if(iconName)b.append(icon(iconName));b.append(el('span','',tr(label)));b.onclick=click;return b;}
@@ -360,16 +362,22 @@ export function mountDatabaseManagement(root,{request,language}){
           state.append(el('small','',tr(schemaLabel(seen))));
           const b=button('probe',()=>run('probe',{node:node.id},applyObservation),'probe');b.dataset.dbFocus=node.id;b.disabled=busy||node.configuration!=='configured'||node.candidate&&['REGISTERED','DISABLED'].includes(node.lifecycle);
           if(seen?.storage)state.append(el('small','',tr('storageMeasured')+' '+formatBytes(seen.storage.bytes)+' · '+date(seen.storage.at)));
+          row.append(id,state,b);
           if(node.passive){
             const summary=node.passive;
-            const amount=item=>item.bytes===null?'—':formatBytes(item.bytes)+' ('+format(item.samples)+'/'+format(summary.sampleCount)+')';
-            state.append(el('small','',tr('passiveEstimate')),figures([
-              ['observedInput',amount(summary.input)],['observedOutput',amount(summary.output)],
-              ['p95',format(summary.p95Ms)+' ms'],['requests',format(summary.sampleCount)],
-              ['errors',format(summary.errors)]
+            const amount=item=>item.bytes===null?'—':formatBytes(item.bytes);
+            const coverage=item=>'('+format(item.samples)+'/'+format(summary.sampleCount)+')';
+            // Keep the observation grid outside the narrow node-status column.
+            const passive=el('div','db-node-observations');
+            passive.append(el('small','db-observation-caption',tr('passiveEstimate')),figures([
+              ['observedInput',amount(summary.input),coverage(summary.input)],
+              ['observedOutput',amount(summary.output),coverage(summary.output)],
+              ['p95',format(summary.p95Ms)+' ms'],['observedRequests',format(summary.sampleCount)],
+              ['observedErrors',format(summary.errors)]
             ]));
+            row.append(passive);
           }
-          row.append(id,state,b);list.append(row);
+          list.append(row);
         }details.append(list);card.append(details);body.append(card);
       }
       if(query&&!visible)body.append(el('p','db-empty',tr('noMatch')));
