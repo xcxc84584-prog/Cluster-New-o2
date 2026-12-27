@@ -34,7 +34,7 @@ import {createLpsCommandStore,migrateLpsStore} from '../../modules/lps/store.mjs
 import {createLpsConflictGuard} from '../../modules/lps/conflict-guard.mjs';
 import {createLpsSessionManager,createOutputChannel,selectLpsDevice} from '../../modules/lps/runtime-lifecycle.mjs';
 import {generateLpsSetupCmd,launcherFilename} from '../../modules/lps/launcher.mjs';
-import {createLpsGateway} from '../../modules/lps/gateway.mjs';
+import {createLpsClient,createLpsGateway} from '../../modules/lps/gateway.mjs';
 import {lpsRoute} from '../src/lps-api.mjs';
 import {relayAuthorityStatus,relayCommandPlan} from '../src/lps-command-authority.mjs';
 import {classifyExecutionError} from '../../modules/core/execution-contract.mjs';
@@ -87,6 +87,13 @@ async function verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,d
  assert.equal(saved.status,'OK',JSON.stringify(saved));
  assert.equal((await post(grant)).status,409);
  assert.equal((await post({op:'authority.get',device_id:deviceId,command_id:id},cookieB)).status,404);
+ const sameActorLookup=(await (await post({op:'authority.lookup',command_id:id})).json()).output.entries;
+ assert.equal(sameActorLookup.length,1);assert.equal(sameActorLookup[0].device_id,deviceId);
+ assert.equal(sameActorLookup[0].definition.executable,'node');assert.equal('definition_cipher' in sameActorLookup[0],false);
+ assert.deepEqual((await (await post({op:'authority.lookup',command_id:id},cookieB)).json()).output.entries,[]);
+ const catalog=(await (await post({op:'authority.catalog'})).json()).output.entries;
+ assert.ok(catalog.some(e=>e.command_id===id&&e.permission==='AUTO'&&!('definition' in e)&&!('definition_cipher' in e)));
+
  assert.equal(await code(await post({...run,executable:'malicious.exe'})),'LPS_PLAN_MISMATCH');
  assert.equal(await code(await post({...run,non_idempotent:false})),'LPS_PLAN_MISMATCH');
  const queued=await (await post(run)).json();
@@ -100,6 +107,9 @@ async function verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,d
  assert.equal(rejected.output.error_code,'LPS_COMMAND_DENIED');
  const current=(await (await post({op:'authority.get',device_id:deviceId,command_id:id})).json()).output;
  assert.equal(current.permission,'DENY');
+ const revoked=(await (await post({op:'authority.lookup',command_id:id})).json()).output.entries;
+ assert.equal(revoked[0].permission,'DENY');assert.equal('definition' in revoked[0],false);
+
  assert.equal((await post({...grant,expected_generation:saved.output.generation,permission:'QUERY'})).status,409);
  const qry=(await (await post({...grant,expected_generation:current.generation,permission:'QUERY'})).json()).output;
  assert.equal(qry.permission,'QUERY');
@@ -115,6 +125,67 @@ async function verifyOwnerAuthorityWithoutEnvironment({db,base,cookieA,cookieB,d
  assert.equal(task.non_idempotent,true);
  await lpsRoute(await postJson(base+'/api/v1/lps/device/event',{task_id:task.task_id,status:'COMPLETED',exit_code:0,stdout:'approved'},{origin:null,bearer}),env,db);
 }
+test('same-account browsers discover and execute one authorized physical device without copying authority',async()=>{
+ const actor=crypto.randomUUID(),other=crypto.randomUUID(),tokA='Q'.repeat(43),tokA2='R'.repeat(43),tokB='S'.repeat(43);
+ const env=makeEnv(),base='https://cluster.test';
+ const db=makeDb({sessions:new Map([[await digest(tokA),{id:actor}],[await digest(tokA2),{id:actor}],[await digest(tokB),{id:other}]])});
+ const cookie=tok=>SESSION+'='+tok;
+ const route=async(body,tok=tokA)=>lpsRoute(await postJson(base+'/api/v1/lps',body,{cookie:cookie(tok)}),env,db);
+ async function pair(port){
+  const {output:p}=await (await route({op:'pairing.issue',duration_minutes:60,local_port:port,name:'fixture-'+port})).json();
+  const bindTok='lps_bind_'+crypto.randomUUID().replaceAll('-','')+'f'.repeat(16);
+  const {output:reg}=await (await lpsRoute(await postJson(base+'/api/v1/lps/device/register',{pairing_id:p.pairing_id,bootstrap_token:p.bootstrap_token,bind_token_digest:await digest(bindTok),local_port:port},{origin:null}),env,db)).json();
+  const bound=await route({op:'pairing.complete',pairing_id:p.pairing_id,pairing_token:bindTok,local_port:port});assert.equal(bound.status,200);
+  return reg;
+ }
+ const unapproved=await pair(8765),approved=await pair(8766);
+ // Make the unapproved device preferable to the old least-busy selector.
+ db.lps._forceTimestamps(approved.device_id,{lastSeenAt:new Date(Date.now()-1000).toISOString()});
+ const submitted=[];
+ function client(tok){
+  return createLpsClient({origin:base,fetchImpl:async(url,init)=>{
+   const body=JSON.parse(init.body);
+   const response=await lpsRoute(new Request(url,{method:'POST',headers:{Origin:base,Cookie:cookie(tok),...init.headers},body:init.body}),env,db);
+   if(body.op==='task.enqueue'&&response.ok){
+    submitted.push(body);
+    assert.equal(body.device_id,approved.device_id);
+    const {output:claim}=await (await lpsRoute(await postJson(base+'/api/v1/lps/device/poll',{},{origin:null,bearer:approved.device_token}),env,db)).json();
+    assert.ok(claim);assert.equal(claim.executable,'node');assert.deepEqual(claim.argv,['-v']);
+    const done=await lpsRoute(await postJson(base+'/api/v1/lps/device/event',{task_id:claim.task_id,status:'COMPLETED',exit_code:0,stdout:'v-fixture'},{origin:null,bearer:approved.device_token}),env,db);
+    assert.equal(done.status,200);
+   }
+   return response;
+  }});
+ }
+ const local=createLpsCommandStore({storage:memStorage(),actorId:actor});
+ local.register({id:'cross-device',name:'Cross device',executable:'node',fixedArgs:['-v']});
+ local.setPermission('cross-device','AUTO');
+ const denied=createLpsGateway({store:local,client:client(tokA),actorId:actor,approve:async()=> 'reject',pollIntervalMs:1});
+ await assert.rejects(denied('execute',{id:'cross-device',device:approved.device_id}),{code:'COMMAND_DENIED'});
+ assert.equal((await (await route({op:'authority.lookup',command_id:'cross-device'})).json()).output.entries.length,0);
+ let enrollments=0;
+ const first=createLpsGateway({store:local,client:client(tokA),actorId:actor,approve:async detail=>{
+  assert.equal(detail.kind,'lps-authority-enroll');assert.equal(detail.request.args.device,approved.device_id);
+  assert.equal(detail.request.args.permission,'AUTO');assert.deepEqual(detail.request.args.definition.fixed_args,['-v']);enrollments++;return 'once';
+ },pollIntervalMs:1});
+ assert.equal((await first('execute',{id:'cross-device',device:approved.device_id})).stdout,'v-fixture');
+ assert.equal(enrollments,1);
+ const fresh=createLpsCommandStore({storage:memStorage(),actorId:actor});
+ const second=createLpsGateway({store:fresh,client:client(tokA2),actorId:actor,approve:async()=>{throw Error('AUTO must not repeat enrollment')},pollIntervalMs:1});
+ const listed=await second('list');assert.equal(listed.commands[0].id,'cross-device');assert.equal(listed.commands[0].account_authorized,true);
+ const inspected=await second('inspect',{id:'cross-device'});assert.equal(inspected.command.executable,'node');
+ const result=await second('execute',{id:'cross-device'});
+ assert.equal(result.device_id,approved.device_id);assert.equal(result.stdout,'v-fixture');assert.equal(submitted.length,2);
+ await assert.rejects(second('execute',{id:'cross-device',device:unapproved.device_id}),{code:'LPS_AUTHORITY_UNCONFIGURED'});
+ assert.equal(submitted.length,2);
+ assert.deepEqual((await (await route({op:'authority.lookup',command_id:'cross-device'},tokB)).json()).output.entries,[]);
+ const foreign=createLpsGateway({store:createLpsCommandStore({storage:memStorage(),actorId:other}),client:client(tokB),actorId:other});
+ await assert.rejects(foreign('inspect',{id:'cross-device'}),{code:'LPS_COMMAND_NOT_FOUND'});
+ assert.equal((await route({op:'authority.revoke',command_ids:['cross-device']})).status,200);
+ await assert.rejects(second('execute',{id:'cross-device'}),{code:'LPS_COMMAND_DENIED'});
+ assert.equal(submitted.length,2);
+});
+
 test('LPS_POLICY and contracts enforce duration, port/blocked ports, root ID, protocol, redaction, PENDING_BIND, and signatures',()=>{
  assert.equal(LPS_POLICY.defaultDurationMinutes,60);
  assert.equal(LPS_POLICY.minDurationMinutes,1);

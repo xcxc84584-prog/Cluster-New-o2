@@ -507,6 +507,26 @@ export async function lpsRoute(request,env,db){
   }
   // Only authenticated owner browser sessions reach these management
   // operations; they are not exposed via MCP, Agent CLI, or device bearer APIs.
+  if(op==='authority.lookup'||op==='authority.catalog'){
+   if(typeof db.lps.listCommandAuthorities!=='function')return err('LPS_AUTHORITY_UNAVAILABLE',503);
+   const lookup=op==='authority.lookup',commandId=lookup?validateRootId(input.command_id):null;
+   const limit=lookup?LPS_POLICY.maxDevicesPerActor:LPS_POLICY.maxDevicesPerActor*LPS_POLICY.maxCommandsPerActor;
+   const rows=await db.lps.listCommandAuthorities(account.id,{commandId,limit,includeDefinition:lookup});
+   const entries=[];
+   for(const record of rows){
+    const {device_id,command_id,generation,revision,permission}=record;
+    const meta={device_id,command_id,generation,revision,permission};
+    // Revoked records have a deliberately mismatched encryption generation;
+    // return only metadata and never decrypt their old executable definition.
+    if(lookup&&permission!=='DENY'){
+     const spec=await crypt(env,account.id,device_id+':'+command_id,'authority:'+generation,record.definition_cipher,true);
+     const definition=validateLpsRootSpec(spec);
+     if(definition.id!==command_id)return err('LPS_AUTHORITY_CONFIGURATION',503);
+     entries.push({...meta,definition});
+    }else entries.push(meta);
+   }
+   return ok({entries,legacy_configured:env.LPS_RELAY_COMMANDS_JSON!==undefined});
+  }
   if(op==='authority.get'){
    if(!isUuid(input.device_id))return err('LPS_DEVICE_NOT_FOUND',400);
    if(typeof db.lps.getCommandAuthority!=='function')return err('LPS_AUTHORITY_UNAVAILABLE',503);

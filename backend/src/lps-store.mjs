@@ -22,6 +22,15 @@ export function lpsStore(query){
   getCommandAuthority(actorId,deviceId,commandId){
    return first(`SELECT generation,revision,permission,definition_cipher FROM ${authorities} WHERE actor_id=$1 AND device_id=$2 AND command_id=$3`,[actorId,deviceId,commandId]);
   },
+  listCommandAuthorities(actorId,{commandId=null,limit=256,includeDefinition=false}={}){
+   // Account-scoped discovery; never discover authorities belonging to another actor
+   // or a revoked/unpaired execution device. DENY tombstones remain visible.
+   return query(`SELECT a.device_id,a.command_id,a.generation,a.revision,a.permission${includeDefinition?',a.definition_cipher':''}
+     FROM ${authorities} a JOIN ${devices} d ON d.id=a.device_id AND d.actor_id=a.actor_id
+     WHERE a.actor_id=$1 AND d.bound_at IS NOT NULL AND d.revoked_at IS NULL
+       AND ($2::text IS NULL OR a.command_id=$2)
+     ORDER BY a.command_id,a.device_id LIMIT $3`,[actorId,commandId,limit]);
+  },
   saveCommandAuthority({actorId,deviceId,commandId,generation,expectedGeneration,revision,permission,cipher,maxCommands}){
    // Owner-only CAS: a stale dialog cannot overwrite a newer grant/revocation.
    return first(`INSERT INTO ${authorities} AS a(actor_id,device_id,command_id,generation,revision,permission,definition_cipher)

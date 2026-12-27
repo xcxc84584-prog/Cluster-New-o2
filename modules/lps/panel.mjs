@@ -144,6 +144,8 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
  let tab='commands';
  let selectMode=false;
  const selected=new Set();
+ const pendingPresses=new Set();
+ function cancelPendingPresses(){for(const cancel of pendingPresses)cancel();pendingPresses.clear();}
  let permTarget=null;
  let permChoice='QUERY';
  let relaySnapshot=null,relayPrior=null,relayReadEpoch=0;
@@ -240,6 +242,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
  function exitSelection(){selectMode=false;selected.clear();renderCommands();}
 
  function renderCommands(){
+  cancelPendingPresses();
   const all=store.state().commands;
   const visible=getVisibleCommands();
   $('normalTools').hidden=selectMode;
@@ -266,15 +269,16 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
     row.append(perm);
    }
    let timer=null,sx=0,sy=0,longFired=false;
-   const cancelPress=()=>{clearTimeout(timer);timer=null;};
+   const cancelPress=()=>{clearTimeout(timer);timer=null;pendingPresses.delete(cancelPress);};
    row.addEventListener('pointerdown',e=>{
-    if(selectMode||e.target.closest('button'))return;
+    if(selectMode||tab!=='commands'||!e.isPrimary||e.button!==0||e.target.closest('button'))return;
     sx=e.clientX;sy=e.clientY;longFired=false;cancelPress();
-    timer=setTimeout(()=>{longFired=true;enterSelection(cmd.id);try{navigator.vibrate?.(20);}catch{}},550);
+    pendingPresses.add(cancelPress);
+    timer=setTimeout(()=>{cancelPress();if(disposed||tab!=='commands'||!row.isConnected||selectMode)return;longFired=true;enterSelection(cmd.id);try{navigator.vibrate?.(20);}catch{}},550);
    });
    row.addEventListener('pointermove',e=>{if(Math.abs(e.clientX-sx)>9||Math.abs(e.clientY-sy)>9)cancelPress();});
    for(const ev of ['pointerup','pointercancel','pointerleave'])row.addEventListener(ev,cancelPress);
-   row.addEventListener('contextmenu',e=>{e.preventDefault();if(!selectMode)enterSelection(cmd.id);});
+   row.addEventListener('contextmenu',e=>{e.preventDefault();cancelPress();if(tab==='commands'&&row.isConnected&&!selectMode)enterSelection(cmd.id);});
    row.addEventListener('click',e=>{
     if(longFired){longFired=false;return;}
     if(selectMode){if(selected.has(cmd.id))selected.delete(cmd.id);else selected.add(cmd.id);renderCommands();}
@@ -470,7 +474,7 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
  function localize(){
   root.querySelectorAll('[data-word]').forEach(n=>{n.textContent=t(n.dataset.word);});
   root.querySelector('.wps-tabs').replaceChildren(...['commands','logs','settings'].map(k=>{
-   const b=btn(t(k),()=>{tab=k;renderTab();notice('');},k);
+   const b=btn(t(k),()=>{if(tab!==k){cancelPendingPresses();selectMode=false;selected.clear();}tab=k;renderTab();notice('');},k);
    b.setAttribute('role','tab');
    b.dataset.tab=k;
    return b;
@@ -665,6 +669,6 @@ export function mountLpsPanel(host,{store,client=null,readLogs=()=>[],removeLogs
   refresh(){if(tab==='commands')renderCommands();else if(tab==='logs')renderLogs();else if(tab==='settings')void refreshDevices();},
   refreshCommands(){if(tab==='commands')renderCommands();},
   refreshLogs(){if(tab==='logs')renderLogs();},
-  dispose(){disposed=true;root.removeEventListener('keydown',onKey);root.remove();},
+  dispose(){disposed=true;cancelPendingPresses();root.removeEventListener('keydown',onKey);root.remove();},
  });
 }

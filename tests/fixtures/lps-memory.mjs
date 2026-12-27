@@ -43,6 +43,16 @@ export function memoryLps(){
 
  return {
   async getCommandAuthority(actorId,deviceId,commandId){return auth.get(authKey(actorId,deviceId,commandId))||null;},
+  async listCommandAuthorities(actorId,{commandId=null,limit=256,includeDefinition=false}={}){
+   const rows=[];
+   for(const [key,row] of auth){
+    const [a,device_id,command_id]=JSON.parse(key),d=devices.get(device_id);
+    if(a!==actorId||!d||d.actor_id!==actorId||!d.bound_at||d.revoked_at||commandId!==null&&command_id!==commandId)continue;
+    const {definition_cipher,...meta}=row;
+    rows.push({device_id,command_id,...meta,...(includeDefinition?{definition_cipher}:{})});
+   }
+   return rows.sort((a,b)=>a.command_id.localeCompare(b.command_id)||a.device_id.localeCompare(b.device_id)).slice(0,limit);
+  },
   async saveCommandAuthority({actorId,deviceId,commandId,generation,expectedGeneration,revision,permission,cipher,maxCommands}){
    const d=devices.get(deviceId),key=authKey(actorId,deviceId,commandId),previous=auth.get(key);
    if(!d||d.actor_id!==actorId||!d.bound_at||d.revoked_at||((previous?.generation??null)!==expectedGeneration))return null;
