@@ -67,7 +67,7 @@ def render(pages, origin):
     assert count == 1
     markup = markup.replace("</title>",'</title><meta name="app-version" content="'+escape(app_version(),quote=True)+'"><meta name="application-name" content="Cluster"><meta name="apple-mobile-web-app-title" content="Cluster"><link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">',1)
     markup = markup.replace('<html lang="zh-TW">','<html lang="zh-TW" data-build="'+("pages" if pages else "worker")+'" data-api="'+escape(origin,quote=True)+'">',1)
-    markup = markup.replace('<script>','<script src="./assets/theme.js"></script><script src="./assets/portal.js"></script><script>',1)
+    markup = markup.replace('<script>','<link rel="stylesheet" href="./assets/appearance.css"><script src="./assets/theme.js"></script><script src="./assets/style.js"></script><script src="./assets/portal.js"></script><script>',1)
     if pages:
         POLICY = """<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; form-action 'none'; object-src 'none'; base-uri 'none'">"""
         markup = markup.replace('<title>Cluster</title>','<title>Cluster</title>'+POLICY,1)
@@ -191,6 +191,8 @@ def build(*, pages_only=False, worker_only=False):
         (out/"assets").mkdir(parents=True,exist_ok=True)
         (out/("index.html" if pages else "signin.html")).write_text(render(pages,origin if pages else ""),encoding="utf-8")
         shutil.copyfile(ROOT/"ui"/"theme.js",out/"assets"/"theme.js")
+        for name in ("style.js","appearance.css","starlight.css"):
+            shutil.copyfile(ROOT/"ui"/name,out/"assets"/name)
         shutil.copyfile(ROOT/"ui"/"portal.js",out/"assets"/"portal.js")
         shutil.copyfile(ROOT/"ui"/"favicon.svg",out/"assets"/"favicon.svg")
         if pages:

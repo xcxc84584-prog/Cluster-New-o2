@@ -1,0 +1,25 @@
+/* Shared with the signin and workspace dialogs; existing palette sizes are retained. */
+#paletteDialog .palhead{display:flex;align-items:center;gap:8px}
+#paletteDialog .appearance-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+#paletteDialog .appearance-switch{display:flex;flex:1;min-width:0;padding:3px;gap:3px;border:1px solid var(--control-border,var(--border));border-radius:999px}
+#paletteDialog .appearance-switch .appearance-tab{flex:1;min-width:0;min-height:36px;padding:5px 4px;border:1px solid transparent;border-radius:999px;background:transparent;font:inherit;font-size:13px;line-height:1.2;text-align:center;overflow-wrap:anywhere}
+#paletteDialog .appearance-switch .appearance-tab[aria-pressed=true]{background:var(--selected,var(--hover));color:var(--selected-fg,var(--fg));border-color:var(--selected-edge,var(--control-border,var(--border)))}
+#paletteDialog #palClose{flex:none;width:36px;height:36px;min-height:36px;padding:0;font-size:24px}
+#paletteDialog .palgrid{grid-auto-rows:1fr}
+#paletteDialog .palitem>span{min-height:2.4em;display:flex;align-items:flex-start;justify-content:center;line-height:1.2;text-align:center}
+#paletteDialog .appearance-placeholder{visibility:hidden;pointer-events:none}
+#paletteDialog .appearance-swatch{background-color:var(--bg);color:var(--fg);border-color:var(--control-border,var(--border))}
+#paletteDialog .appearance-swatch .mini{background-color:var(--panel)}
+#paletteDialog .appearance-mini-title{width:42%;background:currentColor}
+#paletteDialog .appearance-mini-first{width:65%;background:currentColor}
+#paletteDialog .appearance-mini-second{width:45%;background:currentColor;opacity:.48}
+#paletteDialog .appearance-mini-button{width:25%;margin-left:auto;height:7px;border-radius:8px;background:var(--accent)}
+#paletteDialog .appearance-check{position:absolute;right:6px;top:3px;color:var(--fg)}
+#paletteDialog [data-preview-style=starlight]{background-image:radial-gradient(circle at 13% 21%,var(--accent) .6px,transparent 1.4px),radial-gradient(circle at 79% 16%,var(--accent) .7px,transparent 1.6px),radial-gradient(circle at 91% 80%,var(--accent) .5px,transparent 1.5px),radial-gradient(ellipse at 90% 75%,color-mix(in srgb,var(--accent) 13%,transparent),transparent 75%)}
+#paletteDialog [data-preview-style=starlight] .mini{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 26%,transparent),0 0 7px color-mix(in srgb,var(--accent) 22%,transparent)}
+#paletteDialog [data-preview-style=starlight] .appearance-mini-button{box-shadow:0 0 5px color-mix(in srgb,var(--accent) 60%,transparent)}
+#paletteDialog .appearance-pager{display:flex;align-items:center;gap:8px;margin-top:12px}
+#paletteDialog .appearance-page{flex:1;min-width:0;min-height:36px;padding:6px 2px;border:1px solid var(--control-border,var(--border));border-radius:12px;background:var(--panel);color:var(--fg);font:inherit;overflow-wrap:anywhere}
+#paletteDialog .appearance-page:disabled{opacity:.45;cursor:default}
+#paletteDialog .appearance-page-count{flex:none;text-align:center;color:var(--muted);font-variant-numeric:tabular-nums}
+#paletteDialog #customOpen{min-height:36px}

@@ -66,6 +66,7 @@ export function createExtensionManager({
  headlessExecutor=null,
  sandboxUrl='/assets/extensions/sandbox-frame.html',
  getPaletteVars=()=>({}),
+ getStyle=()=> 'none',
  getLanguage=()=>0,
  limits=EXTENSION_POLICY,
 }){
@@ -819,6 +820,7 @@ export function createExtensionManager({
    filesMap,
    session,
    paletteVars:getPaletteVars(),
+   style:getStyle(),
    language:getLanguage(),
    timeoutMs:limits.bridgeTimeoutMs,
   });
@@ -914,9 +916,9 @@ export function createExtensionManager({
   return {moduleId:mod.id,session};
  }
 
- function syncTheme(paletteVars){
+ function syncTheme(paletteVars,style=getStyle()){
   if(!activeFrame?.iframe?.contentWindow)return;
-  activeFrame.iframe.contentWindow.postMessage({type:'cluster.extension.theme',session:activeFrame.session,palette:paletteVars},'*');
+  activeFrame.iframe.contentWindow.postMessage({type:'cluster.extension.theme',session:activeFrame.session,palette:paletteVars,style},'*');
  }
 
  function syncLanguage(language){

@@ -110,13 +110,22 @@ function buildBridgeSdkScript(config){
  const themeListeners=new Set();
  const langListeners=new Set();
  let seq=0;
- if(cfg.palette&&typeof cfg.palette==='object'){
-  for(const [k,v] of Object.entries(cfg.palette)){
-   if(typeof k==='string'&&k.startsWith('--')&&typeof v==='string'){
-    document.documentElement.style.setProperty(k,v);
+ let currentStyle='none';
+ const applyAppearance=(palette,style)=>{
+  if(palette&&typeof palette==='object'){
+   for(const [k,v] of Object.entries(palette)){
+    const name=k.startsWith('--')?k:'--'+k;
+    if(/^--[a-zA-Z0-9_-]+$/.test(name)&&typeof v==='string'){
+     document.documentElement.style.setProperty(name,v);
+    }
    }
   }
- }
+  if(style!==undefined){
+   currentStyle=style==='starlight'?'starlight':'none';
+   document.documentElement.dataset.clusterStyle=currentStyle;
+  }
+ };
+ applyAppearance(cfg.palette,cfg.style);
  window.addEventListener('message',e=>{
   if(e.source!==window.parent)return;
   const d=e.data;
@@ -135,14 +144,8 @@ function buildBridgeSdkScript(config){
     entry.reject(err);
    }
   }else if(d.type==='cluster.extension.theme'){
-   if(d.palette&&typeof d.palette==='object'){
-    for(const [k,v] of Object.entries(d.palette)){
-     if(typeof k==='string'&&k.startsWith('--')&&typeof v==='string'){
-      document.documentElement.style.setProperty(k,v);
-     }
-    }
-   }
-   for(const fn of themeListeners)try{fn(d.palette)}catch{}
+   applyAppearance(d.palette,d.style);
+   for(const fn of themeListeners)try{fn(d.palette,currentStyle)}catch{}
   }else if(d.type==='cluster.extension.language'){
    for(const fn of langListeners)try{fn(d.language)}catch{}
   }
@@ -166,6 +169,7 @@ function buildBridgeSdkScript(config){
   version:cfg.version,
   language:cfg.language,
   palette:Object.freeze({...(cfg.palette||{})}),
+  get style(){return currentStyle},
   invoke,
   selfInfo:()=>invoke('extension.self.info',{}),
   onThemeChange:cb=>{if(typeof cb==='function')themeListeners.add(cb);return()=>themeListeners.delete(cb);},
@@ -181,7 +185,7 @@ function buildBridgeSdkScript(config){
  * document for mounting inside an opaque sandboxed iframe (PRD-33..35).
  * Never injects any Cluster module header, toolbar, or navigation chrome.
  */
-export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},language=0,timeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}){
+export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},style='none',language=0,timeoutMs=EXTENSION_POLICY.bridgeTimeoutMs}){
  const entryPath=manifest?.capabilities?.sidebar?.entry;
  if(!entryPath||!filesMap?.has(entryPath))throw extError('MISSING_ENTRY_FILE',`Sidebar entry missing: ${entryPath}`);
  let html=decoder.decode(filesMap.get(entryPath).bytes);
@@ -258,6 +262,7 @@ export function bundleExtensionUiHtml({manifest,filesMap,session,paletteVars={},
   version:manifest.version,
   language,
   palette:paletteVars,
+  style,
   timeoutMs,
  });
 
