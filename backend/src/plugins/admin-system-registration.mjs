@@ -55,14 +55,15 @@ export function registerMainCoreCatalogs(env,catalogs){
  const db02=entries.find(entry=>entry.id==='DB02');
  const authorityConfigured=gatewayEnabled&&env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_STATE_ENABLED==='1'&&!!endpointIdentity(env.O2_DATABASE_URL)&&db02?.configuration==='configured'&&!!expectedIdentity(env,db02);
  service('cluster-db-gateway','cluster.db02_authority',L('DB02 狀態權威','DB02 state authority','Autorité d’état DB02','DB02 状態権限','Autoridad de estado DB02','DB02 स्थिति प्राधिकरण'),L('既有有狀態儲存與原子執行權；未主動探測','Existing state store and atomic execution authority; not probed','Stockage d’état et autorité atomique ; non sondés','既存状態ストアと原子的な実行権限、未確認','Almacén de estado y autoridad atómica; sin sondeo','मौजूदा स्थिति भंडार और परमाणु प्राधिकरण; जाँच नहीं की गई'),!gatewayEnabled?'DISABLED':authorityConfigured?'UNKNOWN':'UNCONFIGURED',{observation:'not-observed'});
- const nativeSearch=(parent,id,brand,protocol,keyBinding)=>{
-  const status=env.O2_NATIVE_WEB_SEARCH==='0'?'DISABLED':env[keyBinding]?'UNKNOWN':'UNCONFIGURED';
+ const nativeSearch=(parent,id,brand,protocol,configurationBindings)=>{
+  const status=env.O2_NATIVE_WEB_SEARCH==='0'?'DISABLED':configurationBindings.some(key=>env[key])?'UNKNOWN':'UNCONFIGURED';
   if(parent==='anthropic')providers.registerProvider({id:parent,name:brand,status,icon:icon('provider')});
   service(parent,id,L('原生網路搜尋','Native web search','Recherche Web native','ネイティブウェブ検索','Búsqueda web nativa','मूल वेब खोज'),brand,status,
-   {protocol,configurationBinding:keyBinding,credentialScope:'deployment',featureParameter:'core.runtime.native_web_search'});
+   {protocol,configurationBindings,credentialScope:'deployment',featureParameter:'core.runtime.native_web_search'});
  };
- nativeSearch('anthropic','anthropic.native_search','Anthropic','anthropic_messages','ANTHROPIC_API_KEY');
- nativeSearch('google','google.gemini_search','Google Gemini','gemini_generate_content','GEMINI_API_KEY');
+ nativeSearch('openai','openai.native_search','OpenAI','openai_responses',['OPENAI_API_KEY','O2_CHAT_WEB_KEY']);
+ nativeSearch('anthropic','anthropic.native_search','Anthropic','anthropic_messages',['ANTHROPIC_API_KEY']);
+ nativeSearch('google','google.gemini_search','Google Gemini','gemini_generate_content',['GEMINI_API_KEY']);
  const cats={
   'core.identity':L('身份及會話','Identity & sessions','Identité et sessions','認証・セッション','Identidad y sesiones','पहचान और सत्र'),
   'core.wps':L('WPS／掛載安全上限','WPS / mount safety ceilings','Limites WPS / montage','WPS・マウント上限','Límites WPS / montaje','WPS / माउंट सुरक्षा सीमाएँ'),

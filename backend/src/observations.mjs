@@ -100,22 +100,23 @@ export function providerEvidenceFor(env,{now=Date.now}={}){
  if(feed)return feed;
  const samples=sampleRing();
  function failure(error,signal){
+  const status=error?.status??error?.diagnostic?.http_status;
   if(signal?.aborted)return signal.reason?.name==='TimeoutError'?'timeout':null;
-  if(error?.name==='TimeoutError'||error?.status===408||error?.status===504)return 'timeout';
-  if(error?.status===401||error?.status===403)return 'authorization';
-  if(error?.status===402||error?.code==='MODEL_QUOTA_EXHAUSTED')return 'quota';
-  if(error?.status===429)return 'rate_limit';
-  if(error?.status>=500)return 'upstream';
-  if(error?.status>=300||error?.code==='RUNTIME_DISPATCH_UNVERIFIED')return 'capability';
+  if(error?.name==='TimeoutError'||status===408||status===504)return 'timeout';
+  if(status===401||status===403||error?.code==='WEB_PROVIDER_AUTH_FAILED')return 'authorization';
+  if(status===402||error?.code==='MODEL_QUOTA_EXHAUSTED')return 'quota';
+  if(status===429||error?.code==='WEB_PROVIDER_RATE_LIMITED')return 'rate_limit';
+  if(status>=500)return 'upstream';
+  if(status>=300||['RUNTIME_DISPATCH_UNVERIFIED','WEB_NATIVE_INVALID_RESPONSE','WEB_NATIVE_TOOL_REJECTED'].includes(error?.code))return 'capability';
   return 'transport';
  }
  feed=Object.freeze({
-  async observe(service,source,signal,run){
+  async observe(service,source,signal,run,sent=()=>true){
    const start=now();
    let outcome;
    try{const value=await run();outcome=signal?.aborted?null:'success';return value;}
    catch(error){outcome=failure(error,signal);throw error;}
-   finally{if(outcome){const at=now();samples.add({service,source,at,durationMs:Math.max(0,at-start),outcome});}}
+   finally{if(outcome&&sent()){const at=now();samples.add({service,source,at,durationMs:Math.max(0,at-start),outcome});}}
   },
   summary(service,source='passive'){
    const to=now(),from=to-300000;

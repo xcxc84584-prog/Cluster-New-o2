@@ -9,7 +9,7 @@
 | 身分、會話、授權及日誌 | `google-oauth.mjs` 連 Google OAuth 與 JWKS。`google-store.mjs` 連 Neon DB00，包含登入、日誌、LPS 和既有狀態資料。 | Google OAuth 沿用登入鏈日誌。DB00 共用查詢口記錄標量樣本，系統稽核寫入排除於統計。管理員密碼、OAuth Secret、資料庫 URL 和簽署金鑰留在部署綁定。 |
 | 資料庫插件 | DB01 資源面，DB02 參數、Chat、狀態、快取及索引，DB03 同步目標。部署值分散在 registry、adaptive、data-plane、state-plane、scheduler 和 sync。 | 既有 Gateway 提供節點配置及識別驗證。新增的額度參數直接讀取運行中使用的策略解析器。DB01–03 共用查詢介面上的業務樣本有查詢級延遲與大小。 |
 | Chat／AI | `chat-api.mjs`、`ai-model-provider.mjs` 使用 OpenAI 或 Cloudflare AI Gateway。`ai-runtime-provider.mjs` 使用 Cloudflare Durable Object 與選用 Cloud Run。 | 已有 Chat DB02 計數、執行與保留設定。Cloudflare 與 Cloud Run 派送驗證後才記成功。Cloud Run 另有獨立 `/health` 能力。Workers AI 的選用介面在目錄保持停用。 |
-| 原生搜尋及影像 | `modules/web/providers.mjs`、`modules/web/native-search.mjs` 分流 OpenAI、Anthropic、Gemini。`modules/imagine/adapter.mjs` 使用 OpenAI 影像。 | 系統部署的 Anthropic 與 Gemini 網路搜尋補入目錄。影像、原生搜尋及私人 BYOK 目前沒有統一的能力觀測。私人端點、金鑰及本機資料不進全域目錄。 |
+| 原生搜尋及影像 | `modules/web/providers.mjs`、`modules/web/native-search.mjs` 分流 OpenAI、Anthropic、Gemini。`modules/imagine/adapter.mjs` 使用 OpenAI 影像。 | 系統部署的三種網路搜尋能力補入目錄。已發出上游請求的系統搜尋記錄一次終局樣本，重試次數留在既有搜尋收據。影像能力觀測待補。私人端點、金鑰及 BYOK 請求不進全域目錄。 |
 | 本機、WPS、LPS、Viewer 及 Extension | 參數來源包括 `modules/core/ai-main-core.mjs` 與 `modules/command-core/registry.mjs`。外部連線包括採用個別授權的 LPS Relay 與 MCP Client Metadata。 | 沿用既有安全上限、心跳、配對、串流與檢視器參數。瀏覽器及 Windows 執行狀態依授權端回報。任意終端註冊、用戶端端點和第三方 Metadata 不列為系統部署綁定。 |
 
 回歸查核確認十個 Chat 可寫欄位都有運行端讀取點。DB 執行的硬上限、啟用旗標及既有固定安全界限以唯讀方式呈現。DB 插件在執行策略讀到無效併發或重試設定時沿用既有預設值。探測額度解析失敗時，頁面顯示 `INVALID` 並停用探測。Deployment binding 名稱可出現在管理目錄，值由執行端保存。
