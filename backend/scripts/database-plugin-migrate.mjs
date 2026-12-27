@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql','005-candidate-data-identity.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql','015-chat-ai-fence-and-terminal.sql','016-chat-dispatch-recovery.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql','015-chat-ai-fence-and-terminal.sql','016-chat-dispatch-recovery.sql','017-three-pool-recovery.sql'],
  DB03:['001-common.sql','002-sync-journal.sql','003-candidate-journal-identity.sql','004-backup-store.sql','005-backup-overview.sql']
 });
 const runtimeRoutines=[
@@ -28,6 +28,11 @@ const dataRoutines=[
 const schedulerRoutines=[
  'acquire_permit(uuid,text,uuid,uuid,uuid,text,integer,integer,integer)',
  'acquire_permit_v5(uuid,text,uuid,uuid,uuid,text,integer,integer,integer)',
+ 'acquire_permit_v17(uuid,text,uuid,uuid,uuid,text,integer,integer,integer,boolean)',
+ 'execute_permit_v17(uuid,uuid,uuid,bigint,text,jsonb)',
+ 'transfer_three_pool(uuid,uuid,uuid,bigint,text)',
+ 'release_three_pool(uuid,uuid,uuid,bigint,text)',
+ 'sweep_three_pool(uuid)',
  'renew_permit(uuid,uuid,uuid,bigint,integer)',
  'release_permit(uuid,uuid,uuid,bigint,text)',
  'reconcile_permit(uuid,uuid,uuid,bigint,text)',

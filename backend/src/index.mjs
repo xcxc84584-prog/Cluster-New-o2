@@ -95,6 +95,10 @@ export function makeWorker(createStore = storeFor, exchange, databasePluginFacto
               retry:l.retry,poison:l.poison,unknown:l.unknown,backlog:l.backlog,backlogLowerBound:l.backlogLowerBound,poisonBacklog:l.poisonBacklog,poisonLowerBound:l.poisonLowerBound
             }))}));
           }
+          if(outcome?.permitRecovery&&(outcome.permitRecovery.released>0||outcome.permitRecovery.status==='unknown')){
+            console.info(JSON.stringify({event:'DB_PLUGIN_PERMIT_RECOVERY',status:outcome.permitRecovery.status==='unknown'?'unknown':'ok',
+              released:Number.isSafeInteger(outcome.permitRecovery.released)?outcome.permitRecovery.released:null}));
+          }
           if((outcome?.status!=='ok'&&outcome?.status!=='disabled'&&outcome?.status!=='busy')||outcome?.unsupportedTypeCount>0){
             console.warn(JSON.stringify({event:'DB_PLUGIN_SCHEDULED_TICK',status:
               ['ok','not_ready','no_handlers','unsupported_handlers','unknown'].includes(outcome?.status)?outcome.status:'unavailable',

@@ -15,13 +15,13 @@ export async function sha256Hex(text) {
   return Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export function createDb02ChatRepository(env, pluginFor = databasePluginFor) {
+export function createDb02ChatRepository(env, pluginFor = databasePluginFor, {realtime=false} = {}) {
   const store = (signal) => {
     signal?.throwIfAborted?.();
     let plugin;
     try { plugin = pluginFor(env); } catch { throw fail('CHAT_STORAGE_UNAVAILABLE'); }
     if (!plugin || typeof plugin.chatAiStore !== 'function') throw fail('CHAT_STORAGE_UNAVAILABLE');
-    try { return plugin.chatAiStore(); } catch { throw fail('CHAT_STORAGE_UNAVAILABLE'); }
+    try { return plugin.chatAiStore({realtime:realtime===true}); } catch { throw fail('CHAT_STORAGE_UNAVAILABLE'); }
   };
 
   const wrap = async (fn) => {
@@ -219,9 +219,9 @@ export function createLegacyChatRepository(db) {
   });
 }
 
-export function createChatRepository(env, db, pluginFor = databasePluginFor) {
+export function createChatRepository(env, db, pluginFor = databasePluginFor, options={}) {
   if (env?.CHAT_DB02_ENABLED === '1') {
-    return createDb02ChatRepository(env, pluginFor);
+    return createDb02ChatRepository(env, pluginFor, options);
   }
   return createLegacyChatRepository(db);
 }

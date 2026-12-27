@@ -578,8 +578,8 @@ async function runChatRoute(request,env,db,options={},lease){
  if(typeof body.actorId!=='string'||body.actorId!==actor.id)return err('CHAT_ACTOR_MISMATCH',403);
  // Pure BYOK calls never create Chat tasks, repositories or Agent context.
  if(body.op==='model.request')return runPureModelRequest({request,body,actor,db,fetcher});
- const repo=options.chatRepository||createChatRepository(env,db,options.databasePluginFactory);
- let cfg;try{cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs,requireAuthoritative:body.op==='task.submit'||body.op==='stream'&&body.model==='web'});}catch{return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'CONFIG',retryable:true});}
+ const repo=options.chatRepository||createChatRepository(env,db,options.databasePluginFactory,{realtime:true});
+ let cfg;try{cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs,signal:request.signal,requireAuthoritative:body.op==='task.submit'||body.op==='stream'&&body.model==='web'});}catch{return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'CONFIG',retryable:true});}
  const guestLimit=cfg.guestDailyTokenLimit,memberLimit=cfg.memberDailyTokenLimit,upstream=resolveOpenAiUpstream(env);
  if(BG_OPS.has(body.op)){
   const pending=handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash});

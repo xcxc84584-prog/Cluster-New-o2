@@ -49,24 +49,30 @@ test('three PostgreSQL databases: commit, delayed outbox, separate consumers, lo
    [ids.DB01,tenant,leaseOwner,op,action,r,version,action==='delete'?null:'note',action==='delete'?null:'fixture title']);
   const created=await makeResource(worker.DB01,resource,id());assert.equal(created.resource.version,'1');
   const pgAdapter=c=>()=>({query:async(sql,args)=>(await c.query(sql,args)).rows});
-  const coordinatorFactory=(_,pool)=>createPermitCoordinator(env,{poolId:pool,adapter:()=>neonSchedulerAdapter('fixture',pgAdapter(worker.DB02))});
+  let backupDown=true,loseAck=true;
+  const coordinatorFactory=(_,pool)=>createPermitCoordinator(env,{poolId:pool,adapter:()=>neonSchedulerAdapter('fixture',()=>({query:async(sql,args)=>{
+   const r=await worker.DB02.query(sql,args);
+   if(sql.includes('execute_permit_v17')&&args[4]==='sync.apply'&&JSON.parse(JSON.parse(args[5])[1]).source==='DB01'&&loseAck){
+    loseAck=false;throw Error('lost target response after atomic commit and permit release');
+   }
+   return r.rows;
+  }}))});
   const statePlane=createDatabaseStatePlane(env,{authorize:()=>({tenantId:tenant,epoch:'1',leaseOwner,leaseToken:'1',deadlineAt:Date.now()+3000,securityDeadlineAt:Date.now()+60000}),
    adapter:()=>neonStateAdapter('fixture',pgAdapter(worker.DB02)),permitCoordinator:coordinatorFactory('DB02','db02.state')});
   const stateCreated=await statePlane.execute({version:1,requestId:id(),operation:'state.create',operationId:id(),deadlineAt:Date.now()+3500,
    input:{kind:'credential',stateId:state,subjectId:id(),credentialRef,expiresAt:Date.now()+20000,securityDeadline:Date.now()+40000}},{});
   assert.equal(stateCreated.status,'committed',JSON.stringify(stateCreated));
-  let backupDown=true,loseAck=true;
   const adapter=connection=>{
    const c=clusters.find(k=>url(k)===connection);
    return neonSyncAdapter('fixture',()=>({query:async(sql,args)=>{
     if(c==='DB03'&&sql.includes('sync_apply')&&backupDown)throw Error('fixture DB03 unavailable');
     const r=await worker[c].query(sql,args);
-    if(c==='DB02'&&sql.includes('sync_apply')&&JSON.parse(args[1]).source==='DB01'&&loseAck){loseAck=false;throw Error('lost target response after commit');}
     return r.rows;
    }}));
   };
   const engine=createSyncEngine(env,{adapter,coordinatorFactory});
   const first=await engine.runTick({budgetMs:3500});assert.equal(first.status,'degraded',JSON.stringify(first));
+  assert.equal(loseAck,false,'inject lost ACK at the fenced server execution boundary');
   assert.equal(first.lanes.find(l=>l.source==='DB01'&&l.consumer==='index').acked,0);
   assert.equal(first.lanes.find(l=>l.source==='DB02'&&l.consumer==='index').acked,1);
   assert.equal(await value(owner.DB02,'SELECT count(*)::integer AS v FROM cluster_db_plugin.sync_target_ledger'),2);

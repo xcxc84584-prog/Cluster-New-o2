@@ -86,7 +86,7 @@ function result(mode,v,r){
 }
 // Internal only, never used as a browser authentication endpoint. No DB00,
 // cached security decision, provider-provided credentials, or caller SQL.
-export function createDatabaseStatePlane(env,{authorize,adapter=neonStateAdapter,permitCoordinator,telemetrySink=null,now=Date.now}={}){
+export function createDatabaseStatePlane(env,{authorize,adapter=neonStateAdapter,permitCoordinator,telemetrySink=null,realtime=false,now=Date.now}={}){
  const entry=bootstrapRegistry(env).find(e=>e.id==='DB02'),instance=expectedIdentity(env,entry),connectionString=env[entry.binding];
  const policy=deriveExecutionPolicy(env),maxBudget=policy.operationBudgetMs;
  const ready=env.DATABASE_PLUGIN_STATE_ENABLED==='1'&&env.DATABASE_PLUGIN_SCHEDULER_ENABLED==='1'&&env.DATABASE_PLUGIN_ENABLED!=='0'&&
@@ -114,7 +114,7 @@ export function createDatabaseStatePlane(env,{authorize,adapter=neonStateAdapter
   try{
    permitCalls++;
    grant=await until(permitCoordinator.acquirePermit({tenantId:tenant,operationId:op.mode==='mutate'?uuid(r.operationId):null,
-    operationName:'state.'+op.mode,units:1,ttlMs:ttl,effectiveLimit:policy.maxConcurrency,signal:work}),work);
+    operationName:'state.'+op.mode,units:1,ttlMs:ttl,effectiveLimit:policy.maxConcurrency,realtime:realtime===true,signal:work}),work);
    if(!grant?.granted)return fail('POOL_EXHAUSTED');
    if(!uuid(grant.permitId)||!bigint(String(grant.token))||!date(grant.leaseUntil))return fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
    const leaseEnd=Math.min(workEnd,Date.parse(grant.leaseUntil),grantStarted+ttl);
@@ -136,8 +136,11 @@ export function createDatabaseStatePlane(env,{authorize,adapter=neonStateAdapter
      i.securityDeadline===undefined?null:new Date(i.securityDeadline).toISOString(),...permit];
    const provider=adapter(connectionString);
    outcome='unknown';submitted++;adapterCalls++;
-   const v=await until(provider.run(op.mode,params,dispatch),dispatch);
+   const v=await until(grant.fencedExecution===true
+    ?permitCoordinator.executeFenced({permitId:grant.permitId,token:String(grant.token),operationName:'state.'+op.mode,params,timeoutMs:Math.max(1,Math.min(300000,Math.floor(dispatchEnd-now()))),signal:dispatch})
+    :provider.run(op.mode,params,dispatch),dispatch);
    confirmed++;
+   if(grant.fencedExecution===true)releaseAck=true;
    response=result(op.mode,v,r);
    if(!response)return {status:'unknown'};
    outcome=op.mode==='mutate'?'committed':'ok';
@@ -148,8 +151,8 @@ export function createDatabaseStatePlane(env,{authorize,adapter=neonStateAdapter
    if(e?.code==='P0001'&&errors.has(e.message)){confirmed++;outcome='failed';return fail(e.message);}
    return outcome==='unknown'?{status:'unknown'}:fail('DB_PLUGIN_SCHEDULER_UNAVAILABLE');
   }finally{
-   if(grant?.granted&&uuid(grant.permitId)&&bigint(String(grant.token))&&deadline>now()){
-    const releaseSignal=AbortSignal.timeout(Math.max(1,Math.floor(deadline-now())));
+   if(grant?.granted&&uuid(grant.permitId)&&bigint(String(grant.token))&&!releaseAck&&(grant.fencedExecution===true||deadline>now())){
+    const releaseSignal=AbortSignal.timeout(grant.fencedExecution===true?1000:Math.max(1,Math.floor(deadline-now())));
     try{permitCalls++;const ack=await until(permitCoordinator.releasePermit({permitId:grant.permitId,token:grant.token,outcome,signal:releaseSignal}),releaseSignal);releaseAck=ack?.status==='RELEASED'&&outcome!=='unknown';releaseQuarantined=ack?.status==='QUARANTINED';}catch{/* lease remains occupied */}
    }
    try{telemetrySink?.({operation:'state.'+op.action,sqlRoundTrips:submitted,confirmedSqlRoundTrips:confirmed,unknownSqlRoundTrips:Math.max(0,submitted-confirmed),permitRoundTrips:permitCalls,adapterCalls,unsubmittedAdapterCalls:unsubmitted,observedQuarantinedPermitUnits:Number(releaseQuarantined),possibleQuarantinedPermitUnits:permitCalls>0&&!releaseAck&&!releaseQuarantined&&(grant?.granted!==false)?1:0});}catch{}
