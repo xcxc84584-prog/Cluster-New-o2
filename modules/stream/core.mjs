@@ -22,9 +22,18 @@ export function chunkRange(index,size){
  return {offset,length:Math.min(policy.chunkBytes,size-offset)};
 }
 export function encode(bytes){
+ if(typeof bytes.toBase64==='function')return bytes.toBase64();
  let s='';
  for(let i=0;i<bytes.length;i+=8192)s+=String.fromCharCode(...bytes.subarray(i,i+8192));
  return btoa(s);
+}
+// Browser native codecs avoid an intermediate binary string and per-byte
+// callbacks. Fallback remains allocation-bounded on older devices.
+export function decode(text){
+ if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(text);
+ const raw=atob(text),out=new Uint8Array(raw.length);
+ for(let i=0;i<raw.length;i++)out[i]=raw.charCodeAt(i);
+ return out;
 }
 export const digest=bytes=>sha256(bytes);
 

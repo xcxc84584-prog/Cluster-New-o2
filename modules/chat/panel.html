@@ -239,6 +239,7 @@ body[data-room-observer] .composer-card:focus-within{border-color:var(--line);bo
 </style><script type="module">
 import {nativeFileNames} from "./history-zip.mjs";
 import {paintActivity} from './tool-activity.mjs';
+import {chooseModelTransport,createLocalByokTransport} from './local-byok.mjs';
 import {normalizeConfig,resolveProfile,profileSnapshot,PROFILE_LEVELS,PROFILE_VERSION,DEFAULT_PROFILE,MODEL_MODES,CHAT_POLICY,isByok,attachmentSendMode,validModelId,remainingMs} from "../core/ai-profile.mjs";
 import {renderMarkdown as renderMD} from "./markdown-parser/task.mjs";
 import {createStreamCheckpoint} from "./stream-checkpoint.mjs";
@@ -2542,7 +2543,7 @@ async function cancelPausedRun(run){
   run.stopReason='CANCELLED';run.outcome='CANCELLED';
   if(run.progress){const c=createProgressController(run.progress);c.cancel();run.progress=c.snapshot();}
   await saveChat();await flushChat();syncProgressFromRun();drawRun();setNotice('stopped');
-  if(host?.request)void host.request({op:'cancel',taskId:run.id,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
+  if(run.modelTransport!=='LOCAL_BYOK'&&host?.request)void host.request({op:'cancel',taskId:run.id,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
   return true;
  }catch{if(!disposed)setNotice('storageError');return false;}
  finally{sending=false;if(!disposed)renderSendState();}
@@ -2663,6 +2664,7 @@ async function cancelWaitingTool(run){
   run.checkpoint={...metadata,status:'CANCELLED'};
   if(run.progress){const c=createProgressController(run.progress);c.cancel();run.progress=c.snapshot();}
   await saveChat();await flushChat();syncProgressFromRun();drawRun();
+  if(run.modelTransport==='LOCAL_BYOK')return true;
   const r=await host.request({op:'cancel',taskId:run.id,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs));
   if(!r.ok||disposed||!ready||id!==chatId)throw Error('CHAT_TASK_CANCEL_UNAVAILABLE');
   return true;
@@ -2705,7 +2707,12 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
  const existing=resume?messages.find(m=>m.runId===runId&&m.role==='assistant'):null;
  const answer=existing||{role:'assistant',format:'md',text:'',files:[],time:new Date().toISOString(),favorite:false,runId};
  const paint=streamPaint={answer,added:Boolean(existing),frame:null,row:null,body:null,node:null,pending:'',runChanged:false};
- const run=log;entry=attachedRun={roomId:id,run,eligible:config.model==='web'||isByok(config.model)&&Boolean(config.key),
+ const run=log;
+ run.modelTransport=chooseModelTransport(config.model,host.localByok,run.modelTransport,Boolean(resume));
+ const direct=run.modelTransport==='LOCAL_BYOK';
+ try{host.audit?.({plugin_id:'chat',task_id:'chat.model.transport',chain_run_id:runId,category:'EC',event_type:'CHAT_MODEL_TRANSPORT_SELECTED',status:'INFO',message:'Model transport selected.',attributes:{source:'modules/chat/panel.html',transport:run.modelTransport,resume:Boolean(resume)}})}catch{}
+ const directRequest=direct?createLocalByokTransport({policy:host.localByok,actorId:JSON.parse(host.actor)[1]}):null;
+ entry=attachedRun={roomId:id,run,eligible:config.model==='web'||isByok(config.model)&&Boolean(config.key),
   signal:execution.signal,usage:(usageLedger[id]||=[]),phase:null,requestStarted:false,liveQueue,progress};
  progressVisual.sync(progress);
  renderSendState();
@@ -2728,10 +2735,10 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   execution.signal.throwIfAborted();
   if(disposed||!ready||store!==originStore||!execution.current()||!canContinue())throw Object.assign(Error('CHAT_FOREGROUND_REQUIRED'),{code:'CHAT_FOREGROUND_REQUIRED'});
  };
- let runArtifacts,runPlugins;
- const roomArtifacts=()=>{
+ let runArtifacts,cloudArtifacts,runPlugins;
+ const roomArtifacts=(local=direct)=>{
   needsRoom();
-  return runArtifacts??=createRoomArtifacts(id,originStore,needsRoom,persist,flush);
+  return local?(runArtifacts??=createRoomArtifacts(id,originStore,needsRoom,persist,flush,true)):(cloudArtifacts??=createRoomArtifacts(id,originStore,needsRoom,persist,flush));
  };
  const roomPlugins=()=>{
   needsRoom();
@@ -2739,7 +2746,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
  };
  const collabRunner=typeof host.collabRequest==='function'&&isByok(config.model)&&config.key?createBrowserCollabRunner({
   actorId:host.actor,roomId:id,config,api:host.collabRequest,lifecycleSignal:execution.signal,tool:async(...args)=>{needsRoom();return host.tool(...args);},
-  artifact:options=>roomArtifacts().run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),
+  artifact:options=>roomArtifacts(false).run(options,artifactTarget),plugin:options=>roomPlugins().run(options,artifactTarget),
   audit:host.audit,profileSnapshot,guard:needsRoom,onEvent:event=>{
    if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
    if(event.type==='collabProgress'){progress.onCollabTaskEvent(event);run.progress=progress.snapshot();if(foreground())progressVisual.refresh();return;}
@@ -2789,8 +2796,8 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   }
  };
  const linker=createChatLinker({
-  request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;anyModelRequest=true;if(triggerFiles.length&&!attachmentRequestDispatched){attachmentRequestDispatched=true;attachmentAudit('HTTP_DISPATCH',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:true,agent:true});}return host.request(...args);},
-  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,{chatAgent:{actorId:host.actor,agentId:runId,roomId:id,profileLevel:snapshot?.profileLevel||config.profileLevel},...(collabRunner?{chatRuntime:collabRunner}:{})});},audit:host.audit,
+  request:async(...args)=>{needsRoom();await flush();needsRoom();entry.requestStarted=true;anyModelRequest=true;if(triggerFiles.length&&!attachmentRequestDispatched){attachmentRequestDispatched=true;attachmentAudit('HTTP_DISPATCH',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:true,agent:true});}return (direct?directRequest:host.request)(...args);},
+  tool:async(command,signal,onProgress)=>{needsRoom();await flush();needsRoom();return host.tool(command,signal,onProgress,{localByok:direct,chatAgent:{actorId:host.actor,agentId:runId,roomId:id,profileLevel:snapshot?.profileLevel||config.profileLevel},...(collabRunner?{chatRuntime:collabRunner}:{})});},audit:host.audit,
  });
  if(existing)renderMessages();
  const addAnswer=()=>{if(!paint.added){taskMessages().push(answer);paint.added=true}};
@@ -2944,7 +2951,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   }
   entry.closing=true;
   if(triggerFiles.length)attachmentAudit('RUN_RESULT',{id,runId,config,files:triggerFiles,hasKey:!!config.key,http:attachmentRequestDispatched,agent:true,code:run.errorCode,status:run.state===1?'SUCCESS':paused?'SUCCESS':execution.signal.aborted?'CANCELLED':'ERROR'});
-  if(run.state!==1&&!paused&&!disposed&&anyModelRequest)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
+  if(!direct&&run.state!==1&&!paused&&!disposed&&anyModelRequest)void host.request({op:'cancel',taskId:runId,roomId:id},AbortSignal.timeout(CHAT_POLICY.verifyMs)).catch(()=>{});
   if(run.state!==1&&!disposed)await persist();
   if(entry.detached){
    entry.detached.checkpoint.cancel();
@@ -3048,10 +3055,10 @@ function artifactsForRoom(room){
  const cli=createRoomArtifacts(room,store,verifyRoom,saveChat,flushChat);
  artifactContext={room,cli};return cli;
 }
-function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush){
+function createRoomArtifacts(room,roomStore,verifyRoom,persist,flush,localByok=false){
  verifyRoom();
- return createChatArtifacts({actorId:host.actor,roomId:room,store:roomStore.artifactStore(room),templateStore:roomStore.templateStore(),templateMount:(command,signal)=>{verifyRoom();return host.tool(command,signal??new AbortController().signal);},
-  authorize:ctx=>{verifyRoom();return host.authorizeArtifact(ctx);},audit:event=>host.audit(event),
+ return createChatArtifacts({actorId:host.actor,roomId:room,store:roomStore.artifactStore(room),templateStore:roomStore.templateStore(),templateMount:(command,signal)=>{verifyRoom();return host.tool(command,signal??new AbortController().signal,undefined,{localByok});},
+  authorize:ctx=>{verifyRoom();return host.authorizeArtifact(ctx,localByok);},audit:event=>host.audit(event),
   publish:async(target,next,guard)=>{
    guard();verifyRoom();
    const msg=target.choose(next);

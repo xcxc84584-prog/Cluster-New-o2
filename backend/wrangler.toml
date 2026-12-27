@@ -4,6 +4,9 @@ compatibility_date = "2026-12-18"
 workers_dev = true
 keep_vars = true
 
+[vars]
+O2_LOCAL_BYOK = "1"
+
 [build]
 command = "python3 ../scripts/build.py --worker-only"
 

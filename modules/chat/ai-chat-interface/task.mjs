@@ -10,7 +10,7 @@ export async function* streamResponse(response,signal){
  signal?.addEventListener('abort',abort,{once:true});
  const remap=e=>{
   if(e?.code==='STREAM_MALFORMED')return fail('MODEL_STREAM_INVALID_JSON',e.diagnostic??{stage:'SSE_PARSE',retryable:false,hint:'Received malformed JSON in stream.'});
-  if(e?.code==='STREAM_INTERRUPTED')return fail('STREAM_INTERRUPTED',e.diagnostic??{stage:'SSE_STREAM',retryable:true,hint:'Stream ended before completion marker.'});
+  if(e?.code==='STREAM_INTERRUPTED')return fail('STREAM_INTERRUPTED',e.diagnostic??{stage:'SSE_STREAM',retryable:false,submission_state:'UNKNOWN',hint:'Stream ended before completion marker.'});
   return e;
  };
  try{
@@ -31,7 +31,7 @@ export async function* streamResponse(response,signal){
   }
  }finally{signal?.removeEventListener('abort',abort);await reader.cancel().catch(()=>{});reader.releaseLock()}
 }
-export const usageOf=u=>({input:u.prompt_tokens,output:u.completion_tokens,cached:u.prompt_tokens_details?.cached_tokens??null,reasoning:u.output_tokens_details?.reasoning_tokens??null,total:u.total_tokens??null});
+export const usageOf=u=>({input:u.prompt_tokens,output:u.completion_tokens,cached:u.prompt_tokens_details?.cached_tokens??null,reasoning:u.output_tokens_details?.reasoning_tokens??u.completion_tokens_details?.reasoning_tokens??null,total:u.total_tokens??null});
 export async function requestModel(request,config,messages,tools,signal,contexts=[],snapshot=null,round=1,plugins=null){
  const body={op:'stream',requestId:crypto.randomUUID(),model:config.model,modelId:config.modelId,key:config.key,messages,contexts,tools:!!tools,...(tools&&plugins?{plugins}:{}),...(snapshot?{taskId:snapshot.taskId,roomId:snapshot.roomId,profileLevel:snapshot.profileLevel,profileVersion:snapshot.profileVersion,round}:{})};
  if(snapshot)assertRequestSize(body,snapshot.effectiveLimits.requestBytes);
@@ -47,5 +47,5 @@ export async function requestModel(request,config,messages,tools,signal,contexts
   const part=delta?.content||'';text+=part;
   const u=event.usage,usage=u&&[u.prompt_tokens,u.completion_tokens,u.prompt_tokens_details?.cached_tokens??0].every(n=>Number.isSafeInteger(n)&&n>=0)?usageOf(u):null;
   return {part,usage,model,snapshot:event.snapshot??null,budgetSource:event.budgetSource??null,requestOutputLimit:Number.isSafeInteger(event.requestOutputLimit)&&event.requestOutputLimit>=0?event.requestOutputLimit:null,nativeWebSearch:event.nativeWebSearch??null,networkSearchUsage:event.networkSearchUsage??null};
- },result(){if(!finish)throw fail('STREAM_INTERRUPTED',{stage:'SSE_STREAM',retryable:true,hint:'Missing terminal finish_reason.'});return {text,calls:[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v),finish,model,providerItems,nativeWebSearch}}};
+ },result(){if(!finish)throw fail('STREAM_INTERRUPTED',{stage:'SSE_STREAM',retryable:false,submission_state:'UNKNOWN',hint:'Missing terminal finish_reason.'});return {text,calls:[...calls.entries()].sort((a,b)=>a[0]-b[0]).map(([,v])=>v),finish,model,providerItems,nativeWebSearch}}};
 }

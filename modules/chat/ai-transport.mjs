@@ -32,7 +32,7 @@ export function createSseEventDecoder({
 } = {}) {
   const decoder = new TextDecoder('utf-8', { fatal: false });
   let buffer = '';
-  let dataLines = [];
+  let dataLines = [], dataChars=0;
   let done = false;
   let terminalSeen = false;
   let failed = false;
@@ -47,7 +47,8 @@ export function createSseEventDecoder({
   const dispatchFrame = (emitted) => {
     if (!dataLines.length) return;
     const raw = dataLines.join('\n').trim();
-    dataLines = [];
+    dataLines = [];dataChars=0;
+    if (raw.length>maxEventBytes||/[^\x00-\x7f]/.test(raw)&&new TextEncoder().encode(raw).byteLength>maxEventBytes)emitError(makeTransportError('STREAM_LIMIT','SSE frame exceeded maxProviderEventBytes.'),emitted);
     if (!raw) return;
     if (raw === '[DONE]') {
       done = true;
@@ -91,6 +92,8 @@ export function createSseEventDecoder({
     if (line.startsWith(':')) return; // SSE comment / keepalive
     if (line.startsWith('data:')) {
       const value = line.slice(5);
+      dataChars+=value.length+1;
+      if(dataChars>maxEventBytes+1)emitError(makeTransportError('STREAM_LIMIT','SSE data exceeded maxProviderEventBytes.'),emitted);
       dataLines.push(value.startsWith(' ') ? value.slice(1) : value);
     }
     // Note: ignore event:/id:/retry: metadata lines cleanly without breaking multiline data.
@@ -101,16 +104,17 @@ export function createSseEventDecoder({
       if (failed || done) return [];
       const emitted = [];
       buffer += typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true });
-      if (buffer.length > maxEventBytes) {
-        emitError(makeTransportError('STREAM_LIMIT', 'SSE buffer exceeded maxProviderEventBytes.'));
+      let idx,start=0;
+      // A received network chunk may contain multiple valid events. Apply
+      // frame bounds after splitting, rather than to the entire chunk.
+      while ((idx=buffer.indexOf('\n',start))>=0) {
+        if(idx-start>maxEventBytes+8)emitError(makeTransportError('STREAM_LIMIT','SSE line exceeded maxProviderEventBytes.'),emitted);
+        processLine(buffer.slice(start,idx),emitted);
+        start=idx+1;
+        if(done)break;
       }
-      let idx;
-      while ((idx = buffer.indexOf('\n')) >= 0) {
-        const line = buffer.slice(0, idx);
-        buffer = buffer.slice(idx + 1);
-        processLine(line, emitted);
-        if (done) break;
-      }
+      buffer=buffer.slice(start);
+      if(!done&&buffer.length>maxEventBytes+8)emitError(makeTransportError('STREAM_LIMIT','SSE buffer exceeded maxProviderEventBytes.'),emitted);
       return emitted;
     },
     finish({ requireDone = true } = {}) {
