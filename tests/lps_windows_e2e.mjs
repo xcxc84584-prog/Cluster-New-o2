@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {lpsRoute} from '../backend/src/lps-api.mjs';
 import {digest,SESSION} from '../backend/src/google-oauth.mjs';
@@ -29,6 +29,16 @@ if(process.platform!=='win32'){
 
 const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
 const runtimeBytes=fs.readFileSync(runtimePsPath);
+// Parse the exact worker asset before the hidden daemon is launched. A
+// missing catch/finally otherwise appears as an unrelated startup timeout.
+for(const shell of ['powershell.exe','pwsh.exe']){
+ const parse=spawnSync(shell,['-NoProfile','-NonInteractive','-Command',
+  '$t=$null; $e=$null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:LPS_PARSE_PATH,[ref]$t,[ref]$e); if($e.Count){$e | ForEach-Object { Write-Error ($_.Message + " at line " + $_.Extent.StartLineNumber) }; exit 1}'
+ ],{encoding:'utf8',env:{...process.env,LPS_PARSE_PATH:runtimePsPath},windowsHide:true,timeout:15000});
+ if(shell==='pwsh.exe'&&parse.error?.code==='ENOENT')continue;
+ assert.ifError(parse.error);
+ assert.equal(parse.status,0,`${shell} runtime syntax error:\n${parse.stderr}`);
+}
 const env={O2_FLOW_KEY:'windows-e2e-lps-flow-key-at-least-32-bytes'};
 const actorId='aaaaaaaa-1111-4111-8111-111111111111';
 const sessionTok='W'.repeat(43);
@@ -69,6 +79,12 @@ const server=http.createServer(async(req,res)=>{
   const webReq=new Request(fullUrl,{method:req.method,headers,body:body.length?body:undefined});
   const webRes=await lpsRoute(webReq,env,db);
   const respBuf=Buffer.from(await webRes.arrayBuffer());
+  if(req.url==='/api/v1/lps'&&webRes.status===200){
+   const call=JSON.parse(body.toString('utf8'));
+   if(call.op==='task.enqueue'&&call.command_id==='real_echo'){
+    faultTask=JSON.parse(respBuf.toString('utf8')).output?.task_id;
+   }
+  }
   if(req.url==='/api/v1/lps/device/event'&&faultTask){
    const event=JSON.parse(body.toString('utf8'));
    if(event.task_id===faultTask&&event.status==='RUNNING')heartbeatFault=true;

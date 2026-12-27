@@ -392,6 +392,8 @@ try {
         $sessionId = 'lps_sess_' + ([Guid]::NewGuid().ToString('N'))
         $taskStartedIso = [DateTimeOffset]::UtcNow.ToString('o')
         $sw = [Diagnostics.Stopwatch]::StartNew()
+        $proc = $null
+        $spawned = $false
         try {
           $exePath = Resolve-SafeExecutable ([string]$task.executable)
           $psi = New-Object Diagnostics.ProcessStartInfo
@@ -418,6 +420,7 @@ try {
           $proc = New-Object Diagnostics.Process
           $proc.StartInfo = $psi
           if (-not $proc.Start()) { throw 'LPS_SPAWN_FAILED' }
+          $spawned = $true
           $stdoutTask = [ClusterLpsCapture]::Drain($proc.StandardOutput.BaseStream, $MaxOutputBytes)
           $stderrTask = [ClusterLpsCapture]::Drain($proc.StandardError.BaseStream, $MaxOutputBytes)
           $timeoutSec = if ($task.timeout_sec -and [int]$task.timeout_sec -ge 1) { [int]$task.timeout_sec } else { 300 }
@@ -430,12 +433,32 @@ try {
             StartedAtIso = $taskStartedIso
             Deadline = [DateTimeOffset]::UtcNow.AddSeconds($timeoutSec)
           }
+          # An unavailable RUNNING acknowledgement must not interrupt or
+          # misclassify a process that has already started and is tracked.
+          try {
+            $null = Invoke-LpsApi '/api/v1/lps/device/event' @{
+              task_id = [string]$task.task_id
+              session_id = $sessionId
+              started_at = $taskStartedIso
+              status = 'RUNNING'
+            } $DeviceToken
+          } catch { Write-Warning 'LPS_RUNNING_ACK_UNAVAILABLE' }
+          try { Save-State $DeviceId $currentStatus } catch { Write-Warning 'LPS_STATE_PERSIST_FAILED' }
+        } catch {
+          $errCode = if ($_.Exception.Message -match '^LPS_[A-Z0-9_]+$') { $_.Exception.Message } else { 'LPS_SPAWN_FAILED' }
+          if ($proc) {
+            if ($spawned) { Stop-ProcessTree $proc }
+            try { $proc.Dispose() } catch {}
+          }
+          # If the process began before capture/tracking failed, its side
+          # effects cannot be assumed absent. Record an unknown outcome.
+          $finalState = if ($spawned) { 'UNKNOWN_OUTCOME' } else { 'FAILED' }
           Save-TerminalReceipt ([string]$task.task_id) @{
             task_id = [string]$task.task_id
             session_id = $sessionId
             terminal_event_id = "term_$($task.task_id)_$sessionId"
             started_at = $taskStartedIso
-            status = 'FAILED'
+            status = $finalState
             exit_code = -1
             duration_ms = [int][Math]::Round($sw.Elapsed.TotalMilliseconds)
             error_code = $errCode
@@ -455,13 +478,14 @@ try {
 } catch {
   try {
     if (-not $DeviceId) {
-      Write-Utf8NoBom $ReadyPath (@{ error = $_.Exception.Message } | ConvertTo-Json -Depth 2 -Compress)
+      $startupCode = if ($_.Exception.Message -match '^LPS_[A-Z0-9_]+$') { $_.Exception.Message } else { 'LPS_RUNTIME_INITIALIZATION_FAILED' }
+      Write-Utf8NoBom $ReadyPath (@{ error = $startupCode } | ConvertTo-Json -Depth 2 -Compress)
     }
   } catch {}
   exit 10
 } finally {
   Stop-AllChildren
-  if (Test-Path -LiteralPath $ReadyPath) {
+  if ($DeviceId -and (Test-Path -LiteralPath $ReadyPath)) {
     Remove-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue
   }
   if ($DeviceId) {
