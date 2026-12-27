@@ -66,3 +66,26 @@ test('variable-height virtual range keeps visible rows and bounded mounting',asy
  }
  assert.deepEqual(virtualRange([10,20],{scroll:5,viewport:20}).prefix,[0,10,30]);
 });
+
+test('indexed virtual range reuses an immutable prefix across repeated viewport queries',async()=>{
+ const {createVirtualRangeIndex,virtualRange}=await import('../../modules/chat/loading.mjs');
+ const heights=Array.from({length:120},(_,i)=>i%9===0?720:40);
+ const index=createVirtualRangeIndex(heights);
+ const first=index.range({scroll:0,viewport:800});
+ for(const scroll of [0,1,40,720,2500,index.total-800,index.total,index.total+100]){
+  const option={scroll,viewport:800,min:20,max:40,overscan:8};
+  const result=index.range(option);
+  assert.deepEqual(result,virtualRange(heights,option));
+  assert.equal(result.prefix,first.prefix);
+  assert.equal(index.offset(result.start),result.top);
+  assert.equal(index.offset(result.end),result.total-result.bottom);
+ }
+ assert.ok(Object.isFrozen(first.prefix));
+ // A changed measurement belongs to a new snapshot, not an in-place stale prefix.
+ heights[0]=10;
+ const updated=createVirtualRangeIndex(heights);
+ assert.equal(updated.total,index.total-710);
+ assert.equal(updated.offset(1),10);
+ assert.equal(index.offset(1),720);
+ assert.deepEqual(updated.range({scroll:300,viewport:800}),virtualRange(heights,{scroll:300,viewport:800}));
+});

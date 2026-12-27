@@ -74,7 +74,7 @@ def main():
                 "name": {"zh": "示範面板", "en": "Demo Panel"},
                 "version": "1.0.0",
                 "description": {"zh": "獨立沙箱擴充", "en": "Sandboxed extension"},
-                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read", "ai.task.submit", "ai.document.select", "ai.document.search"],
+                "permissions": ["extension.self.info", "storage.local.write", "storage.local.read", "ai.task.submit", "ai.document.select", "ai.document.search", "ai.model.request"],
                 "capabilities": {
                     "sidebar": {"title": {"zh": "示範面板", "en": "Demo Panel"}, "icon": "layers", "entry": "index.html"},
                     "cli": [{"action": "hello", "handler": "cli.mjs", "description": "Hello CLI", "optional": ["name"]}],
@@ -86,6 +86,7 @@ def main():
 <h1 id="extTitle">Extension Sandbox Ready</h1>
 <pre id="out">IDLE</pre>
 <button id="btnTask" type="button">TASK</button>
+<button id="btnPureModel" type="button">PURE MODEL</button>
 <button id="btnDocuments" type="button">DOCUMENTS</button>
 <button id="btnSearchDocuments" type="button">SEARCH</button>
 <button id="btnSendDocuments" type="button">SEND</button>
@@ -105,6 +106,10 @@ const documentAction = (id, action) => {
     catch (e) { out.textContent = 'ERR:' + (e.code || e.message); }
   };
 };
+documentAction('btnPureModel', () => window.ClusterExtension.invoke('ai.model.request', {
+  providerId:'openai', modelId:'fixture-pure-model', apiKey:'sk-browser-fixture-once',
+  messages:[{role:'user',content:'Pure request text'}], maxOutputTokens:128,
+}));
 documentAction('btnDocuments', async () => {
   const result = await window.ClusterExtension.invoke('ai.document.select', {});
   documents = result.items;
@@ -383,9 +388,19 @@ document.getElementById('btnDomProbe').onclick = () => {
                 page.locator("#extPermSave").click()
 
                 task_requests = []
+                model_requests = []
 
                 def stub_chat(route):
                     body = route.request.post_data_json
+                    if body.get("op") == "model.request":
+                        model_requests.append(body)
+                        route.fulfill(status=200, json={"output":{
+                            "providerId":"openai", "modelId":"fixture-pure-model", "responseModelId":"fixture-pure-model",
+                            "text":"Pure model answer", "status":"completed", "finishReason":None,
+                            "usage":{"input_tokens":3,"output_tokens":2,"cached_tokens":None,"reasoning_tokens":None,
+                                     "total_tokens":5,"response_bytes":200,"exact":True,"consistent":True},
+                        }})
+                        return
                     if body.get("op") != "task.submit":
                         route.fallback()
                         return
@@ -459,6 +474,34 @@ document.getElementById('btnDomProbe').onclick = () => {
                 assert len(task_requests) == 2
                 assert task_requests[1]["messages"][-1]["content"].endswith(preview)
                 assert len(json.dumps(task_requests[1])) < 8192
+                # Pure-model mAPI uses the real sandbox bridge and existing consent
+                # modal. The one-shot fixture key is not rendered to the user.
+                group.locator("#extApiNav").click()
+                page.locator("#extApiSearch").fill("ai.model.request")
+                expect(page.locator("#extApiList .ext-entry")).to_have_count(1)
+                page.locator("#extApiList .ext-hex").first.click()
+                cards.nth(0).click()
+                cards.nth(2).click()
+                cards.nth(2).click()
+                expect(page.locator("#extPermHex")).to_have_text("02")
+                page.locator("#extPermSave").click()
+                mod_entry.click()
+                frame = page.locator("#extensionModuleWorkspace iframe").content_frame
+                frame.locator("#btnPureModel").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                expect(page.locator("#extDocumentPreview")).to_contain_text("Pure request text")
+                expect(page.locator("#extDocumentPreview")).not_to_contain_text("sk-browser-fixture-once")
+                page.locator("#extConsentDeny").click()
+                expect(frame.locator("#out")).to_contain_text("PERMISSION_DENIED")
+                assert not model_requests
+                frame.locator("#btnPureModel").click()
+                expect(page.locator("#extConsentDialog")).to_be_visible()
+                page.locator("#extConsentAllow").click()
+                expect(frame.locator("#out")).to_contain_text("Pure model answer")
+                assert len(model_requests) == 1 and len(task_requests) == 2
+                assert model_requests[0] == {"op":"model.request","actorId":sent["actorId"],
+                    "providerId":"openai","modelId":"fixture-pure-model","apiKey":"sk-browser-fixture-once",
+                    "messages":[{"role":"user","content":"Pure request text"}],"maxOutputTokens":128}
                 page.unroute("**/api/v1/chat", stub_chat)
 
                 # Cross-tab live policy revocation (Tab B sets storage.local.write to 00; Tab A fails without reload).

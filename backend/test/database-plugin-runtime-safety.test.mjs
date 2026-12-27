@@ -201,3 +201,14 @@ test('DB02 cron sweeps once with freshly registered retention value even when DB
  assert(logs.some(l=>l.event==='CHAT_DB02_SWEEP_RETENTION'&&l.retention==='maximum-safe'));
  assert(!JSON.stringify(logs).includes('private'));
 });
+
+test('minute cron only polls detached admissions when DB02 chat is enabled',async()=>{
+ const calls=[];
+ const plugin=()=>({chatAiStore:()=>({takeDispatches:async()=>{calls.push('queue');return [];}})});
+ const worker=makeWorker(()=>{throw Error('unexpected DB00 sweep');},undefined,plugin);
+ const event={cron:'* * * * *'};
+ await worker.scheduled(event,env());
+ assert.deepEqual(calls,[]);
+ await worker.scheduled(event,{...env(),CHAT_DB02_ENABLED:'1'});
+ assert.deepEqual(calls,['queue']);
+});

@@ -273,6 +273,10 @@ export function createExtensionManager({
    wpsList:async()=>({
     commands:[...UI_COMMANDS,...getExtensionCommands()].map(c=>({id:c.id,action:c.action,engine:c.engine})),
    }),
+   mountList:async(payload,ctx)=>{
+    if(typeof commandCoreHooks?.listMounts!=='function')throw extError('PROVIDER_UNAVAILABLE','Mount adapter unavailable');
+    return commandCoreHooks.listMounts(payload,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});
+   },
    wpsExecute:async({command},ctx)=>{
     if(typeof commandCoreHooks?.executeWps!=='function')throw extError('PROVIDER_UNAVAILABLE','WPS executor unavailable');
     return commandCoreHooks.executeWps(command,{

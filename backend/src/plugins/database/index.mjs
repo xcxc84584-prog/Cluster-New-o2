@@ -124,7 +124,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,expectedSchemaVersion.DB02]},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
@@ -244,6 +244,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         readTask:{name:'chat.read',tenant:false},
         readEvents:{name:'chat.events.read',tenant:false},
         readUsage:{name:'chat.usage',tenant:false},
+        takeDispatches:{name:'chat.dispatch.take',tenant:false},
         sweep:{name:'chat.sweep',tenant:false},
         recordProviderMetric:{name:'chat.metrics.record',tenant:false},
         listProviderMetrics:{name:'chat.metrics.list',tenant:false}
@@ -263,6 +264,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         readTask:(a,s)=>tracked(()=>port.readTask([stateInstance,a.actorId,a.taskId],joinedSignal(s))),
         readEvents:(a,s)=>tracked(()=>port.readEvents([stateInstance,a.actorId,a.taskId,String(a.afterSeq??0),a.limit??100],joinedSignal(s))),
         readUsage:(a,s)=>tracked(()=>port.readUsage([stateInstance,a.actorId],joinedSignal(s))),
+        takeDispatches:s=>tracked(()=>port.takeDispatches([stateInstance],joinedSignal(s))),
         sweep:(a={},s)=>tracked(()=>port.sweep([stateInstance,String(a.retentionMs??86400000)],joinedSignal(s))),
         recordProviderMetric:(a,s)=>tracked(()=>port.recordProviderMetric([stateInstance,a.serviceId,Boolean(a.ok),Math.round(Number(a.latencyMs)||0),a.status||'UNKNOWN'],joinedSignal(s))),
         listProviderMetrics:(s)=>tracked(()=>port.listProviderMetrics([stateInstance],joinedSignal(s)))

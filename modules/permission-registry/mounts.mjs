@@ -135,3 +135,36 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
   }
   return Object.freeze({mount,refresh,children,capability,requestWrite,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;live.clear();}});
 }
+
+
+// Module metadata listing: never pass a native handle outside the host, and
+// never prompt for QUERY or a stale native grant. The cursor is an ordering
+// boundary, not authority; all candidates are re-authorized on every page.
+export async function listAuthorizedMountMetadata({mounts,permissions,payload={},signal,isActive=()=>true}){
+ const check=()=>{if(signal?.aborted||!isActive())throw Object.assign(Error('CANCELLED'),{code:'CANCELLED'});};
+ const {cursor='',limit=20}=payload;
+ if(typeof cursor!=='string'||cursor.length>128||!Number.isInteger(limit)||limit<1||limit>50)
+  throw Object.assign(Error('INVALID_ARGUMENT'),{code:'INVALID_ARGUMENT'});
+ check();
+ const candidates=(await mounts.list()).filter(row=>typeof row.id==='string'&&row.id>cursor&&row.state==='granted')
+  .sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ const items=[];
+ for(const row of candidates){
+  check();
+  if((await permissions.get(row.id)).R!=='A')continue;
+  try{
+   const before=await mounts.capability(row.id);
+   if(await before.handle.queryPermission({mode:'read'})!=='granted')continue;
+   check();
+   // Compare revision again after asynchronous native permission lookup.
+   const current=await mounts.capability(row.id);
+   if(current.revision!==before.revision||(await permissions.get(row.id)).R!=='A')continue;
+  }catch(error){check();if(['MOUNT_LOST','NotFoundError','NotAllowedError','SecurityError'].includes(error?.code||error?.name)||error?.message==='MOUNT_LOST')continue;throw error;}
+  check();
+  items.push({id:row.id,name:row.name,kind:row.kind});
+  if(items.length>limit)break;
+ }
+ const hasMore=items.length>limit;
+ if(hasMore)items.pop();
+ return {items,nextCursor:hasMore?items.at(-1).id:null};
+}

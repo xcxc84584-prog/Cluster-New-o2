@@ -1,3 +1,4 @@
+import {validatePureModelRequest} from '../chat/pure-model-contract.mjs';
 import {OPERATIONS,encodeHex} from '../permission-registry/index.mjs';
 import {openExtensionStorage} from './storage.mjs';
 import {createApiRegistry,registerCoreExtensionApis} from './api-registry.mjs';
@@ -51,6 +52,7 @@ const I18N={
  uninstallDesc:['確定卸載「{name}」？預設會保留此模組的本地 IndexedDB 資料。','Uninstall "{name}"? Module local IndexedDB data is retained by default.','Désinstaller « {name} » ? Les données locales sont conservées par défaut.','「{name}」をアンインストールしますか？既定ではローカルデータは保持されます。','¿Desinstalar "{name}"? Los datos locales se conservan por defecto.','"{name}" अनइंस्टॉल करें? स्थानीय डेटा डिफ़ॉल्ट रूप से रखा जाएगा।'],
  deleteData:['同時刪除此模組的本地資料','Also delete this module’s local data','Supprimer aussi les données locales','このモジュールのローカルデータも削除','Eliminar también los datos locales','इस मॉड्यूल का स्थानीय डेटा भी हटाएँ'],
  consentTitle:['API 權限詢問','API Permission Prompt','Demande de permission API','API 権限の確認','Solicitud de permiso API','API अनुमति अनुरोध'],
+ pureModelConsentDesc:['模組「{mod}」要求使用自己的 OpenAI API Key 將下列文字送至選定模型（可能產生費用）。不會啟動 Agent 或工具。','Module "{mod}" requests sending the text below to its selected OpenAI model using its own API key (charges may apply). No Agent or tools run.','Le module « {mod} » souhaite envoyer le texte ci-dessous au modèle OpenAI sélectionné avec sa propre clé API (des frais peuvent s’appliquer). Aucun agent ni outil.','モジュール「{mod}」が自身のOpenAI APIキーで以下のテキストを選択モデルへ送信します（有料の場合があります）。Agentやツールは実行しません。','El módulo "{mod}" solicita enviar el texto al modelo OpenAI seleccionado con su propia clave API (puede generar cargos). No se ejecutarán agentes ni herramientas.','मॉड्यूल "{mod}" अपनी OpenAI API कुंजी से चुने गए मॉडल को नीचे का पाठ भेजना चाहता है (शुल्क लग सकता है)। कोई एजेंट या उपकरण नहीं चलेगा।'],
  consentDesc:['模組「{mod}」請求執行 {api}（操作：{op}）。','Module "{mod}" requests {api} (operation: {op}).','Le module « {mod} » demande {api} ({op}).','モジュール「{mod}」が {api}（{op}）を要求しています。','El módulo "{mod}" solicita {api} ({op}).','मॉड्यूल "{mod}" {api} ({op}) का अनुरोध करता है।'],
  contractHeading:['API 契約詳情','API contract details','Détails du contrat API','API 契約詳細','Detalles del contrato API','API अनुबंध विवरण'],
  provider:['供應者','Provider','Fournisseur','プロバイダ','Proveedor','प्रदाता'],
@@ -229,11 +231,19 @@ export async function mountExtensionPanel(host,{
 
  let consentResolver=null;
  const filesInput=q('extDocumentFiles'),previewBlock=q('extDocumentPreview'),allow=q('extConsentAllow');
- const askConsent=async({apiId,operation,moduleId,signal,accept,preview})=>{
+ const askConsent=async({apiId,operation,moduleId,signal,accept,preview,payload})=>{
   if(consentResolver||signal?.aborted)return false;
-  const mode=accept?'pick':preview?'cloud':null;
+  let mode=accept?'pick':preview?'cloud':null;
+  if(apiId==='ai.model.request'){
+   try{
+    const config=validatePureModelRequest(payload);
+    preview=JSON.stringify({provider:config.providerId,model:config.modelId,maxOutputTokens:config.maxOutputTokens,messages:config.messages},null,2);
+    config.apiKey=null;
+    mode='pure';
+   }catch{return false;}
+  }
   q('extConsentTitle').textContent=tr(mode==='pick'?'documentPickTitle':mode==='cloud'?'documentCloudTitle':'consentTitle');
-  q('extConsentDesc').textContent=tr(mode==='pick'?'documentPickDesc':mode==='cloud'?'documentCloudDesc':'consentDesc')
+  q('extConsentDesc').textContent=tr(mode==='pick'?'documentPickDesc':mode==='cloud'?'documentCloudDesc':mode==='pure'?'pureModelConsentDesc':'consentDesc')
    .replace('{mod}',moduleId||'?')
    .replace('{api}',apiId)
    .replace('{op}',operation);
@@ -241,7 +251,7 @@ export async function mountExtensionPanel(host,{
   filesInput.value='';
   filesInput.accept=accept||'';
   filesInput.setAttribute('aria-label',tr('documentPickTitle'));
-  previewBlock.hidden=mode!=='cloud';
+  previewBlock.hidden=mode!=='cloud'&&mode!=='pure';
   previewBlock.textContent=preview||'';
   q('extConsentDeny').textContent=tr('deny');
   allow.textContent=tr(mode==='cloud'?'documentCloudTitle':'allowOnce');

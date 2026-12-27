@@ -3,7 +3,7 @@ import {resolveCollabRoomProfile} from './core/ai-profile.mjs';
 // Composition boundary: only the UI gets mutation APIs; other modules get the bridge.
 import {createPermissionRegistry} from './permission-registry/index.mjs';
 import {openPermissionStorage} from './permission-registry/storage.mjs';
-import {createMountRegistry} from './permission-registry/mounts.mjs';
+import {createMountRegistry,listAuthorizedMountMetadata} from './permission-registry/mounts.mjs';
 import {resourceParts} from './permission-registry/resource-id.mjs';
 import {openMountStorage} from './permission-registry/mount-storage.mjs';
 import {mountPermissionPanel} from './permission-registry/panel.mjs';
@@ -270,6 +270,10 @@ export async function createPermissionWorkspace({account,language,collector,exec
     },
     executeChatWps(command,verifyRemote,onProgress,{signal,chatAgent,chatRuntime}={}){
      return requireCore().execute(command,{verifyRemote,onProgress,remoteBudgetMs:360000,userSignal:signal,chatAgent,chatRuntime});
+    },
+    listAuthorizedMounts(payload,{actorId:caller,moduleId,signal}={}){
+     if(closed||!moduleId||caller!==actorId)throw denied();
+     return listAuthorizedMountMetadata({mounts,permissions:registry,payload,signal,isActive:()=>!closed});
     },
     executeWps(command,{signal,moduleId,actorId:caller,operationId,permissionRevision}={}){
      if(moduleId&&caller!==actorId)throw denied();

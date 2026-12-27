@@ -15,7 +15,7 @@ html_handling = "none"
 not_found_handling = "none"
 
 [triggers]
-crons = ["*/5 * * * *"]
+crons = ["*/5 * * * *", "* * * * *"]
 
 # ChatTaskAgent is a SQLite-backed Durable Object. Runtime feature flags remain
 # operator-controlled; provisioning the binding alone does not enable background tasks.

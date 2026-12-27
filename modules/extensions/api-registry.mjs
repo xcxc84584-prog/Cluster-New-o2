@@ -1,3 +1,4 @@
+import {pureModelInputSchema,pureModelOutputSchema} from '../chat/pure-model-contract.mjs';
 import {OPERATIONS,normalizePolicy,encodeHex,decodeHex,encodePolicy} from '../permission-registry/index.mjs';
 import {EXTENSION_POLICY} from '../core/ai-main-core.mjs';
 
@@ -748,9 +749,17 @@ export function registerCoreExtensionApis(registry,adapters={}){
    inputSchema:{type:'object',properties:{noteId:{type:'string',maxLength:128}},additionalProperties:false},
   },
   {
-   id:'file.mount.list',version:'1.0.0',component:'File',operations:['R'],defaultPolicy:'00',reserved:true,
-   description:d('預留接口：查詢授權本地掛載根目錄','Reserved slot: list authorized local mounts','Emplacement réservé : lister les montages locaux','予約インターフェース：ローカルマウント一覧','Ranura reservada: listar montajes locales','आरक्षित इंटरफ़ेस: स्थानीय माउंट सूची'),
-   inputSchema:{type:'object',additionalProperties:false},
+   id:'file.mount.list',version:'1.1.0',component:'File',operations:['R'],defaultPolicy:'00',
+   description:d('分頁查詢已授權且可讀取的本地掛載根目錄','Page through authorized readable local mount roots','Lister par page les montages locaux autorisés','許可済みローカルマウントをページ単位で取得','Consultar montajes locales autorizados por página','अधिकृत स्थानीय माउंट पृष्ठों में पढ़ें'),
+   inputSchema:{type:'object',properties:{cursor:{type:'string',maxLength:128},limit:{type:'integer',minimum:1,maximum:50}},additionalProperties:false},
+   outputSchema:{type:'object',required:['items','nextCursor'],additionalProperties:false,properties:{
+    items:{type:'array',maxItems:50,items:{type:'object',required:['id','name','kind'],additionalProperties:false,properties:{id:{type:'string'},name:{type:'string'},kind:{type:'string',enum:['file','directory']}}}},
+    nextCursor:{type:['string','null']},
+   }},
+   handler:async(payload,ctx)=>{
+    if(!adapters.mountList)throw extError('PROVIDER_UNAVAILABLE','Mount adapter unavailable');
+    return adapters.mountList(payload,ctx);
+   },
   },
   // Internal-only management contracts (never invocable by extensions).
   {
@@ -946,6 +955,12 @@ export function registerChatAiExtensionApis(registry, adapters = {}) {
     inputSchema:{type:'object',required:['taskId'],properties:{taskId:idProp},additionalProperties:false},
     handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').taskResult(p,ctx);},
    },
+   ...(typeof adapters.aiService.requestModel==='function'?[{
+    id:'ai.model.request',version:'1.0.0',component:'AI',operations:['X'],defaultPolicy:'00',mutating:true,requiresConsent:true,
+    description:d('使用自帶一次性金鑰向 OpenAI 發出純文字模型請求（付費；不啟用 Agent 或工具）','Send a pure text model request using a one-shot OpenAI BYOK key (paid; no Agent or tools)','Envoyer une requête de modèle texte avec sa propre clé OpenAI à usage unique (payant, sans agent ni outils)','一度限りのOpenAI BYOKキーで純粋なテキストモデルを呼び出す（有料、Agent・ツールなし）','Solicitar un modelo de texto con clave propia OpenAI de un solo uso (de pago, sin agente ni herramientas)','एक बार उपयोग वाली अपनी OpenAI कुंजी से शुद्ध पाठ मॉडल अनुरोध (सशुल्क, एजेंट या उपकरण नहीं)'),
+    inputSchema:pureModelInputSchema,outputSchema:pureModelOutputSchema,
+    handler:async(p,ctx)=>{requireHostActor(ctx);return requireSvc('aiService').requestModel(p,ctx);},
+   }]:[]),
    {
     id:'ai.model.list',version:'1.0.0',component:'AI',operations:['R'],defaultPolicy:'00',
     description:d('列出可用 AI 模型（不含憑證）','List available AI models without credentials','Lister les modèles IA disponibles','利用可能なAIモデル一覧','Listar modelos IA disponibles','उपलब्ध AI मॉडल सूची'),

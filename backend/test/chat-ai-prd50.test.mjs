@@ -59,7 +59,7 @@ import {
   getEffectiveChatConfig,
   recordChatProviderObservation,
 } from '../src/plugins/chat-admin-registration.mjs';
-import { chatRoute } from '../src/plugins/chat-api.mjs';
+import { chatRoute, recoverQueuedChatTasks } from '../src/plugins/chat-api.mjs';
 import { CHAT_POLICY } from '../../modules/core/ai-profile.mjs';
 
 const uuid = () => crypto.randomUUID();
@@ -633,6 +633,70 @@ test('Extension AI mAPI submits through authenticated Chat route and reads scope
 });
 
 // --- S6 ---
+test('accepted task dispatch survives caller disconnect on submit, queued replay and resume', async () => {
+  const actorId = uuid(), roomId = uuid(), taskId = uuid(), requestId = uuid();
+  const db = {session: async () => ({id: actorId, kind: 'member'}), recordSystemEvent: async () => {}};
+  const env = {OPENAI_API_KEY: 'sk-fixture', CHAT_DB02_ENABLED: '1'};
+  const repo = makeMemoryDb02Repo();
+  const submit = {op: 'task.submit', taskId, roomId, requestId, model: 'web',
+    messages: [{role: 'user', content: 'hello'}], tools: false};
+  let dispatches = 0;
+  async function call(body) {
+    const client = new AbortController();
+    const req = new Request(makeChatReq('https://cluster.test', actorId,
+      '__Host-cluster-o2=' + 'A'.repeat(43), body), {signal: client.signal});
+    const retained = [];
+    const response = await chatRoute(req, env, db, {
+      chatRepository: repo,
+      waitUntil: promise => retained.push(promise),
+      runtimeController: {async dispatch(task, {signal}) {
+        dispatches++;
+        assert.equal(task.taskId, taskId);
+        assert.ok(retained.length);
+        client.abort();
+        signal.throwIfAborted();
+        return {runtimeId: 'fixture'};
+      }},
+    });
+    await Promise.all(retained);
+    return response;
+  }
+  assert.equal((await call(submit)).status, 202);
+  const replay = await call(submit);
+  assert.equal(replay.status, 202);
+  assert.equal((await replay.json()).output.reused, true);
+  const resume = {op: 'task.resume', roomId, taskId};
+  assert.equal((await call(resume)).status, 200);
+  assert.equal(repo._tasks.size, 1);
+  const row = repo._tasks.values().next().value;
+  for (const state of [null, 'SUBMITTED', 'UNKNOWN']) {
+    row.submissionState = state;
+    assert.equal((await call(resume)).status, 409);
+  }
+  assert.equal(dispatches, 3);
+});
+
+test('durably accepted task returns its identity when dispatch ACK is lost and same-key replay never creates a new task', async () => {
+  const actorId = uuid(), roomId = uuid(), taskId = uuid(), requestId = uuid();
+  const db = {session:async()=>({id:actorId,kind:'member'}),recordSystemEvent:async()=>{}};
+  const env = {OPENAI_API_KEY:'sk-fixture',CHAT_DB02_ENABLED:'1'};
+  const repo = makeMemoryDb02Repo();
+  const body = {op:'task.submit', taskId,roomId,requestId,model:'web',messages:[{role:'user',content:'hello'}],tools:false};
+  let wakeAttempts=0;
+  const call=(input)=>chatRoute(makeChatReq('https://cluster.test',actorId,'__Host-cluster-o2='+'A'.repeat(43),input),env,db,{
+    chatRepository:repo,runtimeController:{async dispatch(){wakeAttempts++;throw Object.assign(Error('ack lost'),{code:'RUNTIME_UNAVAILABLE'});}},
+  });
+  const initial=await call(body);assert.equal(initial.status,202);
+  const receipt=(await initial.json()).output;
+  assert.equal(receipt.taskId,taskId);assert.equal(receipt.roomId,roomId);assert.equal(receipt.dispatchState,'ACK_UNKNOWN');
+  assert.equal(receipt.runtimeId,null);assert.equal(receipt.status,'QUEUED');assert.equal(receipt.reused,false);
+  const replay=await call(body);assert.equal(replay.status,202);
+  const retried=(await replay.json()).output;assert.equal(retried.taskId,taskId);assert.equal(retried.reused,true);assert.equal(retried.dispatchState,'ACK_UNKNOWN');
+  assert.equal(repo._tasks.size,1);assert.equal(wakeAttempts,2);
+  const status=await call({op:'task.status',taskId,roomId});assert.equal(status.status,200);
+  assert.equal((await status.json()).output.state,'QUEUED');
+});
+
 test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detached subscriber disconnect, cursor replay, cancel, cross-actor 404', async () => {
   const origin = 'https://cluster.test';
   const actorA = { id: uuid(), name: 'A', kind: 'member' };
@@ -740,7 +804,7 @@ test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detach
 });
 
 // --- S3 REAL POSTGRESQL 16 ---
-test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
+test('S3 real PostgreSQL 16: DB02 v16 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
   { skip: !process.env.O2_TEST_PG_URL }, async () => {
     const origin = process.env.O2_TEST_PG_URL;
     const admin = new Client({ connectionString: origin });
@@ -768,7 +832,7 @@ test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 15);
+      assert.equal(Number(ver.rows[0].schema_version), 16);
 
       const ru = new URL(dbUrl);
       ru.username = role;
@@ -814,6 +878,73 @@ test('S3 real PostgreSQL 16: DB02 v15 migration, ACL 42501, 2-conn claim race, s
       const subDup = await repo1.submitTask({ actorId: actor, taskId: uuid(), roomId: room, idempotencyKey: idem, requestHash: hashA, snapshot: { model: 'gpt-4o-mini' }, ttlMs: 60000 });
       assert.equal(subDup.reused, true);
       await assert.rejects(() => repo1.submitTask({ actorId: actor, taskId: uuid(), roomId: room, idempotencyKey: idem, requestHash: hashB, snapshot: {}, ttlMs: 60000 }), { code: 'CHAT_IDEMPOTENCY_CONFLICT' });
+
+      // Simulate a worker dying immediately after durable detached admission.
+      const orphan = uuid();
+      await repo1.submitTask({actorId:actor,taskId:orphan,roomId:room,idempotencyKey:uuid(),
+        requestHash:hashA,snapshot:{authSessionHash:hashB,messages:[]},ttlMs:60000});
+      const dispatches = [];
+      const runtimeEnv = {CHAT_CLOUDFLARE_AGENT_ENABLED:'1',CHAT_TASK_AGENT:{
+        idFromName:name=>name,
+        get:name=>({fetch:async (_url, init)=>{
+          assert.equal(name,actor+':'+orphan);
+          const task = JSON.parse(init.body);
+          dispatches.push(task);
+          return Response.json({accepted:true,taskId:task.taskId});
+        }}),
+      }};
+      const recover = repo => recoverQueuedChatTasks(runtimeEnv,repo,async()=>({}));
+      await Promise.all([recover(repo1),recover(repo2)]);
+      assert.deepEqual(dispatches,[{actorId:actor,taskId:orphan,roomId:room}]);
+      // A lost wakeup becomes eligible again. Cancellation wins on later ticks.
+      await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET dispatch_retry_at=now() WHERE task_id=$1",[orphan]);
+      await recover(repo1);
+      assert.equal(dispatches.length,2);
+      await repo2.requestTaskCancellation(actor,orphan,room);
+      await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET dispatch_retry_at=now() WHERE task_id=$1",[orphan]);
+      await recover(repo1);
+      assert.equal(dispatches.length,2);
+
+      // A crash immediately after first claim must not strand a detached
+      // task forever. Never wake an active claimant, inline or paid round.
+      const claimedOrphan = uuid(), liveOwner=uuid();
+      await repo1.submitTask({actorId:actor,taskId:claimedOrphan,roomId:room,idempotencyKey:uuid(),
+        requestHash:hashA,snapshot:{authSessionHash:hashA,messages:[{role:'user',content:'fixture'}]},ttlMs:60000});
+      assert.equal((await repo1.claimTask({actorId:actor,taskId:claimedOrphan,ownerId:liveOwner,runtimeId:'cf',leaseMs:30000})).claimed,true);
+      assert.deepEqual(await repo2.takeDispatches(),[]);
+      await owner.query("UPDATE cluster_db_plugin.chat_ai_tasks SET lease_until=now()-interval '1 second' WHERE task_id=$1",[claimedOrphan]);
+      const recovered=await repo2.takeDispatches();
+      assert.deepEqual(recovered,[{actorId:actor,taskId:claimedOrphan,roomId:room}]);
+      const reclaim=await repo2.claimTask({actorId:actor,taskId:claimedOrphan,ownerId:uuid(),runtimeId:'cf',leaseMs:30000});
+      assert.equal(reclaim.claimed,true);
+      assert.equal(reclaim.leaseEpoch,'2');
+      assert.deepEqual(await repo1.takeDispatches(),[]);
+      await repo2.requestTaskCancellation(actor,claimedOrphan,room);
+
+      // Restart with only DB02 state, then deliver the recovered alarm twice.
+      const detachedActor = uuid(), detachedTask = uuid();
+      const agentStorage = makeMockSqliteStorage();
+      let modelCalls = 0;
+      const agent = new ChatTaskAgent(agentStorage,{OPENAI_API_KEY:'sk-fixture'},{
+        repository:repo2, authorizeTask:async()=>true,
+        modelProvider:{
+          countTokens:async()=>({ok:true,exact:true,inputTokens:4}),
+          generateStream:async()=>{
+            modelCalls++;
+            return new Response('data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":4,"output_tokens":2,"total_tokens":6}}}\n\n', {headers:{'Content-Type':'text/event-stream'}});
+          },
+        },
+      });
+      await repo1.submitTask({actorId:detachedActor,taskId:detachedTask,roomId:room,idempotencyKey:uuid(),
+        requestHash:hashB,snapshot:{authSessionHash:hashA,modelId:'fixture',isWeb:true,dailyQuota:10000,
+          messages:[{role:'user',content:'hello'}]},ttlMs:60000});
+      const binding = {idFromName:name=>name,get:()=>({fetch:(url,init)=>agent.fetch(new Request(url,init))})};
+      await recoverQueuedChatTasks({...runtimeEnv,CHAT_TASK_AGENT:binding},repo1,async()=>({}));
+      assert.ok(agentStorage.getAlarmAt());
+      assert.equal((await agent.alarm()).state,'COMPLETED');
+      await agent.onAlarm({actorId:detachedActor,taskId:detachedTask});
+      assert.equal(modelCalls,1);
+      assert.equal(await repo1.chatUsage(detachedActor),6);
 
       // 2-connection concurrent claim race: exactly ONE wins.
       const ownA = uuid(), ownB = uuid();
