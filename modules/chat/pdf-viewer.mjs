@@ -159,5 +159,5 @@ export function createPdfViewer({getBlob,getRange,download,indexStore,indexRepor
    }catch{if(seq===searchSeq&&!signal.aborted)e('count').textContent=t(9)}
   },250);
  };
- localize();return {open,close,setLanguage:localize,dispose(){close();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
+ localize();return {open,close,getDialog:()=>dialog,setLanguage:localize,dispose(){close();zoom.dispose();themeObserver.disconnect();dialog.remove()}};
 }

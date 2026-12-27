@@ -374,6 +374,8 @@ def test_standalone_v4(browser):
           const store=await openPermissionStorage();
           const registry=createPermissionRegistry({store,actorId:actor});
           const rows=[];
+          let full=false,revision=0,nativeWrite=false;
+          const {createApiRegistry,registerCoreExtensionApis}=await import('/assets/extensions/api-registry.mjs');
           for(const [name,bytes] of [
             ['mounted-preview.md','# Mounted preview'],
             ['mounted-preview.pdf',Uint8Array.from(atob(pdf), c=>c.charCodeAt(0))]
@@ -383,7 +385,8 @@ def test_standalone_v4(browser):
             await writer.write(bytes);
             await writer.close();
             await registry.set(name,{R:'A',W:'-',X:'-',D:'-'});
-            const handle={kind:'file',name,queryPermission:async()=> 'granted',
+            const handle={kind:'file',name,queryPermission:async({mode})=>mode==='readwrite'&&!nativeWrite?'denied':'granted',
+              createWritable:options=>file.createWritable(options),
               getFile:()=>file.getFile(),isSameEntry:async other=>other===handle};
             rows.push({id:name,actor,kind:'file',name,handle,handleRevision:'fixture',state:'granted'});
           }
@@ -396,6 +399,28 @@ def test_standalone_v4(browser):
           const host=document.createElement('section');
           document.body.append(host);
           await workspace.mountViews({host});
+          const api=createApiRegistry({getPermissionMode:()=>({enabled:full,revision}),authorize:async()=>true});
+          registerCoreExtensionApis(api,{viewer:(id,payload,ctx)=>workspace.viewer(id,payload,{
+            actorId:actor,moduleId:ctx.moduleId,sessionId:ctx.sessionId,signal:ctx.signal,
+            verify:ctx.revalidateAccess,fullPermission:ctx.fullPermission
+          })});
+          window.callMountedViewer=async(id,payload,moduleId='fixture.module')=>{
+            try{
+              return await api.dispatch(id,payload,{moduleId,sessionId:moduleId,grantedApis:[
+                'viewer.list','viewer.resolve','viewer.open','viewer.edit','viewer.close'
+              ]});
+            }catch(error){return {error:error.code}}
+          };
+          window.setMountedViewerWriteRule=async()=>{
+            const store=await openPermissionStorage();
+            const registry=createPermissionRegistry({store,actorId:actor});
+            await registry.set('mounted-preview.md',{R:'A',W:'A',X:'-',D:'-'});
+            registry.dispose();
+            store.close();
+          };
+          window.enableMountedViewerEdit=()=>api.setApiPolicy('viewer.edit','40');
+          window.setMountedViewerPermissions=(enabled,write)=>{full=enabled;nativeWrite=write;revision++;};
+          window.readMountedViewerFile=async()=> (await (await root.getFileHandle('mounted-preview.md')).getFile()).text();
           window.disposeMountViewer=async()=>{
             workspace.dispose();
             host.remove();
@@ -411,6 +436,46 @@ def test_standalone_v4(browser):
         page.get_by_role('button', name='mounted-preview.pdf', exact=True).click()
         expect(page.locator('dialog.pdfv')).to_be_visible()
         expect(page.locator('dialog.pdfv [data-p=total]')).to_contain_text('/ 2')
+        page.locator('dialog.pdfv [data-p=close]').click()
+        expect(page.locator('dialog.pdfv')).not_to_be_visible()
+        call = "([api,arg,module])=>window.callMountedViewer(api,arg,module)"
+        target = {'resourceId': 'mounted-preview.md'}
+        assert page.evaluate(call, ['viewer.resolve', {'name': 'file.bin', 'size': 3}]) == {'viewer': None}
+        assert page.evaluate(call, ['viewer.edit', target]) == {'error': 'PERMISSION_DENIED'}
+        page.evaluate('window.setMountedViewerPermissions(true,false)')
+        assert page.evaluate(call, ['viewer.edit', target]) == {'error': 'RWXD_DENIED'}
+        page.evaluate('window.setMountedViewerPermissions(true,true)')
+        opened = page.evaluate(call, ['viewer.edit', target])
+        assert opened.get('editable') is True, opened
+        session = {'sessionId': opened['sessionId']}
+        assert page.evaluate(call, ['viewer.close', session, 'other.module']) == {'error': 'VIEWER_SESSION_NOT_FOUND'}
+        editor_dialog = page.locator('dialog.codev:modal')
+        editor_content = editor_dialog.locator('.cm-content')
+        expect(editor_content).to_contain_text('Mounted preview')
+        editor_content.click()
+        page.keyboard.press('Control+End')
+        page.keyboard.insert_text(' updated')
+        assert page.evaluate(call, ['viewer.close', session]) == {'closed': False}
+        assert page.evaluate(call, ['viewer.close', session]) == {'closed': False}
+        editor_dialog.locator('#codev-keep').click()
+        editor_dialog.locator('#codev-save').click()
+        expect(editor_dialog.locator('#codev-status')).to_have_text('Saved')
+        assert page.evaluate('window.readMountedViewerFile()') == '# Mounted preview updated'
+        page.evaluate('window.setMountedViewerPermissions(false,true)')
+        editor_content.click()
+        page.keyboard.press('Control+End')
+        page.keyboard.insert_text(' blocked')
+        editor_dialog.locator('#codev-save').click()
+        expect(editor_dialog.locator('#codev-status')).to_contain_text('POLICY_CHANGED')
+        assert page.evaluate('window.readMountedViewerFile()') == '# Mounted preview updated'
+        editor_dialog.locator('#codev-close').click()
+        editor_dialog.locator('#codev-discard').click()
+        expect(editor_dialog).to_have_count(0)
+        page.evaluate('window.enableMountedViewerEdit()')
+        assert page.evaluate(call, ['viewer.edit', target]) == {'error': 'RWXD_DENIED'}
+        page.evaluate('window.setMountedViewerWriteRule()')
+        assert page.evaluate(call, ['viewer.edit', target]).get('editable') is True
+        expect(editor_dialog.locator('.cm-content')).to_contain_text('Mounted preview updated')
         page.evaluate('window.disposeMountViewer()')
         expect(page.locator('dialog.mdv')).to_have_count(0)
 

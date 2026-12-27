@@ -11,7 +11,7 @@ import {createPermissionBridge} from './permission-registry/bridge.mjs';
 import {createCommandCore} from './command-core/index.mjs';
 import {parseArtifactCommand} from './artifact/cli.mjs';
 import {isValidTextAttachment} from './artifact/text-engine.mjs';
-import {RENDER_POLICY} from './core/ai-main-core.mjs';
+import {RENDER_POLICY,CODE_EDITOR_POLICY} from './core/ai-main-core.mjs';
 import {createMindMapApi} from './mind-map-note/cli.mjs';
 import {createWps} from './wps/index.mjs';
 import {createWpsApproval,mountWpsPanel} from './wps/panel.mjs';
@@ -26,7 +26,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
  const actorId=JSON.stringify([account.kind||'google',account.id]);
  let store,memory,registry,mounts,bridge,panel,wps,lps,lpsStore,lpsGateway,lpsClient,core,agent,approval;
  let mountEditor=null,mountEditorPromise=null,viewLoading=null,viewEpoch=0,closed=false,currentLanguage=language;
- let mountPreview=null,mountPreviewAction=null;
+ let mountPreview=null,mountPreviewAction=null,moduleViewer=null,openingModuleViewer=false;
  const remoteArtifacts=new Map();
  const denied=()=>Object.assign(Error('SESSION_CLOSED'),{code:'SESSION_CLOSED'});
  const requireCore=()=>{
@@ -47,7 +47,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
  function unmountViews(){
   viewEpoch++;
   viewLoading=null;
-  mountPreviewAction?.abort();mountPreview?.dispose();mountPreview=null;
+  mountPreviewAction?.abort();mountPreview?.dispose();mountPreview=null;moduleViewer=null;
   mountEditor?.dispose();mountEditor=null;mountEditorPromise=null;
   wps?.dispose();wps=null;
   lps?.dispose();lps=null;
@@ -85,27 +85,13 @@ export async function createPermissionWorkspace({account,language,collector,exec
   if(!item||item.kind!=='file'||item.state!=='granted')return;
   const epoch=viewEpoch;
   const parts=resourceParts(item.id);
+  if(openingModuleViewer||document.querySelector('dialog:modal'))return;
   mountPreviewAction?.abort();mountPreview?.close();
   const action=mountPreviewAction=new AbortController();
   const alive=()=>!closed&&epoch===viewEpoch&&!action.signal.aborted;
   const {createMountedFileIoAdapter}=await import('/assets/code-editor/session.mjs');
   if(!alive())return;
-  const io=createMountedFileIoAdapter({
-   mountRootId:parts.root,
-   relativePath:parts.path,
-   resourceId:item.id,
-   mounts,
-   permissions:registry,
-   async approve({operation,resource}){
-    const action=operation==='R'?'file.read':'file.write';
-    const deadlineMs=requireCore().state().settings.timeoutSec*1000;
-    const decision=await authorize({
-     kind:'resource',onceOnly:true,actorId,operation,deadlineMs,
-     request:{action,command:'wps direct '+action.replace('.',' '),args:{resource}},
-    });
-    return alive()&&decision==='once';
-   },
-  });
+  const io=mountIo(createMountedFileIoAdapter,item.id,parts,alive);
   if(/\.(pdf|md|markdown)$/i.test(item.name)){
    await openMountedPreview(io,action,alive);return;
   }
@@ -117,6 +103,25 @@ export async function createPermissionWorkspace({account,language,collector,exec
    io,
    source:'mount',
    editable:true,
+  });
+ }
+ function mountIo(createMountedFileIoAdapter,resourceId,parts,alive,{fullPermission=false,verifyAuthority}={}){
+  return createMountedFileIoAdapter({
+   mountRootId:parts.root,
+   relativePath:parts.path,
+   resourceId,
+   mounts,
+   permissions:fullPermission?{get:async()=>({R:'A',W:'A',X:'A',D:'A'})}:registry,
+   verifyAuthority,
+   async approve({operation,resource}){
+    const action=operation==='R'?'file.read':'file.write';
+    const deadlineMs=requireCore().state().settings.timeoutSec*1000;
+    const decision=await authorize({
+     kind:'resource',onceOnly:true,actorId,operation,deadlineMs,
+     request:{action,command:'wps direct '+action.replace('.',' '),args:{resource}},
+    });
+    return alive()&&decision==='once';
+   },
   });
  }
  async function openMountedPreview(io,action,alive){
@@ -166,6 +171,88 @@ export async function createPermissionWorkspace({account,language,collector,exec
    mountPreview=createMarkdownViewer({renderMarkdown,download,language});
    mountPreview.open({file:source.file,text});
   }
+  return mountPreview;
+ }
+ async function viewer(api,payload,scope){
+  const {actorId:caller,moduleId,sessionId,signal,verify,fullPermission}=scope||{};
+  const error=code=>Object.assign(Error(code),{code});
+  if(closed||caller!==actorId||!moduleId||!sessionId||typeof verify!=='function')throw denied();
+  const {mountedViewerDescriptors,resolveBuiltinViewer}=await import('/assets/chat/viewer-service.mjs');
+  await verify();
+  if(api==='viewer.list')return {viewers:mountedViewerDescriptors};
+  const descriptor=id=>mountedViewerDescriptors.find(entry=>entry.id===id)??null;
+  if(api==='viewer.resolve')return {viewer:descriptor(resolveBuiltinViewer(payload,()=>false))};
+  if(api==='viewer.capabilities'){
+   const value=descriptor(payload.viewerId);
+   if(!value)throw error('VIEWER_UNAVAILABLE');
+   return value;
+  }
+  if(api==='viewer.close'){
+   const active=moduleViewer;
+   if(!active||active.id!==payload.sessionId||active.moduleId!==moduleId||active.sessionId!==sessionId)throw error('VIEWER_SESSION_NOT_FOUND');
+   const dialog=active.view.getDialog();
+   // Only the person in the trusted editor can confirm discarding a draft.
+   if(active.editable&&dialog.querySelector('#codev-confirm:not([hidden])'))return {closed:false};
+   active.view.close();
+   return {closed:!dialog.open};
+  }
+  if(api!=='viewer.open'&&api!=='viewer.edit')throw error('VIEWER_UNAVAILABLE');
+  if(openingModuleViewer||document.querySelector('dialog:modal'))throw error('VIEWER_BUSY');
+  openingModuleViewer=true;
+  mountPreviewAction?.abort();
+  const action=mountPreviewAction=new AbortController(),epoch=viewEpoch;
+  const alive=()=>!closed&&viewEpoch===epoch&&!action.signal.aborted&&!signal?.aborted;
+  const authority=async()=>{
+   if(!alive())throw denied();
+   await verify();
+   if(!alive())throw denied();
+  };
+  let view;
+  try{
+   const {resourceId}=payload,parts=resourceParts(resourceId);
+   const root=(await mounts.list()).find(row=>row.id===parts.root&&row.state==='granted');
+   if(!root)throw error('MOUNT_UNAVAILABLE');
+   const name=parts.path.at(-1)??root.name;
+   const {createMountedFileIoAdapter}=await import('/assets/code-editor/session.mjs');
+   const basePermissions=fullPermission?null:registry;
+   const io=mountIo(createMountedFileIoAdapter,resourceId,parts,alive,{fullPermission,verifyAuthority:async()=>{
+    await authority();
+    if(basePermissions&&(await basePermissions.get(resourceId)).R==='-')throw error('RWXD_DENIED');
+   }});
+   const editable=api==='viewer.edit';
+   const access=await io.checkAccess({requireNativeWrite:editable});
+   if(!access.canRead||editable&&!access.canWrite)throw error('RWXD_DENIED');
+   const stat=await io.stat({signal});
+   const file={name:stat.name||name,size:stat.size,type:stat.type};
+   const viewerId=resolveBuiltinViewer(file,()=>false);
+   if(!viewerId||editable&&(viewerId==='pdf'||file.size>CODE_EDITOR_POLICY.maxEditableBytes))throw error('VIEWER_FORMAT_UNSUPPORTED');
+   await authority();
+   if(document.querySelector('dialog:modal'))throw error('VIEWER_BUSY');
+   if(!editable&&viewerId!=='text'){
+    view=await openMountedPreview(io,action,alive);
+   }else{
+    view=await getMountEditor();
+    await authority();
+    if(document.querySelector('dialog:modal'))throw error('VIEWER_BUSY');
+    // The adapter already inspected this file. Keep its original mount/entry
+    // binding and avoid repeating CodeEditor's preliminary metadata read.
+    const {stat:_stat,...boundIo}=io;
+    const opened=await view.open({file,io:boundIo,source:'mount',editable,allowMarkdown:true,signal});
+    if(!opened||!view.getDialog().open||editable&&view.getSessionState()?.readonly!==false)throw error('VIEWER_OPEN_FAILED');
+   }
+   await authority();
+   if(!view?.getDialog().open)throw error('VIEWER_OPEN_FAILED');
+   const lease={id:crypto.randomUUID(),moduleId,sessionId,view,editable};
+   moduleViewer=lease;
+   view.getDialog().addEventListener('close',()=>{
+    if(moduleViewer===lease&&!view.getDialog().open){moduleViewer=null;action.abort();}
+   },{once:true});
+   return {sessionId:lease.id,viewerId,editable};
+  }catch(err){
+   action.abort();
+   view?.close();
+   throw err;
+  }finally{openingModuleViewer=false;}
  }
  try{
    store=await openPermissions();memory=await openMounts();onProgress();
@@ -310,7 +397,7 @@ export async function createPermissionWorkspace({account,language,collector,exec
     return job;
    }
    return Object.freeze({
-    api:bridge.invoke,mountViews,unmountViews,startAgent,dispose,
+    api:bridge.invoke,mountViews,unmountViews,startAgent,dispose,viewer,
     authorizePlugin(context,verify){
      if(context.source!=='chat')throw denied();
      return requireCore().authorizePlugin(context,{verify,signal:context.signal});

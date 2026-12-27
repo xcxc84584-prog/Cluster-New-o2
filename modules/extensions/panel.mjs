@@ -242,6 +242,10 @@ export async function mountExtensionPanel(host,{
     mode='pure';
    }catch{return false;}
   }
+  if(apiId==='viewer.open'||apiId==='viewer.edit'){
+   if(typeof payload?.resourceId!=='string'||payload.resourceId.length>1024)return false;
+   mode='viewer';preview=payload.resourceId;
+  }
   q('extConsentTitle').textContent=tr(mode==='pick'?'documentPickTitle':mode==='cloud'?'documentCloudTitle':'consentTitle');
   q('extConsentDesc').textContent=tr(mode==='pick'?'documentPickDesc':mode==='cloud'?'documentCloudDesc':mode==='pure'?'pureModelConsentDesc':'consentDesc')
    .replace('{mod}',moduleId||'?')
@@ -251,7 +255,7 @@ export async function mountExtensionPanel(host,{
   filesInput.value='';
   filesInput.accept=accept||'';
   filesInput.setAttribute('aria-label',tr('documentPickTitle'));
-  previewBlock.hidden=mode!=='cloud'&&mode!=='pure';
+  previewBlock.hidden=mode!=='cloud'&&mode!=='pure'&&mode!=='viewer';
   previewBlock.textContent=preview||'';
   q('extConsentDeny').textContent=tr('deny');
   allow.textContent=tr(mode==='cloud'?'documentCloudTitle':'allowOnce');

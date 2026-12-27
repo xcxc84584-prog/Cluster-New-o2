@@ -273,6 +273,13 @@ export function createExtensionManager({
    wpsList:async()=>({
     commands:[...UI_COMMANDS,...getExtensionCommands()].map(c=>({id:c.id,action:c.action,engine:c.engine})),
    }),
+   viewer:async(api,payload,ctx)=>{
+    if(!ctx.moduleId||typeof commandCoreHooks?.viewer!=='function')throw extError('PROVIDER_UNAVAILABLE','Viewer host unavailable');
+    return commandCoreHooks.viewer(api,payload,{
+     actorId,moduleId:ctx.moduleId,sessionId:ctx.sessionId,signal:ctx.signal,
+     verify:ctx.revalidateAccess,fullPermission:ctx.fullPermission===true,
+    });
+   },
    mountList:async(payload,ctx)=>{
     if(typeof commandCoreHooks?.listMounts!=='function')throw extError('PROVIDER_UNAVAILABLE','Mount adapter unavailable');
     return commandCoreHooks.listMounts(payload,{actorId,moduleId:ctx.moduleId,signal:ctx.signal});

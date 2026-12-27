@@ -853,3 +853,35 @@ test('full permission overrides ordinary granted module policies, never grants A
  await assert.rejects(()=>registry.dispatch('storage.local.read',{key:'x'},ctx),{code:'PERMISSION_DENIED'});
  assert.equal(reads,1);
 });
+
+test('Viewer APIs use distinct read/edit grants and preserve consent in full-permission mode',async()=>{
+ let full=false,revision=1,approved=true,consents=0,saves=0,verifyEdit;
+ const registry=createApiRegistry({
+  getPermissionMode:()=>({enabled:full,revision}),
+  authorize:async()=>{consents++;return approved;},
+ });
+ registerCoreExtensionApis(registry,{viewer:async(api,{resourceId},ctx)=>{
+  assert.equal(api,'viewer.edit');
+  assert.equal(resourceId,'folder');
+  assert.equal(ctx.fullPermission,full);
+  verifyEdit=ctx.revalidateAccess;
+  saves++;
+  return {sessionId:'fixture',viewerId:'text',editable:true};
+ }});
+ const scope={moduleId:'fixture.viewer',grantedApis:['viewer.open','viewer.edit']};
+ const edit=()=>registry.dispatch('viewer.edit',{resourceId:'folder'},scope);
+ await assert.rejects(edit,{code:'PERMISSION_DENIED'});
+ full=true;revision++;
+ await assert.rejects(registry.dispatch('viewer.edit',{resourceId:'folder'},{...scope,grantedApis:['viewer.open']}),{code:'MODULE_PERMISSION_NOT_GRANTED'});
+ approved=false;
+ await assert.rejects(edit,{code:'PERMISSION_DENIED'});
+ approved=true;
+ assert.deepEqual(await edit(),{sessionId:'fixture',viewerId:'text',editable:true});
+ await verifyEdit();
+ full=false;revision++;
+ await assert.rejects(verifyEdit(),{code:'POLICY_CHANGED'});
+ await registry.setApiPolicy('viewer.edit','40');
+ assert.equal((await edit()).editable,true);
+ assert.equal(saves,2);
+ assert.equal(consents,3);
+});

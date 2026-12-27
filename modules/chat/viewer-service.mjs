@@ -1,6 +1,14 @@
 import {isMarkdownFile,isTextFile} from './artifact-host.mjs';
 import {isPdfFile} from './pdf-viewer.mjs';
 
+// Extension catalogue describes the mounted-file host. Edit support is a
+// format capability. File rights and current native access are checked on open.
+export const mountedViewerDescriptors=Object.freeze([
+ Object.freeze({id:'pdf',editable:false}),
+ Object.freeze({id:'markdown',editable:true}),
+ Object.freeze({id:'text',editable:true}),
+]);
+
 export function resolveBuiltinViewer(file, imageAvailable) {
  if (!file) return null;
  if (isPdfFile(file)) return 'pdf';

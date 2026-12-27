@@ -515,6 +515,7 @@ export function createMountedFileIoAdapter({
  streamTransfer=null,
  directLimitBytes=TRANSFER_POLICY.threshold,
  downloadFile=null,
+ verifyAuthority=async()=>{},
 }){
  if(!mounts||typeof mounts.capability!=='function'||!permissions||typeof permissions.get!=='function'||!mountRootId){
   throw new TypeError('MOUNT_IO_INVALID');
@@ -529,6 +530,7 @@ export function createMountedFileIoAdapter({
  const stampOf=f=>`${f.size}:${f.lastModified}`;
 
  async function checkRwxda(operation){
+  await verifyAuthority();
   const policy=await permissions.get(fullResourceId);
   const bit=({R:'10000',W:'01000',X:'00100',D:'00010'})[operation];
   const mode=policy?.[operation]??'-';
@@ -590,6 +592,7 @@ export function createMountedFileIoAdapter({
    const verify=async requestSignal=>{
     signal?.throwIfAborted();
     requestSignal?.throwIfAborted();
+    await verifyAuthority();
     const {R}=await permissions.get(fullResourceId);
     if(R!==policy.R)throw Error('RWXD_DENIED');
     const current=await resolveEntry();
@@ -621,14 +624,16 @@ export function createMountedFileIoAdapter({
     },
    });
   },
-  async checkAccess(){
+  async checkAccess({requireNativeWrite=false}={}){
    try{
+    await verifyAuthority();
     const readP=await permissions.get(fullResourceId);
     const canRead=readP?.R==='A'||readP?.R==='Q';
-    const canWrite=readP?.W==='A'||readP?.W==='Q';
+    const wantsWrite=readP?.W==='A'||readP?.W==='Q';
     const cap=await mounts.capability(mountRootId);
     const nativeRead=typeof cap.handle.queryPermission==='function'&&await cap.handle.queryPermission({mode:'read'})==='granted';
     if(!canRead||!nativeRead)return {canRead:false,canWrite:false,reason:'PERMISSION_REVOKED'};
+    const canWrite=wantsWrite&&(!requireNativeWrite||await cap.handle.queryPermission({mode:'readwrite'})==='granted');
     return {canRead:true,canWrite,reason:canWrite?null:'RWXD_READ_ONLY'};
    }catch{
     return {canRead:false,canWrite:false,reason:'MOUNT_LOST'};
@@ -668,12 +673,24 @@ export function createMountedFileIoAdapter({
   },
   async save({file,bytes,sha256,signal,operationId}){
    signal?.throwIfAborted?.();
-   const {cap,handle}=await verifyAccess('W');
+   const {cap,handle,policy}=await verifyAccess('W');
+   const verifyWrite=async()=>{
+    signal?.throwIfAborted();
+    await verifyAuthority();
+    const current=await permissions.get(fullResourceId);
+    if(current?.W!==policy.W)throw createLocatedError('RWXD_DENIED','modules/code-editor/session.mjs:mountSave','Mounted write permission changed');
+    const entry=await resolveEntry();
+    if(entry.cap.revision!==cap.revision||entry.cap.handle!==cap.handle||!await handle.isSameEntry(entry.handle))
+     throw createLocatedError('MOUNT_CHANGED','modules/code-editor/session.mjs:mountSave','Mount changed before save');
+    if(await cap.handle.queryPermission({mode:'readwrite'})!=='granted')
+     throw createLocatedError('BROWSER_PERMISSION_REQUIRED','modules/code-editor/session.mjs:mountSave','Browser write permission revoked');
+    signal?.throwIfAborted();
+   };
    if(boundHandle&&typeof handle.isSameEntry==='function'&&!await handle.isSameEntry(boundHandle)){
     throw createLocatedError('CONFLICT','modules/code-editor/session.mjs:mountSave','Mounted file identity changed before write');
    }
    const current=await handle.getFile();
-   const currentSha=await scan(current,{verify:async()=>{signal?.throwIfAborted?.();await checkRwxda('W');}});
+   const currentSha=await scan(current,{verify:verifyWrite});
    if(lastSha256!==null&&currentSha!==lastSha256){
     throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:mountSave','Mounted file was modified externally','Reload the latest file or copy your draft before retrying.');
    }
@@ -683,7 +700,7 @@ export function createMountedFileIoAdapter({
     if(typeof streamTransfer!=='function'){
      throw createLocatedError('STREAM_NOT_CONFIGURED','modules/code-editor/session.mjs:mountSave','Stream transfer adapter required for large write');
     }
-    const res=await streamTransfer({handle,bytes,sha256,baseVersion:currentSha,operationId,signal,verify:async()=>{signal?.throwIfAborted?.();await verifyAccess('W');}});
+    const res=await streamTransfer({handle,bytes,sha256,baseVersion:currentSha,operationId,signal,verify:verifyWrite});
     lastSha256=sha256;
     boundHandle=handle;
     boundRoot=cap.handle;
@@ -700,8 +717,11 @@ export function createMountedFileIoAdapter({
     await readMountedSnapshot({
      handle,
      resolve:resolveHandleOnly,
-     verify:async()=>{signal?.throwIfAborted?.();await verifyAccess('W');},
-     compare:async snap=>{if(stampOf(snap)!==before)throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:mountSave','Mounted file changed during write');},
+     verify:verifyWrite,
+     compare:async snap=>{
+      if(stampOf(snap)!==before||await scan(snap,{verify:verifyWrite})!==currentSha)
+       throw createLocatedError('STREAM_VERSION_CONFLICT','modules/code-editor/session.mjs:mountSave','Mounted file changed during write');
+     },
     });
     // Non-atomic boundary between write() and close() in File System Access API.
     try{await writer.close();closed=true;}

@@ -333,6 +333,7 @@ export function createMarkdownViewer({renderMarkdown,download,save,language='en'
   },
   setLanguage,
   close:requestClose,
+  getDialog:()=>dialog,
   dispose(){disposed=true;zoom.dispose();resize.disconnect();palette.disconnect();mathLayout.dispose();watchPosition(false);clearTimeout(timer);if(dialog.open)dialog.close();dialog.remove();},
  };
 }
