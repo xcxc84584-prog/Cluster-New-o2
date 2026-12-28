@@ -163,7 +163,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,17,18,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,17,18,19,expectedSchemaVersion.DB02]},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');

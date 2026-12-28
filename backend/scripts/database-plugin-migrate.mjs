@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql','005-candidate-data-identity.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql','015-chat-ai-fence-and-terminal.sql','016-chat-dispatch-recovery.sql','017-three-pool-recovery.sql','018-admin-system.sql','019-db02-sharding-authority.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql','015-chat-ai-fence-and-terminal.sql','016-chat-dispatch-recovery.sql','017-three-pool-recovery.sql','018-admin-system.sql','019-db02-sharding-authority.sql','020-official-model-rates-seed.sql'],
  DB03:['001-common.sql','002-sync-journal.sql','003-candidate-journal-identity.sql','004-backup-store.sql','005-backup-overview.sql']
 });
 const runtimeRoutines=[

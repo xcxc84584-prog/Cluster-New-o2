@@ -449,14 +449,16 @@ function mountAdminSystem(root,{request,language}){
  }
  async function saveRates(rates,aid=crypto.randomUUID()){await call('rates-write',{actionId:aid,revision:prices.revision,document:{currency:'USD',unit_tokens:1000000,rates}});}
  function editRate(index){
-  const current=prices.rates[index]||{},model=input('text',current.model),a=input('number',current.input),b=input('number',current.output),c=input('number',current.cached_input);
-  for(const x of [a,b,c]){x.min='0';x.step='any';}
-  c.placeholder=t('unset');
+  const current=prices.rates[index]||{},model=input('text',current.model),a=input('number',current.input),b=input('number',current.output),c=input('number',current.cached_input),cw=input('number',current.cache_write);
+  for(const x of [a,b,c,cw]){x.min='0';x.step='any';}
+  c.placeholder=t('unset');cw.placeholder=t('unset');
   const pair=el('div','system-rate-pair');pair.append(field('input',a),field('output',b));
+  const cpair=el('div','system-rate-pair');cpair.append(field('cache',c),field('Cache write',cw));
   const aid=crypto.randomUUID();
   const remove=index<0?null:button('remove',()=>modal(t('remove'),[el('p','',current.model)],()=>saveRates(prices.rates.filter((_,i)=>i!==index))));
-  modal(t(index<0?'addRate':'editRate'),[field('Model ID',model),el('small','catalog-muted','USD / million tokens'),pair,field('cache',c)],async()=>{
-   const rates=prices.rates.slice(),row={model:model.value.trim(),input:a.value,output:b.value,cached_input:c.value||null};
+  modal(t(index<0?'addRate':'editRate'),[field('Model ID',model),el('small','catalog-muted','USD / million tokens'),pair,cpair],async()=>{
+   const rates=prices.rates.slice();
+   const row={...current,model:model.value.trim(),input:a.value,output:b.value,cached_input:c.value||null,...(cw.value?{cache_write:cw.value}:current.cache_write!==undefined?{cache_write:null}:{})};
    if(index<0)rates.push(row);else rates[index]=row;await saveRates(rates,aid);
   },remove);
  }
@@ -487,15 +489,21 @@ function mountAdminSystem(root,{request,language}){
     for(const [key,op] of [['resetQuota','reset'],['grant','adjust']]){
      if(!matches(t(key)))continue;const row=el('button','catalog-row system-action');row.append(icon(null,key),el('span','',t(key)),el('span','','›'));row.onclick=()=>operation(op);section.append(row);
     }
-    if(matches(t('rates'))||prices.rates.some(r=>matches(r.model))){
+    if(matches(t('rates'))||prices.rates.some(r=>matches([r.model,r.provider].join(' ')))){
      const row=el('button','catalog-row system-action');row.append(icon(null,'parameter'),el('span','',t('rates')),el('span','',expanded?'⌃':'⌄'));row.setAttribute('aria-expanded',String(expanded));row.onclick=()=>{expanded=!expanded;renderList();};section.append(row);
      if(expanded){
-      const detail=el('div','catalog-detail'),tools=el('div','system-rate-tools'),unit=el('small','catalog-muted','USD / million tokens');
+      const detail=el('div','catalog-detail'),tools=el('div','system-rate-tools'),unit=el('small','catalog-muted','USD / million tokens'+(prices.seedVersion?' · '+prices.seedVersion:''));
       tools.append(unit,button('addRate',()=>editRate(-1),true),button('download',exportRates,true),button('upload',importRates,true));detail.append(tools);
       for(const [i,r] of prices.rates.entries()){
-       if(query&&!matches(r.model)&&!matches(t('rates')))continue;
-       const record=el('button','catalog-row system-rate-record'),h=el('div','system-rate-tools'),name=el('strong','',r.model);name.title=r.model;h.append(name,icon(null,'editRate'));
+       if(query&&!matches([r.model,r.provider].join(' '))&&!matches(t('rates')))continue;
+       const record=el('button','catalog-row system-rate-record'),h=el('div','system-rate-tools'),name=el('strong','',r.model);name.title=r.model;
+       h.append(name);
+       if(r.provider)h.append(el('small','catalog-muted',r.provider));
+       if(r.long_context)h.append(el('small','catalog-muted','>'+(r.long_context.threshold_tokens/1000)+'k'));
+       if(r.source)h.append(el('small','catalog-muted',r.source.startsWith('http')?'official':r.source));
+       h.append(icon(null,'editRate'));
        const values=el('div','catalog-metrics');for(const [key,val] of [['input',r.input],['output',r.output],['cache',r.cached_input]]){const item=el('span');item.append(el('small','catalog-muted',t(key)),el('strong','',val??'—'));values.append(item);}
+       if(r.cache_write!=null){const item=el('span');item.append(el('small','catalog-muted','CW'),el('strong','',r.cache_write));values.append(item);}
        record.append(h,values);record.onclick=()=>editRate(i);detail.append(record);
       }if(!prices.rates.length)detail.append(el('p','catalog-muted',t('empty')));section.append(detail);
      }
