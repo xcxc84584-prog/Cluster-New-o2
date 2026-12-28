@@ -173,3 +173,30 @@ export function neonChatAiAdapter(connectionString, createClient = neon) {
     listProviderMetrics:(params,signal)=>run('listProviderMetrics',params,signal)
   });
 }
+
+const DB02_SHARD_SQL=Object.freeze({
+  topologySnapshot:'SELECT cluster_db_plugin.db02_topology_snapshot($1::uuid) AS value',
+  nodeUpsert:'SELECT cluster_db_plugin.db02_node_upsert($1::uuid,$2::jsonb) AS value',
+  setLocalAuthority:'SELECT cluster_db_plugin.db02_shard_set_local_authority($1::uuid,$2::integer,$3::bigint,$4::boolean,$5::boolean,$6::text) AS value',
+  exportSnapshot:'SELECT cluster_db_plugin.db02_shard_export_snapshot($1::uuid,$2::integer,$3::uuid,$4::integer) AS value',
+  applySnapshot:'SELECT cluster_db_plugin.db02_shard_apply_snapshot($1::uuid,$2::integer,$3::bigint,$4::jsonb) AS value',
+  readOutbox:'SELECT cluster_db_plugin.db02_shard_read_outbox($1::uuid,$2::integer,$3::bigint,$4::integer) AS value',
+  applyOutbox:'SELECT cluster_db_plugin.db02_shard_apply_outbox($1::uuid,$2::integer,$3::bigint,$4::jsonb) AS value',
+  verifyDigest:'SELECT cluster_db_plugin.db02_shard_verify_digest($1::uuid,$2::integer) AS value',
+  cleanupShard:'SELECT cluster_db_plugin.db02_shard_cleanup($1::uuid,$2::integer,$3::bigint) AS value',
+  migrationUpsert:'SELECT cluster_db_plugin.db02_migration_upsert($1::uuid,$2::jsonb) AS value',
+  batchJobRecord:'SELECT cluster_db_plugin.db02_batch_job_record($1::uuid,$2::jsonb) AS value',
+  batchJobList:'SELECT cluster_db_plugin.db02_batch_job_list($1::uuid,$2::integer) AS value',
+  recordBill:'SELECT cluster_db_plugin.chat_usage_bill_record($1::uuid,$2::uuid,$3::jsonb) AS value',
+  listBills:'SELECT cluster_db_plugin.chat_usage_bill_list($1::uuid,$2::uuid,$3::timestamptz,$4::timestamptz,$5::integer) AS value',
+});
+
+// Narrow parameterized SQL adapter for DB02 v19 virtual shards, migration, batch jobs, and bills.
+export function neonDb02ShardAdapter(connectionString, createClient = neon) {
+  const run=async(key,params,signal)=>{
+    const rows=await createClient(connectionString).query(DB02_SHARD_SQL[key],params,{fetchOptions:{signal}});
+    if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
+    return rows[0].value;
+  };
+  return Object.freeze(Object.fromEntries(Object.keys(DB02_SHARD_SQL).map(k=>[k,(params,signal)=>run(k,params,signal)])));
+}

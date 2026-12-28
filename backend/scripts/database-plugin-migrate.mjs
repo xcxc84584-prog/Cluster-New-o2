@@ -9,7 +9,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROLE=/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/;
 const files=Object.freeze({
  DB01:['001-common.sql','002-authority.sql','003-data-plane.sql','004-sync-source.sql','005-candidate-data-identity.sql'],
- DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql','015-chat-ai-fence-and-terminal.sql','016-chat-dispatch-recovery.sql','017-three-pool-recovery.sql','018-admin-system.sql'],
+ DB02:['001-common.sql','002-authority.sql','003-registry.sql','004-scheduler.sql','005-scheduler-safety.sql','006-state-authority.sql','007-sync.sql','008-node-registry.sql','009-node-lifecycle.sql','010-virtual-shards.sql','011-backup-schema-compat.sql','012-backup-overview-compat.sql','013-admin-parameters.sql','014-chat-ai-authority.sql','015-chat-ai-fence-and-terminal.sql','016-chat-dispatch-recovery.sql','017-three-pool-recovery.sql','018-admin-system.sql','019-db02-sharding-authority.sql'],
  DB03:['001-common.sql','002-sync-journal.sql','003-candidate-journal-identity.sql','004-backup-store.sql','005-backup-overview.sql']
 });
 const runtimeRoutines=[
@@ -89,7 +89,24 @@ const chatAiRoutines=[
  'chat_provider_metrics_record(uuid,text,boolean,integer,text)',
  'chat_provider_metrics_list(uuid)'
 ];
-const runtimeFor=cluster=>cluster==='DB03'?[...runtimeRoutines.slice(0,1),...syncTargetRoutines,'backup_overview(uuid)']:cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines,...syncSourceRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines,...syncSourceRoutines,...syncTargetRoutines,...chatAiRoutines,'resource_route(uuid,uuid)','admin_parameters_read(uuid)','admin_parameters_write(uuid,bigint,jsonb)'];
+const db02ShardingRoutines=[
+ 'db02_shard_for_actor(uuid,integer)',
+ 'db02_topology_snapshot(uuid)',
+ 'db02_node_upsert(uuid,jsonb)',
+ 'db02_shard_set_local_authority(uuid,integer,bigint,boolean,boolean,text)',
+ 'db02_shard_export_snapshot(uuid,integer,uuid,integer)',
+ 'db02_shard_apply_snapshot(uuid,integer,bigint,jsonb)',
+ 'db02_shard_read_outbox(uuid,integer,bigint,integer)',
+ 'db02_shard_apply_outbox(uuid,integer,bigint,jsonb)',
+ 'db02_shard_verify_digest(uuid,integer)',
+ 'db02_shard_cleanup(uuid,integer,bigint)',
+ 'db02_migration_upsert(uuid,jsonb)',
+ 'db02_batch_job_record(uuid,jsonb)',
+ 'db02_batch_job_list(uuid,integer)',
+ 'chat_usage_bill_record(uuid,uuid,jsonb)',
+ 'chat_usage_bill_list(uuid,uuid,timestamp with time zone,timestamp with time zone,integer)'
+];
+const runtimeFor=cluster=>cluster==='DB03'?[...runtimeRoutines.slice(0,1),...syncTargetRoutines,'backup_overview(uuid)']:cluster==='DB01'?[...runtimeRoutines.slice(0,4),...dataRoutines,...syncSourceRoutines]:[...runtimeRoutines,...schedulerRoutines,...stateRoutines,...cacheRoutines,...indexRoutines,...syncSourceRoutines,...syncTargetRoutines,...chatAiRoutines,...db02ShardingRoutines,'resource_route(uuid,uuid)','admin_parameters_read(uuid)','admin_parameters_write(uuid,bigint,jsonb)'];
 const quoted=identifier=>'"'+identifier.replaceAll('"','""')+'"';
 
 export function migrationPlan(env) {
@@ -116,7 +133,8 @@ export function migrationPlan(env) {
   // Explicit operator resource ceiling. The actual per-statement budget is the
   // remaining deadline, not a fixed operation timeout.
   if(!Number.isSafeInteger(budget)||budget<=0||budget>2147483647)throw fail('MIGRATION_BUDGET_REQUIRED');
-  return {cluster,node:entry.nodeId,instance:id.toLowerCase(),database,role,owner,budget,migrationUrl};
+  const shardRuntime=cluster==='DB02'&&env.DATABASE_PLUGIN_SHARD_RUNTIME==='1';
+  return {cluster,node:entry.nodeId,instance:id.toLowerCase(),database,role,owner,budget,migrationUrl,...(shardRuntime?{shardRuntime:true}:{})};
 }
 
 async function migrationFiles(cluster) {
@@ -130,11 +148,12 @@ async function migrationFiles(cluster) {
 
 // Exported for disposable PostgreSQL fixtures. The production CLI always calls
 // migrationPlan first and opens only the validated explicit provisioning URL.
-export async function provisionDatabase(client,plan,{now=Date.now}={}) {
+export async function provisionDatabase(client,plan,{now=Date.now,shardRuntime=false}={}) {
   const started=now(), migrations=await migrationFiles(plan.cluster);
   const candidate=candidateDefinition(plan.node);
   if(candidate&&candidate.id!==plan.cluster)throw fail('TARGET_IDENTITY_MISMATCH');
-  const runtimeGrants=candidate?['identity()']:runtimeFor(plan.cluster);
+  const allowShardRuntime=plan.cluster==='DB02'&&(shardRuntime===true||plan.shardRuntime===true);
+  const runtimeGrants=candidate&&!allowShardRuntime?['identity()']:runtimeFor(plan.cluster);
   const deadline=started+plan.budget;
   const remaining=()=>{const ms=Math.floor(deadline-now());if(ms<=0)throw fail('MIGRATION_DEADLINE');return ms;};
   const query=async(sql,args)=>{

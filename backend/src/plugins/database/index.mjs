@@ -1,6 +1,7 @@
 import {queryObservations} from '../../observations.mjs';
 import {bootstrapRegistry,legacyManagementNode,candidateConfiguration,candidateDefinition,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
-import {neonAdminParameterAdapter,neonChatAiAdapter,neonHealthAdapter,neonSchedulerAdapter,observedNeon} from './provider.mjs';
+import {neonAdminParameterAdapter,neonChatAiAdapter,neonDb02ShardAdapter,neonHealthAdapter,neonSchedulerAdapter,observedNeon} from './provider.mjs';
+import {createDb02ShardRouter} from './shard-router.mjs';
 import {createDatabaseDataPlane,neonResourceAdapter,neonResourceRouteAdapter} from './data-plane.mjs';
 import {createDatabaseStatePlane,neonStateAdapter} from './state-plane.mjs';
 import {createDatabaseCache,neonCacheAdapter} from './cache.mjs';
@@ -41,6 +42,8 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   const syncEngine=createSyncEngine(env,{adapter:syncAdapter,adapterForNode:(connection,node)=>neonSyncAdapter(connection,observedNeon(queryEvidence,node)),coordinatorFactory:syncCoordinatorFactory,controller,now});
   const stateEntry=entries.find(e=>e.id==='DB02');
   const stateInstance=expectedIdentity(env,stateEntry);
+  const db02Router=createDb02ShardRouter(env,{nodeClientFactory:db02Client,now});
+  const hasSecondaryDb02=Object.keys(env||{}).some(k=>/^DATABASE_URL_3_NODE_[0-9]{2}$/.test(k));
   function requireState(){
     if(state!=='started'||!stateEnabled||stateEntry.configuration!=='configured'||!stateInstance||!endpointIdentity(env.O2_DATABASE_URL))
       throw fail('DB_PLUGIN_STATE_UNAVAILABLE');
@@ -157,7 +160,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,17,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,17,18,expectedSchemaVersion.DB02]},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
@@ -249,6 +252,11 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     init(){return state;},
     validate(){return snapshot();},
     controller:()=>controller,
+    db02Router:()=>db02Router,
+    db02ShardStore(connection=env[stateEntry?.binding]){
+      requireState();
+      return neonDb02ShardAdapter(connection,db02Client);
+    },
     jobScheduler,
     adminParameterStore(options={}){
       requireState();
@@ -268,6 +276,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     chatAiStore(options={}){
       requireState();
       const raw=options.adapter||neonChatAiAdapter(env[stateEntry.binding],db02Client);
+      const rawShard=options.shardAdapter||neonDb02ShardAdapter(env[stateEntry.binding],db02Client);
       const coordinator=stateCoordinator(options);
       const port=controlAdapter(raw,coordinator,{
         submitTask:{name:'chat.submit',tenant:false},
@@ -289,21 +298,59 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         recordProviderMetric:{name:'chat.metrics.record',tenant:false},
         listProviderMetrics:{name:'chat.metrics.list',tenant:false}
       },options.realtime===true);
+      const billPort=controlAdapter(rawShard,coordinator,{
+        recordBill:{name:'db02.bill',tenant:false},
+        listBills:{name:'db02.bill',tenant:false},
+      },options.realtime===true);
+      const nodePort=(route)=>{
+        if(!hasSecondaryDb02||options.adapter)return {instance:stateInstance,port};
+        const shardCoord=options.permitCoordinator||createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:'db02.state',now});
+        return {instance:route.instanceId,port:controlAdapter(neonChatAiAdapter(route.connection,db02Client),shardCoord,{
+          submitTask:{name:'chat.submit',tenant:false},claimTask:{name:'chat.claim',tenant:false},renewLease:{name:'chat.renew',tenant:false},
+          checkpointTask:{name:'chat.checkpoint',tenant:false},appendEvents:{name:'chat.events.append',tenant:false},
+          beginRound:{name:'chat.round.begin',tenant:false},markSubmitted:{name:'chat.round.submit',tenant:false},
+          finishRound:{name:'chat.round.finish',tenant:false},finishRoundEvents:{name:'chat.round.finish.events',tenant:false},
+          transitionTask:{name:'chat.transition',tenant:false},cancelTask:{name:'chat.cancel',tenant:false},
+          readTask:{name:'chat.read',tenant:false},readEvents:{name:'chat.events.read',tenant:false},readUsage:{name:'chat.usage',tenant:false}
+        },options.realtime===true)};
+      };
+      const forActor=(actorId,write,fn,s)=>!hasSecondaryDb02||options.adapter
+        ?tracked(()=>fn(stateInstance,port,joinedSignal(s)))
+        :tracked(()=>db02Router.executeForActor(actorId,route=>{
+          const target=nodePort(route);
+          return fn(target.instance,target.port,joinedSignal(s));
+        },{write,idempotent:!write,signal:joinedSignal(s)}));
+      const nodeBillPort=(route)=>{
+        if(!hasSecondaryDb02||options.shardAdapter)return {instance:stateInstance,port:billPort};
+        const shardCoord=options.permitCoordinator||createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:'db02.state',now});
+        return {instance:route.instanceId,port:controlAdapter(neonDb02ShardAdapter(route.connection,db02Client),shardCoord,{
+          recordBill:{name:'db02.bill',tenant:false},
+          listBills:{name:'db02.bill',tenant:false},
+        },options.realtime===true)};
+      };
+      const billForActor=(actorId,write,fn,s)=>!hasSecondaryDb02||options.shardAdapter
+        ?tracked(()=>fn(stateInstance,billPort,joinedSignal(s)))
+        :tracked(()=>db02Router.executeForActor(actorId,route=>{
+          const target=nodeBillPort(route);
+          return fn(target.instance,target.port,joinedSignal(s));
+        },{write,idempotent:!write,signal:joinedSignal(s)}));
       return Object.freeze({
-        submitTask:(a,s)=>tracked(()=>port.submitTask([stateInstance,a.actorId,a.taskId,a.roomId,a.idempotencyKey,a.requestHash,JSON.stringify(a.snapshot),a.credentialRef??null,String(a.ttlMs??86400000)],joinedSignal(s))),
-        claimTask:(a,s)=>tracked(()=>port.claimTask([stateInstance,a.actorId,a.taskId,a.ownerId,a.runtimeId??null,a.leaseMs??30000],joinedSignal(s))),
-        renewLease:(a,s)=>tracked(()=>port.renewLease([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.leaseMs??30000],joinedSignal(s))),
-        checkpointTask:(a,s)=>tracked(()=>port.checkpointTask([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),String(a.expectedVersion),a.checkpoint===null?null:JSON.stringify(a.checkpoint),a.continuationDigest??null],joinedSignal(s))),
-        appendEvents:(a,s)=>tracked(()=>port.appendEvents([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),JSON.stringify(a.events||[])],joinedSignal(s))),
-        beginRound:(a,s)=>tracked(()=>port.beginRound([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.requestId,a.operationId,a.attemptId,a.providerId||'openai',a.runtimeId??null,String(a.requestBytes??0),String(a.reservedTokens??0),String(a.dailyQuota??0),a.maxActive??4],joinedSignal(s))),
-        markSubmitted:(a,s)=>tracked(()=>port.markSubmitted([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.providerRequestId??null],joinedSignal(s))),
-        finishRound:(a,s)=>tracked(()=>port.finishRound([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.outcome,a.usage?JSON.stringify(a.usage):null,a.actualTokens===null||a.actualTokens===undefined?null:String(a.actualTokens),a.errorCode??null],joinedSignal(s))),
-        finishRoundEvents:(a,s)=>tracked(()=>port.finishRoundEvents([stateInstance,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.outcome,a.usage?JSON.stringify(a.usage):null,a.actualTokens===null||a.actualTokens===undefined?null:String(a.actualTokens),a.errorCode??null,JSON.stringify(a.events||[])],joinedSignal(s))),
-        transitionTask:(a,s)=>tracked(()=>port.transitionTask([stateInstance,a.actorId,a.taskId,a.ownerId??null,a.leaseEpoch===null||a.leaseEpoch===undefined?null:String(a.leaseEpoch),a.toState,a.errorCode??null],joinedSignal(s))),
-        cancelTask:(a,s)=>tracked(()=>port.cancelTask([stateInstance,a.actorId,a.taskId],joinedSignal(s))),
-        readTask:(a,s)=>tracked(()=>port.readTask([stateInstance,a.actorId,a.taskId],joinedSignal(s))),
-        readEvents:(a,s)=>tracked(()=>port.readEvents([stateInstance,a.actorId,a.taskId,String(a.afterSeq??0),a.limit??100],joinedSignal(s))),
-        readUsage:(a,s)=>tracked(()=>port.readUsage([stateInstance,a.actorId],joinedSignal(s))),
+        submitTask:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.submitTask([inst,a.actorId,a.taskId,a.roomId,a.idempotencyKey,a.requestHash,JSON.stringify(a.snapshot),a.credentialRef??null,String(a.ttlMs??86400000)],sig),s),
+        claimTask:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.claimTask([inst,a.actorId,a.taskId,a.ownerId,a.runtimeId??null,a.leaseMs??30000],sig),s),
+        renewLease:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.renewLease([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.leaseMs??30000],sig),s),
+        checkpointTask:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.checkpointTask([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),String(a.expectedVersion),a.checkpoint===null?null:JSON.stringify(a.checkpoint),a.continuationDigest??null],sig),s),
+        appendEvents:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.appendEvents([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),JSON.stringify(a.events||[])],sig),s),
+        beginRound:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.beginRound([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.requestId,a.operationId,a.attemptId,a.providerId||'openai',a.runtimeId??null,String(a.requestBytes??0),String(a.reservedTokens??0),String(a.dailyQuota??0),a.maxActive??4],sig),s),
+        markSubmitted:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.markSubmitted([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.providerRequestId??null],sig),s),
+        finishRound:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.finishRound([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.outcome,a.usage?JSON.stringify(a.usage):null,a.actualTokens===null||a.actualTokens===undefined?null:String(a.actualTokens),a.errorCode??null],sig),s),
+        finishRoundEvents:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.finishRoundEvents([inst,a.actorId,a.taskId,a.ownerId,String(a.leaseEpoch),a.round,a.outcome,a.usage?JSON.stringify(a.usage):null,a.actualTokens===null||a.actualTokens===undefined?null:String(a.actualTokens),a.errorCode??null,JSON.stringify(a.events||[])],sig),s),
+        transitionTask:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.transitionTask([inst,a.actorId,a.taskId,a.ownerId??null,a.leaseEpoch===null||a.leaseEpoch===undefined?null:String(a.leaseEpoch),a.toState,a.errorCode??null],sig),s),
+        cancelTask:(a,s)=>forActor(a.actorId,true,(inst,p,sig)=>p.cancelTask([inst,a.actorId,a.taskId],sig),s),
+        readTask:(a,s)=>forActor(a.actorId,false,(inst,p,sig)=>p.readTask([inst,a.actorId,a.taskId],sig),s),
+        readEvents:(a,s)=>forActor(a.actorId,false,(inst,p,sig)=>p.readEvents([inst,a.actorId,a.taskId,String(a.afterSeq??0),a.limit??100],sig),s),
+        readUsage:(a,s)=>forActor(a.actorId,false,(inst,p,sig)=>p.readUsage([inst,a.actorId],sig),s),
+        recordBill:(a,s)=>billForActor(a.actorId,true,(inst,p,sig)=>p.recordBill([inst,a.actorId,JSON.stringify(a.bill)],sig),s),
+        listBills:(a,s)=>billForActor(a.actorId,false,(inst,p,sig)=>p.listBills([inst,a.actorId,a.from??null,a.to??null,a.limit??200],sig),s),
         takeDispatches:s=>tracked(()=>port.takeDispatches([stateInstance],joinedSignal(s))),
         sweep:(a={},s)=>tracked(()=>port.sweep([stateInstance,String(a.retentionMs??86400000)],joinedSignal(s))),
         recordProviderMetric:(a,s)=>tracked(()=>port.recordProviderMetric([stateInstance,a.serviceId,Boolean(a.ok),Math.round(Number(a.latencyMs)||0),a.status||'UNKNOWN'],joinedSignal(s))),
