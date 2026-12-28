@@ -3,6 +3,20 @@
 const LIMIT = 24;
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
 const validCount = n => Number.isSafeInteger(n) && n >= 0;
+const safeMetaStr=v=>typeof v==='string'&&/^-?[A-Za-z0-9_.:-]{1,64}$/.test(v)?v:null;
+function normalizeMeta(meta) {
+ if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+ const out = {};
+ const status = ['PRICED','PARTIAL','UNPRICED'].includes(meta.pricingStatus) ? meta.pricingStatus : null;
+ if (status) out.pricingStatus = status;
+ for (const k of ['provider','rateRevision','inputAtto','outputAtto','cachedAtto','cacheWriteAtto','totalAtto','unpricedInputTokens','unpricedOutputTokens','unpricedCachedTokens','unpricedCacheWriteTokens','unpricedTotalTokens','inputCostUsd','outputCostUsd','cachedCostUsd','cacheWriteCostUsd','totalCostUsd']) {
+  const s = safeMetaStr(meta[k]);
+  if (s !== null) out[k] = s;
+ }
+ if (/^\d{1,20}$/.test(String(meta.totalTokens))) out.totalTokens=String(meta.totalTokens);
+ if (validCount(meta.cacheWrite)) out.cacheWrite = meta.cacheWrite;
+ return Object.keys(out).length ? out : null;
+}
 function normalize(rows) {
  if (!Array.isArray(rows)) return [];
  return rows.flatMap(row => {
@@ -10,7 +24,10 @@ function normalize(rows) {
   const date = new Date(row[0]).toISOString();
   // Restrict provider-controlled model names to safe CSV values.
   const name = String(row[1] ?? '').replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128).replace(/^[^A-Za-z0-9]+/,'');
-  return [[date,name,row[2],row[3],validCount(row[4]) ? row[4] : null]];
+  const meta = normalizeMeta(row[5]);
+  const tuple = [date,name,row[2],row[3],validCount(row[4]) ? row[4] : null];
+  if (meta) tuple.push(meta);
+  return [tuple];
  });
 }
 // Allowlisted scalar-only accounting records: never serialize prompts, URLs,
@@ -55,9 +72,19 @@ const csvEscape=v=>{
  if(/^[=+@-]/.test(str))str="'"+str;
  return /[",\r\n]/.test(str)?'"'+str.replace(/"/g,'""')+'"':str;
 };
-export function usageInvoiceRows(tokens,search,{unrecorded='未記錄',hitRate=(cached,input)=>input?(cached/input*100).toFixed(2)+'%':'—'}={}){
- const fields=['Time','Model','Input Token','Output Token','Cached Token','Cache Hit Rate','Data Type','Provider','Network Search Count','Count Source','Logical Search Count','Provider Requests','Provider Search Count','Provider Count Source','Status','Task ID','Operation ID','Event ID','Session ID','Retry Count','Duration ms','Error Code','Search Input Token','Search Output Token'];
- const rows=[...tokens.map(r=>[...r,r[4]==null?'—':hitRate(r[4],r[2]),'API','',unrecorded]),...search.map(r=>[
+export function usageInvoiceRows(tokens,search,{unrecorded='未記錄',hitRate=(cached,input)=>input?(cached/input*100).toFixed(2)+'%':'—',meterRow=null}={}){
+ const baseFields=['Time','Model','Input Token','Output Token','Cached Token','Cache Hit Rate','Data Type','Provider','Network Search Count','Count Source','Logical Search Count','Provider Requests','Provider Search Count','Provider Count Source','Status','Task ID','Operation ID','Event ID','Session ID','Retry Count','Duration ms','Error Code','Search Input Token','Search Output Token'];
+ const usdFields=['Metering Status','Rate Revision','Input USD','Output USD','Cached USD','Total USD','Unmetered Token','Cache Write Token','Cache Write USD'];
+ const includeMetering=typeof meterRow==='function'||tokens.some(r=>r[5]?.pricingStatus||r[5]?.totalCostUsd);
+ const fields=includeMetering?[...baseFields,...usdFields]:baseFields;
+ const rows=[...tokens.map(r=>{
+  const meta=r[5]||null;
+  const m=meta?.pricingStatus?meta:(typeof meterRow==='function'?meterRow(r):null);
+  const base=[r[0],r[1],r[2],r[3],r[4],r[4]==null?'—':hitRate(r[4],r[2]),'API',m?.provider||meta?.provider||'',unrecorded];
+  if(!includeMetering)return base;
+  const padded=[...base];while(padded.length<baseFields.length)padded.push('');
+  return [...padded,m?.pricingStatus??'',m?.rateRevision??'',m?.inputCostUsd??'',m?.outputCostUsd??'',m?.cachedCostUsd??'',m?.totalCostUsd??'',m?.unpricedTotalTokens??'',m?.cacheWrite??'',m?.cacheWriteCostUsd??''];
+ }),...search.map(r=>[
   r.timestamp_utc,r.model,'','','','','NETWORK_SEARCH',r.provider,r.search_count??unrecorded,r.count_source,r.logical_count,r.provider_requests,r.provider_search_count,r.provider_count_source,r.status,r.task_id,r.operation_id,r.event_id,r.session_id,r.retry_count,r.duration_ms,r.error_code,r.input_tokens,r.output_tokens
  ])].sort((a,b)=>b[0].localeCompare(a[0]));
  return [fields,...rows.map(r=>fields.map((_,i)=>r[i]??''))].map(r=>r.map(csvEscape).join(','));

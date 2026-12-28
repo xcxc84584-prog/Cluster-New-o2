@@ -54,7 +54,7 @@ export function createExtensionAiService({actorId, request, resolveProfile, pick
       onEvents(events) {
         for (const event of events) {
           if (event.type === 'usage' && Number.isSafeInteger(event.payload?.total_tokens) && event.payload.total_tokens >= 0) {
-            usage = {totalTokens:event.payload.total_tokens};
+            usage = {totalTokens:event.payload.total_tokens,...(event.payload.metering?{metering:event.payload.metering}:{})};
           }
           if (includeText && event.type === 'delta' && typeof event.payload?.text === 'string') {
             bytes += encoder.encode(event.payload.text).length;

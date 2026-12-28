@@ -65,6 +65,7 @@ export function createUnifiedAgentExecutor({
   const lpsReceipts=[];
   let outputText='';
   let reportedUsage=null;
+  let reportedMetering=null;
     const combinedSignal=linkAbortSignals(signal)||new AbortController().signal;
 
   const seededMessages=Array.isArray(messages)?messages.map(m=>({...m})):[];
@@ -162,6 +163,7 @@ export function createUnifiedAgentExecutor({
      if(event?.type==='usage'&&event.usage){
       const total=Number.isSafeInteger(event.usage.total)?event.usage.total:(Number.isSafeInteger(event.usage.input)&&Number.isSafeInteger(event.usage.output)?event.usage.input+event.usage.output:null);
       if(total!==null)reportedUsage=(reportedUsage??0)+total;
+      if(event.metering)reportedMetering=event.metering;
      }
      onEvent(event);
     },
@@ -177,13 +179,14 @@ export function createUnifiedAgentExecutor({
     status:outcome?.paused?'PAUSED':'SUCCESS',
     trace,
     message:'Agent execution turn finished.',
-    attributes:{used_tokens:reportedUsage,lps_receipts:lpsReceipts.length},
+    attributes:{used_tokens:reportedUsage,lps_receipts:lpsReceipts.length,...(reportedMetering?{pricing_status:reportedMetering.pricingStatus,total_cost_usd:reportedMetering.totalCostUsd}:{})},
    });
 
    return Object.freeze({
     outcome:outcome?.paused?'WAITING':'SUCCEEDED',
     result:outputText,
     usedTokens:reportedUsage,
+    ...(reportedMetering?{metering:reportedMetering}:{}),
     context:seededMessages.concat(outputText?[{role:'assistant',text:outputText}]:[]),
     lpsReceipts:Object.freeze(lpsReceipts),
     trace,

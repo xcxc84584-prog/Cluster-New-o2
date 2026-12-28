@@ -120,3 +120,8 @@ body[data-workspace-view=database-management]>header{grid-row:1;align-self:start
   .db-node-observations>.db-figures{grid-template-columns:repeat(5,minmax(0,1fr))}
   .db-node-observations>.db-figures>div:nth-child(n){grid-column:span 1;padding:10px}
 }
+.db-shard-scroll{max-height:320px;overflow:auto;border-top:1px solid var(--border)}
+.db-shard-scroll table{font-variant-numeric:tabular-nums;white-space:nowrap}
+.db-migration-row{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px 10px;align-items:center;padding:10px var(--db-space);border-top:1px solid var(--border)}
+.db-migration-row progress{grid-column:1/-1;width:100%;height:6px;accent-color:var(--accent)}
+@media(max-width:660px){.db-migration-row{grid-template-columns:minmax(0,1fr) auto}}

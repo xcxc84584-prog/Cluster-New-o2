@@ -18,6 +18,28 @@ const strings={
   cacheHit:['快取命中率','Cache hit rate','Taux de succès du cache','キャッシュ命中率','Tasa de aciertos','कैश हिट दर'],
   indexCount:['索引數量','Index count','Nombre d’index','索引数','Número de índices','इंडेक्स संख्या'],
   syncDelay:['同步延遲','Sync delay','Retard de synchronisation','同期遅延','Retraso de sincronización','सिंक विलंब'],
+  sharding:['分片','Sharding','Partitionnement','シャーディング','Fragmentación','शार्डिंग'],
+  virtualShards:['虛擬分片','Virtual shards','Partitions virtuelles','仮想シャード','Fragmentos virtuales','वर्चुअल शार्ड'],
+  activeNodes:['活躍節點','Active nodes','Nœuds actifs','稼働ノード','Nodos activos','सक्रिय नोड'],
+  routeVersion:['路由版本','Route version','Version de route','ルート版','Versión de ruta','रूट संस्करण'],
+  activeMigrations:['進行中遷移','Active migrations','Migrations actives','実行中移行','Migraciones activas','सक्रिय माइग्रेशन'],
+  shardId:['分片 ID','Shard ID','ID partition','シャード ID','ID fragmento','शार्ड ID'],
+  hashRange:['雜湊範圍','Hash range','Plage hash','ハッシュ範囲','Rango hash','हैश सीमा'],
+  ownerNode:['權威節點','Owner node','Nœud propriétaire','所有ノード','Nodo propietario','स्वामी नोड'],
+  authorityEpoch:['權威世代','Epoch','Époque','エポック','Época','युग'],
+  migrationState:['遷移狀態','Migration','Migration','移行状態','Migración','माइग्रेशन'],
+  writeAuthority:['寫入權威','Writable','Écriture','書込可否','Escritura','लेखन योग्य'],
+  fenced:['已隔離','Fenced','Isolé','隔離中','Aislado','अवरुद्ध'],
+  writable:['可寫','Writable','Modifiable','書込可','Escribible','लेखन योग्य'],
+  controlDegraded:['控制面暫時降級，沿用既有權威快取服務中','Control plane degraded; serving with cached shard authority','Plan de contrôle dégradé; autorité en cache active','制御面が低下中・キャッシュ権限で継続','Plano de control degradado; usando autoridad en caché','नियंत्रण तल अवनत; कैश्ड प्राधिकरण से सेवा जारी'],
+  routeCacheHitRate:['路由快取命中率','Route cache hit rate','Taux de cache de route','ルートキャッシュ命中率','Tasa caché de rutas','रूट कैश हिट दर'],
+  shardLoad:['分片負載延遲','Shard load latency','Latence de partition','シャード負荷遅延','Latencia de fragmento','शार्ड लोड विलंब'],
+  traffic:['分片流量','Shard traffic','Trafic de partition','シャード流量','Tráfico de fragmento','शार्ड ट्रैफिक'],
+  syncLag:['同步落後事件','Sync lag events','Retard d’événements','同期遅延イベント','Retraso de eventos','सिंक विलंब घटनाएँ'],
+  failures:['分片失敗數','Shard failures','Échecs de partition','シャード失敗数','Fallos de fragmento','शार्ड विफलताएँ'],
+  shardDistribution:['分片分布','Shard distribution','Répartition des partitions','シャード分布','Distribución de fragmentos','शार्ड वितरण'],
+  migrationsTitle:['遷移進度','Migration progress','Progression des migrations','移行進捗','Progreso de migraciones','माइग्रेशन प्रगति'],
+  noMigrations:['目前無遷移紀錄','No migrations recorded','Aucune migration','移行記録なし','Sin migraciones','कोई माइग्रेशन नहीं'],
   clusterNode:['資料庫 / 節點','Database / node','Base / nœud','DB / ノード','Base / nodo','डेटाबेस / नोड'],
   clusters:['集群','Clusters','Clusters','クラスター','Clústeres','क्लस्टर'],
   scheduling:['調度','Scheduling','Planification','スケジューリング','Planificación','शेड्यूलिंग'],
@@ -146,7 +168,7 @@ const backupKinds={full:'backupFull',incremental:'backupIncremental',differentia
 const countMetrics=new Set(['requests','errors','unknown','roundTrips']);
 const schemaLabel=seen=>({verified:'schemaVerified',mismatch:'schemaMismatch',unavailable:'schemaUnavailable','not-applicable':'legacySchema'})[seen?.schemaStatus]||'schema';
 export function mountDatabaseManagement(root,{request,language}){
-  let active='clusters',overview=null,observations=new Map(),controller=null,epoch=0,disposed=false,busy=false,message='',chartResult=null,registryResult=null;
+  let active='clusters',overview=null,observations=new Map(),controller=null,epoch=0,disposed=false,busy=false,message='',chartResult=null,registryResult=null,shardsResult=null;
   let inventoryWarning=false,backupResult=null,search='',probeIntent=null;
   const scrollByTab=new Map(),expanded=new Set(['DB01']);
   const chart={metric:'latency',module:'health',cluster:'all',node:'all',range:'86400000',from:localDate(Date.now()-86400000),to:localDate(Date.now()),type:'line'};
@@ -223,6 +245,7 @@ export function mountDatabaseManagement(root,{request,language}){
     }catch{/* Keep rendered data available when an optional probe fails. */}
   }
   const refreshBackup=()=>run('backups',{},value=>backupResult=value);
+  const refreshShards=()=>run('shards',{},value=>shardsResult=value);
   function chartQuery(){
     const to=chart.range==='custom'?Date.parse(chart.to):Date.now();
     const from=chart.range==='custom'?Date.parse(chart.from):to-Number(chart.range);
@@ -233,18 +256,21 @@ export function mountDatabaseManagement(root,{request,language}){
     const filter=el('div','db-filters');
     const change=(key,value)=>{
       chart[key]=value;
-      if(key==='module'){chart.metric='latency';chart.node='all';}
+      if(key==='module'){chart.metric=value==='sharding'?'routeCacheHitRate':'latency';chart.node='all';}
       if(key==='cluster')chart.node='all';
       void chartQuery();
     };
     const isHealth=chart.module==='health';
+    const isSharding=chart.module==='sharding';
     const scopeOptions=[['all',tr('all')]];
     for(const cluster of inventory()){
+      if(isSharding&&cluster.id!=='DB02')continue;
       scopeOptions.push([cluster.id,cluster.id]);
-      for(const node of cluster.nodes.filter(n=>!n.candidate||isHealth&&observations.has(n.id)))scopeOptions.push([node.id,'　'+node.id]);
+      for(const node of cluster.nodes.filter(n=>!n.candidate||isHealth&&observations.has(n.id)||isSharding&&n.id.startsWith('DB02-')))scopeOptions.push([node.id,'　'+node.id]);
     }
-    filter.append(select('metric',chart.metric,(isHealth?overview?.metrics||[]:overview?.executionMetrics||[]).map(k=>[k,metricLabel(k)]),v=>change('metric',v)),
-      select('module',chart.module,[['health',tr('health')],['execution',tr('execution')]],v=>change('module',v)),
+    const metricChoices=isHealth?overview?.metrics||[]:isSharding?overview?.shardingMetrics||['routeCacheHitRate','shardLoad','traffic','syncLag','failures']:overview?.executionMetrics||[];
+    filter.append(select('metric',chart.metric,metricChoices.map(k=>[k,metricLabel(k)]),v=>change('metric',v)),
+      select('module',chart.module,[['health',tr('health')],['execution',tr('execution')],['sharding',tr('sharding')]],v=>change('module',v)),
       select('clusterNode',chart.node==='all'?chart.cluster:chart.node,scopeOptions,v=>{
         chart.cluster=v==='all'?'all':v.split('-')[0];chart.node=v.includes('-')?v:'all';void chartQuery();
       }),
@@ -262,12 +288,12 @@ export function mountDatabaseManagement(root,{request,language}){
     const points=(chartResult?.points||[]).filter(point=>Number.isFinite(point.at)&&Number.isFinite(point.value)&&point.value>=0);
     if(!points.length){card.append(el('p','db-empty',tr(busy?'loading':'empty')));body.append(card);return;}
     const unit=chartResult.unit==='ms'?' ms':'';
-    const formatPoint=value=>chartResult.unit==='bytes'?formatBytes(value):format(value)+unit;
+    const formatPoint=value=>chartResult.unit==='bytes'?formatBytes(value):chartResult.unit==='ratio'?format(value*100)+'%':format(value)+unit;
     const summary=points.reduce((sum,point)=>sum+point.value,0);
     const maximum=Math.max(...points.map(p=>p.value));
     const counter=countMetrics.has(chart.metric);
-    card.append(figures([['latest',format(points.at(-1).value)+unit],
-      [counter?'total':'average',format(counter?summary:summary/points.length)+unit],['peak',format(maximum)+unit]],true));
+    card.append(figures([['latest',formatPoint(points.at(-1).value)],
+      [counter?'total':'average',formatPoint(counter?summary:summary/points.length)],['peak',formatPoint(maximum)]],true));
     const w=700,h=260,left=64,right=24,top=16,bottom=36,max=Math.max(1,maximum);
     const start=Math.min(...points.map(x=>x.at)),end=Math.max(...points.map(x=>x.at));
     const x=at=>left+(end===start ? .5 : (at-start)/(end-start))*(w-left-right),y=v=>h-bottom-v/max*(h-top-bottom);
@@ -307,7 +333,7 @@ export function mountDatabaseManagement(root,{request,language}){
     if(active===key)return;
     scrollByTab.set(active,root.querySelector('.db-scroll')?.scrollTop||0);
     controller?.abort();++epoch;busy=false;message='';active=key;render(false);
-    if(key==='charts')void chartQuery();else if(key==='backup')void refreshBackup();else if(!overview)void refresh();
+    if(key==='charts')void chartQuery();else if(key==='backup')void refreshBackup();else if(key==='state')void refreshShards();else if(key==='scheduling'){if(!shardsResult)void refreshShards();else if(!overview)void refresh();}else if(!overview)void refresh();
   }
   function render(keepScroll=true){
     if(disposed)return;
@@ -315,7 +341,7 @@ export function mountDatabaseManagement(root,{request,language}){
     const focusKey=focused?.dataset.dbFocus;
     const caret=focusKey==='search'?[focused.selectionStart,focused.selectionEnd]:null;
     const top=el('div','db-heading');top.append(el('h1','',tr('title')));
-    const reload=iconButton('refresh',active==='charts'?chartQuery:active==='backup'?refreshBackup:refresh,'refresh');reload.disabled=busy;top.append(reload);
+    const reload=iconButton('refresh',active==='charts'?chartQuery:active==='backup'?refreshBackup:active==='state'?refreshShards:refresh,'refresh');reload.disabled=busy;top.append(reload);
     const tabs=el('div','db-tabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label',tr('title'));
     for(const [index,key] of tabsOrder.entries()){
       const b=button(key,()=>showTab(key));b.id='database-tab-'+key;b.setAttribute('role','tab');b.setAttribute('aria-controls','database-panel');
@@ -393,12 +419,58 @@ export function mountDatabaseManagement(root,{request,language}){
       const read=button('refresh',()=>{void run('registry',{},value=>{setRegistry(value);inventoryWarning=false;});},'refresh');read.disabled=busy;read.style.marginInlineStart='auto';head.append(read);registry.append(head);
       for(const node of registryResult?.nodes||[]){const detail=el('div','db-node');detail.append(el('strong','',node.node),el('span','',tr(node.configurationMatches?'registryMatch':'registryMismatch')),el('small','',node.version));registry.append(detail);}
       for(const node of registryResult?.candidates||[]){const detail=el('div','db-node');detail.append(el('strong','',node.node),el('span','',tr(lifecycleLabels[node.lifecycle])),el('small','',node.version));registry.append(detail);}
+      if(shardsResult?.nodes?.length){
+        const dist=el('div','db-route-table');dist.append(el('h2','',tr('shardDistribution')));
+        const dt=el('table'),dh=el('thead'),dr=el('tr');for(const k of ['ownerNode','virtualShards','health'])dr.append(el('th','',tr(k)));dh.append(dr);dt.append(dh);
+        const db=el('tbody'),counts=new Map();for(const s of shardsResult.shards||[])counts.set(s.ownerNode,(counts.get(s.ownerNode)||0)+1);
+        for(const n of shardsResult.nodes){const trRow=el('tr');trRow.append(el('td','',n.nodeId),el('td','',format(counts.get(n.nodeId)||0)),el('td','',tr(n.healthStatus||'unknown')));db.append(trRow);}dt.append(db);dist.append(dt);registry.append(dist);
+      }
       body.append(registry);
     }else if(active==='charts')renderChart(body);
     else if(active==='backup')renderBackup(body);
     else{
       const card=el('section','db-card');const head=cardHead('DB02 · '+tr('state')),obs=observations.get('DB02-01');
-      card.append(head,figures([['activeSessions','—'],['cacheHit','—'],['indexCount','—'],['syncDelay','—'],['health',tr(obs?.health||'unknown')],['schema',tr(schemaLabel(obs))]]),el('p','db-note',tr('stateHistory')));body.append(card);
+      const s=shardsResult,rm=s?.routeMetrics,activeMigs=(s?.migrations||[]).filter(m=>!['COMPLETED','ABORTED','FAILED'].includes(m.phase));
+      const activeNodes=(s?.nodes||[]).filter(n=>n.lifecycle==='ACTIVE').length;
+      const hitText=rm?format(rm.cacheHitRate*100,{maximumFractionDigits:1})+'%':'—';
+      card.append(head,figures([
+        ['activeNodes',s?format(activeNodes):'—'],
+        ['virtualShards',s?format((s.shards||[]).length):'—'],
+        ['routeVersion',s?String(s.routeVersion??'—'):'—'],
+        ['routeCacheHitRate',hitText],
+        ['activeMigrations',s?format(activeMigs.length):'—'],
+        ['health',tr(obs?.health||'unknown')],
+      ]));
+      if(s?.controlPlaneDegraded)card.append(el('p','db-note',tr('controlDegraded')));
+      if(s?.shards?.length){
+        const wrap=el('div','db-route-table db-shard-scroll');
+        const tbl=el('table'),th=el('thead'),hr=el('tr');
+        for(const k of ['shardId','hashRange','ownerNode','authorityEpoch','migrationState','writeAuthority'])hr.append(el('th','',tr(k)));
+        th.append(hr);tbl.append(th);
+        const tb=el('tbody');
+        for(const sh of s.shards){
+          const r=el('tr');
+          r.append(el('td','',String(sh.shardId)),el('td','',`${sh.hashLower}–${sh.hashUpper}`),el('td','',sh.ownerNode),el('td','',String(sh.authorityEpoch)),el('td','',sh.migrationState),el('td','',tr(sh.writeFenced?'fenced':'writable')));
+          tb.append(r);
+        }
+        tbl.append(tb);wrap.append(tbl);card.append(wrap);
+      }
+      body.append(card);
+      const migCard=el('section','db-card');migCard.append(cardHead(tr('migrationsTitle')));
+      const migs=s?.migrations||[];
+      if(!migs.length)migCard.append(el('p','db-note',tr('noMigrations')));
+      else{
+        const phases=['PREPARE','COPY','SYNC','VERIFY','FENCE','SWITCH','CLEANUP','COMPLETED'];
+        for(const m of migs.slice(0,20)){
+          const row=el('div','db-migration-row');
+          const idx=Math.max(0,phases.indexOf(m.phase));
+          const pctVal=m.phase==='COMPLETED'?100:['ABORTED','FAILED'].includes(m.phase)?0:Math.round(((idx+1)/phases.length)*100);
+          row.append(el('strong','',`#${m.shardId} · ${m.sourceNode} → ${m.targetNode}`),el('span','db-badge',m.phase),el('small','',`${tr('syncLag')}: ${m.lagEvents??'0'}`));
+          const prog=document.createElement('progress');prog.max=100;prog.value=pctVal;prog.setAttribute('aria-label',m.phase);row.append(prog);
+          migCard.append(row);
+        }
+      }
+      body.append(migCard);
     }
     const scroll=keepScroll?root.querySelector('.db-scroll')?.scrollTop||0:scrollByTab.get(active)||0;
     const tabScroll=root.querySelector('.db-tabs')?.scrollLeft||0;
@@ -414,5 +486,5 @@ export function mountDatabaseManagement(root,{request,language}){
     }
   }
   render();void checkOnLoad();
-  return {render,dispose(){disposed=true;++epoch;controller?.abort();probeIntent?.abort();observations.clear();chartResult=null;registryResult=null;root.replaceChildren();}};
+  return {render,dispose(){disposed=true;++epoch;controller?.abort();probeIntent?.abort();observations.clear();chartResult=null;registryResult=null;shardsResult=null;root.replaceChildren();}};
 }

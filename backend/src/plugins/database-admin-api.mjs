@@ -110,7 +110,7 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
 export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor,catalogFor=adminCatalogsFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
  const catalog=adminCatalogOperation(op);
- if(!catalog&&!adminSystemOps.has(op)&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-probe-intent','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ if(!catalog&&!adminSystemOps.has(op)&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-probe-intent','management-metrics','management-registry','management-shards','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');
@@ -140,7 +140,7 @@ export async function databaseAdminRoute(request,env,db,pluginFor=databasePlugin
   }
   if(adminSystemOps.has(op)){
    if(!await db.admin.valid(hash))return authError();
-   const write=!['system-users','system-rates'].includes(op);
+   const write=!['system-users','system-rates','system-jobs'].includes(op);
    if(write)await audit(db,'ADMIN_SYSTEM_'+op.slice(7).toUpperCase(),'STARTED');
    try{
     const result=await runAdminSystem({op,body,env,db,hash,pluginFor,catalogs:catalogFor(env,pluginFor),signal:request.signal});

@@ -175,6 +175,8 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor, {re
     readEvents: (args, signal) => wrap(() => store(signal).readEvents(args, signal)),
     quotaStatus: (actor, signal) => wrap(() => store(signal).readUsage({actorId:actor},signal)),
     chatUsage: async (actor, signal) => Number((await wrap(()=>store(signal).readUsage({actorId:actor},signal)))?.usedTokens||0),
+    recordBill: (actor, bill, signal) => wrap(() => store(signal).recordBill({ actorId: actor, bill }, signal)),
+    listBills: (actor, opts = {}, signal) => wrap(() => store(signal).listBills({ actorId: actor, ...opts }, signal)),
     takeDispatches: signal => wrap(() => store(signal).takeDispatches(signal)),
     sweepChatTasks: (retentionMs = CHAT_POLICY.taskRetentionMs, signal) => wrap(() => store(signal).sweep({ retentionMs }, signal)),
     recordProviderMetric: (args, signal) => wrap(() => store(signal).recordProviderMetric(args, signal)),
@@ -205,6 +207,8 @@ export function createLegacyChatRepository(db) {
     transitionTask: async () => { throw fail('CHAT_BG_DB02_REQUIRED'); },
     readTask: async () => null,
     readEvents: async () => null,
+    recordBill: async () => null,
+    listBills: async () => [],
     recordProviderMetric: async () => null,
     listProviderMetrics: async () => [],
   });

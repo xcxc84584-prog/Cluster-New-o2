@@ -836,7 +836,7 @@ test('S3 real PostgreSQL 16: DB02 v18 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 18);
+      assert.equal(Number(ver.rows[0].schema_version), 21);
 
       const ru = new URL(dbUrl);
       ru.username = role;
@@ -896,10 +896,13 @@ test('S3 real PostgreSQL 16: DB02 v18 migration, ACL 42501, 2-conn claim race, s
       assert.equal((await repo2.quotaStatus(quotaActor)).bonusTokens,'40','unused bonus refunded');
       await adminCall(r2,'role',{actionId:uuid(),actors:[quotaActor],role:'blacklist'});
       assert.equal((await repo1.quotaStatus(quotaActor)).role,'blacklist');
+      const seeded=await adminCall(r1,'rates',{});
+      assert.equal(seeded.revision,'1');
+      assert.ok(Array.isArray(seeded.rates)&&seeded.rates.length>0);
       const rates=[{model:'fixture-model',input:'1.25',output:'5',cached_input:null}];
-      assert.deepEqual(await adminCall(r1,'rates-write',{actionId:uuid(),revision:'0',rates}),{revision:'1'});
+      assert.deepEqual(await adminCall(r1,'rates-write',{actionId:uuid(),revision:'1',rates}),{revision:'2'});
       assert.deepEqual((await adminCall(r2,'rates',{})).rates,rates);
-      await assert.rejects(()=>adminCall(r2,'rates-write',{actionId:uuid(),revision:'0',rates}),/ADMIN_CONFLICT/);
+      await assert.rejects(()=>adminCall(r2,'rates-write',{actionId:uuid(),revision:'1',rates}),/ADMIN_CONFLICT/);
 
       const actor = uuid(), task = uuid(), room = uuid(), idem = uuid();
       const hashA = 'a'.repeat(64), hashB = 'b'.repeat(64), hashU = 'c'.repeat(64);

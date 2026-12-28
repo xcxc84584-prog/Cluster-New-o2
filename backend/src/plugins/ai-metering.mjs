@@ -3,6 +3,9 @@
 // and never estimates pricing for web search calls.
 
 import { CHAT_POLICY, resolveProfile } from '../../../modules/core/ai-profile.mjs';
+import { meterUsageRecord, serializeMetering, aggregateMeteredUsage, resolveModelRate, PRICING_STATUS } from '../../../modules/core/metering-engine.mjs';
+
+export { meterUsageRecord as meterAiUsage, serializeMetering, aggregateMeteredUsage, resolveModelRate, PRICING_STATUS };
 
 const safeCount = (n) => (Number.isSafeInteger(n) && n >= 0 ? n : null);
 
