@@ -22,7 +22,8 @@ const sessions=new Map();
 const devices=new Map();
 const events=[];
 const chatAiAdminFixture=process.argv[4]==='database-chat-ai';
-const adminFixture=process.argv[4]==='database'||chatAiAdminFixture;
+const db02ShardingFixture=process.argv[4]==='db02-sharding';
+const adminFixture=process.argv[4]==='database'||chatAiAdminFixture||db02ShardingFixture;
 // Notes regression needs the same Google identity across logout/re-login.
 const noteAccounts=process.argv[4]==='notes'?new Map():null;
 const adminSessions=new Set();
@@ -76,13 +77,34 @@ const fixturePluginFor=env=>{
     const ids=['DB01','DB02','DB03'];
     const entries=ids.map((cluster,i)=>({cluster,node:cluster+'-01',binding:'DATABASE_URL_'+(i+2),instance:env['DATABASE_PLUGIN_ID_'+cluster],version:String(i+1)}));
     const candidates=[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',instance:env.DATABASE_PLUGIN_ID_DB01_NODE_02,version:'3',lifecycle:'VALIDATING'}];
+    const shardTopologyLoader=db02ShardingFixture?async()=>({
+      routeVersion:'7',shardCount:4,
+      nodes:[
+        {nodeId:'DB02-01',instanceId:env.DATABASE_PLUGIN_ID_DB02,binding:'DATABASE_URL_3',role:'primary',lifecycle:'ACTIVE',healthStatus:'healthy',schemaVersion:20,capacityWeight:100,maxShards:256},
+        {nodeId:'DB02-02',instanceId:env.DATABASE_PLUGIN_ID_DB02_NODE_02,binding:'DATABASE_URL_3_NODE_02',role:'shard',lifecycle:'ACTIVE',healthStatus:'healthy',schemaVersion:20,capacityWeight:100,maxShards:256},
+      ],
+      shards:[
+        {shardId:0,hashLower:0,hashUpper:16383,ownerNode:'DB02-01',authorityEpoch:'2',migrationState:'STEADY',writeFenced:false},
+        {shardId:1,hashLower:16384,hashUpper:32767,ownerNode:'DB02-01',authorityEpoch:'3',migrationState:'SYNC',writeFenced:false},
+        {shardId:2,hashLower:32768,hashUpper:49151,ownerNode:'DB02-02',authorityEpoch:'2',migrationState:'STEADY',writeFenced:false},
+        {shardId:3,hashLower:49152,hashUpper:65535,ownerNode:'DB02-02',authorityEpoch:'4',migrationState:'STEADY',writeFenced:true},
+      ],
+      migrations:[
+        {migrationId:'mig-fixture-1',shardId:1,sourceNode:'DB02-01',targetNode:'DB02-02',sourceEpoch:'3',targetEpoch:'4',phase:'SYNC',copiedRows:'128',syncedEvents:'14',lagEvents:'2'},
+      ],
+    }):undefined;
     fixturePlugin=createDatabasePlugin(env,{adapter:secret=>{
       const node=[...entries,...candidates].find(n=>env[n.binding]===secret);
       return {health:async()=>{},identity:async()=>({cluster_id:node.cluster,node_id:node.node,instance_id:node.instance,schema_version:expectedSchemaVersion[node.cluster]}),
         registry:async()=>({version:'3',nodes:entries,candidates}),
         backupOverview:async()=>[{source:'DB01',usedBytes:'1024',maxBytes:'1048576',rpoSeconds:3600,pending:true,
           completedAt:'2026-01-02T01:00:00Z',dueAt:'2026-01-02T02:00:00Z',kind:'full'}]};
-    }});fixturePlugin.start();
+    },shardTopologyLoader});fixturePlugin.start();
+    if(db02ShardingFixture){
+      const r=fixturePlugin.db02Router();
+      r.recordSyncLag('DB02-01',1,2);
+      void r.resolveActor('11111111-1111-4111-8111-111111111111').then(()=>r.resolveActor('11111111-1111-4111-8111-111111111111')).catch(()=>{});
+    }
   }
   return fixturePlugin;
 };
@@ -128,7 +150,12 @@ const env={
     DATABASE_PLUGIN_ID_DB02:'22222222-2222-4222-8222-222222222222',DATABASE_PLUGIN_ID_DB03:'33333333-3333-4333-8333-333333333333',
     DATABASE_PLUGIN_ID_DB01_NODE_02:'44444444-4444-4444-8444-444444444444',
     DATABASE_URL_2:'postgresql://test:fixture@ep-db01.neon.tech/fixture',DATABASE_URL_3:'postgresql://test:fixture@ep-db02.neon.tech/fixture',
-    DATABASE_URL_4:'postgresql://test:fixture@ep-db03.neon.tech/fixture',DATABASE_URL_2_NODE_02:'postgresql://test:fixture@ep-db01-candidate.neon.tech/fixture'
+    DATABASE_URL_4:'postgresql://test:fixture@ep-db03.neon.tech/fixture',DATABASE_URL_2_NODE_02:'postgresql://test:fixture@ep-db01-candidate.neon.tech/fixture',
+    ...(db02ShardingFixture?{
+      DATABASE_PLUGIN_SCHEDULER_ENABLED:'1',DATABASE_PLUGIN_STATE_ENABLED:'1',
+      DATABASE_PLUGIN_ID_DB02_NODE_02:'55555555-5555-4555-8555-555555555555',
+      DATABASE_URL_3_NODE_02:'postgresql://test:fixture@ep-db02-node2.neon.tech/fixture',
+    }:{}),
    }:{}),
   O2_ENABLED:'1',O2_FLOW_KEY:'f1'.repeat(32),
   O2_GOOGLE_CLIENT_ID:'fixture.apps.googleusercontent.com',O2_GOOGLE_CLIENT_SECRET:'fixture-only',

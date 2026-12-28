@@ -23,7 +23,7 @@ const SHARD_METRICS=Object.freeze(['routeCacheHitRate','shardLoad','traffic','sy
 
 // S0 registry is a deny-by-default management operation registry, not a public
 // SQL endpoint. Caller identity is verified by database-admin-api before entry.
-export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAdapter=neonSchedulerAdapter,jobHandlers={},syncAdapter,syncCoordinatorFactory,now=Date.now}={}) {
+export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAdapter=neonSchedulerAdapter,jobHandlers={},syncAdapter,syncCoordinatorFactory,shardTopologyLoader,now=Date.now}={}) {
   let state='initialized',scheduledTick=null;
   const lifecycle=new AbortController();
   const joinedSignal=signal=>signal?AbortSignal.any([signal,lifecycle.signal]):lifecycle.signal;
@@ -45,7 +45,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   const syncEngine=createSyncEngine(env,{adapter:syncAdapter,adapterForNode:(connection,node)=>neonSyncAdapter(connection,observedNeon(queryEvidence,node)),coordinatorFactory:syncCoordinatorFactory,controller,now});
   const stateEntry=entries.find(e=>e.id==='DB02');
   const stateInstance=expectedIdentity(env,stateEntry);
-  const db02Router=createDb02ShardRouter(env,{nodeClientFactory:db02Client,now});
+  const db02Router=createDb02ShardRouter(env,{nodeClientFactory:db02Client,now,...(shardTopologyLoader?{topologyLoader:shardTopologyLoader}:{})});
   const hasSecondaryDb02=Object.keys(env||{}).some(k=>/^DATABASE_URL_3_NODE_[0-9]{2}$/.test(k));
   function requireState(){
     if(state!=='started'||!stateEnabled||stateEntry.configuration!=='configured'||!stateInstance||!endpointIdentity(env.O2_DATABASE_URL))
