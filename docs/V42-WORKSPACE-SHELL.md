@@ -1,6 +1,6 @@
 # V42 workspace toolbar and sidebar
 
-This is the V42 toolbar/sidebar revision based on the V42.6 design prototype. It does not roll back the application-wide release or migrate account, chat, or attachment data.
+This is the V42 toolbar/sidebar revision based on the V42.6 design prototype. V42 is the application release; the Pages launcher, Worker sign-in/workspace, and Worker health share the same version from MainCore. No account, chat, or attachment data migration is needed.
 
 - The shared toolbar keeps Settings in the rightmost position. In the conversation view, History sits at left, the editable room title is centered, and New chat is next to Settings. Library views keep their own search field and non-chat pages have no reserved chat cells. The chat frame still owns the room, title draft, IndexedDB writes, and history dialog.
 - The continuous left rail is a keyboard-focusable toggle. Tap anywhere on it to open or close it; hold for 350 ms, then drag to resize. Movement greater than 10 CSS pixels before activation cancels the gesture. Escape closes the drawer; the arrow keys resize the focused rail. Cancellation restores the previous width and does not write a preference.
