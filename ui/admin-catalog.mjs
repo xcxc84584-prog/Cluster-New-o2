@@ -103,7 +103,7 @@ export function mountAdminCatalog(root,{page,request,language}){
   if(busy||disposed)return;
   busy=true;message='';indicator();
   try{data=await call(isProvider?'provider-list':'parameter-list');dataEpoch++;details.clear();pending.clear();for(const key of expanded)showDetails(key);}catch(err){if(!disposed)message=error(err);}
-  finally{busy=false;if(!disposed){render();if(page!==loadingPage)void load();}}
+  finally{busy=false;if(!disposed)render();}
   if(disposed||!isProvider||!data?.items.some(row=>row.services.some(s=>s.id==='google.cloud_run_health'&&s.status==='UNKNOWN')))return;
   const epoch=dataEpoch;
   try{
