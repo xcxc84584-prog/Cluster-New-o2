@@ -103,7 +103,7 @@ test('Google Gemini scheduled change, DeepSeek off-peak UTC, and xAI Grok long-c
   assert.ok(dsEntry, 'expected deepseek model with off_peak rule');
   // Monday 02:00 UTC = peak; Saturday 02:00 UTC = off-peak.
   const dsPeak = resolveModelRate({ provider: 'deepseek', modelId: dsEntry.model, requestedAt: '2026-12-28T02:00:00Z', rateTable: OFFICIAL_MODEL_RATES_DOCUMENT });
-  const dsOff = resolveModelRate({ provider: 'deepseek', modelId: dsEntry.model, requestedAt: '2026-12-26T02:00:00Z', rateTable: OFFICIAL_MODEL_RATES_DOCUMENT });
+  const dsOff = resolveModelRate({ provider: 'deepseek', modelId: dsEntry.model, requestedAt: '2027-01-02T02:00:00Z', rateTable: OFFICIAL_MODEL_RATES_DOCUMENT });
   assert.equal(dsPeak.appliedRule, 'standard');
   assert.equal(dsOff.appliedRule, 'off_peak');
   assert.ok(dsOff.attoPerToken.input < dsPeak.attoPerToken.input);
@@ -282,9 +282,9 @@ test('PG16 migration 020 seeds official rates idempotently and never overwrites 
     await owner.connect();
 
     const plan = { cluster: 'DB02', node: 'DB02-01', instance: db02Id, database: dbName, owner: ownerName, role: roleName, budget: 30000 };
-    assert.equal((await provisionDatabase(owner, plan)).version, 20);
+    assert.equal((await provisionDatabase(owner, plan)).version, 21);
     // Re-running migration stays at version 20 and does not duplicate seed revision 1.
-    assert.equal((await provisionDatabase(owner, plan)).version, 20);
+    assert.equal((await provisionDatabase(owner, plan)).version, 21);
 
     const rev1 = (await owner.query("SELECT cluster_db_plugin.chat_admin_system($1,'rates','{}'::jsonb) AS v", [db02Id])).rows[0].v;
     assert.equal(String(rev1.revision), '1');
@@ -303,7 +303,7 @@ test('PG16 migration 020 seeds official rates idempotently and never overwrites 
     )).rows[0].v;
     assert.equal(String(writeRes.revision), '2');
 
-    assert.equal((await provisionDatabase(owner, plan)).version, 20);
+    assert.equal((await provisionDatabase(owner, plan)).version, 21);
     const current = (await owner.query("SELECT cluster_db_plugin.chat_admin_system($1,'rates','{}'::jsonb) AS v", [db02Id])).rows[0].v;
     assert.equal(String(current.revision), '2');
     assert.equal(current.rates[0].model, 'custom/internal-v1');
@@ -320,4 +320,29 @@ test('PG16 migration 020 seeds official rates idempotently and never overwrites 
     await admin.query(`DROP ROLE IF EXISTS "${ownerName}"`).catch(() => {});
     await admin.end().catch(() => {});
   }
+});
+
+test('never reprice a missing revision, future snapshot or another provider',()=>{
+ const rateTable={revision:'10',effectiveAt:'2026-12-28T00:00:00Z',rates:[{provider:'openai',model:'shared',input:'1',output:'2'}]};
+ const base={provider:'openai',modelId:'shared',requestedAt:'2026-12-29T00:00:00Z',rateTable};
+ assert.equal(resolveModelRate({...base,rateRevision:'9'}),null);
+ assert.equal(resolveModelRate({...base,requestedAt:'2026-12-27T00:00:00Z'}),null);
+ assert.equal(resolveModelRate({...base,provider:'custom'}),null);
+ assert.equal(resolveModelRate({...base,rateHistory:[{...rateTable,revision:'9'}]}).revision,'10');
+ const old={...rateTable,revision:'9',effectiveAt:'2026-12-25T00:00:00Z'};
+ assert.equal(resolveModelRate({...base,requestedAt:'2026-12-27T00:00:00Z',rateHistory:[old]}).revision,'9');
+ const agg=aggregateMeteredUsage([['2026-12-27T00:00:00Z','shared',5,2,1]],{rateTable});
+ assert.equal(agg.total.attoUsd,null);
+ assert.equal(agg.total.unpricedTokens,7n);
+});
+
+test('additive cache read and write usage survives receipt aggregation',()=>{
+ const rateTable={revision:'2',rates:[{model:'fixture',provider:'anthropic',input:'1',output:'2',cached_input:'0.1',cache_write:'2',special_rules:{cache_included_in_input:false}}]};
+ const m=meterUsageRecord({provider:'anthropic',modelId:'fixture',rateTable,usage:{input_tokens:5,output_tokens:2,cache_read_input_tokens:3,cache_creation_input_tokens:4}});
+ const agg=aggregateMeteredUsage([['2026-12-28T00:00:00Z','fixture',5,2,3,serializeMetering(m)]]);
+ const csv=usageInvoiceRows([['2026-12-28T00:00:00Z','fixture',5,2,3,serializeMetering(m)]],[]);
+ assert.match(csv[1],/,4,0.000008$/);
+ assert.equal(agg.total.rawTokens,14n);
+ assert.equal(agg.cached.attoUsd,8300000000000n);
+ assert.equal(agg.total.attoUsd,17300000000000n);
 });

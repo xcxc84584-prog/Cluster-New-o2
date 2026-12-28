@@ -47,21 +47,24 @@ function isDeepSeekPeakUtc(tsMs) {
 }
 
 function selectRateSnapshot({ requestedAt, rateTable, rateHistory, rateRevision }) {
-  const list = Array.isArray(rateHistory) ? rateHistory : [];
-  if (rateRevision !== null && rateRevision !== undefined && String(rateRevision) !== '') {
-    const revStr = String(rateRevision);
-    const exact = list.find(s => String(s?.revision) === revStr);
-    if (exact) return exact;
-    if (rateTable && String(rateTable.revision) === revStr) return rateTable;
+  const list = Array.isArray(rateHistory) ? [...rateHistory] : [];
+  if (rateTable) list.unshift(rateTable);
+  const pinned = rateRevision != null && String(rateRevision) !== '';
+  if (requestedAt == null) return pinned
+    ? list.find(s => String(s?.revision) === String(rateRevision)) ?? null
+    : list[0] ?? null;
+  const time = Date.parse(requestedAt);
+  if (!Number.isFinite(time)) return null;
+  let best = null, latest = -Infinity;
+  for (const snapshot of list) {
+    if (pinned && String(snapshot?.revision) !== String(rateRevision)) continue;
+    const at = Date.parse(snapshot?.effectiveAt);
+    if (!Number.isFinite(at) || at > time || at < latest) continue;
+    if (at === latest && BigInt(snapshot.revision ?? 0) <= BigInt(best.revision ?? 0)) continue;
+    best = snapshot;
+    latest = at;
   }
-  const reqMs = requestedAt ? Date.parse(requestedAt) : NaN;
-  if (Number.isFinite(reqMs) && list.length) {
-    const eligible = list
-      .filter(s => Number.isFinite(Date.parse(s?.effectiveAt)) && Date.parse(s.effectiveAt) <= reqMs)
-      .sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt) || Number(b.revision || 0) - Number(a.revision || 0));
-    if (eligible.length) return eligible[0];
-  }
-  return rateTable || list[0] || null;
+  return best;
 }
 
 function matchRateEntry(rows, provider, modelId) {
@@ -72,10 +75,10 @@ function matchRateEntry(rows, provider, modelId) {
     const qualified = rows.find(r => r?.model === `${normProv}/${normModel}`);
     if (qualified) return qualified;
     const providerExact = rows.find(r => r?.model === normModel && (!r.provider || r.provider.toLowerCase() === normProv));
-    if (providerExact) return providerExact;
+    return providerExact ?? null;
   }
-  const exact = rows.find(r => r?.model === normModel);
-  return exact || null;
+  const matches = rows.filter(r => r?.model === normModel);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function resolveModelRate({
@@ -93,6 +96,7 @@ export function resolveModelRate({
   if (!entry) return null;
 
   const reqMs = requestedAt ? Date.parse(requestedAt) : NaN;
+  if (entry.effective_at && Number.isFinite(reqMs) && !(Date.parse(entry.effective_at) <= reqMs)) return null;
   let input = entry.input;
   let output = entry.output;
   let cachedInput = entry.cached_input ?? null;
@@ -167,7 +171,7 @@ export function meterUsageRecord({
 } = {}) {
   const inputTokens = SAFE_INT(usage?.input_tokens ?? usage?.prompt_tokens ?? usage?.input);
   const outputTokens = SAFE_INT(usage?.output_tokens ?? usage?.completion_tokens ?? usage?.output);
-  const cachedTokens = SAFE_INT(usage?.cached_tokens ?? usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached);
+  const cachedTokens = SAFE_INT(usage?.cached_tokens ?? usage?.cache_read_input_tokens ?? usage?.input_tokens_details?.cached_tokens ?? usage?.prompt_tokens_details?.cached_tokens ?? usage?.cached);
   const cacheWriteTokens = SAFE_INT(usage?.cache_write_tokens ?? usage?.cache_creation_input_tokens ?? usage?.cacheWrite);
   const reasoningTokens = SAFE_INT(usage?.reasoning_tokens ?? usage?.output_tokens_details?.reasoning_tokens);
 
@@ -309,6 +313,8 @@ export function serializeMetering(m) {
     rateEffectiveAt: m.rateEffectiveAt,
     appliedRule: m.appliedRule ?? null,
     cacheIncludedInInput: m.cacheIncludedInInput !== false,
+    totalTokens: str(m.totalTokens),
+    cacheWrite: m.cacheWriteTokens == null ? null : Number(m.cacheWriteTokens),
     inputAtto: str(m.inputAtto),
     outputAtto: str(m.outputAtto),
     cachedAtto: str(m.cachedAtto),
@@ -363,6 +369,8 @@ export function aggregateMeteredUsage(records = [], { rateTable = null, rateHist
           inputAtto: parseBig(meta.inputAtto),
           outputAtto: parseBig(meta.outputAtto),
           cachedAtto: parseBig(meta.cachedAtto),
+          cacheWriteAtto: parseBig(meta.cacheWriteAtto),
+          unpricedCacheWriteTokens: parseBig(meta.unpricedCacheWriteTokens) ?? 0n,
           totalAtto: parseBig(meta.totalAtto),
           unpricedInputTokens: parseBig(meta.unpricedInputTokens) ?? 0n,
           unpricedOutputTokens: parseBig(meta.unpricedOutputTokens) ?? 0n,
@@ -405,7 +413,9 @@ export function aggregateMeteredUsage(records = [], { rateTable = null, rateHist
     const partialCacheUnpriced = m.pricingStatus === PRICING_STATUS.PARTIAL && m.cachedAtto === null ? (m.unpricedCachedTokens ?? 0n) : 0n;
     addPart(input, inCostCombined, m.inputTokens, BigInt(m.unpricedInputTokens ?? 0n) + BigInt(partialCacheUnpriced));
     addPart(output, m.outputAtto, m.outputTokens, m.unpricedOutputTokens);
-    addPart(cached, m.cachedAtto, m.cachedTokens, m.unpricedCachedTokens);
+    const cacheCost = m.cachedAtto == null && (m.cacheWriteAtto == null || BigInt(m.cacheWriteAtto) === 0n)
+      ? null : BigInt(m.cachedAtto ?? 0n) + BigInt(m.cacheWriteAtto ?? 0n);
+    addPart(cached, cacheCost, m.cachedTokens, BigInt(m.unpricedCachedTokens ?? 0n) + BigInt(m.unpricedCacheWriteTokens ?? 0n));
     addPart(total, m.totalAtto, m.totalTokens, m.unpricedTotalTokens);
   }
 

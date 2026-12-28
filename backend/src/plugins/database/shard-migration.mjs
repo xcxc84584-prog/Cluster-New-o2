@@ -1,3 +1,4 @@
+import {expectedSchemaVersion} from './registry.mjs';
 // DB02 online virtual shard migration, node lifecycle, and telemetry-driven rebalance (PR21-PR25).
 // Flow: PREPARE -> COPY -> SYNC -> VERIFY -> FENCE -> SWITCH -> CLEANUP.
 // Only the final authority switch briefly fences writes on the single migrating shard.
@@ -128,7 +129,7 @@ export function createShardMigrationCoordinator({
     role = 'shard',
     capacityWeight = 100,
     maxShards = 256,
-    schemaVersion = 20,
+    schemaVersion = expectedSchemaVersion.DB02,
     healthStatus = 'healthy',
     signal,
   }) {
@@ -151,7 +152,7 @@ export function createShardMigrationCoordinator({
       binding: node.binding,
       role: 'draining',
       lifecycle: 'DRAINING',
-      schemaVersion: node.schemaVersion || 20,
+      schemaVersion: node.schemaVersion || expectedSchemaVersion.DB02,
       healthStatus: node.healthStatus || 'healthy',
       capacityWeight: node.capacityWeight || 100,
       maxShards: node.maxShards || 256,
@@ -178,7 +179,7 @@ export function createShardMigrationCoordinator({
       binding: node.binding,
       role: 'removed',
       lifecycle: 'REMOVED',
-      schemaVersion: node.schemaVersion || 20,
+      schemaVersion: node.schemaVersion || expectedSchemaVersion.DB02,
       healthStatus: node.healthStatus || 'unknown',
       capacityWeight: node.capacityWeight || 100,
       maxShards: node.maxShards || 256,
@@ -207,7 +208,7 @@ export function createShardMigrationCoordinator({
     let copiedRows = 0;
     let syncedEvents = 0;
     let lastOutboxSeq = '0';
-    let sourceFenced = false;
+    let prepared = false, activationStarted = false;
     let switchedInRegistry = false;
 
     const recordPhase = (phase, extra = {}) => controlAdapter.migrationUpsert([controlInstance, JSON.stringify({
@@ -253,6 +254,7 @@ export function createShardMigrationCoordinator({
     try {
       // Phase 1: PREPARE — enable transactional outbox capture on source shard.
       await recordPhase('PREPARE');
+      prepared = true;
       await src.setLocalAuthority([sourceNode.instanceId, shardId, String(sourceEpoch), true, true, 'MIGRATION_PREPARE'], signal);
       emit('DB02_MIGRATION_PREPARE', 'STARTED', { migrationId, shardId, sourceNode: sourceNode.nodeId, targetNode: targetNode.nodeId });
 
@@ -294,7 +296,6 @@ export function createShardMigrationCoordinator({
       // Phase 5: FENCE — brief write fence ONLY on this single shard on source.
       const fenceStarted = now();
       await src.setLocalAuthority([sourceNode.instanceId, shardId, String(sourceEpoch), false, true, 'MIGRATION_FENCE'], signal);
-      sourceFenced = true;
       await recordPhase('FENCE');
       await replayOutbox();
       const srcDigest = await src.verifyDigest([sourceNode.instanceId, shardId], signal);
@@ -304,6 +305,7 @@ export function createShardMigrationCoordinator({
       }
 
       // Phase 6: SWITCH — activate target epoch, commit Shard Registry, bump route_version.
+      activationStarted = true;
       await dst.setLocalAuthority([targetNode.instanceId, shardId, String(targetEpoch), true, false, 'MIGRATION_SWITCH'], signal);
       const sw = await recordPhase('SWITCH', {
         sourceDigest: srcDigest.digest,
@@ -341,17 +343,17 @@ export function createShardMigrationCoordinator({
       };
     } catch (e) {
       const code = typeof e?.code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(e.code) ? e.code : 'MIGRATION_FAILED';
-      // Safe rollback: only un-fence source if authority was NOT committed to target in Registry!
-      if (!switchedInRegistry) {
-        if (sourceFenced) {
-          await src.setLocalAuthority([sourceNode.instanceId, shardId, String(sourceEpoch), true, false, 'MIGRATION_ABORTED'], signal).catch(() => {});
-        } else {
-          await src.setLocalAuthority([sourceNode.instanceId, shardId, String(sourceEpoch), true, false, 'MIGRATION_ABORTED'], signal).catch(() => {});
-        }
-        await dst.setLocalAuthority([targetNode.instanceId, shardId, String(targetEpoch), false, false, 'MIGRATION_ABORTED'], signal).catch(() => {});
-        await recordPhase('ABORTED', { errorCode: code }).catch(() => {});
-      } else {
+      // A rejected PREPARE owns no locks. A lost activation or SWITCH ACK
+      // may mean the target is already writable. Keep the source fenced
+      // until the durable registry and both node authorities are reconciled.
+      if (switchedInRegistry) {
         await recordPhase('FAILED', { errorCode: code }).catch(() => {});
+      } else if (activationStarted) {
+        router.invalidate('migration-outcome-unknown');
+        throw err('MIGRATION_RECONCILIATION_REQUIRED', { migrationId, shardId, cause: e });
+      } else if (prepared) {
+        await src.setLocalAuthority([sourceNode.instanceId, shardId, String(sourceEpoch), true, false, 'MIGRATION_ABORTED'], signal);
+        await recordPhase('ABORTED', { errorCode: code });
       }
       emit('DB02_MIGRATION_FAILED', 'ERROR', { migrationId, shardId, errorCode: code, switchedInRegistry });
       throw e;

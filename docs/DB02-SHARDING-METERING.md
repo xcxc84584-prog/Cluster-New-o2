@@ -22,10 +22,12 @@
 
 ## 2. 部署、擴容與回滾 Runbook
 
+新增 `021-shard-migration-guard.sql`。同一分片同時只允許一個遷移工作。資料庫鎖定分片映射，核對來源節點、前後 epoch、遷移 ID 與階段順序。升級前先完成進行中的遷移，確認所有節點版本一致後再開放新遷移。
+
 ### 2.1 單節點升級（既有 `DB02-01`）
 1. 部署前備份 `DB02-01`。
-2. 執行 `provisionDatabase` 依序套用 `019` → `020`（最終 `schema_version = 20`）。
-3. 部署 Worker（`backend/src/plugins/database/registry.mjs` 期望 `DB02: 20`）。
+2. 執行 `provisionDatabase` 依序套用 `019` → `020` → `021`（最終 `schema_version = 21`）。
+3. 部署 Worker（`backend/src/plugins/database/registry.mjs` 期望 `DB02: 21`）。
 4. 確認 `POST /api/v1/chat` `{ op: 'rates' }` 回傳 `revision: '1'`（或既有管理員自訂版本）。
 
 ### 2.2 新增次要節點（`DB02-02`）
@@ -40,7 +42,8 @@
   - `SWITCH` 原子提交目標節點 `authority_epoch + 1` 與 Registry `route_version`，舊節點寫入遭 PG `SHARD_AUTHORITY_STALE` / `SHARD_WRITE_FENCED` 拒絕。
 
 ### 2.3 回滾與故障恢復
-- **SWITCH 前失敗**：`migrateShard` 自動解除來源分片 fence、關閉目標分片寫入權限、將遷移狀態標記 `ABORTED`，零資料遺失。
+- 目標節點啟用前若出錯，只有已成功取得 PREPARE 的工作可以恢復來源節點。收到 PREPARE 衝突時不得變動任一節點。
+- 一旦已發出目標啟用請求，若啟用或 SWITCH 的回覆遺失，回傳 `MIGRATION_RECONCILIATION_REQUIRED`。保持來源隔離，暫停該分片的新遷移。依 migrationId 查閱控制庫的 db02_virtual_shards、db02_shard_migrations 與兩端 db02_shard_local_authority，核對 owner、epoch、is_writable 與資料摘要。若 Registry 已切換，保留目標權威並完成清理。若未切換，先確認目標是否已接受新寫入，完成資料核對後再決定續切或回復。未確認唯一權威前不可重新開啟來源。
 - **SWITCH 後失敗**：不可盲目切回舊節點；應保留目標節點權威並於 `/database` State 頁檢視 `FAILED` 遷移與 `outbox` 狀態進行修復。
 - **控制平面暫時中斷**：資料平面維持使用既有快取權威路由繼續服務（`controlPlaneDegraded: true`），不因 Registry 單點抖動停擺。
 - **移除節點保護**：`removeNode(nodeId)` 若該節點仍持有分片一律拒絕（`NODE_OWNS_SHARDS`），必須先 `drainNode` 並完成遷移。
@@ -124,3 +127,8 @@
 | CP01 權限與結構驗證 | `node backend/scripts/cp01-verify.mjs` | ✅ 通過（`8/8` checks `true`） |
 | Playwright Chromium UI E2E | `metering_and_db02_ui.py`、`usage_global_ui.py`、`database_admin_ui.py`、`chat_ui.py`、`oauth_ui.py`、`ui_smoke.py`、`log_ui.py` | ✅ 通過（`7/7` 套件） |
 | 正式 Cloudflare Worker + 多顆真實 Neon DB02 分片遷移與計費 | 真實生產環境部署後操作 | **未驗證（需正式環境憑證與次要 Neon DB）** |
+
+
+### 歷史計價及降級規則
+
+平台串流在發出模型請求前記錄時間，結算時以該時間查詢 DB02 的 `rates-at`。僅費率展示使用短期快取。若 DB02 權威費率不可用，保留未計價 Token。指定版本缺失、版本尚未生效、供應商不相符時不得套用其他費率。既有帳單的已綁定回執優先於重新計價。快取寫入金額在發票另列，過濾日期不影響原始回執。

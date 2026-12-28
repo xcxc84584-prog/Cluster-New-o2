@@ -836,7 +836,7 @@ test('S3 real PostgreSQL 16: DB02 v18 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 20);
+      assert.equal(Number(ver.rows[0].schema_version), 21);
 
       const ru = new URL(dbUrl);
       ru.username = role;

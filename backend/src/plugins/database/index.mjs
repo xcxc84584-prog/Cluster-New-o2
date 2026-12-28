@@ -163,7 +163,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,17,18,19,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:Array.from({length:expectedSchemaVersion.DB02-11},(_,i)=>12+i)},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
@@ -280,7 +280,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       const shard=neonDb02ShardAdapter(env[stateEntry.binding],db02Client);
       const port=controlAdapter(shard,stateCoordinator({}),{batchJobRecord:{name:'admin.job',tenant:false},batchJobList:{name:'admin.job',tenant:false}});
       return Object.freeze({
-        record:(body,signal)=>tracked(()=>port.batchJobRecord([stateInstance,JSON.stringify(body)],joinedSignal(signal))),
+        record:(body,signal)=>tracked(()=>port.batchJobRecord([stateInstance,body],joinedSignal(signal))),
         list:(limit=50,signal)=>tracked(()=>port.batchJobList([stateInstance,limit],joinedSignal(signal))),
       });
     },
@@ -376,7 +376,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         readTask:(a,s)=>forActor(a.actorId,false,(inst,p,sig)=>p.readTask([inst,a.actorId,a.taskId],sig),s),
         readEvents:(a,s)=>forActor(a.actorId,false,(inst,p,sig)=>p.readEvents([inst,a.actorId,a.taskId,String(a.afterSeq??0),a.limit??100],sig),s),
         readUsage:(a,s)=>forActor(a.actorId,false,(inst,p,sig)=>p.readUsage([inst,a.actorId],sig),s),
-        recordBill:(a,s)=>billForActor(a.actorId,true,(inst,p,sig)=>p.recordBill([inst,a.actorId,JSON.stringify(a.bill)],sig),s),
+        recordBill:(a,s)=>billForActor(a.actorId,true,(inst,p,sig)=>p.recordBill([inst,a.actorId,a.bill],sig),s),
         listBills:(a,s)=>billForActor(a.actorId,false,(inst,p,sig)=>p.listBills([inst,a.actorId,a.from??null,a.to??null,a.limit??200],sig),s),
         takeDispatches:s=>tracked(()=>port.takeDispatches([stateInstance],joinedSignal(s))),
         sweep:(a={},s)=>tracked(()=>port.sweep([stateInstance,String(a.retentionMs??86400000)],joinedSignal(s))),

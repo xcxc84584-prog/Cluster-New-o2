@@ -191,41 +191,30 @@ const DB02_SHARD_SQL=Object.freeze({
   listBills:'SELECT cluster_db_plugin.chat_usage_bill_list($1::uuid,$2::uuid,$3::timestamptz,$4::timestamptz,$5::integer) AS value',
 });
 
-// Narrow parameterized SQL adapter for DB02 v19 virtual shards, migration, batch jobs, and bills.
-export function neonDb02ShardAdapter(connectionString, createClient = neon, { expectedEpoch = null } = {}) {
-  const run=async(key,params,signal)=>{
+// Fenced writes must bind the epoch and execute the RPC in one transaction.
+function db02RpcAdapter(statements,connectionString,createClient,expectedEpoch){
+  const run=async(sql,params,signal)=>{
     const client=createClient(connectionString);
-    if(expectedEpoch&&typeof client.transaction==='function'){
-      const res=await client.transaction(tx=>[
+    let rows;
+    if(expectedEpoch!==null){
+      if(!/^[1-9][0-9]{0,18}$/.test(String(expectedEpoch))||typeof client.transaction!=='function')
+        throw Object.assign(Error('SHARD_AUTHORITY_STALE'),{code:'SHARD_AUTHORITY_STALE'});
+      const result=await client.transaction(tx=>[
         tx.query("SELECT set_config('cluster_db02.expected_epoch',$1,true)",[String(expectedEpoch)]),
-        tx.query(DB02_SHARD_SQL[key],params),
+        tx.query(sql,params),
       ],{fetchOptions:{signal},isolationLevel:'ReadCommitted'});
-      const rows=res?.[1];
-      if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
-      return rows[0].value;
-    }
-    const rows=await client.query(DB02_SHARD_SQL[key],params,{fetchOptions:{signal}});
+      rows=result?.[1];
+    }else rows=await client.query(sql,params,{fetchOptions:{signal}});
     if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
     return rows[0].value;
   };
-  return Object.freeze(Object.fromEntries(Object.keys(DB02_SHARD_SQL).map(k=>[k,(params,signal)=>run(k,params,signal)])));
+  return Object.freeze(Object.fromEntries(Object.entries(statements).map(([key,sql])=>[key,(params,signal)=>run(sql,params,signal)])));
 }
 
-export function neonFencedChatAiAdapter(connectionString, expectedEpoch, createClient = neon) {
-  const run=async(key,params,signal)=>{
-    const client=createClient(connectionString);
-    if(expectedEpoch&&typeof client.transaction==='function'){
-      const res=await client.transaction(tx=>[
-        tx.query("SELECT set_config('cluster_db02.expected_epoch',$1,true)",[String(expectedEpoch)]),
-        tx.query(CHAT_AI_SQL[key],params),
-      ],{fetchOptions:{signal},isolationLevel:'ReadCommitted'});
-      const rows=res?.[1];
-      if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
-      return rows[0].value;
-    }
-    const rows=await client.query(CHAT_AI_SQL[key],params,{fetchOptions:{signal}});
-    if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
-    return rows[0].value;
-  };
-  return Object.freeze(Object.fromEntries(Object.keys(CHAT_AI_SQL).map(k=>[k,(params,signal)=>run(k,params,signal)])));
+export function neonDb02ShardAdapter(connectionString,createClient=neon,{expectedEpoch=null}={}){
+  return db02RpcAdapter(DB02_SHARD_SQL,connectionString,createClient,expectedEpoch);
+}
+
+export function neonFencedChatAiAdapter(connectionString,expectedEpoch,createClient=neon){
+  return db02RpcAdapter(CHAT_AI_SQL,connectionString,createClient,expectedEpoch??'');
 }

@@ -25,19 +25,20 @@ import {validateTaskSubmitRequest,TERMINAL_TASK_STATES} from '../../../modules/c
 export {classifyTokenCountHttpError,classifyProviderHttpError,classifyTerminalFailure};
 const rateCache=new WeakMap();
 const RATE_CACHE_TTL_MS=60_000;
-async function getCachedRateTable(env,options,signal){
+async function getCachedRateTable(env,options,signal,requestedAt=null){
  const cached=rateCache.get(env);
- if(cached&&Date.now()-cached.at<RATE_CACHE_TTL_MS)return cached.doc;
+ if(!requestedAt&&cached&&Date.now()-cached.at<RATE_CACHE_TTL_MS)return cached.doc;
  if(env?.CHAT_DB02_ENABLED==='1'){
   try{
    const plugin=(options?.databasePluginFactory||databasePluginFor)(env);
-   const raw=await plugin.adminSystemStore()('rates',{},signal);
+   const raw=await plugin.adminSystemStore()('rates-at',requestedAt?{at:requestedAt}:{},signal);
    if(raw&&Array.isArray(raw.rates)){
     const doc={currency:'USD',unit_tokens:1000000,revision:String(raw.revision??'0'),effectiveAt:raw.effectiveAt??null,source:raw.source??'admin',seedVersion:raw.seedVersion??null,rates:raw.rates};
-    rateCache.set(env,{at:Date.now(),doc});
+    if(!requestedAt)rateCache.set(env,{at:Date.now(),doc});
     return doc;
    }
-  }catch{/* fall back to read-only official seed snapshot without mutating DB02 */}
+  }catch{/* unavailable authority: keep usage unpriced */}
+  return null;
  }
  return OFFICIAL_MODEL_RATES_DOCUMENT;
 }
@@ -503,7 +504,7 @@ async function runChatRoute(request,env,db,options={},lease){
   return pending;
  }
  if(body.op==='quota'){try{return json({...await accountQuota(),modelId:webModel(env),configured:validKey(webKey(env))&&validModelId(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
- if(body.op==='rates'){return json(await getCachedRateTable(env,options,request.signal));}
+ if(body.op==='rates'){const table=await getCachedRateTable(env,options,request.signal);return table?json(table):err('CHAT_STORAGE_UNAVAILABLE',503);}
  if(body.op==='cancel'){
   if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST');
   try{return json({cancelled:await repo.cancelChatTask(actor.id,body.taskId,body.roomId)})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
@@ -942,6 +943,7 @@ async function runChatRoute(request,env,db,options={},lease){
   try{request.signal.throwIfAborted();await retainWorkerWork(options,repo.markInlineRoundSubmitted(roundKey));request.signal.throwIfAborted();}
   catch{return failRound('CHAT_STORAGE_UNAVAILABLE',503,null,0,{stage:'MODEL_ADMISSION',retryable:false,provider_request_submitted:false})}
  }
+ const requestedAt=new Date().toISOString();
  try{modelSubmitted=true;if(attachmentAudit)attachmentAudit.dispatched=true;response=await fetcher(upstream+'/responses',{method:'POST',headers:auth,body:wire,redirect:'manual',signal:modelSignal})}
  catch{return failRound(modelSignal.aborted?'MODEL_CONNECTION_TIMEOUT':'PROVIDER_UNAVAILABLE',502,null,null,{stage:'MODEL_REQUEST',retryable:true,hint:modelSignal.aborted?'Model request timed out.':'Could not reach model provider.'})}
  if(response.status>=300&&response.status<400)return failRound('MODEL_REDIRECT_BLOCKED',502,response.status,0,{stage:'MODEL_REQUEST',http_status:response.status,retryable:false,hint:'Upstream redirected /responses; redirect blocked.'});
@@ -1027,8 +1029,7 @@ async function runChatRoute(request,env,db,options={},lease){
   let metering=null;
   if(usage.input_tokens!==null&&usage.output_tokens!==null){
    try{
-    const rateTable=await getCachedRateTable(env,options,modelSignal);
-    const requestedAt=new Date().toISOString();
+    const rateTable=await getCachedRateTable(env,options,modelSignal,requestedAt);
     const rawMeter=meterUsageRecord({provider:'openai',modelId:r?.model||model,usage,requestedAt,rateTable});
     metering=serializeMetering(rawMeter);
     if(env?.CHAT_DB02_ENABLED==='1'&&typeof repo.recordBill==='function'&&uuid.test(body.requestId||'')){

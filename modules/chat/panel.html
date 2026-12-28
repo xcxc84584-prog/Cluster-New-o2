@@ -1876,7 +1876,7 @@ $('billDownload').onclick=()=>{
  const a=$('rangeStart').value,b=$('rangeEnd').value;
  if(billingState!=='ready'||a&&b&&a>b)return;
  const selected=selectedRows(),searches=aggregateSearchUsage(accountSearchUsage,{start:a,end:b}).rows;if(!selected.length&&!searches.length)return;
- const meterRow=meteringRateTable?r=>serializeMetering(meterUsageRecord({provider:r[5]?.provider??null,modelId:r[1],usage:{input_tokens:r[2],output_tokens:r[3],cached_tokens:r[4],cache_write_tokens:r[5]?.cacheWrite??null},requestedAt:r[0],rateTable:meteringRateTable})):null;
+ const meterRow=meteringRateTable?r=>serializeMetering(meterUsageRecord({provider:r[5]?.provider??null,modelId:r[1],usage:{input_tokens:r[2],output_tokens:r[3],cached_tokens:r[4],cache_write_tokens:r[5]?.cacheWrite??null},requestedAt:r[0],rateRevision:r[5]?.rateRevision??null,rateTable:meteringRateTable})):null;
  const rows=usageInvoiceRows(selected,searches,{unrecorded:(searchBillingWords[lang]||searchBillingWords.en)[1],hitRate:pct,meterRow});
  download(new Blob(['\ufeff'+rows.join('\r\n')],{type:'text/csv;charset=utf-8'}),'Cluster-Usage-'+(a||'all')+'_'+(b||'all')+'.csv');
 };

@@ -80,7 +80,7 @@ test('route cache hit/invalidation, shard mapping independence, and control-plan
   let failLoader = false;
   let loads = 0;
   let nodes = [
-    { nodeId: 'DB02-01', instanceId: id1, binding: 'DATABASE_URL_3', role: 'primary', lifecycle: 'ACTIVE', healthStatus: 'healthy', schemaVersion: 20, capacityWeight: 100, maxShards: 256 },
+    { nodeId: 'DB02-01', instanceId: id1, binding: 'DATABASE_URL_3', role: 'primary', lifecycle: 'ACTIVE', healthStatus: 'healthy', schemaVersion: 21, capacityWeight: 100, maxShards: 256 },
   ];
   let shards = Array.from({ length: DEFAULT_SHARD_COUNT }, (_, shardId) => ({
     shardId, hashLower: shardId * 1024, hashUpper: (shardId + 1) * 1024 - 1,
@@ -107,7 +107,7 @@ test('route cache hit/invalidation, shard mapping independence, and control-plan
   // Joining DB02-02 does NOT shift existing actor -> shard mapping.
   nodes = [
     ...nodes,
-    { nodeId: 'DB02-02', instanceId: id2, binding: 'DATABASE_URL_3_NODE_02', role: 'shard', lifecycle: 'ACTIVE', healthStatus: 'healthy', schemaVersion: 20, capacityWeight: 100, maxShards: 256 },
+    { nodeId: 'DB02-02', instanceId: id2, binding: 'DATABASE_URL_3_NODE_02', role: 'shard', lifecycle: 'ACTIVE', healthStatus: 'healthy', schemaVersion: 21, capacityWeight: 100, maxShards: 256 },
   ];
   router.invalidate('node-join');
   const r3 = await router.resolveActor(actor);
@@ -187,8 +187,8 @@ test('PG16 multi-node DB02 sharding: parity, candidate isolation, 7-phase migrat
     await owner2.connect();
 
     // Provision DB02-01 (primary control + data) and DB02-02 (secondary shard runtime opt-in).
-    assert.equal((await provisionDatabase(owner1, { cluster: 'DB02', node: 'DB02-01', instance: id1, database: db1Name, owner: ownerName, role: roleName, budget: 30000 })).version, 20);
-    assert.equal((await provisionDatabase(owner2, { cluster: 'DB02', node: 'DB02-02', instance: id2, database: db2Name, owner: ownerName, role: roleName, budget: 30000, shardRuntime: true })).version, 20);
+    assert.equal((await provisionDatabase(owner1, { cluster: 'DB02', node: 'DB02-01', instance: id1, database: db1Name, owner: ownerName, role: roleName, budget: 30000 })).version, 21);
+    assert.equal((await provisionDatabase(owner2, { cluster: 'DB02', node: 'DB02-02', instance: id2, database: db2Name, owner: ownerName, role: roleName, budget: 30000, shardRuntime: true })).version, 21);
 
     // 1. Verify bit-exact JS computeShardForActor <-> PG db02_shard_for_actor parity across 100 UUIDs.
     const actors = Array.from({ length: 100 }, () => crypto.randomUUID());
@@ -259,6 +259,14 @@ test('PG16 multi-node DB02 sharding: parity, candidate isolation, 7-phase migrat
       () => coord.migrateShard({ shardId: shardA, targetNodeId: 'DB02-01' }),
       { code: 'MIGRATION_SAME_NODE' }
     );
+
+    const claim={migrationId:crypto.randomUUID(),shardId:shardA,sourceNode:'DB02-01',targetNode:'DB02-02',sourceEpoch:'1',targetEpoch:'2',phase:'PREPARE'};
+    const phase=body=>controlAdapter.migrationUpsert([id1,JSON.stringify(body)]);
+    await phase(claim);
+    await assert.rejects(()=>phase({...claim,migrationId:crypto.randomUUID()}),/MIGRATION_CONFLICT/);
+    await assert.rejects(()=>phase({...claim,phase:'SWITCH'}),/MIGRATION_CONFLICT/);
+    await phase({...claim,phase:'ABORTED'});
+    await assert.rejects(()=>phase({...claim,phase:'COPY'}),/MIGRATION_CONFLICT/);
 
     // 4. Full 7-phase online migration of shardA from DB02-01 -> DB02-02.
     const mig = await coord.migrateShard({ shardId: shardA, targetNodeId: 'DB02-02' });
@@ -337,4 +345,44 @@ test('PG16 multi-node DB02 sharding: parity, candidate isolation, 7-phase migrat
     await admin.query(`DROP ROLE IF EXISTS "${ownerName}"`).catch(() => {});
     await admin.end().catch(() => {});
   }
+});
+
+test('lost SWITCH acknowledgement never reopens source, rejected PREPARE never touches either node',async()=>{
+ const nodes=['a','b'].map(nodeId=>({nodeId,instanceId:nodeId,connection:nodeId,lifecycle:'ACTIVE'}));
+ const router={loadTopology:async()=>({nodesById:new Map(nodes.map(n=>[n.nodeId,n])),shardsById:new Map([[0,{ownerNode:'a',authorityEpoch:'1'}]])}),invalidate(){},recordSyncLag(){}};
+ for(const failure of ['PREPARE','SWITCH']){
+  const writes=[];
+  const coord=createShardMigrationCoordinator({router,controlInstance:'control',controlAdapter:{
+   migrationUpsert:async([,body])=>{if(JSON.parse(body).phase===failure)throw Error('lost reply');}
+  },nodeAdapterFor:n=>({
+   setLocalAuthority:async args=>writes.push([n.nodeId,args[3]]),
+   exportSnapshot:async()=>({hasMore:false,outboxSeq:'0'}),applySnapshot:async()=>({applied:0}),
+   readOutbox:async()=>({events:[],lagEvents:0}),verifyDigest:async()=>({digest:'same'}),
+  })});
+  await assert.rejects(()=>coord.migrateShard({shardId:0,targetNodeId:'b'}),failure==='PREPARE'?/lost reply/:/MIGRATION_RECONCILIATION_REQUIRED/);
+  assert.deepEqual(writes,failure==='PREPARE'?[]:[['a',true],['a',false],['b',true]]);
+ }
+});
+
+test('DB02 fenced dispatch keeps job and bill payloads as JSON objects',async()=>{
+ const {createDatabasePlugin}=await import('../src/plugins/database/index.mjs');
+ const env={O2_DATABASE_URL:'postgresql://test:fixture@ep-db00.neon.tech/db',DATABASE_URL_3:'postgresql://test:fixture@ep-db02.neon.tech/db',
+  DATABASE_PLUGIN_ID_DB02:crypto.randomUUID(),DATABASE_PLUGIN_SCHEDULER_ENABLED:'1',DATABASE_PLUGIN_STATE_ENABLED:'1'};
+ const sent=[];
+ const plugin=createDatabasePlugin(env,{schedulerAdapter:()=>({
+  acquirePermit:async()=>({granted:true,fencedExecution:true,permitId:crypto.randomUUID(),token:'1',leaseUntil:new Date(Date.now()+30000).toISOString()}),
+  executeFenced:async args=>{sent.push(JSON.parse(args[5]).at(-1));return {ok:true};},
+ })});
+ plugin.start();
+ const job={actionId:crypto.randomUUID()},bill={operationId:crypto.randomUUID()};
+ await plugin.adminJobStore().record(job);
+ await plugin.chatAiStore().recordBill({actorId:crypto.randomUUID(),bill});
+ assert.deepEqual(sent,[job,bill]);
+});
+
+test('epoch-bound RPCs refuse clients without transaction support',async()=>{
+ const {neonFencedChatAiAdapter}=await import('../src/plugins/database/provider.mjs');
+ const client=()=>({query:()=>assert.fail('unfenced query')});
+ await assert.rejects(()=>neonFencedChatAiAdapter('fixture','7',client).submitTask([]),/SHARD_AUTHORITY_STALE/);
+ await assert.rejects(()=>neonDb02ShardAdapter('fixture',client,{expectedEpoch:'7'}).recordBill([]),/SHARD_AUTHORITY_STALE/);
 });

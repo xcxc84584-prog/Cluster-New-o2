@@ -13,6 +13,7 @@ function normalizeMeta(meta) {
   const s = safeMetaStr(meta[k]);
   if (s !== null) out[k] = s;
  }
+ if (/^\d{1,20}$/.test(String(meta.totalTokens))) out.totalTokens=String(meta.totalTokens);
  if (validCount(meta.cacheWrite)) out.cacheWrite = meta.cacheWrite;
  return Object.keys(out).length ? out : null;
 }
@@ -73,7 +74,7 @@ const csvEscape=v=>{
 };
 export function usageInvoiceRows(tokens,search,{unrecorded='未記錄',hitRate=(cached,input)=>input?(cached/input*100).toFixed(2)+'%':'—',meterRow=null}={}){
  const baseFields=['Time','Model','Input Token','Output Token','Cached Token','Cache Hit Rate','Data Type','Provider','Network Search Count','Count Source','Logical Search Count','Provider Requests','Provider Search Count','Provider Count Source','Status','Task ID','Operation ID','Event ID','Session ID','Retry Count','Duration ms','Error Code','Search Input Token','Search Output Token'];
- const usdFields=['Metering Status','Rate Revision','Input USD','Output USD','Cached USD','Total USD','Unmetered Token'];
+ const usdFields=['Metering Status','Rate Revision','Input USD','Output USD','Cached USD','Total USD','Unmetered Token','Cache Write Token','Cache Write USD'];
  const includeMetering=typeof meterRow==='function'||tokens.some(r=>r[5]?.pricingStatus||r[5]?.totalCostUsd);
  const fields=includeMetering?[...baseFields,...usdFields]:baseFields;
  const rows=[...tokens.map(r=>{
@@ -82,7 +83,7 @@ export function usageInvoiceRows(tokens,search,{unrecorded='未記錄',hitRate=(
   const base=[r[0],r[1],r[2],r[3],r[4],r[4]==null?'—':hitRate(r[4],r[2]),'API',m?.provider||meta?.provider||'',unrecorded];
   if(!includeMetering)return base;
   const padded=[...base];while(padded.length<baseFields.length)padded.push('');
-  return [...padded,m?.pricingStatus??'',m?.rateRevision??'',m?.inputCostUsd??'',m?.outputCostUsd??'',m?.cachedCostUsd??'',m?.totalCostUsd??'',m?.unpricedTotalTokens??''];
+  return [...padded,m?.pricingStatus??'',m?.rateRevision??'',m?.inputCostUsd??'',m?.outputCostUsd??'',m?.cachedCostUsd??'',m?.totalCostUsd??'',m?.unpricedTotalTokens??'',m?.cacheWrite??'',m?.cacheWriteCostUsd??''];
  }),...search.map(r=>[
   r.timestamp_utc,r.model,'','','','','NETWORK_SEARCH',r.provider,r.search_count??unrecorded,r.count_source,r.logical_count,r.provider_requests,r.provider_search_count,r.provider_count_source,r.status,r.task_id,r.operation_id,r.event_id,r.session_id,r.retry_count,r.duration_ms,r.error_code,r.input_tokens,r.output_tokens
  ])].sort((a,b)=>b[0].localeCompare(a[0]));

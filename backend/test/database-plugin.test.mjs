@@ -81,12 +81,12 @@ test('schema verification requires the exact deployment identity, cluster, node 
  const candidate='33333333-3333-4333-8333-333333333333';
  const env={...configured(),DATABASE_PLUGIN_ID_DB02:id,DATABASE_PLUGIN_ID_DB01:other,
   DATABASE_URL_2_NODE_02:url('ep-candidate'),DATABASE_PLUGIN_ID_DB01_NODE_02:candidate};
- let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:20};
+ let row={cluster_id:'DB02',node_id:'DB02-01',instance_id:id,schema_version:21};
  let candidateRow={cluster_id:'DB01',node_id:'DB01-02',instance_id:candidate,schema_version:5},candidateProbes=0;
  const plugin=createDatabasePlugin(env,{adapter:secret=>({
   health:async()=>{if(secret===env.DATABASE_URL_2_NODE_02)candidateProbes++;},
   identity:async()=>secret===env.DATABASE_URL_2_NODE_02?candidateRow:row,registry:async expected=>{
-   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,versions:[12,13,14,15,16,17,18,19,20]});
+   assert.equal(secret,env.DATABASE_URL_3);assert.deepEqual(expected,{instance:id,versions:[12,13,14,15,16,17,18,19,20,21]});
    return {version:'3',nodes:[{cluster:'DB02',node:'DB02-01',binding:'DATABASE_URL_3',instance:id,version:'1'},
     {cluster:'DB01',node:'DB01-01',binding:'DATABASE_URL_2',instance:id,version:'2'}],
     candidates:[{cluster:'DB01',node:'DB01-02',binding:'DATABASE_URL_2_NODE_02',version:'3',lifecycle:'VALIDATING',instance:candidate}]};
