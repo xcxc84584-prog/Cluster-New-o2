@@ -189,7 +189,7 @@ body[data-room-observer] .composer-card:focus-within{border-color:var(--line);bo
   <div class="bottom"><button data-close="config" data-t="cancel"></button><button id="bind" data-t="bind" disabled></button></div>
 </dialog>
 <dialog id="modelPicker" aria-labelledby="modelPickerTitle"><header><span id="modelPickerTitle" data-t="chooseModel"></span><button type="button" class="iconbtn close" data-close="modelPicker"></button></header><div id="modelOptions" role="listbox" aria-labelledby="modelPickerTitle"></div></dialog>
-<dialog id="usage"><header><span class="heading-icon" data-icon="usage"></span><span data-t="usageTitle"></span><button class="iconbtn close" data-close="usage"></button></header>
+<dialog id="usage"><header><span class="heading-icon" data-icon="usage"></span><span data-t="usageTitle"></span><div id="meteringUnitToggle" class="metering-pill" role="group" aria-label="Display unit"><button type="button" data-unit="TOKEN" aria-pressed="true">Token</button><button type="button" data-unit="USD" aria-pressed="false">USD</button></div><button class="iconbtn close" data-close="usage"></button></header>
   <p class="muted" data-t="totalDescription"></p><div id="stats" class="stats"></div>
   <div class="section-label usage-records-label"><span data-t="history"></span><span id="searchUsage" aria-live="polite"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg><span id="searchUsageLabel"></span> <strong id="searchUsageCount">—</strong></span></div><div class="range-head"><span id="rangeLabel"></span><button id="rangeReset" type="button"></button></div><div class="range"><label><span id="startLabel"></span><input id="rangeStart" type="date"></label><label><span id="endLabel"></span><input id="rangeEnd" type="date"></label></div><div id="rangeStatus" class="range-status" role="status"></div><button id="usageRetry" type="button" hidden></button><div class="bill"><div><b data-t="invoice"></b><div class="muted" data-t="invoiceDescription"></div></div><button id="billDownload"></button></div>
 </dialog>
@@ -238,10 +238,20 @@ body[data-room-observer] .composer-card:focus-within{border-color:var(--line);bo
 #profileDisplay{min-width:30px;text-align:end;font-weight:600;font-variant-numeric:tabular-nums}
 </style>
 <style>
-#stats{grid-template-columns:repeat(2,minmax(0,1fr))}#stats>div,#quota>div{min-width:0}
-#stats>div>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#stats{grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-rows:84px}#stats>div,#quota>div{min-width:0}
+#stats>div{display:flex;flex-direction:column;justify-content:flex-start;height:84px;overflow:hidden}
+#stats>div>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:none}
+#stats>div>strong{margin-top:4px;line-height:1.18;flex:none}
 .compact-value{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
-.compact-value small{display:inline!important;font-weight:400;color:var(--muted);margin-left:4px}
+.compact-value small{display:inline!important;font-weight:400;color:var(--muted);margin-left:4px;font-size:.66em}
+.meter-card-value .meter-line-primary{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.18}
+.meter-card-value .meter-line-secondary{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;font-weight:500;line-height:1.25;margin-top:2px;color:var(--muted)}
+.metering-pill{display:inline-flex;align-items:center;gap:2px;padding:2px;margin-left:6px;border:1px solid var(--line);border-radius:999px;background:var(--soft);flex:none}
+.metering-pill button{min-width:0;min-height:26px;height:26px;padding:0 9px;border:0;border-radius:999px;background:transparent;font-size:12px;font-weight:600;line-height:1;color:var(--muted);white-space:nowrap}
+.metering-pill button[aria-pressed=true]{background:var(--surface);color:var(--ink);box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.metering-pill button:active{transform:none}
+#usage header{gap:6px}#usage header>[data-t="usageTitle"]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.runhead small{min-width:0;max-width:55%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 #quotaValue.quota-amount{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:5px;align-items:baseline}
 .quota-bottom{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:7px}
 .quota-caption{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap;font-size:12px}
@@ -283,7 +293,9 @@ import {createChatArtifacts,isMarkdownFile,isTextFile,markdownText} from "./arti
 import {createChatPlugins,createWorkerImagineProvider,createWorkerNativeWebProviders} from "./plugin-host.mjs";
 import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,createVirtualRangeIndex} from './loading.mjs';
 import {isMindMapRoom,openChatStore} from "./storage.mjs";
-import {observeCompact,fitCompact} from "../core/compact-number.mjs";
+import {observeCompact,fitCompact,formatAdaptiveMeter} from "../core/compact-number.mjs";
+import {METERING_UNITS,getMeteringUnit,setMeteringUnit,subscribeMeteringUnit,loadCachedRateTable,saveCachedRateTable} from "../core/metering-state.mjs";
+import {aggregateMeteredUsage,meterUsageRecord,serializeMetering} from "../core/metering-engine.mjs";
 import {aggregateSearchUsage,usageInvoiceRows} from "./usage-ledger.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
@@ -292,12 +304,12 @@ Object.assign(paths,{preview:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Z M12 9
 function icon(n){return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[n]+'"/></svg>'}
 const words=['language','palette','chat','attach','file','agent','enter','newline','back','images','docs','favorites','import','export','markdown','config','usage','model','cancel','bind','usageTitle','totalDescription','input','output','cached','hit','history','invoice','invoiceDescription','download','placeholder','testKey','unbound','bound','demo','recheck','send','close','local','error','imported','emptyArchive','nav','expand','collapse','favorite'];
 const translations={
-zh:'語言|著色盤|聊天室|附件|檔案|Agent|Enter 送出|Enter 換行|返回|圖片庫|文件庫|收藏庫|導入 ZIP|匯出 ZIP|聊天文件|模型配置|用量|主模型|取消|確認綁定|Token 用量|聊天室累計用量（示意資料）|累計輸入 TOKEN|累計輸出 TOKEN|累計快取 TOKEN|平均快取命中率|使用紀錄|歷史帳單|完整模型、時間及 Token 用量紀錄|下載|輸入文字…|輸入虛構測試金鑰|尚未綁定 · 每個聊天室限一個主模型|目前綁定|模擬綁定，尚未驗證 API|請重新確認金鑰|送出|關閉|本機預覽：尚未呼叫模型 API|操作失敗：請確認檔案格式或大小|已導入聊天室資料|僅支援本原型匯出的 ZIP|側邊欄|展開選單|收合選單|收藏',
-en:'Language|Palette|Chat|Attach|Files|Agent|Enter: send|Enter: new line|Back|Gallery|Documents|Favorites|Import ZIP|Export ZIP|Chat file|Model setup|Usage|Main model|Cancel|Bind|Token usage|Chat totals (demo data)|Total INPUT TOKEN|Total OUTPUT TOKEN|Total cached TOKEN|Cache hit rate|Usage records|Historical bill|Model, time and token details|Download|Type a message…|Enter a fictional test key|Unbound · One main model per chat|Current binding|Demo binding; API not verified|Confirm the key again|Send|Close|Local preview: no model API called|Operation failed: check file format or size|Chat imported|Only ZIP exports from this prototype are supported|Sidebar|Expand menu|Collapse menu|Favorite',
-fr:'Langue|Palette|Chat|Pièce jointe|Fichiers|Agent|Entrée : envoyer|Entrée : nouvelle ligne|Retour|Images|Documents|Favoris|Importer ZIP|Exporter ZIP|Fichier chat|Modèle|Usage|Modèle principal|Annuler|Associer|Usage des tokens|Total du chat (démo)|Tokens entrée|Tokens sortie|Tokens cache|Taux de cache|Historique|Facture historique|Modèle, date et tokens|Télécharger|Écrire…|Clé fictive|Non associé · Un modèle par chat|Association|Démo · API non vérifiée|Confirmer la clé|Envoyer|Fermer|Aperçu local sans API|Échec : vérifier format ou taille|Chat importé|ZIP de ce prototype uniquement|Menu|Déployer|Replier|Favori',
-ja:'言語|配色|チャット|添付|ファイル|Agent|Enter 送信|Enter 改行|戻る|画像|文書|お気に入り|ZIP 読込|ZIP 出力|チャット文書|モデル設定|使用量|メインモデル|取消|確定|Token 使用量|チャット累計（デモ）|入力 TOKEN|出力 TOKEN|キャッシュ TOKEN|ヒット率|使用履歴|過去の明細|モデル、時刻、Token の明細|ダウンロード|入力…|テスト用の架空キー|未設定・各チャット1モデル|現在の設定|デモ・API 未検証|キーを再確認|送信|閉じる|ローカル表示・API 未接続|失敗：形式やサイズを確認|インポート完了|本デモの ZIP のみ対応|サイドバー|展開|閉じる|お気に入り',
-es:'Idioma|Paleta|Chat|Adjuntar|Archivos|Agent|Enter: enviar|Enter: nueva línea|Atrás|Imágenes|Documentos|Favoritos|Importar ZIP|Exportar ZIP|Archivo chat|Modelo|Uso|Modelo principal|Cancelar|Vincular|Uso de tokens|Total del chat (demo)|Tokens entrada|Tokens salida|Tokens caché|Tasa de caché|Historial|Factura histórica|Modelo, hora y tokens|Descargar|Escribe…|Clave ficticia|Sin vincular · Un modelo por chat|Vínculo actual|Demo · API sin verificar|Confirma la clave|Enviar|Cerrar|Vista local sin API|Error: revisa formato o tamaño|Chat importado|Solo ZIP de este prototipo|Menú|Expandir|Contraer|Favorito',
-hi:'भाषा|रंग|चैट|अटैच|फ़ाइल|Agent|Enter: भेजें|Enter: नई पंक्ति|वापस|चित्र|दस्तावेज़|पसंदीदा|ZIP आयात|ZIP निर्यात|चैट फ़ाइल|मॉडल सेटिंग|उपयोग|मुख्य मॉडल|रद्द करें|जोड़ें|Token उपयोग|चैट कुल (डेमो)|इनपुट TOKEN|आउटपुट TOKEN|कैश TOKEN|कैश दर|उपयोग इतिहास|पुराना बिल|मॉडल, समय और Token|डाउनलोड|लिखें…|काल्पनिक टेस्ट कुंजी|नहीं जुड़ा · एक मुख्य मॉडल|वर्तमान मॉडल|डेमो · API सत्यापित नहीं|कुंजी फिर जाँचें|भेजें|बंद करें|स्थानीय डेमो, API नहीं|त्रुटि: फ़ाइल जाँचें|चैट आयातित|केवल इस डेमो के ZIP|साइडबार|खोलें|समेटें|पसंदीदा'};
+zh:'語言|著色盤|聊天室|附件|檔案|Agent|Enter 送出|Enter 換行|返回|圖片庫|文件庫|收藏庫|導入 ZIP|匯出 ZIP|聊天文件|模型配置|用量|主模型|取消|確認綁定|用量|聊天室累計用量（示意資料）|累計輸入 TOKEN|累計輸出 TOKEN|累計快取 TOKEN|平均快取命中率|使用紀錄|歷史帳單|完整模型、時間及 Token 用量紀錄|下載|輸入文字…|輸入虛構測試金鑰|尚未綁定 · 每個聊天室限一個主模型|目前綁定|模擬綁定，尚未驗證 API|請重新確認金鑰|送出|關閉|本機預覽：尚未呼叫模型 API|操作失敗：請確認檔案格式或大小|已導入聊天室資料|僅支援本原型匯出的 ZIP|側邊欄|展開選單|收合選單|收藏',
+en:'Language|Palette|Chat|Attach|Files|Agent|Enter: send|Enter: new line|Back|Gallery|Documents|Favorites|Import ZIP|Export ZIP|Chat file|Model setup|Usage|Main model|Cancel|Bind|Usage|Chat totals (demo data)|Total INPUT TOKEN|Total OUTPUT TOKEN|Total cached TOKEN|Cache hit rate|Usage records|Historical bill|Model, time and token details|Download|Type a message…|Enter a fictional test key|Unbound · One main model per chat|Current binding|Demo binding; API not verified|Confirm the key again|Send|Close|Local preview: no model API called|Operation failed: check file format or size|Chat imported|Only ZIP exports from this prototype are supported|Sidebar|Expand menu|Collapse menu|Favorite',
+fr:'Langue|Palette|Chat|Pièce jointe|Fichiers|Agent|Entrée : envoyer|Entrée : nouvelle ligne|Retour|Images|Documents|Favoris|Importer ZIP|Exporter ZIP|Fichier chat|Modèle|Usage|Modèle principal|Annuler|Associer|Usage|Total du chat (démo)|Tokens entrée|Tokens sortie|Tokens cache|Taux de cache|Historique|Facture historique|Modèle, date et tokens|Télécharger|Écrire…|Clé fictive|Non associé · Un modèle par chat|Association|Démo · API non vérifiée|Confirmer la clé|Envoyer|Fermer|Aperçu local sans API|Échec : vérifier format ou taille|Chat importé|ZIP de ce prototype uniquement|Menu|Déployer|Replier|Favori',
+ja:'言語|配色|チャット|添付|ファイル|Agent|Enter 送信|Enter 改行|戻る|画像|文書|お気に入り|ZIP 読込|ZIP 出力|チャット文書|モデル設定|使用量|メインモデル|取消|確定|使用量|チャット累計（デモ）|入力 TOKEN|出力 TOKEN|キャッシュ TOKEN|ヒット率|使用履歴|過去の明細|モデル、時刻、Token の明細|ダウンロード|入力…|テスト用の架空キー|未設定・各チャット1モデル|現在の設定|デモ・API 未検証|キーを再確認|送信|閉じる|ローカル表示・API 未接続|失敗：形式やサイズを確認|インポート完了|本デモの ZIP のみ対応|サイドバー|展開|閉じる|お気に入り',
+es:'Idioma|Paleta|Chat|Adjuntar|Archivos|Agent|Enter: enviar|Enter: nueva línea|Atrás|Imágenes|Documentos|Favoritos|Importar ZIP|Exportar ZIP|Archivo chat|Modelo|Uso|Modelo principal|Cancelar|Vincular|Uso|Total del chat (demo)|Tokens entrada|Tokens salida|Tokens caché|Tasa de caché|Historial|Factura histórica|Modelo, hora y tokens|Descargar|Escribe…|Clave ficticia|Sin vincular · Un modelo por chat|Vínculo actual|Demo · API sin verificar|Confirma la clave|Enviar|Cerrar|Vista local sin API|Error: revisa formato o tamaño|Chat importado|Solo ZIP de este prototipo|Menú|Expandir|Contraer|Favorito',
+hi:'भाषा|रंग|चैट|अटैच|फ़ाइल|Agent|Enter: भेजें|Enter: नई पंक्ति|वापस|चित्र|दस्तावेज़|पसंदीदा|ZIP आयात|ZIP निर्यात|चैट फ़ाइल|मॉडल सेटिंग|उपयोग|मुख्य मॉडल|रद्द करें|जोड़ें|उपयोग|चैट कुल (डेमो)|इनपुट TOKEN|आउटपुट TOKEN|कैश TOKEN|कैश दर|उपयोग इतिहास|पुराना बिल|मॉडल, समय और Token|डाउनलोड|लिखें…|काल्पनिक टेस्ट कुंजी|नहीं जुड़ा · एक मुख्य मॉडल|वर्तमान मॉडल|डेमो · API सत्यापित नहीं|कुंजी फिर जाँचें|भेजें|बंद करें|स्थानीय डेमो, API नहीं|त्रुटि: फ़ाइल जाँचें|चैट आयातित|केवल इस डेमो के ZIP|साइडबार|खोलें|समेटें|पसंदीदा'};
 let lang='zh',menu='main',open=false,enter=true,view='chat',bound=normalizeConfig(),messages=[],pending=[],paletteIndex=0;
 const dict=Object.fromEntries(Object.entries(translations).map(([k,v])=>[k,Object.fromEntries(words.map((w,i)=>[w,v.split('|')[i]]))]));const t=k=>dict[lang][k]||k;
 Object.assign(paths,{lock:'M7 10V7a5 5 0 0 1 10 0v3 M5 10h14v11H5z M12 14v3',takeover:'M4 3h16a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M2 9h20 M7 15h10m-4-4 4 4-4 4'});
@@ -1714,10 +1726,76 @@ const billingWords={
  es:['Cargando uso de la cuenta…','No se pudo cargar el uso.','Volver a cargar'],
  hi:['खाते का उपयोग लोड हो रहा है…','उपयोग लोड नहीं हो सका।','फिर लोड करें']
 };
+const meteringUnitWords={
+ zh:['顯示單位','累計輸入費用','累計輸出費用','累計快取費用','累計總費用'],
+ en:['Display unit','Input cost','Output cost','Cached cost','Total cost'],
+ fr:['Unité d’affichage','Coût d’entrée','Coût de sortie','Coût cache','Coût total'],
+ ja:['表示単位','入力費用','出力費用','キャッシュ費用','合計費用'],
+ es:['Unidad de visualización','Costo de entrada','Costo de salida','Costo de caché','Costo total'],
+ hi:['प्रदर्शन इकाई','इनपुट लागत','आउटपुट लागत','कैश लागत','कुल लागत'],
+};
+let meteringRateTable=loadCachedRateTable({maxAgeMs:300_000})?.doc||null,meteringRatesPromise=null;
+async function ensureMeteringRates(){
+ const cached=loadCachedRateTable({maxAgeMs:60_000});
+ if(cached?.doc)meteringRateTable=cached.doc;
+ if(cached?.fresh)return meteringRateTable;
+ if(meteringRatesPromise)return meteringRatesPromise;
+ if(typeof host?.request!=='function')return meteringRateTable;
+ meteringRatesPromise=(async()=>{
+  try{
+   const res=await host.request({op:'rates'},AbortSignal.timeout(8000));
+   if(res?.ok){
+    const body=await res.json();
+    const doc=body?.output;
+    if(doc&&Array.isArray(doc.rates)){meteringRateTable=doc;saveCachedRateTable(doc);if($('usage').open)renderUsage();drawRun();}
+   }
+  }catch{/* keep existing cached/offline rate table read-only */}
+  finally{meteringRatesPromise=null;}
+  return meteringRateTable;
+ })();
+ return meteringRatesPromise;
+}
+function syncMeteringToggle(){
+ const unit=getMeteringUnit(),toggle=$('meteringUnitToggle');
+ if(!toggle)return;
+ toggle.setAttribute('aria-label',(meteringUnitWords[lang]||meteringUnitWords.en)[0]);
+ for(const btn of toggle.querySelectorAll('button[data-unit]'))btn.setAttribute('aria-pressed',String(btn.dataset.unit===unit));
+}
+function recordRunMetering(run,usage,model,serverMetering,iso){
+ const meta=serverMetering&&serverMetering.pricingStatus
+  ?serverMetering
+  :(meteringRateTable?serializeMetering(meterUsageRecord({modelId:model,usage:{input_tokens:usage.input,output_tokens:usage.output,cached_tokens:usage.cached},requestedAt:iso,rateTable:meteringRateTable})):null);
+ const prev=run.metering||{attoSum:'0',hasPriced:false,unpricedTokens:'0',rawTokens:'0',pricingStatus:'UNPRICED'};
+ let attoSum=BigInt(/^-?\d+$/.test(String(prev.attoSum||'0'))?String(prev.attoSum):'0');
+ let hasPriced=Boolean(prev.hasPriced);
+ let unpriced=BigInt(/^\d+$/.test(String(prev.unpricedTokens||'0'))?String(prev.unpricedTokens):'0');
+ let rawTok=BigInt(/^\d+$/.test(String(prev.rawTokens||'0'))?String(prev.rawTokens):'0');
+ const stepTokens=BigInt((Number.isSafeInteger(usage.input)?usage.input:0)+(Number.isSafeInteger(usage.output)?usage.output:0));
+ rawTok+=stepTokens;
+ if(meta?.totalAtto!=null&&/^-?\d+$/.test(String(meta.totalAtto))&&meta.pricingStatus!=='UNPRICED'){
+  attoSum+=BigInt(String(meta.totalAtto));hasPriced=true;
+  if(meta.unpricedTotalTokens&&/^\d+$/.test(String(meta.unpricedTotalTokens)))unpriced+=BigInt(String(meta.unpricedTotalTokens));
+ }else{
+  const uTok=meta?.unpricedTotalTokens&&/^\d+$/.test(String(meta.unpricedTotalTokens))?BigInt(String(meta.unpricedTotalTokens)):stepTokens;
+  unpriced+=uTok;
+ }
+ run.metering={
+  attoSum:String(attoSum),hasPriced,unpricedTokens:String(unpriced),rawTokens:String(rawTok),
+  pricingStatus:hasPriced&&unpriced===0n?'PRICED':hasPriced&&unpriced>0n?'PARTIAL':'UNPRICED',
+ };
+ return meta;
+}
+$('meteringUnitToggle').onclick=e=>{
+ const btn=e.target.closest('button[data-unit]');
+ if(!btn)return;
+ setMeteringUnit(btn.dataset.unit);
+ if(btn.dataset.unit===METERING_UNITS.USD)void ensureMeteringRates();
+};
 async function refreshUsage(){
  if(!ready||!store||!$('usage').open)return;
  const generation=++billingGeneration;
  billingState='loading';renderUsage();
+ void ensureMeteringRates();
  try{
   await flushChat();
   const [rows,searchRows]=await Promise.all([store.usage(),store.searchUsage()]);
@@ -1731,15 +1809,40 @@ async function refreshUsage(){
 }
 function openUsage(){
  if(!ready||$('usage').open)return;
+ syncMeteringToggle();
  $('usage').showModal();void refreshUsage();
 }
 function renderUsage(){
- const sum=i=>accountUsage.reduce((n,row)=>n+(row[i]??0),0);
- const cacheKnown=accountUsage.every(r=>r[4]!=null);
- const stats=[['input',sum(2)],['output',sum(3)],['cached',cacheKnown?sum(4):null],['hit',cacheKnown?pct(sum(4),sum(2)):'—']];
- $('stats').replaceChildren(...stats.map(([k,v])=>{
+ syncMeteringToggle();
+ const unit=getMeteringUnit(),a=$('rangeStart').value,b=$('rangeEnd').value,bad=!!(a&&b&&a>b);
+ const rows=billingState==='ready'&&!bad?selectedRows():[];
+ const mw=meteringUnitWords[lang]||meteringUnitWords.en;
+ const sum=i=>rows.reduce((n,row)=>n+(row[i]??0),0);
+ const cacheKnown=rows.every(r=>r[4]!=null);
+ const agg=unit===METERING_UNITS.USD&&billingState==='ready'&&!bad?aggregateMeteredUsage(rows,{rateTable:meteringRateTable}):null;
+ const cards=unit===METERING_UNITS.USD
+  ?[['input',agg?.input,mw[1]],['output',agg?.output,mw[2]],['cached',cacheKnown?agg?.cached:null,mw[3]],['total',agg?.total,mw[4]]]
+  :[['input',sum(2),t('input')],['output',sum(3),t('output')],['cached',cacheKnown?sum(4):null,t('cached')],['hit',cacheKnown?pct(sum(4),sum(2)):'—',t('hit')]];
+ $('stats').replaceChildren(...cards.map(([k,v,label])=>{
   const box=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');
-  small.textContent=t(k);small.title=t(k);strong.className='compact-value';if(billingState==='ready'&&typeof v==='number'){strong.dataset.compactNumber=String(v);strong.textContent=v.toLocaleString(document.documentElement.lang)}else strong.textContent=billingState==='ready'?(v??'—'):'—';box.append(small,strong);return box;
+  small.textContent=label;small.title=label;strong.className='compact-value';
+  if(unit===METERING_UNITS.USD){
+   if(billingState==='ready'&&!bad&&v){
+    strong.classList.add('meter-card-value');
+    strong.dataset.meterDisplay='true';
+    strong.dataset.meterMode='USD';
+    strong.dataset.meterLayout='card-two-line';
+    strong.dataset.meterAtto=v.attoUsd===null?'':String(v.attoUsd);
+    strong.dataset.meterUnpriced=String(v.unpricedTokens??0n);
+    strong.dataset.meterRaw=String(v.rawTokens??0n);
+    strong.dataset.meterStatus=v.pricingStatus||'UNPRICED';
+    strong.dataset.secondarySize='12';
+    strong.textContent='—';
+   }else strong.textContent='—';
+  }else if(billingState==='ready'&&!bad&&typeof v==='number'){
+   strong.dataset.compactNumber=String(v);strong.textContent=v.toLocaleString(document.documentElement.lang);
+  }else strong.textContent=billingState==='ready'&&!bad?(v??'—'):'—';
+  box.append(small,strong);return box;
  }));
  fitCompact($('usage'));renderRange();
 }
@@ -1765,15 +1868,16 @@ function renderRange(){
  $('searchUsage').title=searches.count==null?text[1]:searches.unknown?text[2]:'';
  $('billDownload').disabled=bad||(!rows.length&&!searches.rows.length);
 }
-$('rangeStart').onchange=$('rangeEnd').onchange=renderRange;
-$('rangeReset').onclick=()=>{$('rangeStart').value=$('rangeEnd').value='';renderRange()};
+$('rangeStart').onchange=$('rangeEnd').onchange=renderUsage;
+$('rangeReset').onclick=()=>{$('rangeStart').value=$('rangeEnd').value='';renderUsage()};
 $('usageRetry').onclick=()=>void refreshUsage();
 $('usage').addEventListener('close',()=>{billingGeneration++;billingState='idle';accountUsage=[];accountSearchUsage=[]});
 $('billDownload').onclick=()=>{
  const a=$('rangeStart').value,b=$('rangeEnd').value;
  if(billingState!=='ready'||a&&b&&a>b)return;
  const selected=selectedRows(),searches=aggregateSearchUsage(accountSearchUsage,{start:a,end:b}).rows;if(!selected.length&&!searches.length)return;
- const rows=usageInvoiceRows(selected,searches,{unrecorded:(searchBillingWords[lang]||searchBillingWords.en)[1],hitRate:pct});
+ const meterRow=meteringRateTable?r=>serializeMetering(meterUsageRecord({provider:r[5]?.provider??null,modelId:r[1],usage:{input_tokens:r[2],output_tokens:r[3],cached_tokens:r[4],cache_write_tokens:r[5]?.cacheWrite??null},requestedAt:r[0],rateTable:meteringRateTable})):null;
+ const rows=usageInvoiceRows(selected,searches,{unrecorded:(searchBillingWords[lang]||searchBillingWords.en)[1],hitRate:pct,meterRow});
  download(new Blob(['\ufeff'+rows.join('\r\n')],{type:'text/csv;charset=utf-8'}),'Cluster-Usage-'+(a||'all')+'_'+(b||'all')+'.csv');
 };
 
@@ -2355,12 +2459,60 @@ function runStateLabel(run){
  if(run.errorCode)return runExtraWords()[0];
  return runWords()[2];
 }
+function runMeterPayload(run){
+ const m=run?.metering;
+ if(m&&(m.pricingStatus||m.attoSum!=null)){
+  return {
+   attoUsd:m.hasPriced?String(m.attoSum):null,
+   unpricedTokens:String(m.unpricedTokens??'0'),
+   rawTokens:String(m.rawTokens??run.tokens??'0'),
+   pricingStatus:m.pricingStatus||'UNPRICED',
+  };
+ }
+ const hasTok=run?.tokens!==null&&run?.tokens!==undefined;
+ return {attoUsd:null,unpricedTokens:hasTok?String(run.tokens):'0',rawTokens:hasTok?String(run.tokens):null,pricingStatus:'UNPRICED'};
+}
 function runTokenLabel(run){
+ if(getMeteringUnit()===METERING_UNITS.USD){
+  const p=runMeterPayload(run);
+  if(p.rawTokens===null&&p.attoUsd===null)return run.state===0?'…':runExtraWords()[2];
+  return formatAdaptiveMeter({mode:'USD',attoUsd:p.attoUsd,unpricedTokens:p.unpricedTokens,rawTokens:p.rawTokens,pricingStatus:p.pricingStatus,locale:document.documentElement.lang||'en',layout:'single-line'}).text;
+ }
  if(run.tokens!==null){
   const suffix=run.checkpoint?.meter?.hasUnknownUsage?'+ TOKEN ('+runExtraWords()[2]+')':' TOKEN';
   return Number(run.tokens).toLocaleString()+suffix;
  }
  return (run.state===0?'…':runExtraWords()[2])+' TOKEN';
+}
+function applyRunBadge(el,run){
+ if(!el)return;
+ if(getMeteringUnit()===METERING_UNITS.USD){
+  const p=runMeterPayload(run);
+  if(p.rawTokens===null&&p.attoUsd===null){
+   el.textContent=run.state===0?'…':runExtraWords()[2];
+   delete el.dataset.meterDisplay;
+   return;
+  }
+  const initial=formatAdaptiveMeter({mode:'USD',attoUsd:p.attoUsd,unpricedTokens:p.unpricedTokens,rawTokens:p.rawTokens,pricingStatus:p.pricingStatus,locale:document.documentElement.lang||'en',layout:'single-line'});
+  el.dataset.meterDisplay='true';
+  el.dataset.meterMode='USD';
+  el.dataset.meterLayout='single-line';
+  el.dataset.meterAtto=p.attoUsd??'';
+  el.dataset.meterUnpriced=p.unpricedTokens;
+  el.dataset.meterRaw=p.rawTokens??'';
+  el.dataset.meterStatus=p.pricingStatus;
+  el.dataset.fullValue=initial.fullText;
+  el.title=initial.fullText;
+  el.textContent=initial.text;
+ }else{
+  delete el.dataset.meterDisplay;
+  delete el.dataset.meterMode;
+  delete el.dataset.meterLayout;
+  const txt=runTokenLabel(run);
+  el.dataset.fullValue=txt;
+  el.title=txt;
+  el.textContent=txt;
+ }
 }
 function drawRun(){
  activityNodes.clear();
@@ -2390,7 +2542,8 @@ function drawRun(){
   if(!anchorRow)continue; // Legacy unlinked or deleted messages stay out of the timeline.
   rendered.add(run.id);
   const el=document.createElement('section');el.className='runlog';el.dataset.runId=run.id;el.dataset.anchorSide=answer?'before':'after';const h=document.createElement('button');h.className='runhead';
-  h.innerHTML=icon('agent')+'<span>'+runStateLabel(run)+'</span><small>'+runTokenLabel(run)+'</small><span></span>';
+  h.innerHTML=icon('agent')+'<span>'+runStateLabel(run)+'</span><small></small><span></span>';
+  applyRunBadge(h.querySelector('small'),run);
   if(run===log&&waitingForTool(run)){h.children[1].textContent=toolWaitWords[lang]||toolWaitWords.en;el.dataset.waitingForTool='true';}
   const expanded=run===log?!collapsed:!!run.expanded;h.lastElementChild.textContent=expanded?'⌃':'⌄';h.onclick=()=>{if(run===log)collapsed=!collapsed;else run.expanded=!expanded;drawRun()};el.append(h);
   const actionButtons=[];
@@ -2433,6 +2586,7 @@ function drawRun(){
   if(answer)w.insertBefore(el,anchorRow);else anchorRow.after(el)
  }
  if(anchor)restoreViewAnchor(w,anchor);
+ if(getMeteringUnit()===METERING_UNITS.USD)fitCompact(w);
  observeVirtual();
 }
 const originalRender=renderMessages;renderMessages=function(options){originalRender(options);if(view!=='chat'&&!libraryItems().length&&!libraryLoading&&libraryCursor===null){const e=document.createElement('p');e.style.cssText='text-align:center;padding:24px 8px';e.textContent=libraryLoading?t('libraryLoading'):({zh:'沒有符合的搜尋結果',en:'No matching results',fr:'Aucun résultat',ja:'該当する結果なし',es:'Sin resultados',hi:'कोई परिणाम नहीं'})[lang];$('workspace').append(e)}drawRun()};
@@ -2777,7 +2931,7 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
   audit:host.audit,profileSnapshot,guard:needsRoom,onEvent:event=>{
    if(event.type==='networkSearchUsage')return recordSearchUsage(originStore,event.data);
    if(event.type==='collabProgress'){progress.onCollabTaskEvent(event);run.progress=progress.snapshot();if(foreground())progressVisual.refresh();return;}
-   if(event.type==='usage'&&event.usage){const u=event.usage;entry.usage.push([new Date().toISOString(),String(event.model).replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128),u.input,u.output,u.cached]);run.tokens=(run.tokens||0)+u.input+u.output;persist();}
+   if(event.type==='usage'&&event.usage){const u=event.usage,iso=new Date().toISOString(),mdl=String(event.model).replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128),m=recordRunMetering(run,u,mdl,event.metering,iso);entry.usage.push(m?[iso,mdl,u.input,u.output,u.cached,m]:[iso,mdl,u.input,u.output,u.cached]);run.tokens=(run.tokens||0)+u.input+u.output;persist();}
   },
  }):null;
  const taskMessages=()=>entry.detached?.data.messages||messages;
@@ -2896,7 +3050,9 @@ async function executeRun({id,config,runId,snapshot,source,resume=null,carryLive
     if(run.usageRounds.includes(event.round))return;
     run.usageRounds.push(event.round);
    }
-   const row=[new Date().toISOString(),String(event.model).replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128),u.input,u.output,u.cached];
+   const iso=new Date().toISOString(),mdl=String(event.model).replace(/[^A-Za-z0-9_.:-]/g,'').slice(0,128);
+   const m=recordRunMetering(run,u,mdl,event.metering,iso);
+   const row=m?[iso,mdl,u.input,u.output,u.cached,m]:[iso,mdl,u.input,u.output,u.cached];
    entry.usage.push(row);run.tokens=(run.tokens||0)+u.input+u.output;
    if(foreground())planStreamPaint(true);
   }
@@ -3314,10 +3470,14 @@ window.clusterMindMapPreview=async function(node){
  if(!canPreview(file)){setNotice('attachmentUnsupported');return false;}
  preview([file],0,()=>mapPreviewCurrent(generation));return true;
 };
+let unsubscribeMetering=null;
 window.clusterChatInit=async function(init){
  if(host)return;host=init;
  try{
   store=await openChatStore(init.actor);initSearchUsageChannel();
+  unsubscribeMetering?.();
+  unsubscribeMetering=subscribeMeteringUnit(unit=>{syncMeteringToggle();if(unit===METERING_UNITS.USD)void ensureMeteringRates();if($('usage').open)renderUsage();drawRun();});
+  if(getMeteringUnit()===METERING_UNITS.USD)void ensureMeteringRates();
   if(disposed){store.close();return}
   roomReplica=createRoomReplica({actor:init.actor,onHandoff:yieldRoom,read:id=>store.observe(id,{since:appliedRevision}),apply:applyRoomReplica,onCommit:id=>historyUI.refreshRoom(id),onError:()=>{if(roomObserver){replicaMessage=4;renderReplicaComposer();}}});
   tabRoomKey='cluster-o2:chat-tab-room:'+init.actor;
@@ -3374,6 +3534,9 @@ async function reconnectBackgroundTask(run){
       answer.text+=ev.payload.text;
      }else if(ev.type==='usage'&&Number.isSafeInteger(ev.payload?.total_tokens)&&ev.payload.total_tokens>=0){
       run.tokens=(Number.isSafeInteger(run.tokens)?run.tokens:0)+ev.payload.total_tokens;
+      if(ev.payload.metering?.pricingStatus){
+       recordRunMetering(run,{input:ev.payload.prompt_tokens??ev.payload.total_tokens,output:ev.payload.completion_tokens??0,cached:ev.payload.cached_tokens??null},ev.payload.model||'unknown',ev.payload.metering,ev.at||new Date().toISOString());
+      }
      }else if(ev.type==='error'){
       run.errorCode=ev.payload?.code||'UNKNOWN_OUTCOME';run.errorDiagnostic=ev.payload||null;
      }
@@ -3436,7 +3599,7 @@ window.clusterChatDispose=()=>{
  streamSave.close();
  if(composerResizeFrame!==null){cancelAnimationFrame(composerResizeFrame);composerResizeFrame=null;}
  if(streamPaint&&streamPaint.frame!==null){cancelAnimationFrame(streamPaint.frame);streamPaint.frame=null;}
- remoteReplay?.controller.abort();disposed=true;composerClipboard.clear();stopOverflowTips();progressVisual.dispose();window.visualViewport?.removeEventListener('resize',syncMobileViewport);window.visualViewport?.removeEventListener('scroll',syncMobileViewport);window.removeEventListener('resize',resize);searchUsageChannel?.close();roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();textViewer.dispose();codeEditor?.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=null;pagingEpoch++;ready=false;
+ remoteReplay?.controller.abort();disposed=true;unsubscribeMetering?.();unsubscribeMetering=null;composerClipboard.clear();stopOverflowTips();progressVisual.dispose();window.visualViewport?.removeEventListener('resize',syncMobileViewport);window.visualViewport?.removeEventListener('scroll',syncMobileViewport);window.removeEventListener('resize',resize);searchUsageChannel?.close();roomReplica?.close();localTaskRuntime.close();secrets.clear();imageViewer.dispose();markdownViewer.dispose();pdfViewer.dispose();textViewer.dispose();codeEditor?.dispose();attachmentCards.dispose();modalGuard.dispose();stopActionLayout();composerWidthObserver.disconnect();operationViewport.visualViewport?.removeEventListener('resize',positionOperations);operationViewport.visualViewport?.removeEventListener('scroll',positionOperations);window.removeEventListener('resize',positionOperations);outsideMenu.abort();thumbnailObserver.disconnect();thumbnails.clear();for(const url of thumbnailUrls.values())URL.revokeObjectURL(url);thumbnailUrls.clear();clearLibraryViews();clearVirtual();markdownCache.clear();libraryVersion=null;pagingEpoch++;ready=false;
  for(const entry of detachedRuns.values())entry.detached.checkpoint.cancel();
  return Promise.allSettled([saving,...[...detachedRuns.values()].map(entry=>entry.detached.queue)]).then(()=>store?.close());
 };
