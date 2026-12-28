@@ -443,6 +443,8 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     await client.query('RESET ROLE');
     const adminSql=await readFile(new URL('../../db/010_database_admin.sql',import.meta.url),'utf8');
     await client.query(adminSql);await client.query(adminSql);
+    const directorySql=await readFile(new URL('../../db/026_admin_directory.sql',import.meta.url),'utf8');
+    await client.query(directorySql);await client.query(directorySql);
     await client.query('SET ROLE cluster_o2_google_worker');
     const adminEnv={...env,DATABASE_PASSWORD:'fixture-only-admin-secret'};
     const adminCall=(op,body={},cookie='')=>worker.fetch(new Request(origin+'/api/v1/database/'+op,{method:'POST',headers:{Origin:origin,Cookie:cookie,'Content-Type':'application/json'},body:JSON.stringify(body)}),adminEnv);
@@ -450,6 +452,7 @@ test('real PostgreSQL: same Google identity reuses the account and rotates the l
     const adminLogin=await adminCall('login',{password:adminEnv.DATABASE_PASSWORD});
     assert.equal(adminLogin.status,200,await adminLogin.clone().text());
     const adminCookie=adminLogin.headers.get('Set-Cookie').split(';')[0];
+    await assert.rejects(()=>store.admin.directory('0'.repeat(64),null,10),{code:'28000'});
     assert.equal((await adminCall('session',{},adminCookie)).status,200);
     const readPage=async body=>{const r=await adminCall('logs',body,adminCookie);assert.equal(r.status,200,await r.clone().text());return (await r.json()).output;};
     const unpack=p=>p.items.map(i=>({...p.bodies[i.body],...i.extra}));

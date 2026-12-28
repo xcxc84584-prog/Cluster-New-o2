@@ -3,6 +3,7 @@ import {ADMIN_POLICY as P} from '../core/main-core.mjs';
 import {getCookie} from '../google-oauth.mjs';
 import {systemEnvelope} from '../log-contract.mjs';
 import {databasePluginFor} from './database/index.mjs';
+import {adminSystemOps,runAdminSystem} from './admin-system.mjs';
 import {adminCatalogOperation,adminCatalogsFor} from './admin-catalog-api.mjs';
 const summaries=new Map(), pendingSummaries=new Map();
 const COOKIE='__Host-cluster-o2-admin';
@@ -109,12 +110,12 @@ async function readSummary(db,origin,hash,fs,and,marks,fresh){
 export async function databaseAdminRoute(request,env,db,pluginFor=databasePluginFor,catalogFor=adminCatalogsFor){
  const op=new URL(request.url).pathname.slice('/api/v1/database/'.length);
  const catalog=adminCatalogOperation(op);
- if(!catalog&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-probe-intent','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
+ if(!catalog&&!adminSystemOps.has(op)&&!['login','session','logout','logs','summary','chain','export','management-overview','management-probe','management-probe-intent','management-metrics','management-registry','management-backups'].includes(op))return error(404,'ROUTE_NOT_FOUND');
  if(request.method!=='POST')return error(405,'METHOD_NOT_ALLOWED');
  if(request.headers.get('Origin')!==env.O2_ORIGIN)return error(403,'ACCESS_DENIED');
  if(!configured(env)||!db?.admin)return error(503,'ADMIN_UNAVAILABLE');
  let body;
- if(!catalog)try{body=await jsonBody(request);}catch(e){return error(e.message==='BODY_TOO_LARGE'?413:400,'INVALID_REQUEST');}
+ if(!catalog)try{body=await jsonBody(request,op==='system-rates-write'?262144:P.bodyBytes);}catch(e){return error(e.message==='BODY_TOO_LARGE'?413:400,'INVALID_REQUEST');}
  try{
   const key=await macKey(env),token=getCookie(request,COOKIE);
   if(op==='login'){
@@ -136,6 +137,24 @@ export async function databaseAdminRoute(request,env,db,pluginFor=databasePlugin
   if(op==='session')return await db.admin.valid(hash)?ok({role:'database-admin',name:'Database',limits:{page:P.pageSize,filters:P.filters,queryChars:P.queryChars,scrollLookaheadPx:P.scrollLookaheadPx}}):authError();
   if(op==='logout'){
    await db.admin.revoke(hash);await audit(db,'DATABASE_LOGOUT','SUCCESS');return ok({revoked:true},clear);
+  }
+  if(adminSystemOps.has(op)){
+   if(!await db.admin.valid(hash))return authError();
+   const write=!['system-users','system-rates'].includes(op);
+   if(write)await audit(db,'ADMIN_SYSTEM_'+op.slice(7).toUpperCase(),'STARTED');
+   try{
+    const result=await runAdminSystem({op,body,env,db,hash,pluginFor,catalogs:catalogFor(env,pluginFor),signal:request.signal});
+    if(write)await audit(db,'ADMIN_SYSTEM_'+op.slice(7).toUpperCase(),'SUCCESS').catch(()=>{});
+    if(!await db.admin.valid(hash))return authError();
+    return ok(result);
+   }catch(e){
+    if(write)await audit(db,'ADMIN_SYSTEM_'+op.slice(7).toUpperCase(),'ERROR').catch(()=>{});
+    const code=e.code==='P0001'?e.message:e.code;
+    if(code==='ADMIN_AUTH_REQUIRED')return authError();
+    if(code==='ADMIN_CONFLICT')return error(409,code);
+    if(['ADMIN_INVALID','ADMIN_LIMIT','ADMIN_QUOTA_RANGE','ADMIN_RATE_FORMAT'].includes(code))return error(400,code);
+    return error(503,code==='ADMIN_DB02_REQUIRED'?code:'ADMIN_UNAVAILABLE');
+   }
   }
   if(catalog){
    if(!await db.admin.valid(hash)){await audit(db,'ADMIN_CATALOG_ACCESS','DENIED').catch(()=>{});return authError();}

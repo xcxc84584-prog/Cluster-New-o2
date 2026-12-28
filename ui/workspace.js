@@ -180,7 +180,8 @@ addEventListener('storage',event=>{
 });
 let currentPage='logs';
 Object.assign(dict,{adminProvider:['供應商','Providers','Fournisseurs','プロバイダー','Proveedores','प्रदाता'],adminParameter:['參數','Parameters','Paramètres','パラメーター','Parámetros','पैरामीटर']});
-const catalogPages=['provider','parameter'];
+dict.adminSystem=['管理員系統','Admin system','Administration','管理者システム','Administración','प्रशासन'];
+const catalogPages=['provider','parameter','adminSystem'];
 let adminCatalog=null,catalogEpoch=0;
 function closeAdminCatalog(){++catalogEpoch;adminCatalog?.dispose();adminCatalog=null;}
 async function openAdminCatalog(page){
@@ -389,7 +390,7 @@ function switchPage(page){
  if(currentPage==='ext-view'&&page!=='ext-view'){extensionWorkspace?.unmountUiFrame();activeExtModuleId=null;}
  currentPage=page;document.body.dataset.workspaceView=page;syncMapAttachmentLayer();
  if(workspaceViewKey&&page!=='ext-view')try{localStorage.setItem(workspaceViewKey,page)}catch{}
- for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['notes','notesWorkspace','notesNav'],['logs','logPage','logNav'],['database-management','databaseWorkspace','databaseManagementNav'],['provider','providerWorkspace','providerNav'],['parameter','parameterWorkspace','parameterNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav'],['lps','lpsWorkspace','lpsNav']]){
+ for(const [key,main,nav] of [['chat','chatWorkspace','chatNav'],['notes','notesWorkspace','notesNav'],['logs','logPage','logNav'],['database-management','databaseWorkspace','databaseManagementNav'],['provider','providerWorkspace','providerNav'],['parameter','parameterWorkspace','parameterNav'],['adminSystem','adminSystemWorkspace','adminSystemNav'],['permissions','permissionWorkspace','permissionNav'],['wps','wpsWorkspace','wpsNav'],['lps','lpsWorkspace','lpsNav']]){
   $(main).hidden=key==='chat'?!chatFrameVisible():key==='notes'?page!=='notes'||noteChatVisible():key!==page;if(key===page)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
  }
  syncCommandNav(page);

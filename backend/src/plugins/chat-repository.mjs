@@ -173,17 +173,8 @@ export function createDb02ChatRepository(env, pluginFor = databasePluginFor, {re
     cancelChatTask: async (actor, task, room, signal) => (await requestTaskCancellation(actor,task,room,signal)).accepted,
     readTask: (actor, task, signal) => wrap(() => store(signal).readTask({ actorId: actor, taskId: task }, signal)),
     readEvents: (args, signal) => wrap(() => store(signal).readEvents(args, signal)),
-    reserveChat: async (actor, id, reserved, limit, signal) => {
-      // Single-statement reservation compatibility via task beginRound when invoked directly.
-      const usage = await wrap(() => store(signal).readUsage({ actorId: actor }, signal));
-      const used = Number(usage?.usedTokens || 0);
-      return used + reserved <= limit ? 'OK' : 'DAILY_QUOTA_EXCEEDED';
-    },
-    settleChat: async () => true,
-    chatUsage: async (actor, signal) => {
-      const res = await wrap(() => store(signal).readUsage({ actorId: actor }, signal));
-      return Number(res?.usedTokens || 0);
-    },
+    quotaStatus: (actor, signal) => wrap(() => store(signal).readUsage({actorId:actor},signal)),
+    chatUsage: async (actor, signal) => Number((await wrap(()=>store(signal).readUsage({actorId:actor},signal)))?.usedTokens||0),
     takeDispatches: signal => wrap(() => store(signal).takeDispatches(signal)),
     sweepChatTasks: (retentionMs = CHAT_POLICY.taskRetentionMs, signal) => wrap(() => store(signal).sweep({ retentionMs }, signal)),
     recordProviderMetric: (args, signal) => wrap(() => store(signal).recordProviderMetric(args, signal)),
