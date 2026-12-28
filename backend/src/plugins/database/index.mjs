@@ -1,7 +1,9 @@
+import {neon} from '@neondatabase/serverless';
 import {queryObservations} from '../../observations.mjs';
 import {bootstrapRegistry,legacyManagementNode,candidateConfiguration,candidateDefinition,publicNode,expectedIdentity,matchesIdentity,expectedSchemaVersion,endpointIdentity} from './registry.mjs';
-import {neonAdminParameterAdapter,neonChatAiAdapter,neonDb02ShardAdapter,neonHealthAdapter,neonSchedulerAdapter,observedNeon} from './provider.mjs';
+import {neonAdminParameterAdapter,neonChatAiAdapter,neonDb02ShardAdapter,neonFencedChatAiAdapter,neonHealthAdapter,neonSchedulerAdapter,observedNeon} from './provider.mjs';
 import {createDb02ShardRouter} from './shard-router.mjs';
+import {computeRebalancePlan,createShardMigrationCoordinator} from './shard-migration.mjs';
 import {createDatabaseDataPlane,neonResourceAdapter,neonResourceRouteAdapter} from './data-plane.mjs';
 import {createDatabaseStatePlane,neonStateAdapter} from './state-plane.mjs';
 import {createDatabaseCache,neonCacheAdapter} from './cache.mjs';
@@ -17,6 +19,7 @@ const keysOnly=(body,allowed)=>Object.keys(body).every(k=>allowed.includes(k));
 const validRange=(from,to)=>Number.isSafeInteger(from)&&Number.isSafeInteger(to)&&from<to;
 const METRICS=Object.freeze(['latency','requests','errors','timeout','storageBytes']);
 const EXEC_METRICS=Object.freeze(['latency','queueWait','permitLatency','requests','errors','unknown','batchSize','roundTrips']);
+const SHARD_METRICS=Object.freeze(['routeCacheHitRate','shardLoad','traffic','syncLag','failures']);
 
 // S0 registry is a deny-by-default management operation registry, not a public
 // SQL endpoint. Caller identity is verified by database-admin-api before entry.
@@ -66,7 +69,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
   function snapshot(){
     return {version:1,scope:'isolate',clusters:managementEntries.map(e=>({id:e.id,role:e.role,passive:queryEvidence.summary(e.id),nodes:[{...publicNode(e),legacy:e.legacy===true,probe:probeEvidence(latestProbes.get(e.nodeId)),passive:queryEvidence.summary(e.nodeId)}]})),
       features:{writes:false,state:false,backup:false,history:false,scheduler:schedulerEnabled},
-      metrics:METRICS,executionMetrics:EXEC_METRICS,probeBudgetMs:budget,
+      metrics:METRICS,executionMetrics:EXEC_METRICS,shardingMetrics:SHARD_METRICS,probeBudgetMs:budget,
       execution:{policy:controller.policy(),profile:controller.profile(),runtime:controller.runtime()}};
   }
   function record(sample){
@@ -225,16 +228,31 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
       running.set(entry.nodeId,operation);
       try{return await operation;}finally{running.delete(entry.nodeId);}
     },
+    'shards':async(body,signal)=>{
+      if(!keysOnly(body,[]))throw fail('DB_PLUGIN_INVALID');
+      if(stateEnabled&&stateEntry.configuration==='configured'&&stateInstance){
+        try{await db02Router.loadTopology({signal});}catch{/* preserve cached/degraded topology snapshot */}
+      }
+      const topo=db02Router.snapshot();
+      return {version:1,scope:'isolate',...topo,rebalancePlan:computeRebalancePlan({topology:topo,executionPolicy:controller.policy()})};
+    },
     'metrics':async(body)=>{
       const candidate=candidateDefinition(body.node),observedCandidate=candidate&&samples.some(sample=>sample.node===body.node);
       if(!keysOnly(body,['metric','module','cluster','node','from','to'])||
         !validRange(body.from,body.to)||
         !(body.cluster==='all'||managementEntries.some(e=>e.id===body.cluster))||
-        !(body.node==='all'||nodeIds.has(body.node)||body.module==='health'&&observedCandidate)||
+        !(body.node==='all'||nodeIds.has(body.node)||body.module==='health'&&observedCandidate||body.module==='sharding'&&/^DB02-[0-9]{2}$/.test(body.node))||
         (body.node!=='all'&&body.cluster!=='all'&&(candidate||select(body.node)).id!==body.cluster))throw fail('DB_PLUGIN_INVALID');
       if(body.module==='execution'){
         if(!EXEC_METRICS.includes(body.metric))throw fail('DB_PLUGIN_INVALID');
         return controller.metricsSeries({metric:body.metric,cluster:body.cluster,node:body.node,from:body.from,to:body.to});
+      }
+      if(body.module==='sharding'){
+        if(!SHARD_METRICS.includes(body.metric))throw fail('DB_PLUGIN_INVALID');
+        const list=db02Router.samples().filter(s=>s.at>=body.from&&s.at<=body.to&&(body.cluster==='all'||body.cluster==='DB02')&&(body.node==='all'||body.node===s.node));
+        const points=list.map(s=>({at:s.at,node:s.node,value:Number(s[body.metric]??0)})).filter(p=>Number.isFinite(p.value)&&p.value>=0).sort((a,b)=>a.at-b.at);
+        const unit=body.metric==='routeCacheHitRate'?'ratio':body.metric==='shardLoad'?'ms':'count';
+        return {version:1,scope:'isolate',module:'sharding',metric:body.metric,points,unit,truncated:list.length>=PROBE_SAFETY.maxSamples};
       }
       if(!METRICS.includes(body.metric)||body.module!=='health')throw fail('DB_PLUGIN_INVALID');
       const selected=samples.filter(s=>s.at>=body.from&&s.at<=body.to&&(body.cluster==='all'||body.cluster===s.cluster)&&(body.node==='all'||body.node===s.node));
@@ -256,6 +274,27 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
     db02ShardStore(connection=env[stateEntry?.binding]){
       requireState();
       return neonDb02ShardAdapter(connection,db02Client);
+    },
+    adminJobStore(){
+      requireState();
+      const shard=neonDb02ShardAdapter(env[stateEntry.binding],db02Client);
+      const port=controlAdapter(shard,stateCoordinator({}),{batchJobRecord:{name:'admin.job',tenant:false},batchJobList:{name:'admin.job',tenant:false}});
+      return Object.freeze({
+        record:(body,signal)=>tracked(()=>port.batchJobRecord([stateInstance,JSON.stringify(body)],joinedSignal(signal))),
+        list:(limit=50,signal)=>tracked(()=>port.batchJobList([stateInstance,limit],joinedSignal(signal))),
+      });
+    },
+    shardMigrationCoordinator(options={}){
+      requireState();
+      return createShardMigrationCoordinator({
+        router:db02Router,
+        controlAdapter:options.controlAdapter||neonDb02ShardAdapter(env[stateEntry.binding],db02Client),
+        controlInstance:stateInstance,
+        nodeAdapterFor:options.nodeAdapterFor||(node=>neonDb02ShardAdapter(node.connection,db02Client)),
+        adaptiveController:controller,
+        now,
+        onEvent:options.onEvent,
+      });
     },
     jobScheduler,
     adminParameterStore(options={}){
@@ -302,36 +341,24 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         recordBill:{name:'db02.bill',tenant:false},
         listBills:{name:'db02.bill',tenant:false},
       },options.realtime===true);
-      const nodePort=(route)=>{
-        if(!hasSecondaryDb02||options.adapter)return {instance:stateInstance,port};
-        const shardCoord=options.permitCoordinator||createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:'db02.state',now});
-        return {instance:route.instanceId,port:controlAdapter(neonChatAiAdapter(route.connection,db02Client),shardCoord,{
-          submitTask:{name:'chat.submit',tenant:false},claimTask:{name:'chat.claim',tenant:false},renewLease:{name:'chat.renew',tenant:false},
-          checkpointTask:{name:'chat.checkpoint',tenant:false},appendEvents:{name:'chat.events.append',tenant:false},
-          beginRound:{name:'chat.round.begin',tenant:false},markSubmitted:{name:'chat.round.submit',tenant:false},
-          finishRound:{name:'chat.round.finish',tenant:false},finishRoundEvents:{name:'chat.round.finish.events',tenant:false},
-          transitionTask:{name:'chat.transition',tenant:false},cancelTask:{name:'chat.cancel',tenant:false},
-          readTask:{name:'chat.read',tenant:false},readEvents:{name:'chat.events.read',tenant:false},readUsage:{name:'chat.usage',tenant:false}
-        },options.realtime===true)};
+      const nodePort=(route,write)=>{
+        if(!hasSecondaryDb02||options.adapter||route.nodeId==='DB02-01')return {instance:stateInstance,port};
+        return {instance:route.instanceId,port:write?neonFencedChatAiAdapter(route.connection,route.authorityEpoch,neon):neonChatAiAdapter(route.connection,db02Client)};
       };
       const forActor=(actorId,write,fn,s)=>!hasSecondaryDb02||options.adapter
         ?tracked(()=>fn(stateInstance,port,joinedSignal(s)))
         :tracked(()=>db02Router.executeForActor(actorId,route=>{
-          const target=nodePort(route);
+          const target=nodePort(route,write);
           return fn(target.instance,target.port,joinedSignal(s));
         },{write,idempotent:!write,signal:joinedSignal(s)}));
-      const nodeBillPort=(route)=>{
-        if(!hasSecondaryDb02||options.shardAdapter)return {instance:stateInstance,port:billPort};
-        const shardCoord=options.permitCoordinator||createPermitCoordinator(env,{adapter:options.schedulerAdapter||schedulerAdapter,poolId:'db02.state',now});
-        return {instance:route.instanceId,port:controlAdapter(neonDb02ShardAdapter(route.connection,db02Client),shardCoord,{
-          recordBill:{name:'db02.bill',tenant:false},
-          listBills:{name:'db02.bill',tenant:false},
-        },options.realtime===true)};
+      const nodeBillPort=(route,write)=>{
+        if(!hasSecondaryDb02||options.shardAdapter||route.nodeId==='DB02-01')return {instance:stateInstance,port:billPort};
+        return {instance:route.instanceId,port:write?neonDb02ShardAdapter(route.connection,neon,{expectedEpoch:route.authorityEpoch}):neonDb02ShardAdapter(route.connection,db02Client)};
       };
       const billForActor=(actorId,write,fn,s)=>!hasSecondaryDb02||options.shardAdapter
         ?tracked(()=>fn(stateInstance,billPort,joinedSignal(s)))
         :tracked(()=>db02Router.executeForActor(actorId,route=>{
-          const target=nodeBillPort(route);
+          const target=nodeBillPort(route,write);
           return fn(target.instance,target.port,joinedSignal(s));
         },{write,idempotent:!write,signal:joinedSignal(s)}));
       return Object.freeze({

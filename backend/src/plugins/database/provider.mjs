@@ -192,11 +192,40 @@ const DB02_SHARD_SQL=Object.freeze({
 });
 
 // Narrow parameterized SQL adapter for DB02 v19 virtual shards, migration, batch jobs, and bills.
-export function neonDb02ShardAdapter(connectionString, createClient = neon) {
+export function neonDb02ShardAdapter(connectionString, createClient = neon, { expectedEpoch = null } = {}) {
   const run=async(key,params,signal)=>{
-    const rows=await createClient(connectionString).query(DB02_SHARD_SQL[key],params,{fetchOptions:{signal}});
+    const client=createClient(connectionString);
+    if(expectedEpoch&&typeof client.transaction==='function'){
+      const res=await client.transaction(tx=>[
+        tx.query("SELECT set_config('cluster_db02.expected_epoch',$1,true)",[String(expectedEpoch)]),
+        tx.query(DB02_SHARD_SQL[key],params),
+      ],{fetchOptions:{signal},isolationLevel:'ReadCommitted'});
+      const rows=res?.[1];
+      if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
+      return rows[0].value;
+    }
+    const rows=await client.query(DB02_SHARD_SQL[key],params,{fetchOptions:{signal}});
     if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
     return rows[0].value;
   };
   return Object.freeze(Object.fromEntries(Object.keys(DB02_SHARD_SQL).map(k=>[k,(params,signal)=>run(k,params,signal)])));
+}
+
+export function neonFencedChatAiAdapter(connectionString, expectedEpoch, createClient = neon) {
+  const run=async(key,params,signal)=>{
+    const client=createClient(connectionString);
+    if(expectedEpoch&&typeof client.transaction==='function'){
+      const res=await client.transaction(tx=>[
+        tx.query("SELECT set_config('cluster_db02.expected_epoch',$1,true)",[String(expectedEpoch)]),
+        tx.query(CHAT_AI_SQL[key],params),
+      ],{fetchOptions:{signal},isolationLevel:'ReadCommitted'});
+      const rows=res?.[1];
+      if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
+      return rows[0].value;
+    }
+    const rows=await client.query(CHAT_AI_SQL[key],params,{fetchOptions:{signal}});
+    if(rows?.length!==1||!Object.hasOwn(rows[0],'value'))throw Error('DB_PLUGIN_INVALID_PROVIDER_RESULT');
+    return rows[0].value;
+  };
+  return Object.freeze(Object.fromEntries(Object.keys(CHAT_AI_SQL).map(k=>[k,(params,signal)=>run(k,params,signal)])));
 }
