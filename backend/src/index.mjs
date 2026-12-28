@@ -29,7 +29,7 @@ const STATIC = new Set([...['panel.html','ai-error-contract.mjs','ai-task-contra
   ...CODE_EDITOR_ASSET_PATHS,
   ...LPS_ASSET_PATHS,
   ...EXTENSION_ASSET_PATHS,
-  ...['ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,
+  ...['compact-number.mjs','ai-main-core.mjs','ai-profile.mjs','resource-policy-linker.mjs','execution-contract.mjs','collab-lps-logger.mjs'].map(n=>'/assets/core/'+n),...ARTIFACT_ASSET_PATHS,
   ...['index.mjs','panel.mjs','panel.css'].map(name=>'/assets/wps/'+name),'/assets/mind-map-note/index.mjs','/assets/mind-map-note/loading.mjs','/assets/mind-map-note/graph.mjs','/assets/mind-map-note/canvas.mjs','/assets/mind-map-note/canvas.css','/assets/mind-map-note/cli.mjs','/assets/mind-map-note/recycle.mjs','/assets/mind-map-note/recycle-ui.mjs',...['backup-format.mjs','backup-data.mjs','backup-store.mjs','backup-ui.mjs','backup-zip.mjs'].map(n=>'/assets/mind-map-note/'+n)]);
 const headers = {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
   'X-Frame-Options':'DENY','Permissions-Policy':'camera=(), microphone=(), geolocation=()'};

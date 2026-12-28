@@ -808,7 +808,7 @@ test('S6: chatRoute background E2E — BYOK consent gate, encrypted cred, detach
 });
 
 // --- S3 REAL POSTGRESQL 16 ---
-test('S3 real PostgreSQL 16: DB02 v17 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
+test('S3 real PostgreSQL 16: DB02 v18 migration, ACL 42501, 2-conn claim race, stale fence, monotonic events, single settlement, sweep, legacy compat',
   { skip: !process.env.O2_TEST_PG_URL }, async () => {
     const origin = process.env.O2_TEST_PG_URL;
     const admin = new Client({ connectionString: origin });
@@ -836,7 +836,7 @@ test('S3 real PostgreSQL 16: DB02 v17 migration, ACL 42501, 2-conn claim race, s
         budget: 30000,
       });
       const ver = await owner.query('SELECT schema_version FROM cluster_db_plugin.identity()');
-      assert.equal(Number(ver.rows[0].schema_version), 17);
+      assert.equal(Number(ver.rows[0].schema_version), 18);
 
       const ru = new URL(dbUrl);
       ru.username = role;
@@ -875,6 +875,32 @@ test('S3 real PostgreSQL 16: DB02 v17 migration, ACL 42501, 2-conn claim race, s
 
       const repo1 = makeRepo(r1);
       const repo2 = makeRepo(r2);
+      // v18: rate revisions, signed adjustments, in-flight reservation and reset.
+      const quotaActor=uuid(), quotaTask=uuid(), quotaRoom=uuid(), quotaOwner=uuid(), quotaOp=uuid();
+      const adminCall=async(client,op,body)=>(await client.query('SELECT cluster_db_plugin.chat_admin_system($1,$2,$3) AS value',[DB02_ID,op,JSON.stringify(body)])).rows[0].value;
+      const grant={actionId:uuid(),actors:[quotaActor],delta:70};
+      assert.deepEqual(await adminCall(r1,'adjust',grant),{affected:1});
+      assert.deepEqual(await adminCall(r2,'adjust',grant),{affected:1});
+      await assert.rejects(()=>adminCall(r1,'adjust',{...grant,actionId:uuid(),delta:-71}),/ADMIN_QUOTA_RANGE/);
+      await repo1.submitTask({actorId:quotaActor,taskId:quotaTask,roomId:quotaRoom,idempotencyKey:uuid(),requestHash:'a'.repeat(64),snapshot:{},ttlMs:60000});
+      const quotaClaim=await repo1.claimTask({actorId:quotaActor,taskId:quotaTask,ownerId:quotaOwner,runtimeId:'cf',leaseMs:30000});
+      const fence={actorId:quotaActor,taskId:quotaTask,ownerId:quotaOwner,leaseEpoch:quotaClaim.leaseEpoch,round:1};
+      assert.equal((await repo1.beginChatRound({...fence,requestId:quotaOp,operationId:quotaOp,attemptId:uuid(),providerId:'openai',runtimeId:'cf',requestBytes:120,reservedTokens:100,dailyQuota:1000,maxActive:4})).decision,'OK');
+      assert.equal((await repo2.quotaStatus(quotaActor)).bonusTokens,'0');
+      assert.equal(await repo2.chatUsage(quotaActor),30);
+      await adminCall(r2,'reset',{actionId:uuid(),actors:[quotaActor]});
+      assert.equal(await repo1.chatUsage(quotaActor),30,'active reservations survive reset');
+      await repo1.markSubmitted({...fence,providerRequestId:'resp_bonus'});
+      await repo1.finishChatRound({...fence,outcome:'COMPLETE',usage:{input_tokens:20,output_tokens:10,total_tokens:30},actualTokens:30});
+      assert.equal(await repo2.chatUsage(quotaActor),0,'bonus is consumed first');
+      assert.equal((await repo2.quotaStatus(quotaActor)).bonusTokens,'40','unused bonus refunded');
+      await adminCall(r2,'role',{actionId:uuid(),actors:[quotaActor],role:'blacklist'});
+      assert.equal((await repo1.quotaStatus(quotaActor)).role,'blacklist');
+      const rates=[{model:'fixture-model',input:'1.25',output:'5',cached_input:null}];
+      assert.deepEqual(await adminCall(r1,'rates-write',{actionId:uuid(),revision:'0',rates}),{revision:'1'});
+      assert.deepEqual((await adminCall(r2,'rates',{})).rates,rates);
+      await assert.rejects(()=>adminCall(r2,'rates-write',{actionId:uuid(),revision:'0',rates}),/ADMIN_CONFLICT/);
+
       const actor = uuid(), task = uuid(), room = uuid(), idem = uuid();
       const hashA = 'a'.repeat(64), hashB = 'b'.repeat(64), hashU = 'c'.repeat(64);
       const sub1 = await repo1.submitTask({ actorId: actor, taskId: task, roomId: room, idempotencyKey: idem, requestHash: hashA, snapshot: { model: 'gpt-4o-mini' }, credentialRef: 'enc_v1:test', ttlMs: 60000 });

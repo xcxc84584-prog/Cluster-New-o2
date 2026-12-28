@@ -13,6 +13,7 @@ import {createImagineBinaryResponse,IMAGINE_STREAM_TYPE,sanitizeStreamDiagnostic
 import {OPENAI_DEFAULT_ORIGIN,resolveAiGatewayBaseUrl,classifyTokenCountHttpError,classifyProviderHttpError,classifyTerminalFailure} from './ai-model-provider.mjs';
 import {runPureModelRequest} from './pure-model-api.mjs';
 import {createProviderSseDecoder} from '../../../modules/chat/provider-sse.mjs';
+import {readAccountQuota} from './admin-system.mjs';
 import {createChatRepository,sha256Hex} from './chat-repository.mjs';
 import {sealTaskCredential} from './ai-credential.mjs';
 import {getEffectiveChatConfig,recordChatProviderObservation} from './chat-admin-registration.mjs';
@@ -287,7 +288,8 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
   }else if(!validKey(webKey(env))){
    return err('WEB_MODEL_UNAVAILABLE',503,{stage:'CONFIG',retryable:false});
   }
-  const quota=isWeb?(actor.kind==='visitor'?cfg.guestDailyTokenLimit:cfg.memberDailyTokenLimit):0;
+  let quota=0;
+  if(isWeb){try{const account=await readAccountQuota(repo,actor,cfg,request.signal);if(account.role==='blacklist')return err('ACCESS_DENIED',403);quota=account.limit;}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
   const requestHash=await sha256Hex(JSON.stringify({roomId:body.roomId,model:modelMode,modelId,messages,profileLevel:profile.level,profileVersion:PROFILE_VERSION}));
   const idempotencyKey=typeof body.idempotencyKey==='string'&&body.idempotencyKey.trim()?body.idempotencyKey.trim().slice(0,128):body.requestId;
   const effectiveLimits={...profile.limits,maxOutputTokens:Math.min(profile.limits.outputTokens,CHAT_POLICY.unverifiedOutputCap),maxActiveTasks:cfg.maxActiveTasks};
@@ -298,6 +300,8 @@ async function handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,option
    authSessionHash:sessionHash,
    isWeb,
    dailyQuota:quota,
+   accountKind:actor.kind||'user',
+   quotaDefaults:{guestDailyTokenLimit:cfg.guestDailyTokenLimit,memberDailyTokenLimit:cfg.memberDailyTokenLimit},
    // Exact input + output reservation is calculated by the runtime before generation.
    reservedTokens:0,
    eventBatchSize:cfg.eventBatchSize,
@@ -468,7 +472,8 @@ async function runChatRoute(request,env,db,options={},lease){
  if(body.op==='model.request')return runPureModelRequest({request,body,actor,db,fetcher});
  const repo=options.chatRepository||createChatRepository(env,db,options.databasePluginFactory,{realtime:true});
  let cfg;try{cfg=await getEffectiveChatConfig(env,{catalogs:options.adminCatalogs,signal:request.signal,requireAuthoritative:body.op==='task.submit'||body.op==='stream'&&body.model==='web'});}catch{return err('CHAT_STORAGE_UNAVAILABLE',503,{stage:'CONFIG',retryable:true});}
- const guestLimit=cfg.guestDailyTokenLimit,memberLimit=cfg.memberDailyTokenLimit,upstream=resolveOpenAiUpstream(env);
+ const upstream=resolveOpenAiUpstream(env);
+ let quotaRead;const accountQuota=()=>quotaRead??=readAccountQuota(repo,actor,cfg,request.signal);
  if(BG_OPS.has(body.op)){
   const pending=handleBackgroundTaskOp({request,body,actor,env,db,repo,cfg,options,lease,sessionHash});
   // Register before the DB acknowledgement so a disconnect during handoff
@@ -476,7 +481,7 @@ async function runChatRoute(request,env,db,options={},lease){
   if(body.op==='task.submit'||body.op==='task.resume')return retainWorkerWork(options,pending);
   return pending;
  }
- if(body.op==='quota'){try{return json({limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await repo.chatUsage(actor.id)),modelId:webModel(env),configured:validKey(webKey(env))&&validModelId(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
+ if(body.op==='quota'){try{return json({...await accountQuota(),modelId:webModel(env),configured:validKey(webKey(env))&&validModelId(webModel(env))})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}}
  if(body.op==='cancel'){
   if(!uuid.test(body.taskId||'')||!uuid.test(body.roomId||''))return err('INVALID_REQUEST');
   try{return json({cancelled:await repo.cancelChatTask(actor.id,body.taskId,body.roomId)})}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
@@ -521,11 +526,9 @@ async function runChatRoute(request,env,db,options={},lease){
   if(body.key!==undefined&&body.key!==null&&!validKey(body.key))return rejected('INVALID_MODEL_OR_KEY',400);
   const usingServerKey=!body.key;
   if(usingServerKey&&!(body.op==='web_probe'&&body.dryRun===true)){
-   const webQuota=actor.kind==='visitor'?guestLimit:memberLimit;
-   let usedNow;
-   try{usedNow=Number(await repo.chatUsage(actor.id));}catch{return rejected('CHAT_STORAGE_UNAVAILABLE',503);}
-   if(!Number.isSafeInteger(usedNow)||usedNow<0)return rejected('CHAT_STORAGE_UNAVAILABLE',503);
-   if(webQuota-usedNow<CHAT_POLICY.minOutputTokens){
+   let account;try{account=await accountQuota();}catch{return rejected('CHAT_STORAGE_UNAVAILABLE',503);}
+   if(account.role==='blacklist')return rejected('ACCESS_DENIED',403);
+   if(account.available<CHAT_POLICY.minOutputTokens){
     await systemEvent(db,actor.id,'CHAT_PROVIDER_'+body.op.toUpperCase(),'ERROR',{task:traceId,trace:traceId,chainId:CHAT_POLICY.chainId,plugin:'chat-api',category:'HTTP',error:'DAILY_QUOTA_EXCEEDED',route:'/api/v1/chat',method:'POST',httpStatus:429,source:'backend/src/plugins/chat-api.mjs'});
     return rejected('DAILY_QUOTA_EXCEEDED',429,{stage:'QUOTA',retryable:false,hint:'Daily token quota exhausted.'});
    }
@@ -619,7 +622,7 @@ async function runChatRoute(request,env,db,options={},lease){
   if(!r.ok)return reject('MODEL_VERIFICATION_FAILED',r.status>=500?503:422);
   try{data=await r.json()}catch{return reject(signal.aborted?'MODEL_CONNECTION_TIMEOUT':'MODEL_RESPONSE_INVALID',502)}
   if(data?.id!==model)return reject('MODEL_MISMATCH',422);
-  try{quota=web?{limit:actor.kind==='visitor'?guestLimit:memberLimit,used:Number(await repo.chatUsage(actor.id))}:undefined}
+  try{quota=web?await accountQuota():undefined;if(quota?.role==='blacklist')return reject('ACCESS_DENIED',403)}
   catch{return reject('CHAT_STORAGE_UNAVAILABLE',503)}
   const capsMap=parseOutputCaps(env.AI_OUTPUT_CAPS);
   const cap=capsMap?(capsMap[model]??CHAT_POLICY.unverifiedOutputCap):null;
@@ -776,15 +779,14 @@ async function runChatRoute(request,env,db,options={},lease){
  const providerLimits=resolveProfile(profile.level,{provider:{outputTokens:cap}});
  payload.max_output_tokens=providerLimits.domains.ai.outputTokens;
  if(byteSize(payload)>limits.requestBytes)return err(PROFILE_ERRORS.request,413);
- const quota=web?(actor.kind==='visitor'?guestLimit:memberLimit):0;
+ let quota=0;
  let remaining=null,inputTokens=null,quotaBound=false,budgetSource=providerLimits.clamps?.outputTokens?'PROVIDER':'PROFILE';
  const quotaError=async()=>{await audit('ERROR','DAILY_QUOTA_EXCEEDED',429);return err('DAILY_QUOTA_EXCEEDED',429,{stage:'QUOTA',retryable:false,hint:'Daily token quota exhausted.'})};
  if(web||collabBudget!==null){
   if(web){
-   let used;
-   try{used=Number(await repo.chatUsage(actor.id))}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
-   if(!Number.isSafeInteger(used)||used<0)return err('CHAT_STORAGE_UNAVAILABLE',503);
-   remaining=quota-used;
+   let account;try{account=await accountQuota()}catch{return err('CHAT_STORAGE_UNAVAILABLE',503)}
+   if(account.role==='blacklist')return err('ACCESS_DENIED',403);
+   quota=account.limit;remaining=account.available;
    if(remaining<CHAT_POLICY.minOutputTokens)return quotaError();
   }else remaining=Infinity;
   // Count the identical model/input/tools at the provider. HTTP bytes are
@@ -875,7 +877,7 @@ async function runChatRoute(request,env,db,options={},lease){
     admission_schema_version:admission?.admissionVersion??1,
     active_rounds:admission?.activeRounds,ready_tasks:admission?.readyTasks,recovered_unknown:admission?.recoveredUnknown,
    }):code==='DAILY_QUOTA_EXCEEDED'?{stage:'QUOTA',provider_request_submitted:false,retryable:false}:null;
-   const status=code==='DAILY_QUOTA_EXCEEDED'||busy||code===PROFILE_ERRORS.budget?429:409;
+   const status=code==='ACCESS_DENIED'?403:code==='DAILY_QUOTA_EXCEEDED'||busy||code===PROFILE_ERRORS.budget?429:409;
    await audit('ERROR',code,status,diagnostic);
    return err(code,status,diagnostic);
   }

@@ -7,6 +7,7 @@ export function databaseAdminStore(query) {
   issue:hash=>one('SELECT cluster_o2_admin.issue($1,$2) AS value',[hash,P.sessionSeconds]),
   valid:hash=>one('SELECT cluster_o2_admin.valid($1) AS value',[hash]),
   revoke:hash=>query('SELECT cluster_o2_admin.revoke($1)',[hash]),
+  directory:(hash,after,count)=>query('SELECT * FROM cluster_o2_admin.account_directory($1,$2,$3)',[hash,after,count]),
   async page(hash,{filters,and,before,after,size,chain,reverse}){
    return one('SELECT cluster_o2_admin.page($1,$2::jsonb,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS value',[hash,JSON.stringify(filters),and,before?.at??null,before?.id??null,after?.at??null,after?.id??null,size+1,P.queryScan,chain??null,reverse===true]);
   },

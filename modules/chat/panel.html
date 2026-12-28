@@ -184,7 +184,7 @@ body[data-room-observer] .composer-card:focus-within{border-color:var(--line);bo
   <div class="field"><span id="modelLabel" data-t="model"></span><input id="model" type="hidden"><button type="button" id="modelPickerToggle" aria-labelledby="modelLabel modelPickerValue" aria-haspopup="dialog" aria-controls="modelPicker" aria-expanded="false"><span id="modelPickerValue"></span><span aria-hidden="true">›</span></button></div>
   <label class="field" id="profileRow"><span data-t="profileLevel"></span><span class="profile-control"><input id="profileLevel" type="range" min="0" step="1"><output id="profileDisplay" for="profileLevel">L3</output></span></label>
   <label class="field" id="modelIdRow"><span data-t="modelId"></span><input id="modelId" autocomplete="off" spellcheck="false"></label><label class="field" id="keyRow"><span>API KEY</span><input id="key" type="password" aria-describedby="modelMemoryHint" autocomplete="off" spellcheck="false"></label>
-  <div id="quota" class="stats"><div style="grid-column:1/-1"><small id="quotaLabel"></small><strong id="quotaValue"></strong><progress id="quotaProgress" value="0" max="10000"></progress><small id="quotaRemaining"></small></div></div><div class="muted" id="binding"></div><div class="notice" id="status" role="status"></div>
+  <div id="quota" class="stats"><div style="grid-column:1/-1"><small id="quotaLabel"></small><strong id="quotaValue" class="quota-amount"><span id="quotaUsed" class="compact-value"></span><span>/</span><span id="quotaLimit" class="compact-value"></span></strong><progress id="quotaProgress" value="0" max="10000"></progress><div class="quota-bottom"><span id="quotaRemaining" class="quota-caption"></span><span id="quotaBonus" class="quota-caption"></span></div></div></div><div class="muted" id="binding"></div><div class="notice" id="status" role="status"></div>
   <p class="muted" id="modelMemoryHint" data-t="modelMemoryHint"></p>
   <div class="bottom"><button data-close="config" data-t="cancel"></button><button id="bind" data-t="bind" disabled></button></div>
 </dialog>
@@ -236,7 +236,19 @@ body[data-room-observer] .composer-card:focus-within{border-color:var(--line);bo
 .profile-control{display:flex;align-items:center;gap:12px;min-width:0}
 #profileLevel{width:100%;min-width:0;padding:0;accent-color:var(--ink);border:0;background:transparent;height:38px;cursor:pointer}
 #profileDisplay{min-width:30px;text-align:end;font-weight:600;font-variant-numeric:tabular-nums}
-</style><script type="module">
+</style>
+<style>
+#stats{grid-template-columns:repeat(2,minmax(0,1fr))}#stats>div,#quota>div{min-width:0}
+#stats>div>small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.compact-value{display:block;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.compact-value small{display:inline!important;font-weight:400;color:var(--muted);margin-left:4px}
+#quotaValue.quota-amount{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);gap:5px;align-items:baseline}
+.quota-bottom{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:7px}
+.quota-caption{display:flex;align-items:baseline;gap:4px;min-width:0;white-space:nowrap;font-size:12px}
+.quota-caption>span:first-child{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis}.quota-caption>.compact-value{flex:1}
+#quotaBonus{justify-content:flex-end}#quotaBonus>.compact-value{text-align:right}
+</style>
+<script type="module">
 import {nativeFileNames} from "./history-zip.mjs";
 import {paintActivity} from './tool-activity.mjs';
 import {chooseModelTransport,createLocalByokTransport} from './local-byok.mjs';
@@ -271,6 +283,7 @@ import {createChatArtifacts,isMarkdownFile,isTextFile,markdownText} from "./arti
 import {createChatPlugins,createWorkerImagineProvider,createWorkerNativeWebProviders} from "./plugin-host.mjs";
 import {createThumbnailLoader,resizeThumbnailOffThread,createMarkdownRenderCache,reconcileChildren,createVirtualRangeIndex} from './loading.mjs';
 import {isMindMapRoom,openChatStore} from "./storage.mjs";
+import {observeCompact,fitCompact} from "../core/compact-number.mjs";
 import {aggregateSearchUsage,usageInvoiceRows} from "./usage-ledger.mjs";
 'use strict';
 const $=id=>document.getElementById(id);
@@ -1629,7 +1642,22 @@ function chooseModel(model){
  syncModel();if(model==='web')refreshQuota();
 }
 function openConfig(){if(roomObserver||hasWork()){setNotice('runningChat');return}$('profileLevel').value=PROFILE_LEVELS.indexOf(bound.profileLevel);$('status').textContent='';chooseModel(bound.model);renderBinding();$('config').showModal()}
-async function refreshQuota(){try{const q=await host.quota();webModelId=q.modelId||webModelId;renderBinding();$('quotaValue').textContent=q.used+' / '+q.limit;$('quotaProgress').max=q.limit;$('quotaProgress').value=q.used;$('quotaRemaining').textContent=t('remaining')+' '+Math.max(0,q.limit-q.used)}catch{$('quotaValue').textContent='—';$('quotaRemaining').textContent='—'}}
+const bonusLabels={zh:'優惠額度',en:'Bonus quota',fr:'Bonus',ja:'ボーナス枠',es:'Cuota extra',hi:'बोनस कोटा'};
+const compactDialogs=[$('config'),$('usage')].map(observeCompact);
+function quotaText(el,label,n){
+ const text=document.createElement('span'),value=document.createElement('span');text.textContent=label; text.title=label;
+ value.className='compact-value';value.dataset.compactNumber=String(n);value.textContent=Number(n).toLocaleString(document.documentElement.lang);el.replaceChildren(text,value);
+}
+function renderQuota(q){
+ const used=$('quotaUsed'),limit=$('quotaLimit'),progress=$('quotaProgress');
+ if(!q){for(const n of [used,limit]){delete n.dataset.compactNumber;n.textContent='—'};$('quotaRemaining').textContent='—';$('quotaBonus').textContent='—';progress.value=0;return;}
+ for(const [n,value] of [[used,q.used],[limit,q.limit]]){n.dataset.compactNumber=String(value);n.textContent=Number(value).toLocaleString(document.documentElement.lang);}
+ progress.max=q.limit;progress.value=q.used;
+ quotaText($('quotaRemaining'),t('remaining'),Math.max(0,q.limit-q.used));
+ quotaText($('quotaBonus'),bonusLabels[lang]||bonusLabels.en,q.bonus??0);
+ fitCompact($('config'));
+}
+async function refreshQuota(){try{const q=await host.quota();webModelId=q.modelId||webModelId;renderBinding();renderQuota(q)}catch{renderQuota(null)}}
 $('key').oninput=$('modelId').oninput=$('profileLevel').oninput=syncModel;
 $('bind').onclick=async()=>{if(!ready||roomObserver||hasWork()||storageFailed)return;configuring=true;
  const model=$('model').value,entered=$('key').value.trim(),key=entered||savedModelKey(model),modelId=model==='custom'?$('modelId').value.trim():CHAT_POLICY.models[model]||'',id=chatId,profileLevel=PROFILE_LEVELS[+$('profileLevel').value];
@@ -1648,7 +1676,7 @@ $('bind').onclick=async()=>{if(!ready||roomObserver||hasWork()||storageFailed)re
  if(credential)secrets.set(id,credential);else secrets.delete(id);
  host.audit({plugin_id:'chat',task_id:'model.config',category:'EC',event_type:'AI_CONFIG_CHANGED',status:'SUCCESS',message:'Model configuration committed.',attributes:{room_id:id,mode:model,profile_level:profileLevel,profile_version:PROFILE_VERSION,revision:bound.revision}});
  if(model==='web')webModelId=result.modelId||webModelId;
- if(result.quota){$('quotaValue').textContent=result.quota.used+' / '+result.quota.limit;$('quotaProgress').max=result.quota.limit;$('quotaProgress').value=result.quota.used;$('quotaRemaining').textContent=t('remaining')+' '+Math.max(0,result.quota.limit-result.quota.used)}
+ if(result.quota)renderQuota(result.quota)
  $('status').textContent=t('verified');renderBinding();
  }catch(e){$('status').textContent=t('apiError')+' · '+(e.code||'UNAVAILABLE')}finally{configuring=false;$('key').value='';syncModel()}};
 $('config').addEventListener('close',()=>{if($('modelPicker').open)$('modelPicker').close();$('key').value='';syncModel()});
@@ -1708,13 +1736,12 @@ function openUsage(){
 function renderUsage(){
  const sum=i=>accountUsage.reduce((n,row)=>n+(row[i]??0),0);
  const cacheKnown=accountUsage.every(r=>r[4]!=null);
- const fmt=n=>n.toLocaleString(document.documentElement.lang);
- const stats=[['input',fmt(sum(2))],['output',fmt(sum(3))],['cached',cacheKnown?fmt(sum(4)):'—'],['hit',cacheKnown?pct(sum(4),sum(2)):'—']];
+ const stats=[['input',sum(2)],['output',sum(3)],['cached',cacheKnown?sum(4):null],['hit',cacheKnown?pct(sum(4),sum(2)):'—']];
  $('stats').replaceChildren(...stats.map(([k,v])=>{
   const box=document.createElement('div'),small=document.createElement('small'),strong=document.createElement('strong');
-  small.textContent=t(k);strong.textContent=billingState==='ready'?v:'—';box.append(small,strong);return box;
+  small.textContent=t(k);small.title=t(k);strong.className='compact-value';if(billingState==='ready'&&typeof v==='number'){strong.dataset.compactNumber=String(v);strong.textContent=v.toLocaleString(document.documentElement.lang)}else strong.textContent=billingState==='ready'?(v??'—'):'—';box.append(small,strong);return box;
  }));
- renderRange();
+ fitCompact($('usage'));renderRange();
 }
 const rangeWords={zh:['時間區間','全部時間','起始日期','結束日期','符合紀錄','起始日期不可晚於結束日期'],en:['Date range','All time','Start date','End date','Matching records','Start must precede end'],fr:['Période','Tout','Début','Fin','Résultats','Dates invalides'],ja:['期間','全期間','開始日','終了日','該当件数','日付が無効です'],es:['Periodo','Todo','Inicio','Fin','Registros','Fechas inválidas'],hi:['समय सीमा','सभी','आरंभ','अंत','रिकॉर्ड','अमान्य तारीख']};
 function selectedRows(){

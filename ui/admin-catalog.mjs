@@ -1,3 +1,4 @@
+import {observeCompact,fitCompact} from './core/compact-number.mjs';
 const locales=['zh-TW','en','fr','ja','es','hi'];
 const words={
  provider:['供應商','Providers','Fournisseurs','プロバイダー','Proveedores','प्रदाता'],
@@ -81,6 +82,7 @@ function icon(reference,fallback){
  return image;
 }
 export function mountAdminCatalog(root,{page,request,language}){
+ if(page==='adminSystem')return mountAdminSystem(root,{request,language});
  const isProvider=page==='provider';
  const t=key=>words[key]?.[language()]??words.unavailable[language()];
  const content=value=>typeof value==='string'?value:value?.[locales[language()]]??value?.en??Object.values(value||{})[0]??'';
@@ -101,7 +103,7 @@ export function mountAdminCatalog(root,{page,request,language}){
   if(busy||disposed)return;
   busy=true;message='';indicator();
   try{data=await call(isProvider?'provider-list':'parameter-list');dataEpoch++;details.clear();pending.clear();for(const key of expanded)showDetails(key);}catch(err){if(!disposed)message=error(err);}
-  finally{busy=false;if(!disposed)render();}
+  finally{busy=false;if(!disposed){render();if(page!==loadingPage)void load();}}
   if(disposed||!isProvider||!data?.items.some(row=>row.services.some(s=>s.id==='google.cloud_run_health'&&s.status==='UNKNOWN')))return;
   const epoch=dataEpoch;
   try{
@@ -362,4 +364,145 @@ export function mountAdminCatalog(root,{page,request,language}){
  }
  render();void load();
  return {render:()=>render(),dispose(){disposed=true;cancelPress();controller.abort();if(dialog.open)dialog.close();root.replaceChildren();}};
+}
+
+// Same catalog controls, theme and dialog shell; no second styling system.
+const adminWords={
+ title:['管理員系統','Admin system','Administration','管理者システム','Administración','प्रशासन'],
+ privileges:['管理員特權','Admin privileges','Privilèges','管理者権限','Privilegios','विशेषाधिकार'],
+ users:['用戶名單','Users','Utilisateurs','ユーザー','Usuarios','उपयोगकर्ता'],
+ user:['用戶','User','Utilisateur','ユーザー','Usuario','उपयोगकर्ता'],
+ member:['會員用戶','Member','Membre','会員','Miembro','सदस्य'],
+ ordinary:['普通用戶','Regular user','Utilisateur standard','一般ユーザー','Usuario normal','सामान्य उपयोगकर्ता'],
+ blacklist:['黑名單','Blacklisted','Bloqué','ブラックリスト','Bloqueado','अवरुद्ध'],
+ visitor:['訪客','Visitor','Visiteur','ゲスト','Visitante','अतिथि'],
+ daily:['每日額度','Daily quota','Quota journalier','日次枠','Cuota diaria','दैनिक कोटा'],
+ bonus:['優惠額度','Bonus quota','Quota bonus','ボーナス枠','Cuota extra','बोनस कोटा'],
+ leftDaily:['剩餘每日額度','Remaining daily','Quota journalier restant','日次残量','Cuota diaria restante','शेष दैनिक'],
+ leftBonus:['剩餘優惠額度','Remaining bonus','Bonus restant','ボーナス残量','Extra restante','शेष बोनस'],
+ resetQuota:['重置每日額度','Reset daily quota','Réinitialiser le quota','日次枠をリセット','Restablecer cuota','दैनिक कोटा रीसेट'],
+ grant:['發放優惠額度','Adjust bonus quota','Ajuster le bonus','ボーナス枠を調整','Ajustar cuota extra','बोनस समायोजित करें'],
+ rates:['費率表','Rate table','Tarifs','料金表','Tarifas','दर सूची'],
+ target:['操作對象','Target','Cible','対象','Destino','लक्ष्य'],
+ allUsers:['全部用戶','All users','Tous les utilisateurs','全ユーザー','Todos','सभी उपयोगकर्ता'],
+ delta:['調整額度（正／負數）','Adjustment (+/−)','Ajustement (+/−)','調整量 (+/−)','Ajuste (+/−)','समायोजन (+/−)'],
+ resetNote:['恢復每日默認額度；保留優惠額度及未結算預留。','Restore daily quota; keep bonuses and pending reservations.','Rétablir le quota; conserver les bonus et réservations.','日次枠のみ復元し予約とボーナスを維持。','Restaurar cuota; conservar bonos y reservas.','दैनिक कोटा बहाल करें; बोनस और आरक्षण रखें।'],
+ grantNote:['優惠額度優先消耗；調整後不可為負。','Bonus is used first; balance cannot be negative.','Bonus prioritaire; solde non négatif.','ボーナス優先、負残高不可。','Extra primero; saldo no negativo.','बोनस पहले; शेष ऋणात्मक नहीं।'],
+ settings:['用戶設定','User settings','Paramètres utilisateur','ユーザー設定','Ajustes','उपयोगकर्ता सेटिंग'],
+ addRate:['新增模型費率','Add model rate','Ajouter un tarif','料金を追加','Añadir tarifa','दर जोड़ें'],
+ editRate:['編輯模型費率','Edit model rate','Modifier le tarif','料金を編集','Editar tarifa','दर संपादित करें'],
+ input:['輸入','Input','Entrée','入力','Entrada','इनपुट'],
+ output:['輸出','Output','Sortie','出力','Salida','आउटपुट'],
+ cache:['快取輸入','Cached input','Entrée en cache','キャッシュ入力','Entrada en caché','कैश इनपुट'],
+ remove:['刪除費率','Delete rate','Supprimer','削除','Eliminar','हटाएँ'],
+ importConfirm:['導入將取代目前費率表，舊版本會保留。','Import replaces the current table; older versions are retained.','L’import remplace les tarifs actuels.','現行料金表を置換し旧版を保持。','Se reemplaza la tabla actual; se conservan versiones.','आयात वर्तमान तालिका बदलेगा।'],
+ unset:['未設定','Not set','Non défini','未設定','Sin definir','सेट नहीं'],
+};
+Object.assign(glyphs,{grant:'M3 8h18v4H3zM5 12v9h14v-9M12 8v13M12 8H8a3 3 0 1 1 3-3zm0 0h4a3 3 0 1 0-3-3z',resetQuota:glyphs.resetAll,addRate:'M12 5v14M5 12h14',editRate:'M4 20h4l12-12-4-4L4 16z',remove:'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13'});
+function mountAdminSystem(root,{request,language}){
+ const t=key=>(adminWords[key]||words[key]||[key,key])[language()]??key;
+ const roleLabels={member:'member',user:'ordinary',blacklist:'blacklist',visitor:'visitor'};
+ const labelRole=v=>t(roleLabels[v]||'ordinary');
+ const surface=el('div','catalog-surface'),dialog=el('dialog','catalog-dialog'),status=el('p','catalog-status'),controller=new AbortController();
+ root.replaceChildren(surface,status,dialog);status.setAttribute('role','status');
+ const compact=observeCompact(root);
+ let page='privileges',users=[],prices={revision:'0',currency:'USD',unit_tokens:1000000,rates:[]},query='',expanded=false,disposed=false,busy=false;
+ const call=(op,body={})=>request('system-'+op,body,controller.signal);
+ const button=(key,fn,small=false)=>{const b=el('button',small?'catalog-icon-button':'catalog-button',small?undefined:t(key));b.type='button';b.onclick=fn;if(small){b.append(icon(null,key));b.title=t(key);b.setAttribute('aria-label',t(key));}return b;};
+ const select=(choices,value)=>{const s=el('select','system-pill');for(const [key,label] of choices)s.add(new Option(label,key));s.value=value;return s;};
+ const roles=()=>Object.entries(roleLabels).map(([value,key])=>[value,t(key)]);
+ const field=(key,input)=>{const l=el('label','catalog-editor');l.append(el('span','',t(key)),input);return l;};
+ const input=(type,value)=>{const node=el('input');node.type=type;node.value=value??'';if(type==='number')node.step='1';return node;};
+ const update=(msg='')=>{status.textContent=msg;status.hidden=!msg;};
+ async function load(){
+  if(busy||disposed)return;busy=true;const loadingPage=page;update(t('loading'));
+  try{if(loadingPage==='users'){const res=await call('users');users=res.users;}else prices=await call('rates');update();}
+  catch(e){if(!disposed)update(t('unavailable')+' · '+e.message);}
+  finally{busy=false;if(!disposed){render();if(page!==loadingPage)void load();}}
+ }
+ function modal(title,content,apply,extra,onSuccess){
+  const head=el('div','catalog-dialog-head'),body=el('div','catalog-dialog-body'),actions=el('div','catalog-dialog-actions'),error=el('p','catalog-dialog-status');
+  const cancel=button('cancel',()=>dialog.close()),close=button('close',()=>dialog.close(),true),confirm=button('apply',async()=>{
+   if(confirm.disabled)return;confirm.disabled=cancel.disabled=close.disabled=true;error.textContent='';
+   try{await apply();if(!disposed){dialog.close();await load();if(!disposed)onSuccess?.();}}catch(e){error.textContent=t('unavailable')+' · '+e.message;confirm.disabled=cancel.disabled=close.disabled=false;}
+  });
+  head.append(el('h2','',title),close);actions.append(cancel,confirm);body.append(...content,error,actions);if(extra)body.append(extra);
+  dialog.replaceChildren(head,body);if(!dialog.open)dialog.showModal();compact.refresh();
+ }
+ function operation(op,user){
+  const target=select([['all',t('allUsers')],...roles()], 'all'),amount=input('number','1000');
+  const info=user?el('p','',user.name+' · '+user.id):field('target',target);
+  const aid=crypto.randomUUID();
+  const body=[info,op==='adjust'?field('delta',amount):el('p','catalog-muted',t('resetNote'))];
+  if(op==='adjust')body.push(el('p','catalog-muted',t('grantNote')));
+  modal(t(op==='adjust'?'grant':'resetQuota'),body,async()=>{
+   if(op==='adjust'&&(!amount.value||!Number.isSafeInteger(Number(amount.value))||Number(amount.value)===0))throw Error('ADMIN_INVALID');
+   await call(op,{actionId:aid,target:user?.id??target.value,...(op==='adjust'?{delta:Number(amount.value)}:{})});
+  },null,user?()=>{const updated=users.find(u=>u.id===user.id);if(updated)userDialog(updated);}:undefined);
+ }
+ function quantity(value){const strong=el('strong','system-number',Number(value).toLocaleString());strong.dataset.compactNumber=String(value);strong.title=String(value);return strong;}
+ function userDialog(user){
+  const heading=el('div','system-user-heading');heading.append(el('strong','',user.name),button('resetQuota',()=>operation('reset',user),true),button('grant',()=>operation('adjust',user),true));
+  const role=select(roles(),user.role),id=el('small','catalog-muted',user.id),identity=field('role',role);identity.classList.add('system-identity');
+  const metric=(key,v)=>{const row=el('div','system-quota-line');row.append(el('span','catalog-muted',t(key)),quantity(v));return row;};
+  const aid=crypto.randomUUID();modal(t('settings'),[heading,id,identity,metric('leftDaily',user.remaining),metric('leftBonus',user.bonus)],()=>call('role',{actionId:aid,target:user.id,role:role.value}));
+ }
+ async function saveRates(rates,aid=crypto.randomUUID()){await call('rates-write',{actionId:aid,revision:prices.revision,document:{currency:'USD',unit_tokens:1000000,rates}});}
+ function editRate(index){
+  const current=prices.rates[index]||{},model=input('text',current.model),a=input('number',current.input),b=input('number',current.output),c=input('number',current.cached_input);
+  for(const x of [a,b,c]){x.min='0';x.step='any';}
+  c.placeholder=t('unset');
+  const pair=el('div','system-rate-pair');pair.append(field('input',a),field('output',b));
+  const aid=crypto.randomUUID();
+  const remove=index<0?null:button('remove',()=>modal(t('remove'),[el('p','',current.model)],()=>saveRates(prices.rates.filter((_,i)=>i!==index))));
+  modal(t(index<0?'addRate':'editRate'),[field('Model ID',model),el('small','catalog-muted','USD / million tokens'),pair,field('cache',c)],async()=>{
+   const rates=prices.rates.slice(),row={model:model.value.trim(),input:a.value,output:b.value,cached_input:c.value||null};
+   if(index<0)rates.push(row);else rates[index]=row;await saveRates(rates,aid);
+  },remove);
+ }
+ function exportRates(){
+  const url=URL.createObjectURL(new Blob([JSON.stringify(prices,null,2)],{type:'application/json'})),a=el('a');a.href=url;a.download='cluster-model-rates.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }
+ function importRates(){
+  const file=input('file','');file.accept='.json,application/json';file.onchange=async()=>{
+   try{if(!file.files[0]||file.files[0].size>262144)throw Error('ADMIN_RATE_FORMAT');const doc=JSON.parse(await file.files[0].text()),aid=crypto.randomUUID();modal(t('upload'),[el('p','',t('importConfirm'))],()=>call('rates-write',{actionId:aid,revision:prices.revision,document:doc}));}catch(e){update(t('unavailable')+' · '+e.message);}
+  };file.click();
+ }
+ function render(){
+  const header=el('div','catalog-heading'),seg=el('div','system-tabs');header.append(el('h1','',t('title')),seg);
+  for(const p of ['privileges','users']){const b=button(p,()=>{page=p;query='';render();void load();});b.setAttribute('aria-pressed',String(page===p));seg.append(b);}
+  const filters=el('div','catalog-filters'),search=input('search',query);search.placeholder=t('search');search.oninput=()=>{query=search.value;renderList();};filters.append(search,button('refresh',()=>void load()));
+  const list=el('div','catalog-list');surface.replaceChildren(header,filters,list);
+  function renderList(){
+   list.replaceChildren();const matches=x=>String(x).toLowerCase().includes(query.toLowerCase());
+   if(page==='users'){
+    const section=el('section','catalog-card'),head=el('div','system-user-row catalog-muted');for(const key of ['user','role','daily','bonus'])head.append(el('span','',t(key)));section.append(head);
+    for(const u of users.filter(u=>matches([u.id,u.name,labelRole(u.role)].join(' ')))){
+     const row=el('button','catalog-row system-user-row');row.type='button';row.onclick=()=>userDialog(u);
+     const name=el('span','system-user-name');name.append(el('strong','',u.name),el('small','catalog-muted',u.id));name.title=u.name+' · '+u.id;
+     row.append(name,el('span','',labelRole(u.role)),quantity(u.remaining),quantity(u.bonus));section.append(row);
+    }list.append(section);
+   }else{
+    const section=el('section','catalog-card');
+    for(const [key,op] of [['resetQuota','reset'],['grant','adjust']]){
+     if(!matches(t(key)))continue;const row=el('button','catalog-row system-action');row.append(icon(null,key),el('span','',t(key)),el('span','','›'));row.onclick=()=>operation(op);section.append(row);
+    }
+    if(matches(t('rates'))||prices.rates.some(r=>matches(r.model))){
+     const row=el('button','catalog-row system-action');row.append(icon(null,'parameter'),el('span','',t('rates')),el('span','',expanded?'⌃':'⌄'));row.setAttribute('aria-expanded',String(expanded));row.onclick=()=>{expanded=!expanded;renderList();};section.append(row);
+     if(expanded){
+      const detail=el('div','catalog-detail'),tools=el('div','system-rate-tools'),unit=el('small','catalog-muted','USD / million tokens');
+      tools.append(unit,button('addRate',()=>editRate(-1),true),button('download',exportRates,true),button('upload',importRates,true));detail.append(tools);
+      for(const [i,r] of prices.rates.entries()){
+       if(query&&!matches(r.model)&&!matches(t('rates')))continue;
+       const record=el('button','catalog-row system-rate-record'),h=el('div','system-rate-tools'),name=el('strong','',r.model);name.title=r.model;h.append(name,icon(null,'editRate'));
+       const values=el('div','catalog-metrics');for(const [key,val] of [['input',r.input],['output',r.output],['cache',r.cached_input]]){const item=el('span');item.append(el('small','catalog-muted',t(key)),el('strong','',val??'—'));values.append(item);}
+       record.append(h,values);record.onclick=()=>editRate(i);detail.append(record);
+      }if(!prices.rates.length)detail.append(el('p','catalog-muted',t('empty')));section.append(detail);
+     }
+    }list.append(section);
+   }compact.refresh();
+  }renderList();
+ }
+ render();void load();
+ return {render,dispose(){disposed=true;controller.abort();compact.dispose();dialog.close();root.replaceChildren();}};
 }

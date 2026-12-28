@@ -89,9 +89,9 @@ test('web defaults to documented Luna; canonical Worker secret wins; missing key
  const r=await chatRoute(verify,{OPENAI_API_KEY:'primary',O2_CHAT_WEB_KEY:'legacy'},db,{fetcher:async(url,o)=>{hits++;assert.equal(url,'https://api.openai.com/v1/models/gpt-6-luna');assert.equal(o.headers.Authorization,'Bearer primary');return Response.json({id:'gpt-6-luna'})}});
  assert.equal(r.status,200);assert.equal((await r.json()).output.modelId,'gpt-6-luna');assert.equal(hits,1);
  const absent=await chatRoute(make(data),{},db,{fetcher:()=>assert.fail('must not contact upstream')});assert.equal(absent.status,503);assert.equal((await absent.json()).error.code,'WEB_MODEL_UNAVAILABLE');
- const q=await chatRoute(make({op:'quota'}),{},db);assert.deepEqual((await q.json()).output,{limit:10000,used:2,modelId:'gpt-6-luna',configured:false});
+ const q=await chatRoute(make({op:'quota'}),{},db);assert.deepEqual((await q.json()).output,{role:'visitor',limit:10000,used:2,bonus:0,remaining:9998,available:9998,modelId:'gpt-6-luna',configured:false});
  const member={...db,session:async()=>({...actor,kind:'google'})};
- const m=await chatRoute(make({op:'quota'}),{OPENAI_API_KEY:'secret'},member);assert.deepEqual((await m.json()).output,{limit:100000,used:2,modelId:'gpt-6-luna',configured:true});
+ const m=await chatRoute(make({op:'quota'}),{OPENAI_API_KEY:'secret'},member);assert.deepEqual((await m.json()).output,{role:'user',limit:100000,used:2,bonus:0,remaining:99998,available:99998,modelId:'gpt-6-luna',configured:true});
 });
 
 test('WPS authorization failure and malformed tool calls return error event, no false success',async()=>{

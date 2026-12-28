@@ -14,6 +14,7 @@ import { normalizeAiError, ERROR_STAGES, SUBMISSION_STATES } from '../../../modu
 import { extractExactUsage, computeReservationBudget, validateSettledUsage } from './ai-metering.mjs';
 import { CHAT_POLICY } from '../../../modules/core/ai-profile.mjs';
 import { storeFor } from '../google-store.mjs';
+import {readAccountQuota} from './admin-system.mjs';
 import { createDb02ChatRepository } from './chat-repository.mjs';
 import { createOpenAiResponsesAdapter, classifyProviderHttpError, classifyTerminalFailure } from './ai-model-provider.mjs';
 import { openTaskCredential } from './ai-credential.mjs';
@@ -255,10 +256,12 @@ export class ChatTaskAgent {
       if(snap.isWeb===true){
         quota=Number(snap.dailyQuota);
         if(!Number.isSafeInteger(quota)||quota<1||typeof provider.countTokens!=='function')return await finalize('FAILED','MODEL_TOKEN_COUNT_UNAVAILABLE');
-        const used=await repository.chatUsage(actorId,signal);
+        const account=await readAccountQuota(repository,{id:actorId,kind:snap.accountKind},{guestDailyTokenLimit:snap.quotaDefaults?.guestDailyTokenLimit??quota,memberDailyTokenLimit:snap.quotaDefaults?.memberDailyTokenLimit??quota},signal);
+        if(account.role==='blacklist')return await finalize('FAILED','ACCESS_DENIED');
+        quota=account.limit;
         const counted=await provider.countTokens({apiKey,payload:{model:payload.model,input:payload.input},signal});
         if(counted?.ok!==true||counted.exact!==true)return await finalize('FAILED',counted?.code||'MODEL_TOKEN_COUNT_UNAVAILABLE');
-        const budget=computeReservationBudget({exactInputTokens:counted.inputTokens,maxOutputTokens:payload.max_output_tokens,remainingQuota:quota-used});
+        const budget=computeReservationBudget({exactInputTokens:counted.inputTokens,maxOutputTokens:payload.max_output_tokens,remainingQuota:account.available});
         if(!budget.ok)return await finalize('FAILED',budget.code);
         reserved=budget.reservedTokens;payload.max_output_tokens=budget.outputLimit;
       }

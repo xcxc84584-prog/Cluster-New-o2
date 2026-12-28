@@ -157,7 +157,7 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         let snapshot;
         // DB02 v13/v14 append parameter & Chat/AI authority storage and leave the v12 registry
         // snapshot contract intact. Keep read-only inventory available before migration.
-        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,expectedSchemaVersion.DB02]},joined);}
+        try{snapshot=await adapter(env[entry.binding]).registry({instance,versions:[12,13,14,15,16,17,expectedSchemaVersion.DB02]},joined);}
         catch{throw fail('DB_PLUGIN_NOT_READY');}
         if(joined.aborted||!snapshot||typeof snapshot.version!=='string'||!/^\d+$/.test(snapshot.version)||
            !Array.isArray(snapshot.nodes)||snapshot.nodes.length>entries.length)throw fail('DB_PLUGIN_NOT_READY');
@@ -259,6 +259,11 @@ export function createDatabasePlugin(env,{adapter=neonHealthAdapter,schedulerAda
         read:signal=>tracked(()=>port.read([stateInstance],joinedSignal(signal))),
         write:(revision,values,signal)=>tracked(()=>port.write([stateInstance,revision,JSON.stringify(values)],joinedSignal(signal)))
       });
+    },
+    adminSystemStore(){
+      requireState();
+      const port=controlAdapter(neonChatAiAdapter(env[stateEntry.binding],db02Client),stateCoordinator({}),{adminSystem:{name:'admin.system',tenant:false}});
+      return (op,body,signal)=>tracked(()=>port.adminSystem([stateInstance,op,JSON.stringify(body)],joinedSignal(signal)));
     },
     chatAiStore(options={}){
       requireState();
