@@ -24,6 +24,7 @@ jobs:
         with:
           node-version: '22'
       - run: python scripts/build.py
+      - run: node --test cluster-code/test.mjs
       - run: python -m unittest discover -s tests -v
       - run: npm --prefix backend test
         env:
@@ -50,6 +51,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - id: browser_build
         run: python scripts/build.py
+      - run: python cluster-code/browser_test.py
       - run: python tests/ui_smoke.py
       - run: python tests/log_ui.py
       - run: python tests/oauth_ui.py
@@ -163,4 +165,5 @@ jobs:
       - run: npm --prefix backend ci --ignore-scripts
       - run: python -c "import hashlib,json,pathlib; out=pathlib.Path('backend/dist/assets/lps'); out.mkdir(parents=True,exist_ok=True); b=pathlib.Path('scripts/lps-windows-runtime.ps1').read_bytes(); (out/'runtime.ps1').write_bytes(b); (out/'runtime-manifest.json').write_text(json.dumps({'schema':1,'version':'1.0','script':'runtime.ps1','sha256':hashlib.sha256(b).hexdigest(),'bytes':len(b)},indent=2)+'\n',encoding='utf-8')"
       - run: node tests/lps_windows_e2e.mjs
+
 

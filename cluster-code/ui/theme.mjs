@@ -1,4 +1,5 @@
-import { $, UI, icon, esc } from './components.mjs';
+import { $, UI, esc } from './components.mjs';
+import { createStarField, normalizeAppearance, palette } from './starlight.mjs';
 export function createAppearance({
   store,
   L,
@@ -7,74 +8,36 @@ export function createAppearance({
 }) {
   const colors = ['#141414', '#f6f6f6', '#d7dcdf', '#d6e6eb', '#dce6d3', '#e9e1f0', '#f7f3e7', '#f0dcde', '#170e20'];
   const defaults = [35, 22, 50, 5, 40],
-    pref = store.get('appearance4', {
-      color: colors[0],
-      star: false,
-      params: defaults
-    });
+    pref = normalizeAppearance(store.get('appearance4', {}), defaults, colors[0]);
   const rgb = h => h.slice(1).match(/../g).map(n => parseInt(n, 16));
   const hex = v => '#' + v.map(n => Math.round(n).toString(16).padStart(2, '0')).join('');
+  const field = createStarField();
+  let currentPalette = palette(pref);
   function apply() {
-    const [h, l, s, step, g] = pref.params,
-      r = document.documentElement,
-      star = pref.star;
-    const light = star ? l > 56 : rgb(pref.color).reduce((v, n, i) => v + n * [.299, .587, .114][i], 0) > 145;
-    const fg = light ? '#161616' : '#fafafa',
-      bg = star ? 'hsl(' + h + ' ' + s + '% ' + l + '%)' : pref.color;
-    const tone = n => 'color-mix(in srgb,' + fg + ' ' + n + '%,' + bg + ')';
-    const unit = star ? step : 6;
-    for (const [k, v] of Object.entries({
-      bg,
-      text: fg,
-      panel: tone(unit),
-      raised: tone(unit * 2.5),
-      line: tone(Math.max(23, unit * 4)),
-      muted: tone(67),
-      accent: star ? 'hsl(' + h + ' 85% ' + (light ? 28 : 76) + '%)' : fg,
-      glow: 'hsl(' + h + ' 90% 65% / ' + g / 100 + ')',
-      'accent-rgb': light ? '20,20,20' : '240,240,240'
-    })) r.style.setProperty('--' + k, v);
-    r.style.colorScheme = light ? 'light' : 'dark';
+    const r = document.documentElement;
+    currentPalette = palette(pref);
+    for (const [key, value] of Object.entries(currentPalette.values)) {
+      r.style.setProperty('--' + key, value);
+    }
+    r.style.colorScheme = currentPalette.light ? 'light' : 'dark';
     r.lang = language();
-    document.body.classList.toggle('star', star);
+    document.body.classList.toggle('star', pref.star);
     store.set('appearance4', pref);
     store.set('lang', language());
     sky();
   }
-  let frame;
   function sky() {
-    cancelAnimationFrame(frame);
-    let c = $('#sky');
-    if (!c) return;
-    c.width = c.clientWidth;
-    c.height = c.clientHeight;
-    if (!pref.star) return;
-    const ctx = c.getContext('2d'),
-      points = Array.from({
-        length: 100
-      }, () => [Math.random(), Math.random(), Math.random() * 6]);
-    function loop(time) {
-      if (!c.isConnected) return;
-      ctx.clearRect(0, 0, c.width, c.height);
-      ctx.fillStyle = getComputedStyle(document.body).color;
-      for (let [u, v, p] of points) {
-        let x = u * c.width,
-          y = v * c.height;
-        ctx.globalAlpha = pref.params[4] / 100 * (.65 + .35 * Math.sin(p + time / 900));
-        ctx.fillRect(x, y, 1.5, 1.5);
-        if (p > 5.6) {
-          ctx.fillRect(x - 3, y, 7, 1);
-          ctx.fillRect(x, y - 3, 1, 7);
-        }
-      }
-      if (!matchMedia('(prefers-reduced-motion:reduce)').matches) frame = requestAnimationFrame(loop);
-    }
-    loop(0);
+    field.update($('#sky'), pref.star, currentPalette.sky);
   }
-  window.addEventListener('resize', sky);
   function appearance(style = false, custom = false) {
-    const tabs = '<div class="switch grow">' + [8, 9].map((i, n) => '<button class="' + (n === Number(style) ? 'active' : '') + '" data-act="' + (n ? 'styles' : 'palette') + '">' + L(i) + '</button>').join('') + '</div>';
-    const cards = (style ? [colors[0], '#42270e'] : colors).map((c, i) => '<button data-act="' + (style ? 'style' : 'color') + ':' + i + '"><span class="preview" style="background:' + c + ';color:' + ([0, 8].includes(i) || style ? 'white' : '#191919') + '"><b>' + ((style ? pref.star === !!i : !pref.star && pref.color === c) ? '✓' : style && i ? '✦' : '') + '</b><i></i></span>' + L((style ? 10 : 26) + i) + '</button>').join('');
+    const tabs = '<div class="switch grow">' + [8, 9].map((i, n) => '<button class="' + (n === Number(style) ? 'active' : '') + '" aria-pressed="' + (n === Number(style)) + '" data-act="' + (n ? 'styles' : 'palette') + '">' + L(i) + '</button>').join('') + '</div>';
+    const starPreview = palette({ ...pref, star:true }).values;
+    const cards = (style ? [colors[0], starPreview.bg] : colors).map((c, i) => {
+      const selected = style ? pref.star === !!i : !pref.star && pref.color === c;
+      const starCard = style && i === 1;
+      const ink = palette({ ...pref, star:false, color:c }).values.text;
+      return '<button aria-pressed="' + selected + '" data-act="' + (style ? 'style' : 'color') + ':' + i + '"><span class="preview' + (starCard ? ' star-preview' : '') + '" style="background:' + c + ';color:' + ink + '"><b>' + (selected ? '✓' : starCard ? '✦' : '') + '</b><i></i></span>' + L((style ? 10 : 26) + i) + '</button>';
+    }).join('');
     UI.modal(UI.title(tabs) + (custom ? '<div id="sv"><i></i></div><input id="hue" type="range" min="0" max="360"><div class="row rgb">' + ['R', 'G', 'B'].map(v => v + '<input aria-label="' + v + '" type="number" min="0" max="255">').join('') + '</div>' + UI.choice(L(18), 'palette') + UI.choice(t('save'), 'saveColor') : '<div class="grid">' + cards + '</div>' + (style ? UI.choice(L(12), 'tune') : UI.choice(L(8), 'custom'))));
     if (custom) picker();
     if (style) {
@@ -147,10 +110,10 @@ export function createAppearance({
     UI.modal(UI.title(L(11) + ' · ' + L(12), UI.btn('reset', t('reset'), 'resetStyle')) + '<div id="demo"></div><div class="grid duo">' + params.map((x, i) => '<label style="' + (!i ? 'grid-column:1/-1' : '') + '">' + L(13 + i) + ' <output></output><input type="range" min="' + (i === 3 ? 1 : 0) + '" max="' + [360, 100, 100, 12, 100][i] + '" value="' + x + '"></label>').join('') + '</div><div class="row">' + UI.choice(t('cancel'), 'styles') + UI.choice(t('save'), 'saveStyle') + '</div>');
     const sliders = [...document.querySelectorAll('#settingsDialog input')];
     function preview() {
-      let [h, l, s, d, g] = params;
-      const color = i => 'hsl(' + h + ' ' + s + '% ' + Math.min(100, Math.max(0, l + i * d)) + '%)';
-      $('#demo').style.cssText = 'background:' + color(0) + ';color:' + (l > 56 ? 'black' : 'white') + ';box-shadow:inset 0 0 25px hsl(' + h + ' 100% 65% / ' + g / 100 + ')';
-      $('#demo').innerHTML = '<b>✦　Agent</b><div>' + t('pending') + '　·　' + t('working') + '</div><div style="background:' + color(1) + ';padding:5px;border-radius:7px">Main Agent　●</div><div class="row" style="margin-top:10px">' + [-3, -2, -1, 0, 1, 2].map(i => '<i class="grow" style="height:20px;border-radius:4px;background:' + color(i) + '"></i>').join('') + '</div>';
+      const pv = palette({ ...pref, params, star: true }).values;
+      const demo = $('#demo');
+      demo.style.cssText = 'background:radial-gradient(ellipse at 78% 17%,' + pv['sky-a'] + ',transparent 70%),' + pv.bg + ';color:' + pv.text + ';box-shadow:inset 0 0 22px ' + pv.glow;
+      demo.innerHTML = '<b>✦　Agent</b><div>' + t('pending') + '　·　' + t('working') + '</div><div style="background:' + pv.panel + ';padding:5px;border-radius:7px">Main Agent　●</div><div class="row" style="margin-top:10px">' + ['bg', 'panel', 'surface-hi', 'raised', 'pressed', 'accent'].map(k => '<i class="grow" style="height:20px;border-radius:4px;background:' + pv[k] + '"></i>').join('') + '</div>';
       sliders.forEach((e, i) => {
         e.previousElementSibling.value = params[i] + (i ? '%' : '°');
       });
