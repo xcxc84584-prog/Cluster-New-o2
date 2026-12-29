@@ -13,12 +13,16 @@ export function backupYield(guard=()=>{}){
  return async()=>{guard();if(performance.now()>=deadline){await new Promise(resolve=>setTimeout(resolve,0));deadline=performance.now()+P.yieldMs;guard()}};
 }
 // Cancel a read-only wait without touching an outstanding native write.
-export async function backupRead(pending,guard=()=>{}){
- const signal=guard.signal;if(!signal){const value=await pending;guard();return value}
- let cancel;try{
-  const value=await Promise.race([pending,new Promise((_,reject)=>{cancel=()=>reject(signal.reason);if(signal.aborted)cancel();else signal.addEventListener('abort',cancel,{once:true})})]);guard();return value;
- }finally{if(cancel)signal.removeEventListener('abort',cancel)}
+export async function backupRead(pending,guard=()=>{},timeoutMs=0){
+ const signal=guard.signal;if(!signal&&!timeoutMs){const value=await pending;guard();return value}
+ let cancel,timer;try{
+  const waits=[pending];
+  if(signal)waits.push(new Promise((_,reject)=>{cancel=()=>reject(signal.reason);if(signal.aborted)cancel();else signal.addEventListener('abort',cancel,{once:true})}));
+  if(timeoutMs)waits.push(new Promise((_,reject)=>{timer=setTimeout(()=>reject(fault('BACKUP_PROBE_TIMEOUT')),timeoutMs)}));
+  const value=await Promise.race(waits);guard();return value;
+ }finally{clearTimeout(timer);if(cancel)signal.removeEventListener('abort',cancel)}
 }
+
 const plain=v=>v&&typeof v==='object'&&!Array.isArray(v);
 export function canonical(value){
  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';

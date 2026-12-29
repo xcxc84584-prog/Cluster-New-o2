@@ -140,7 +140,7 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
     if(!cached)throw new Error('MOUNT_LOST');
     return cached.handle.requestPermission({mode:'readwrite'});
   }
-  return Object.freeze({mount,refresh,children,capability,requestWrite,list:async()=>(await rows()).map(publicRow),recover,remove,dispose(){active=false;live.clear();}});
+  return Object.freeze({mount,refresh,children,capability,requestWrite,list:async()=>(await rows()).map(publicRow),describe:async id=>{const row=await read(id);return row?publicRow(row):null},recover,remove,dispose(){active=false;live.clear();}});
 }
 
 

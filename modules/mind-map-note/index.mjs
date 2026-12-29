@@ -16,6 +16,8 @@ const labels={
  intro:['選擇專案以進入心智圖編輯區','Select a project to open the mind map editor','Sélectionnez un projet pour ouvrir l’éditeur','プロジェクトを選択してマインドマップを開く','Selecciona un proyecto para abrir el editor','संपादक खोलने के लिए प्रोजेक्ट चुनें'],
  search:['搜尋筆記專案…','Search note projects…','Rechercher des projets…','ノートを検索…','Buscar proyectos…','नोट प्रोजेक्ट खोजें…'],
  loading:['載入中…','Loading…','Chargement…','読み込み中…','Cargando…','लोड हो रहा है…'],
+ initFailed:['本機筆記暫時無法讀取，資料不會被清除。請重試。','Local notes are temporarily unavailable. Nothing was erased. Retry.','Notes locales temporairement indisponibles. Rien n’a été effacé. Réessayez.','ローカルノートを読み込めません。データは消去されていません。再試行してください。','Notas locales temporalmente no disponibles. No se borró nada. Reintenta.','स्थानीय नोट अभी उपलब्ध नहीं हैं। कुछ मिटाया नहीं गया। फिर प्रयास करें।'],
+ retry:['重新載入筆記','Retry loading notes','Recharger les notes','ノートを再読み込み','Recargar notas','नोट फिर लोड करें'],
  indexing:['正在建立搜尋索引…','Building search index…','Indexation en cours…','検索インデックスを作成中…','Creando índice de búsqueda…','खोज सूचकांक बन रहा है…'],
  noMatch:['沒有符合的筆記','No matching notes','Aucun résultat','該当するノートなし','No hay resultados','कोई मेल नहीं'],
  local:['本機筆記','Local note','Note locale','ローカルノート','Nota local','स्थानीय नोट'],
@@ -209,7 +211,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
  }
  let lang=Number(language)||0,active=null,disposed=false,db=null,channel=null,ready=false,initialized=false,writing=false,refreshSeq=0,refreshPending=false,query='',managementTarget=null,renameTarget=null,deleteTarget=null,errorKey='error';
  const notifyKey='cluster-o2:mind-map-note:changed:'+accountId,positionKey='cluster-o2:note-position:'+accountId;
- let indexReady=false,building=false,revision=-1,pendingChange=null,indexProcessed=0,queryTimer=0,scrollFrame=0,paintKey='',saved={};
+ let opening=null,recovering=false,indexReady=false,building=false,revision=-1,pendingChange=null,indexProcessed=0,queryTimer=0,scrollFrame=0,paintKey='',saved={};
  try{saved=JSON.parse(sessionStorage.getItem(positionKey)||'{}')||{}}catch{}
  let resumeId=typeof saved.activeId==='string'?saved.activeId:null;
  function createView(key,restore=null){return {key,rows:[],scroll:0,before:false,after:false,loaded:false,busy:false,dirty:true,serial:0,plan:null,restore,failed:false}}
@@ -257,9 +259,9 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    }
    revision=state.revision;invalidate(listView);invalidate(searchView);
    if(active){const activeId=active.id,row=await readProject(db,accountId,activeId);if(disposed||seq!==refreshSeq)return;if(active?.id===activeId){active=row;savePosition();render()}}
-   ready=true;if(errorKey==='error'&&dialogError.hidden&&deleteError.hidden)error.hidden=true;
+   ready=true;if((errorKey==='error'||errorKey==='initFailed')&&dialogError.hidden&&deleteError.hidden)error.hidden=true;
    if(!active){render();await ensureView()}else render();
-  }catch{if(!disposed&&seq===refreshSeq){ready=false;showError();render()}}
+  }catch{if(!disposed&&seq===refreshSeq){if(!ready)showError('initFailed');else{invalidate(current);current.failed=true;showError('initFailed')}render()}}
  }
  function broadcast(id=null,revision=null){
   // Only an ID and revision invalidation are sent; no list or document contents.
@@ -268,7 +270,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   try{localStorage.setItem(notifyKey,JSON.stringify(message))}catch{}
  }
  function scheduleRefresh(event){
-  if(disposed||!initialized)return;
+  if(disposed)return;if(!initialized){if(!opening)void initialize();return}if(opening)return;
   const change=event?.type==='changed'&&typeof event.id==='string'&&Number.isSafeInteger(event.revision)?event:null;
   if(refreshPending){if(change&&pendingChange?.revision!==change.revision)pendingChange=null;return}
   pendingChange=change;refreshPending=true;queueMicrotask(()=>{refreshPending=false;const next=pendingChange;pendingChange=null;void refresh(false,next)});
@@ -338,17 +340,34 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
  try{channel=new BroadcastChannel('cluster-o2:mind-map-note:'+accountId);channel.onmessage=e=>{if(e.data?.type==='changed')scheduleRefresh(e.data)}}catch{}
  addEventListener('storage',onStorage);addEventListener('focus',scheduleRefresh);addEventListener('pagehide',savePosition);
  document.addEventListener('visibilitychange',onVisibility);
- void (async()=>{try{db=await openDb();if(disposed){db.close();db=null;return}
-  db.onversionchange=()=>{db?.close();db=null;initialized=false;ready=false;refreshSeq++;invalidate(listView);invalidate(searchView);if(!disposed){showError();render()}};
-  const imported=await migrateLegacy(db,accountId,legacyKey,()=>disposed);if(imported)broadcast();if(disposed||!db)return;
-  initialized=true;
-  // Resolve only the remembered note in its account scope. A deleted note
-  // intentionally falls back to the list; a late read cannot reopen it.
-  const remembered=resumeId;
-  if(remembered){const row=await readProject(db,accountId,remembered);if(disposed||!db)return;
-   if(resumeId===remembered){active=row;resumeId=null;savePosition()}}
-  await refresh(true);void buildIndex();if(!active)void backupUI.autoSync();
- }catch{if(!disposed){ready=false;showError();render()}}})();
+ // Local DB readiness is independent of legacy migration and native
+ // filesystem recovery. A slow/unavailable mounted folder must never block
+ // opening or editing the committed IndexedDB notes.
+ function initialize(){
+  if(disposed||opening||ready)return opening;
+  recovering=true;error.hidden=true;render();
+  const attempt=(async()=>{
+   try{
+    if(!db){db=await openDb();if(disposed){db.close();db=null;return}
+     db.onversionchange=()=>{db?.close();db=null;initialized=false;ready=false;refreshSeq++;invalidate(listView);invalidate(searchView);backupUI.resetConnection();if(!disposed){showError('initFailed');render()}};
+    }
+    const remembered=resumeId;
+    if(remembered){const row=await readProject(db,accountId,remembered);if(disposed||!db)return;
+     if(resumeId===remembered){active=row;resumeId=null;savePosition()}}
+    initialized=true;await refresh(true);
+    if(!ready&&!disposed)throw Error('NOTE_DB_UNAVAILABLE');
+    if(disposed)return;
+    // Start legacy migration only after local controls are available. Re-read
+    // the index on publication, retaining the account-scoped migration contract.
+    const currentDb=db;
+    void (async()=>{try{if(await migrateLegacy(currentDb,accountId,legacyKey,()=>disposed||db!==currentDb)){broadcast();if(!disposed&&db===currentDb)await refresh(true)}}
+     catch{if(!disposed&&db===currentDb)showError()}finally{if(!disposed&&db===currentDb)void buildIndex()}})();
+    if(!active)void backupUI.autoSync();
+   }catch{if(!disposed){initialized=false;ready=false;active=null;db?.close();db=null;backupUI.resetConnection();showError('initFailed')}}
+  })();opening=attempt;
+  void attempt.finally(()=>{if(opening===attempt){opening=null;recovering=false;if(!disposed&&!ready)render()}});
+  return attempt;
+ }
  const style=installStyle(host);
  const shell=document.createElement('div');shell.className='note-shell';host.append(shell);host.dataset.noteMounted='true';
  const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
@@ -387,6 +406,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
  const search=make('input','note-search');search.type='search';search.autocomplete='off';search.maxLength=120;
  const grid=make('div','note-grid'),empty=make('p','note-empty'),status=make('p','note-status');
  status.setAttribute('role','status');
+ const retry=btn(tr('retry',lang),'',()=>{if(!ready){void initialize();return}invalidate(current);current.failed=false;error.hidden=true;void refresh(true)});retry.classList.add('note-retry');retry.hidden=true;
  search.addEventListener('input',()=>{
   query=search.value;clearTimeout(queryTimer);current.scroll=grid.scrollTop;invalidate(current);
   const key=normalizeNoteQuery(query);
@@ -423,7 +443,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   heading.textContent=tr(renameTarget?'rename':'create',lang);submit.textContent=heading.textContent;
   input.placeholder=tr('name',lang);input.setAttribute('aria-label',tr('name',lang));cancel.textContent=tr('cancel',lang);
   warningLabel.textContent=tr('warningTitle',lang);warningBody.textContent=tr('warning',lang);
-  search.placeholder=tr('search',lang);search.setAttribute('aria-label',tr('search',lang));
+  retry.querySelector('span').textContent=tr('retry',lang);search.placeholder=tr('search',lang);search.setAttribute('aria-label',tr('search',lang));
   manageTitle.textContent=tr('manage',lang);manageClose.setAttribute('aria-label',tr('close',lang));
   delOp.querySelector('span').textContent=tr('delete',lang);renameOp.querySelector('span').textContent=tr('rename',lang);
   deleteTitle.textContent=tr('confirmDelete',lang);deleteCancel.querySelector('span').textContent=tr('cancel',lang);deleteSubmit.querySelector('span').textContent=tr('delete',lang);
@@ -433,10 +453,11 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
  function renderRows(restoreScroll=false){
   if(active||disposed)return;
   const view=current,rows=view.rows;
-  grid.hidden=!rows.length;empty.hidden=!ready||!view.loaded||view.dirty||!!rows.length||view.failed;
+  grid.hidden=!ready||!rows.length;empty.hidden=!ready||!view.loaded||view.dirty||!!rows.length||view.failed;
   empty.textContent=tr(view.key?'noMatch':'empty',lang);
-  status.hidden=!ready||view.failed||(!view.busy&&!view.dirty&&(!view.key||indexReady));
-  status.textContent=view.busy||view.dirty?tr('loading',lang):tr('indexing',lang)+(indexProcessed?' '+indexProcessed.toLocaleString():'');
+  retry.hidden=ready?!view.failed:recovering||error.hidden;
+  status.hidden=ready?(view.failed||(!view.busy&&!view.dirty&&(!view.key||indexReady))):!recovering&&!error.hidden;
+  status.textContent=!ready||view.busy||view.dirty?tr('loading',lang):tr('indexing',lang)+(indexProcessed?' '+indexProcessed.toLocaleString():'');
   const scroll=restoreScroll?view.scroll:grid.scrollTop;
   const start=Math.max(0,Math.floor(scroll/policy.rowHeight)-policy.overscan),
    end=Math.min(rows.length,Math.max(start+1,Math.ceil((scroll+(grid.clientHeight||600))/policy.rowHeight)+policy.overscan));
@@ -471,9 +492,9 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   host.toggleAttribute('data-map-active',Boolean(active));
   onEditorChange(Boolean(active),{ready,restoring:!!resumeId,id:active?.id,name:active?.name});
   // Keep the mounted canvas/dialog and its live gesture state when metadata or language updates.
-  if(active&&mapCanvasId===active.id&&mapCanvas?.root.isConnected){mapCanvas.setLanguage(lang);return}
+  if(active&&ready&&mapCanvasId===active.id&&mapCanvas?.root.isConnected){mapCanvas.setLanguage(lang);return}
   shell.replaceChildren();
-  if(active){
+  if(active&&ready){
    const editor=make('div','note-editor'),blank=make('div','note-editor-blank');editor.append(blank);shell.append(editor);
    if(mapCanvasId!==active.id){mapCanvas?.dispose();mapCanvas=attachMapCanvas(blank,{db,actor:accountId,note:active.id,language:lang,interaction,...mapHost,backupUI});mapCanvasId=active.id}
    else if(mapCanvas){blank.append(mapCanvas.root);mapCanvas.setLanguage(lang)}
@@ -484,7 +505,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   const titleRow=make('div','note-title-row');localStorageButton=make('button','note-btn');localStorageButton.disabled=!ready;backupUI.decorate(localStorageButton);
   titleRow.append(make('h2','',tr('title',lang)),localStorageButton);copy.append(titleRow,make('p','note-intro',tr('intro',lang)));
   const create=btn(tr('create',lang),plus,()=>openEditorDialog());create.dataset.action='create-note';create.disabled=!ready;const tools=make('div','note-head-actions');tools.append(create);const unify=btn(tr('unify',lang),'',()=>void editNotePermissions());unify.disabled=!ready;unify.prepend(permissionSlidersIcon());tools.append(unify);const backup=btn(backupText('bulk',lang),icon('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1M12 6v6m-3-3 3 3 3-3"/>'),()=>backupUI.bulkDialog());backup.dataset.action='local-backup';backup.disabled=!ready;tools.append(backup);const recycle=btn(tr('recycle',lang),trash,()=>openRecycle());recycle.dataset.action='recycle';recycle.disabled=!ready;tools.append(recycle);head.append(copy,tools);
-  search.value=query;search.disabled=!ready;shell.append(head,search,grid,empty,status,backupUI.footer);paintKey='';renderRows(true);
+  search.value=query;search.disabled=!ready;shell.append(head,search,grid,empty,status,retry,backupUI.footer);paintKey='';renderRows(true);
   if(searchFocused){search.focus({preventScroll:true});try{search.setSelectionRange(start,end)}catch{}}
  }
  async function applyManagement(target,name){
@@ -520,6 +541,6 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    onNoteChanged:(id,revision)=>{broadcast(id,revision);void refresh(true)},audit:mapHost.auditRecycle,onClose:()=>{recycleManager=null}});
  }
  function returnToList(){if(disposed||(!active&&!resumeId))return;active=null;resumeId=null;savePosition();render();void ensureView();void backupUI.autoSync()}
- const instance={returnToList,hasBackground:()=>backupUI.hasBackground(),suspend(){savePosition();backupUI.suspend();for(const d of [dialog,manage,confirm])if(d.open&&!writing)d.close();recycleManager?.dispose()},refreshBackup(){if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);if(!active)void backupUI.autoSync();mapCanvas?.refreshBackup?.()},toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;backupUI.setLanguage(lang);localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();backupUI.dispose();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
- instances.set(host,{accountId,instance});localize();return instance;
+ const instance={returnToList,hasBackground:()=>backupUI.hasBackground(),suspend(){savePosition();backupUI.suspend();for(const d of [dialog,manage,confirm])if(d.open&&!writing)d.close();recycleManager?.dispose()},refreshBackup(){if(!ready){if(!opening)void initialize();return}if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);if(!active)void backupUI.autoSync();mapCanvas?.refreshBackup?.()},toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;backupUI.setLanguage(lang);localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();backupUI.dispose();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
+ instances.set(host,{accountId,instance});localize();void initialize();return instance;
 }
