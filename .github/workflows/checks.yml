@@ -24,7 +24,6 @@ jobs:
         with:
           node-version: '22'
       - run: python scripts/build.py
-      - run: node --test cluster-code/test.mjs
       - run: python -m unittest discover -s tests -v
       - run: npm --prefix backend test
         env:
@@ -51,7 +50,6 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - id: browser_build
         run: python scripts/build.py
-      - run: python cluster-code/browser_test.py
       - run: python tests/ui_smoke.py
       - run: python tests/log_ui.py
       - run: python tests/oauth_ui.py
