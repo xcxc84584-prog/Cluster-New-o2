@@ -257,12 +257,13 @@ let enterSend = store.get('enter4', false),
 // UI fixtures and drafts live only for this page session.
 const jobs = new Map();
 const current = () => agents.find(a => a.id === agentId);
+let roomSequence = 0;
 function newRoom() {
   remember();
   let a = agents.find(a => a.id.startsWith('room') && !history[a.id]?.length && !drafts[a.id] && !attachments[a.id]?.length);
   if (!a) {
     a = {
-      id: 'room' + Date.now(),
+      id: 'room' + (++roomSequence),
       name: L(1),
       parent: null,
       status: 'idle',
