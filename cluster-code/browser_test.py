@@ -24,6 +24,7 @@ def verify(browser, width, height, dpr):
     assert send.is_disabled()
     assert page.locator('.tasktop .agentavatar svg').is_visible()
     assert page.locator('.tasktop .agentavatar svg path').get_attribute('d').startswith('M11 2')
+    assert page.locator('.agentavatar').evaluate("el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(el).borderTopWidth === '0px'")
     assert abs(send.bounding_box()["width"] - plus.bounding_box()["width"]) <= 1
     assert initial <= 78, (width, initial)
     message_height = messages.bounding_box()["height"]
@@ -67,7 +68,7 @@ def verify(browser, width, height, dpr):
     assert send.is_disabled()
     assert abs(footer.bounding_box()["height"] - initial) <= 1
     # The main/subagent glyphs share a vector style yet are distinguishable.
-    assert page.locator('.pending .node .icon svg path').first.get_attribute('d').startswith('M9 5')
+    assert page.locator('.pending .node .icon svg rect').count() >= 2
 
     # Check selected pill, full toolbar collapse and restoration.
     page.locator('[data-work="editor"]').click()
@@ -93,9 +94,11 @@ def verify(browser, width, height, dpr):
 
     # Short tap opens; hold opens history management without click-through.
     page.locator('[data-act="fresh"]').click()
+    assert page.locator('.agent-name').inner_text() == 'New Agent'
     page.locator('#draft').fill("History test room")
     page.locator('[data-act="submit"]').click()
     assert send.evaluate("el => el.classList.contains('stopping')") and not send.is_disabled()
+    assert page.locator('.agent-name').inner_text() == 'History test room : New Agent'
     page.locator('#draft').fill('追加')
     assert send.evaluate("el => el.classList.contains('live-inject')")
     page.locator('#draft').fill('')
@@ -104,7 +107,25 @@ def verify(browser, width, height, dpr):
     row = page.locator('#results [data-history-room]').filter(has_text="History test room")
     row.click()
     assert page.locator('#overlay').evaluate("el => el.inert")
+    name = page.locator('.agent-name')
+    name.click()
+    assert page.locator('#overlay').evaluate("el => el.inert")
+    if width < 900:
+        box = name.bounding_box()
+        pt = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+        cdp = context.new_cdp_session(page)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [pt]})
+        page.wait_for_timeout(650)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.detach()
+    else:
+        name.click(delay=650)
+    page.locator('#agentRenameInput').wait_for()
+    page.locator('#agentRenameInput').fill("Renamed History test room")
+    page.locator('#agentRenameForm button[type=submit]').click()
+    assert name.inner_text() == "Renamed History test room"
     page.locator('[data-act="past"]').click()
+    assert row.inner_text().startswith("Renamed History test room")
     if width < 900:
         box = row.bounding_box()
         touch = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
