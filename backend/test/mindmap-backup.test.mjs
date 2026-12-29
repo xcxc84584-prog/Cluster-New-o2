@@ -93,3 +93,14 @@ test('backup progress shows processed and remaining file counts in every locale'
  assert.equal(backupProgressText({processed:4,remaining:0},0),'處理中...(4/0)');
  for(let lang=0;lang<6;lang++)assert.match(backupProgressText({processed:17,remaining:2},lang),/\(17\/2\)$/);
 });
+
+test('stalled read waits abort promptly and CPU-heavy hashing yields to cancellation',async()=>{
+ const {backupRead,hash}=await import('../../modules/mind-map-note/backup-format.mjs');
+ const controller=new AbortController(),guard=()=>controller.signal.throwIfAborted();guard.signal=controller.signal;
+ let finish;const pending=new Promise(resolve=>finish=resolve);
+ const reading=backupRead(pending,guard);controller.abort();await assert.rejects(reading,{name:'AbortError'});finish('late data');
+ const cpu=new AbortController(),check=()=>cpu.signal.throwIfAborted();
+ const large={data:'x'.repeat(16*1024*1024)};
+ const timer=setTimeout(()=>cpu.abort(),0);
+ try{await assert.rejects(hash(large,check),{name:'AbortError'})}finally{clearTimeout(timer)}
+});

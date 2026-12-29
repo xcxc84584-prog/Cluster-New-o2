@@ -73,8 +73,9 @@ def main():
                 expect(canvas.locator('.mm-side button')).to_have_count(6)
                 canvas.get_by_role('button',name=mode,exact=True).click()
                 d=note.locator('.note-backup-dialog');d.get_by_role('button',name='確認提交').click()
-                expect(d.locator('.note-backup-status')).to_contain_text(expected,timeout=30000)
-                d.get_by_role('button',name='關閉' if expected=='已提交並驗證備份' else '取消').click()
+                task=note.locator('.note-backup-task');expect(d).not_to_be_visible()
+                expect(task.locator('.note-backup-task-status')).to_contain_text(expected,timeout=30000)
+                task.get_by_role('button',name='關閉',exact=True).click()
                 # Toggling resets second-level menu to the original initial menu.
                 if toggle.get_attribute('aria-expanded')=='true':toggle.click()
                 return page.evaluate(READ,ids["note"])
@@ -82,6 +83,23 @@ def main():
             full=commit('完整備份')
             page.evaluate('''()=>{window.backupWrites=[];const original=FileSystemFileHandle.prototype.createWritable;FileSystemFileHandle.prototype.createWritable=function(...args){window.backupWrites.push(this.name);return original.apply(this,args)}}''')
             assert commit('完整備份')==full
+            # A stuck read must not monopolize interaction, the policy lock,
+            # or the next explicit backup. Keep the old read unresolved until
+            # the new backup has already completed.
+            page.evaluate("""()=>{const original=FileSystemFileHandle.prototype.getFile;window.stallStarted=false;window.stallOnce=true;FileSystemFileHandle.prototype.getFile=function(){if(window.stallOnce&&this.name.endsWith('.cluster-notes')&&document.querySelector('.note-backup-task[aria-busy=true]')){window.stallOnce=false;window.stallStarted=true;return new Promise(resolve=>window.releaseStall=()=>resolve(original.call(this)))}return original.call(this)}}""")
+            open_menu();canvas.locator('[data-action=submit]').click();canvas.get_by_role('button',name='完整備份',exact=True).click()
+            note.locator('.note-backup-dialog').get_by_role('button',name='確認提交').click()
+            page.wait_for_function('()=>window.stallStarted')
+            expect(note.locator('.note-backup-dialog')).not_to_be_visible()
+            assert page.evaluate("""async actor=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,{ifAvailable:true},lock=>!!lock)""",actor)
+            # Ordinary panel navigation is possible while the read remains stuck.
+            page.locator('#workspaceNoteBack').click();expect(note.locator('.note-head')).to_be_visible()
+            page.locator('#chatNav').evaluate('e=>e.click()');page.locator('#notesNav').evaluate('e=>e.click()')
+            expect(note.locator('.note-backup-task')).to_have_attribute('aria-busy','true')
+            note.locator('.note-card').filter(has_text='Portable note').click();expect(canvas).to_be_visible()
+            assert commit('完整備份')==full
+            page.evaluate('()=>window.releaseStall()')
+            assert page.evaluate(READ,ids['note'])==full
             assert page.evaluate('window.backupWrites')==[]
 
             assert 'fixture-secret-never-exported' not in full and 'fixture-checkpoint-never-exported' not in full
@@ -97,7 +115,7 @@ def main():
             delta=json.loads(diff)['notes'][0]['deltas'];assert len(delta)==1 and delta[0]['kind']=='differential' and 'node:file' in delta[0]['put']
             # A prior repository may be very large: the real source file count
             # must be visible before the first byte of that baseline is decoded.
-            page.evaluate("""()=>{window.baselineProgress=[];window.savedFileSlice=File.prototype.slice;File.prototype.slice=function(...args){if(this.name.endsWith('.cluster-notes')&&document.querySelector('.note-backup-dialog[aria-busy=true]'))window.baselineProgress.push(document.querySelector('.note-backup-status').textContent);return window.savedFileSlice.apply(this,args)}}""")
+            page.evaluate("""()=>{window.baselineProgress=[];window.savedFileSlice=File.prototype.slice;File.prototype.slice=function(...args){if(this.name.endsWith('.cluster-notes')&&document.querySelector('.note-backup-task[aria-busy=true]'))window.baselineProgress.push(document.querySelector('.note-backup-task-status').textContent);return window.savedFileSlice.apply(this,args)}}""")
             rename_node('latest.md');inc=commit('增量備份')
             assert page.evaluate('window.baselineProgress[0]')=='處理中...(0/4)'
             page.evaluate('()=>{File.prototype.slice=window.savedFileSlice;delete window.savedFileSlice}')
@@ -117,13 +135,13 @@ def main():
                 d=note.locator('.note-backup-dialog')
                 assert d.locator('.note-backup-actions').evaluate('''e=>{const a=[...e.children].map(x=>x.getBoundingClientRect());return a.length===3&&a.every(x=>Math.abs(x.top-a[0].top)<1&&Math.abs(x.width-a[0].width)<1&&Math.abs(x.height-a[0].height)<1)}''')
                 d.get_by_role('button',name=mode,exact=True).click()
-                page.evaluate("""()=>{window.bulkProgress=[];const status=document.querySelector('.note-backup-status');const observer=new MutationObserver(()=>window.bulkProgress.push(status.textContent));observer.observe(status,{childList:true,characterData:true,subtree:true});window.stopBulkProgress=()=>observer.disconnect()}""")
+                page.evaluate("""()=>{window.bulkProgress=[];const status=document.querySelector('.note-backup-task-status');const observer=new MutationObserver(()=>window.bulkProgress.push(status.textContent));observer.observe(status,{childList:true,characterData:true,subtree:true});window.stopBulkProgress=()=>observer.disconnect()}""")
                 d.get_by_role('button',name='確認提交').click()
-                expect(d.locator('.note-backup-status')).to_contain_text(expected,timeout=30000)
+                task=note.locator('.note-backup-task');expect(d).not_to_be_visible();expect(task.locator('.note-backup-task-status')).to_contain_text(expected,timeout=30000)
                 counts=page.evaluate("()=>{window.stopBulkProgress();return window.bulkProgress.filter(x=>x.startsWith('處理中...(')&&!x.includes('—')).map(x=>x.match(/\\((\\d+)\\/(\\d+)\\)/).slice(1).map(Number))}")
                 assert counts and counts[0][0]==0 and counts[-1][1]==0,counts
                 assert counts==[[i,counts[0][1]-i] for i in range(counts[0][1]+1)],counts
-                d.get_by_role('button',name='關閉',exact=True).click()
+                task.get_by_role('button',name='關閉',exact=True).click()
             folder_only=page.evaluate(READ,'folder-only')
             bulk('增量備份','衝突（雙方保留） 1')
             assert page.evaluate(READ,ids['note'])==remote
@@ -164,7 +182,7 @@ def main():
                 more=note2.locator('.note-repository-footer button')
                 if not more.is_visible():break
                 more.click()
-                page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||!document.querySelector('.note-repository-footer button').disabled")
+                page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||document.querySelector('.note-local-storage').getAttribute('aria-busy')==='false'")
             expect(note2.locator('.note-card').filter(has_text='Portable note')).to_be_visible()
             assert len(page2.evaluate("window.backupReads"))==14 and 'unrelated.txt' not in page2.evaluate("window.backupReads")
             verification=page2.evaluate("""async ([actor,ids])=>{const B=await import('/assets/mind-map-note/backup-data.mjs'),F=await import('/assets/mind-map-note/backup-format.mjs'),L=await import('/assets/mind-map-note/loading.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs'),db=await L.openDb(),s=await openChatStore(actor);
@@ -189,7 +207,7 @@ def main():
                 more=note2.locator('.note-repository-footer button')
                 if not more.is_visible():break
                 more.click()
-                page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||!document.querySelector('.note-repository-footer button').disabled")
+                page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||document.querySelector('.note-local-storage').getAttribute('aria-busy')==='false'")
             expect(note2.locator('.note-repository-footer button')).not_to_be_visible()
             expect(note2.locator('.note-repository-hint')).to_contain_text('尚未全部同步')
             assert page2.evaluate("window.backupReads")==[]
@@ -327,8 +345,8 @@ def main():
             with page2.expect_download() as event:
                 d.get_by_role('button',name='下載 ZIP 備份',exact=True).click()
             downloaded=event.value
-            expect(d.locator('.note-backup-status')).to_contain_text('ZIP 已準備')
-            d.get_by_role('button',name='關閉',exact=True).click()
+            task=note2.locator('.note-backup-task');expect(task.locator('.note-backup-task-status')).to_contain_text('ZIP 已準備')
+            task.get_by_role('button',name='關閉',exact=True).click()
             data=Path(downloaded.path()).read_bytes()
             import zipfile,io,base64
             with zipfile.ZipFile(io.BytesIO(data)) as f:
@@ -347,7 +365,7 @@ def main():
                     more=note2.locator('.note-repository-footer button')
                     if not more.is_visible():break
                     more.click()
-                    page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||!document.querySelector('.note-repository-footer button').disabled")
+                    page2.wait_for_function("()=>document.querySelector('.note-repository-footer button').hidden||document.querySelector('.note-local-storage').getAttribute('aria-busy')==='false'")
             import_again()
             copied=page2.evaluate(snapshot,[actor2,copyid]);assert semantic(copied['records'])==semantic(restored['records'])
             import_again();assert page2.evaluate(snapshot,[actor2,copyid])==copied
@@ -380,9 +398,9 @@ def main():
             bigcanvas.locator('[data-action=submit]').click()
             bigcanvas.get_by_role('button',name='完整備份',exact=True).click()
             bigdialog=bignote.locator('.note-backup-dialog')
-            bigpage.evaluate("""()=>{window.backupProgress=[];const status=document.querySelector('.note-backup-status');new MutationObserver(()=>{window.backupProgress.push(status.textContent)}).observe(status,{childList:true,characterData:true,subtree:true})}""")
+            bigpage.evaluate("""()=>{window.backupProgress=[];const status=document.querySelector('.note-backup-task-status');new MutationObserver(()=>{window.backupProgress.push(status.textContent)}).observe(status,{childList:true,characterData:true,subtree:true})}""")
             bigdialog.get_by_role('button',name='確認提交').click()
-            expect(bigdialog.locator('.note-backup-status')).to_contain_text('已提交並驗證備份',timeout=120000)
+            expect(bigdialog).not_to_be_visible();expect(bignote.locator('.note-backup-task-status')).to_contain_text('已提交並驗證備份',timeout=120000)
             progress=bigpage.evaluate('window.backupProgress')
             assert [x for x in progress if x.startswith('處理中...(') and '—' not in x]==['處理中...(0/3)','處理中...(1/2)','處理中...(2/1)','處理中...(3/0)'],progress
             verified=bigpage.evaluate("""async id=>{

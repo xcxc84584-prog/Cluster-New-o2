@@ -6,6 +6,19 @@ const enc=new TextEncoder();
 export const fault=code=>Object.assign(Error(code),{code});
 export const validId=id=>typeof id==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(id);
 const check=(ok,code='BACKUP_INVALID')=>{if(!ok)throw fault(code)};
+// The browser must have a task boundary to deliver input and cancellation;
+// async iterators alone can continuously enqueue microtasks.
+export function backupYield(guard=()=>{}){
+ let deadline=performance.now()+P.yieldMs;
+ return async()=>{guard();if(performance.now()>=deadline){await new Promise(resolve=>setTimeout(resolve,0));deadline=performance.now()+P.yieldMs;guard()}};
+}
+// Cancel a read-only wait without touching an outstanding native write.
+export async function backupRead(pending,guard=()=>{}){
+ const signal=guard.signal;if(!signal){const value=await pending;guard();return value}
+ let cancel;try{
+  const value=await Promise.race([pending,new Promise((_,reject)=>{cancel=()=>reject(signal.reason);if(signal.aborted)cancel();else signal.addEventListener('abort',cancel,{once:true})})]);guard();return value;
+ }finally{if(cancel)signal.removeEventListener('abort',cancel)}
+}
 const plain=v=>v&&typeof v==='object'&&!Array.isArray(v);
 export function canonical(value){
  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
@@ -26,12 +39,12 @@ function* pieces(value,sorted){
  }else yield JSON.stringify(value);
 }
 export async function* repositoryChunks(value,{sorted=false,guard=()=>{}}={}){
- let pending='';const size=P.chunkBytes/4;
+ let pending='';const size=P.chunkBytes/4,tick=backupYield(guard);
  for(const part of pieces(value,sorted)){
   check(typeof part==='string');pending+=part;
   while(pending.length>=size){
    let end=size;const code=pending.charCodeAt(end-1);if(code>=0xd800&&code<=0xdbff)end--;
-   guard();yield enc.encode(pending.slice(0,end));pending=pending.slice(end);
+   await tick();yield enc.encode(pending.slice(0,end));pending=pending.slice(end);
   }
  }
  if(pending){guard();yield enc.encode(pending)}guard();
@@ -44,7 +57,7 @@ export async function hash(value,guard=()=>{}){
 // constructing the entire serialized repository string. The graph record model
 // remains unchanged. Reject malformed syntax, duplicate keys and deep nesting.
 async function* jsonTokens(blob,digest,guard){
- const dec=new TextDecoder('utf-8',{fatal:true});let token=[],quoted=false,escape=false,atom=false;
+ const tick=backupYield(guard),dec=new TextDecoder('utf-8',{fatal:true});let token=[],quoted=false,escape=false,atom=false;
  const flush=()=>{const raw=token.join('');token=[];try{return {value:JSON.parse(raw)}}catch{throw fault('BACKUP_INVALID')}};
  function* scan(text){
   let i=0;
@@ -72,7 +85,7 @@ async function* jsonTokens(blob,digest,guard){
   }
  }
  for(let offset=0;offset<blob.size;offset+=P.chunkBytes){
-  guard();const bytes=new Uint8Array(await blob.slice(offset,offset+P.chunkBytes).arrayBuffer());digest.update(bytes);
+  await tick();const bytes=new Uint8Array(await backupRead(blob.slice(offset,offset+P.chunkBytes).arrayBuffer(),guard));digest.update(bytes);
   let text;try{text=dec.decode(bytes,{stream:true})}catch{throw fault('BACKUP_INVALID')}
   yield* scan(text);
  }
@@ -80,8 +93,8 @@ async function* jsonTokens(blob,digest,guard){
  check(!quoted&&!escape);if(atom)yield flush();guard();
 }
 async function parseBlob(blob,digest,guard){
- const tokens=jsonTokens(blob,digest,guard)[Symbol.asyncIterator]();
- const next=async()=>{const t=await tokens.next();return t.done?null:t.value};
+ const tick=backupYield(guard),tokens=jsonTokens(blob,digest,guard)[Symbol.asyncIterator]();
+ const next=async()=>{await tick();const t=await tokens.next();return t.done?null:t.value};
  async function value(t,depth=0){
   check(t&&depth<=32);
   if(!t.punct)return t.value;
@@ -98,7 +111,7 @@ async function parseBlob(blob,digest,guard){
 }
 export async function digestBlob(blob,guard=()=>{}){
  const digest=sha256.create();
- for(let offset=0;offset<blob.size;offset+=P.chunkBytes){guard();digest.update(new Uint8Array(await blob.slice(offset,offset+P.chunkBytes).arrayBuffer()))}
+ for(let offset=0;offset<blob.size;offset+=P.chunkBytes){guard();digest.update(new Uint8Array(await backupRead(blob.slice(offset,offset+P.chunkBytes).arrayBuffer(),guard)))}
  guard();return digest.hex();
 }
 export async function decodeRepositoryBlob(blob,guard=()=>{}){

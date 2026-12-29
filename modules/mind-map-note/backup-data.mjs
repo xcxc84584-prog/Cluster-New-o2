@@ -5,7 +5,7 @@ import {NOTE_BACKUP_POLICY as P,STORAGE_POLICY as S,MINDMAP_POLICY as G} from '.
 import {normalizeConfig} from '../core/ai-profile.mjs';
 import {createGraphStore,ownedFiles,prepareOwnedAttachment,roomReferences} from './graph.mjs';
 import {readProject,hasProjectKey,importBackupProject} from './loading.mjs';
-import {fault,validId,hash} from './backup-format.mjs';
+import {fault,validId,hash,backupYield} from './backup-format.mjs';
 const check=(ok,code='BACKUP_INVALID')=>{if(!ok)throw fault(code)};
 const uuid=id=>typeof id==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id);
 const str=(v,max)=>typeof v==='string'&&v.length<=max;
@@ -48,7 +48,7 @@ function portableRoom(r,id,convert=chatFile){
  check(r&&str(r.customName??'',300)&&typeof (r.draft??'')==='string'&&typeof r.time==='string'&&Number.isFinite(Date.parse(r.time))&&Array.isArray(r.messages)&&r.messages.length<=P.messages&&Array.isArray(r.pending)&&r.pending.length<=S.attachmentGroupFiles&&Array.isArray(r.favoriteFiles)&&r.favoriteFiles.length<=P.records);
  return {customName:r.customName||'',time:r.time,draft:r.draft||'',messages:r.messages.map(m=>message(m,convert)),pending:r.pending.map(convert),favoriteFiles:r.favoriteFiles.map(convert),run:displayRun(r.run,id),archivedRuns:(Array.isArray(r.archivedRuns)?r.archivedRuns:[]).slice(0,P.records).map(x=>displayRun(x,id)).filter(Boolean)};
 }
-async function graphRows(g){const nodes=[];let after=null;do{const page=await g.list({after});nodes.push(...page.nodes);check(nodes.length<=P.nodes,'BACKUP_LIMIT');after=page.next}while(after);return nodes}
+async function graphRows(g,guard=()=>{}){const nodes=[];let after=null;do{guard();const page=await g.list({after});nodes.push(...page.nodes);check(nodes.length<=P.nodes,'BACKUP_LIMIT');after=page.next}while(after);return nodes}
 async function roomScope(store,node){
  const status=await store.mapRoomStatus(node.chatId);
  if(status)check(status.scope.note===node.note&&status.scope.node===node.id,'CHAT_SCOPE_MISMATCH');
@@ -65,14 +65,14 @@ export async function noteStamp(db,actor,note,store){
 export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()=>{},beforeRead=()=>{}){
  guard();
  const project=await readProject(db,actor,note);check(project,'NOTE_NOT_FOUND');
- const graph=createGraphStore(db,actor,note),info=await graph.info(),nodes=await graphRows(graph);
+ const graph=createGraphStore(db,actor,note),info=await graph.info(),nodes=await graphRows(graph,guard);
  const records=Object.create(null);let count=0;const add=(key,value)=>{check(count++<P.records,'BACKUP_LIMIT');records[key]=value};
  add('meta',{id:note,name:project.name,createdAt:project.createdAt||0});
- const rooms=[],plans=new Map();let total=0,processed=0;
+ const rooms=[],plans=new Map(),tick=backupYield(guard);let total=0,processed=0;
  // Inventory only scoped metadata, once. The same room pages are used for the
  // actual export so the counter reflects this snapshot rather than an estimate.
  for(const n of nodes){
-  guard();
+  await tick();
   if(n.type==='chat'){
    check(uuid(n.chatId),'BACKUP_INVALID');const status=await roomScope(store,n);
    rooms.push([n.id,status?.revision??null]);
@@ -89,7 +89,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()
  // verifying that file; no attachment bytes have been processed yet.
  await beforeRead();guard();
  for(const n of nodes){
-  guard();const common={id:n.id,type:n.type,name:n.name,x:n.x,y:n.y};
+  await tick();const common={id:n.id,type:n.type,name:n.name,x:n.x,y:n.y};
   if(n.type==='chat'){
    const plan=plans.get(n.id);
    let data={customName:n.name,time:new Date(project.createdAt||0).toISOString(),draft:'',messages:[],pending:[],favoriteFiles:[],run:null,archivedRuns:[]};
@@ -104,7 +104,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()
    check(n.type==='attachment'&&n.ownedFile,'BACKUP_UNSUPPORTED_NODE');
    const members=ownedFiles(n);check(members.length>0&&members.length<=S.attachmentGroupFiles,'BACKUP_INVALID');
    const files=[];
-   for(const f of members){guard();const meta=fileMeta(f);
+   for(const f of members){await tick();const meta=fileMeta(f);
     const {parts}=await graph.ownedChunks(n.id,store.mindMapFileCodec(note,n.id,f.version,f.id),0,null,f.id);
     const m={...meta,id:f.id,version:f.version};files.push(m);add('file:'+n.id+':'+(f.id??'single'),base64(parts));completed();
    }
@@ -119,7 +119,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()
 }
 // Validate every key, node, relationship, file length and room scope before
 // registering any project. No backup input can set another actor's identity.
-export async function importNote(db,actor,note,records,store,guard=()=>{},{sourceId=note,remap=false,replace=null,beforeCommit=async()=>{}}={}){
+export async function importNote(db,actor,note,records,store,guard=()=>{},{sourceId=note,remap=false,replace=null,beforeCommit=async()=>{},withCommit=fn=>fn()}={}){
  guard();
  check(validId(note)&&validId(sourceId)&&records.meta?.id===sourceId&&validName(records.meta.name)&&finiteTime(records.meta.createdAt));
  if(!replace&&await hasProjectKey(db,actor,note))return {existing:true};
@@ -148,14 +148,15 @@ export async function importNote(db,actor,note,records,store,guard=()=>{},{sourc
   }
   nodes.push(node);
  }
- const degree=new Map();
- for(const key of Object.keys(records).filter(k=>k.startsWith('edge:'))){const e=records[key];check(e&&ids.has(e.from)&&ids.has(e.to)&&e.from!==e.to&&key==='edge:'+e.from+':'+e.to);keys.add(key);
+ const degree=new Map(),tick=backupYield(guard);
+ for(const key of Object.keys(records).filter(k=>k.startsWith('edge:'))){await tick();const e=records[key];check(e&&ids.has(e.from)&&ids.has(e.to)&&e.from!==e.to&&key==='edge:'+e.from+':'+e.to);keys.add(key);
   for(const id of [e.from,e.to]){const d=(degree.get(id)||0)+1;check(d<=G.degree);degree.set(id,d)}
   edges.push({actor,note,from:mapped.get(e.from),to:mapped.get(e.to)});
  }
  check(Object.keys(records).every(k=>keys.has(k)),'BACKUP_INVALID');
  // The project is not visible until all room snapshots have been saved.
  // Use the existing exclusive per-room lease and never overwrite a room.
+ return withCommit(async()=>{guard();
  const created=[],leases=[];
  let published=false;
  try{
@@ -193,4 +194,5 @@ export async function importNote(db,actor,note,records,store,guard=()=>{},{sourc
   })}catch{}
   throw e;
  }finally{for(const id of leases)store.release(id)}
+ });
 }

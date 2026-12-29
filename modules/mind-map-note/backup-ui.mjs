@@ -67,43 +67,63 @@ export const backupText=(key,lang=0)=>words[key]?.[Number(lang)||0]||words[key]?
 export const backupProgressText=({processed,remaining},lang=0)=>backupText('working',lang).replace(/…$/,'...')+'('+processed+'/'+(remaining??'—')+')';
 const icon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1"/></svg>';
 export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction,onImport,onChange,audit}){
- let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,abortWork=null;
+ let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,backupTask=null,syncController=null,syncProgress=null;
  const storageBusy=()=>storageControl?.setAttribute('aria-busy',String(picking||syncing));
  const t=k=>backupText(k,lang),make=(tag,cl,text)=>{const e=document.createElement(tag);if(cl)e.className=cl;if(text!==undefined)e.textContent=text;return e};
  const dialog=make('dialog','note-backup-dialog'),heading=make('h2'),body=make('div','note-backup-body'),status=make('p','note-backup-status');status.setAttribute('role','status');
  heading.id='note-backup-title';dialog.setAttribute('aria-labelledby',heading.id);dialog.append(heading,body,status);host.append(dialog);
- const showProgress=progress=>{if(working&&!closed)status.textContent=backupProgressText(progress,lang)};
+
  const button=(k,fn)=>{const b=make('button','note-btn',t(k));b.type='button';b.onclick=fn;return b};
  const actions=(...buttons)=>{const row=make('div','note-backup-actions');row.append(...buttons);return row};
  const get=async()=>{if(closed||!getDb())throw Error('SESSION_CLOSED');if(service)return service;if(!pending)pending=openBackupStore({actor,db:getDb(),getChats,alive:()=>!closed&&!!getDb(),onImport,onChange,audit}).then(s=>{if(closed){s.dispose();throw Error('SESSION_CLOSED')}return service=s}).catch(e=>{pending=null;throw e});return pending};
  const show=()=>{if(!dialog.open){if(interaction)interaction.open(dialog);else dialog.showModal()}};
  const err=e=>t(({BACKUP_CONFLICT:'conflict',BACKUP_FULL_REQUIRED:'fullRequired',BACKUP_RWXD_DENIED:'permissionHint',BACKUP_NATIVE_DENIED:'permissionHint',BACKUP_QUERY_REQUIRED:'permissionHint',BACKUP_NOT_MOUNTED:'missing',BACKUP_LIMIT:'limit',BACKUP_ZIP32_LIMIT:'zipLimit',CHAT_HISTORY_ZIP_TOO_LARGE:'zipLimit',BACKUP_ATTACHMENT_LIMIT:'limit',VERSION_CONFLICT:'conflict',BACKUP_NOT_FOUND:'noBackup',BACKUP_INTEGRITY:'badBackup',BACKUP_INVALID:'badBackup',BACKUP_ZIP_INVALID:'badBackup',CHAT_ROOM_BUSY:'busyRoom',CHAT_TASK_PROTECTED:'busyRoom',MOUNT_CHANGED:'conflict'})[e?.code]||'error')+(e?.code?' ('+e.code+')':'');
- async function work(fn,abort=null,counts=false){
-  if(working||closed)return;working=true;abortWork=abort;dialog.setAttribute('aria-busy','true');status.textContent=counts?backupProgressText({processed:0,remaining:null},lang):t('working');for(const b of body.querySelectorAll('button'))b.disabled=!(abort&&b.hasAttribute('data-cancel-work'));
+ async function work(fn){
+  if(working||closed)return;working=true;dialog.setAttribute('aria-busy','true');status.textContent=t('working');for(const b of body.querySelectorAll('button'))b.disabled=true;
   try{await fn()}catch(e){if(e.name==='AbortError'){status.textContent='';dialog.close()}else status.textContent=err(e)}
-  finally{working=false;abortWork=null;dialog.removeAttribute('aria-busy');for(const b of body.querySelectorAll('button'))b.disabled=false}
+  finally{working=false;dialog.removeAttribute('aria-busy');for(const b of body.querySelectorAll('button'))b.disabled=false}
  }
- dialog.addEventListener('cancel',e=>{if(working){e.preventDefault();abortWork?.()}});
+ // Confirmation is modal; confirmed export is NOT. The dock has its own
+ // generation so a cancelled operation cannot replace the new task's UI.
+ const dock=make('div','note-backup-task'),taskStatus=make('p','note-backup-task-status'),taskActions=make('div','note-backup-task-actions');
+ taskStatus.setAttribute('role','status');dock.append(taskStatus,taskActions);dock.hidden=true;host.append(dock);
+ function background(fn){
+  if(closed||working)return;
+  backupTask?.controller.abort();syncController?.abort();
+  const controller=new AbortController(),task={controller};backupTask=task;
+  dialog.close();dock.hidden=false;dock.setAttribute('aria-busy','true');drawFooter();
+  taskStatus.textContent=backupProgressText({processed:0,remaining:null},lang);
+  const current=()=>backupTask===task&&!closed;
+  const report=progress=>{if(current())taskStatus.textContent=backupProgressText(progress,lang)};
+  const hide=button('close',()=>{dock.hidden=true});
+  taskActions.replaceChildren(button('cancel',()=>controller.abort()),hide);
+  void (async()=>{
+   try{const outcome=await fn(controller.signal,report);if(current()){taskStatus.textContent=outcome.text;taskActions.replaceChildren(...(outcome.details||[]),hide)}}
+   catch(e){if(current()){taskStatus.textContent=e.name==='AbortError'?t('interrupted'):err(e);taskActions.replaceChildren(hide)}}
+   finally{if(current()){backupTask=null;dock.removeAttribute('aria-busy');drawFooter();onChange();try{await update()}catch{}}}
+  })();
+ }
+ dialog.addEventListener('cancel',e=>{if(working){e.preventDefault()}});
  function result(r){return t('imported')+' '+r.imported+' · '+t('kept')+' '+r.kept+(r.failed?' · '+t('failed')+' '+r.failed+(r.lastError?' ('+r.lastError+')':''):'')}
- const footer=make('div','note-repository-footer'),hint=make('p','note-repository-hint'),more=button('more',()=>void sync(true,true));hint.setAttribute('role','status');footer.append(hint,more);footer.hidden=true;
- function drawFooter(){footer.hidden=!repository?.enabled&&!notice;const label=notice?.result?result(notice.result):notice?.error?err(notice.error):notice?.key?t(notice.key):'';hint.textContent=[label,repository?.enabled&&(repository.more||repository.blocked)?t('partial'):'',repository?.blocked?t('failed')+' '+repository.blocked:''].filter(Boolean).join(' · ');hint.hidden=!hint.textContent;more.hidden=!repository?.enabled||!repository.more;more.disabled=syncing;more.textContent=t(syncing?'working':'more')}
+ const footer=make('div','note-repository-footer'),hint=make('p','note-repository-hint'),more=button('more',()=>syncController?syncController.abort():void sync(true,true));hint.setAttribute('role','status');footer.append(hint,more);footer.hidden=true;
+ function drawFooter(){footer.hidden=!repository?.enabled&&!notice;const label=syncing?backupProgressText(syncProgress||{processed:0,remaining:null},lang):notice?.result?result(notice.result):notice?.error?err(notice.error):notice?.key?t(notice.key):'';hint.textContent=[label,repository?.enabled&&(repository.more||repository.blocked)?t('partial'):'',repository?.blocked?t('failed')+' '+repository.blocked:''].filter(Boolean).join(' · ');hint.hidden=!hint.textContent;more.hidden=!repository?.enabled||!repository.more;more.disabled=!!backupTask;more.textContent=t(syncing?'cancel':'more')}
  async function update(){if(closed)return;repository=await(await get()).info();drawFooter();onChange()}
  async function sync(explicit=false,next=false){
-  if(syncing||closed)return;syncing=true;storageBusy();drawFooter();
-  try{const r=await(await get()).sync(explicit,{next});if(explicit||r.imported||r.failed)notice={result:r};if(!r.failed&&!explicit&&!r.imported&&notice?.error)notice=null}
-  catch(e){if(e.code!=='BACKUP_BUSY')notice={error:e}}
-  finally{syncing=false;storageBusy();try{await update()}catch{}drawFooter()}
+  if(syncing||closed||backupTask)return;const controller=new AbortController();syncController=controller;syncProgress=null;syncing=true;storageBusy();drawFooter();
+  try{const r=await(await get()).sync(explicit,{next,signal:controller.signal,onProgress:p=>{if(syncController===controller){syncProgress=p;drawFooter()}}});if(explicit||r.imported||r.failed)notice={result:r};if(!r.failed&&!explicit&&!r.imported&&notice?.error)notice=null}
+  catch(e){if(e.name!=='AbortError'&&e.code!=='BACKUP_BUSY')notice={error:e}}
+  finally{if(syncController===controller)syncController=null;syncing=false;storageBusy();try{await update()}catch{}drawFooter()}
  }
  async function openStorage(){
-  if(syncing||picking||closed)return;
+  if(picking||closed)return;
   if(typeof window.showDirectoryPicker!=='function'){notice={key:'unsupported'};drawFooter();return}
   // Native picker must be called directly in the click activation.
   picking=true;storageBusy();try{const handle=await window.showDirectoryPicker({mode:'readwrite'});if(!handle||closed)return;
-   notice=null;await(await get()).bind(handle);await update();await sync(true,true)
+   notice=null;backupTask?.controller.abort();syncController?.abort();await(await get()).bind(handle);await update();await sync(true,true)
   }catch(e){if(e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false;storageBusy()}
  }
  function submitDialog(note,kind){if(working)return;heading.textContent=t(kind);status.textContent='';body.replaceChildren(make('p','',t(kind==='full'?'fullWarning':'diffWarning')),make('p','',t('warning')));
-  body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind,showProgress);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))},null,true)),button('cancel',()=>{if(!working)dialog.close()})));show()
+  body.append(actions(button('confirm',()=>background(async(signal,onProgress)=>{const s=await get();signal.throwIfAborted();await s.submit(note,kind,onProgress,{signal});return {text:t('done')}})),button('cancel',()=>{if(!working)dialog.close()})));show()
  }
  function restoreDialog(note){
   if(working||closed)return;heading.textContent=t('restore');status.textContent='';body.replaceChildren(button('cancel',()=>dialog.close()));show();
@@ -129,15 +149,12 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  }
  function zipDialog(note){
   if(working||closed)return;heading.textContent=t('zip');status.textContent='';
-  const cancel=button('cancel',()=>{if(working)abortWork?.();else dialog.close()});cancel.dataset.cancelWork='true';
-  body.replaceChildren(make('p','',t('zipHint')),make('p','',t('warning')),actions(button('zip',()=>{
-   const controller=new AbortController();void work(async()=>{
-    const {blob,name}=await(await get()).downloadZip(note,{signal:controller.signal,onProgress:showProgress});controller.signal.throwIfAborted();if(closed)return;
-    const url=URL.createObjectURL(blob),link=make('a');link.href=url;link.download=name;dialog.append(link);
+  body.replaceChildren(make('p','',t('zipHint')),make('p','',t('warning')),actions(button('zip',()=>background(async(signal,onProgress)=>{
+    const s=await get();signal.throwIfAborted();const {blob,name}=await s.downloadZip(note,{signal,onProgress});signal.throwIfAborted();
+    const url=URL.createObjectURL(blob),link=make('a');link.href=url;link.download=name;host.append(link);
     try{if(interaction)interaction.clickDownload(link);else link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
-    status.textContent=t('zipReady');body.replaceChildren(button('close',()=>dialog.close()));
-   },()=>controller.abort(),true)
-  }),cancel));show()
+    return {text:t('zipReady')};
+  })),button('cancel',()=>dialog.close())));show()
  }
  function bulkSummary(r){return [t('written')+' '+r.written,t('unchanged')+' '+r.unchanged,t('conflicts')+' '+r.conflicts,t('failed')+' '+r.failed,t('folderOnly')+' '+r.folderOnly,r.interrupted?t('interrupted'):''].filter(Boolean).join(' · ')}
  function bulkDialog(){
@@ -148,11 +165,10 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  function bulkConfirm(kind){
   if(working)return;heading.textContent=t(kind);status.textContent='';
   body.replaceChildren(make('p','',t(kind==='full'?'bulkFull':'bulkDelta')),make('p','',t('warning')),
-   actions(button('confirm',()=>void work(async()=>{
-    const r=await (await get()).submitAll(kind,showProgress);
-    status.textContent=bulkSummary(r);
-    body.replaceChildren(...r.details.map(d=>make('p','',d.name+' · '+err({code:d.code}))),button('close',()=>dialog.close()));
-   },null,true)),button('cancel',()=>dialog.close())));
+   actions(button('confirm',()=>background(async(signal,onProgress)=>{
+    const s=await get();signal.throwIfAborted();const r=await s.submitAll(kind,onProgress,{signal});
+    return {text:bulkSummary(r),details:r.details.map(d=>make('p','',d.name+' · '+err({code:d.code})))};
+   })),button('cancel',()=>dialog.close())));
  }
  function decorate(b){
   storageControl=b;storageBusy();b.replaceChildren();b.classList.add('note-local-storage');b.type='button';b.innerHTML=icon;
@@ -160,5 +176,5 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   b.onclick=()=>void openStorage();const apply=info=>{if(b.isConnected){flag.textContent=t(info.enabled?'enabled':'disabled')+(info.name?' · '+info.name:'');b.dataset.enabled=String(info.enabled);b.title=info.name||t('local')}};
   if(repository)apply(repository);void (async()=>{try{const info=await(await get()).info();repository=info;apply(info);drawFooter()}catch{}})();
  }
- return Object.freeze({decorate,footer,submitDialog,restoreDialog,zipDialog,bulkDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;abortWork?.();service?.dispose();dialog.remove();footer.remove()}});
+ return Object.freeze({decorate,footer,hasBackground:()=>!!backupTask||syncing||picking,suspend(){if(dialog.open&&!working)dialog.close()},submitDialog,restoreDialog,zipDialog,bulkDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;backupTask?.controller.abort();syncController?.abort();service?.dispose();dialog.remove();footer.remove();dock.remove()}});
 }

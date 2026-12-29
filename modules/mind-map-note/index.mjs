@@ -68,6 +68,13 @@ function installStyle(host){
  #notesWorkspace .note-backup-body .note-btn{width:100%;font:inherit;min-height:42px;min-width:0;padding:8px 4px;overflow-wrap:anywhere}
  #notesWorkspace .note-backup-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);align-items:stretch;gap:6px}
  #notesWorkspace .note-backup-status{color:var(--muted)}
+ #notesWorkspace .note-backup-task{position:fixed;z-index:8;inset-inline-end:12px;bottom:12px;width:min(300px,calc(100vw - 24px));box-sizing:border-box;padding:8px 12px;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--fg);font-size:12px;overflow-wrap:anywhere}
+ #notesWorkspace .note-backup-task[hidden]{display:none}
+ #notesWorkspace .note-backup-task-status{margin:4px 0;color:var(--muted)}
+ #notesWorkspace .note-backup-task-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-height:25dvh;overflow:auto}
+ #notesWorkspace .note-backup-task-actions p{width:100%;margin:0}
+ #notesWorkspace .note-backup-task-actions .note-btn{min-height:30px;padding:4px 10px;font-size:inherit}
+
 
  #notesWorkspace .note-intro{margin:8px 0 0;font-size:clamp(12px,2.7vw,14px);color:var(--muted);line-height:1.5}
  #notesWorkspace .note-head .note-btn{min-width:0;width:100%;padding:7px 5px;gap:5px;white-space:normal;line-height:1.25;font-size:clamp(11px,3.2vw,14px)}
@@ -511,6 +518,6 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
    onNoteChanged:(id,revision)=>{broadcast(id,revision);void refresh(true)},audit:mapHost.auditRecycle,onClose:()=>{recycleManager=null}});
  }
  function returnToList(){if(disposed||(!active&&!resumeId))return;active=null;resumeId=null;savePosition();render();void ensureView();void backupUI.autoSync()}
- const instance={returnToList,refreshBackup(){if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);if(!active)void backupUI.autoSync();mapCanvas?.refreshBackup?.()},toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;backupUI.setLanguage(lang);localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();backupUI.dispose();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
+ const instance={returnToList,hasBackground:()=>backupUI.hasBackground(),suspend(){savePosition();backupUI.suspend();for(const d of [dialog,manage,confirm])if(d.open&&!writing)d.close();recycleManager?.dispose()},refreshBackup(){if(localStorageButton?.isConnected)backupUI.decorate(localStorageButton);if(!active)void backupUI.autoSync();mapCanvas?.refreshBackup?.()},toggleMapPanel(){mapCanvas?.togglePanel()},setLanguage(value){lang=Number(value)||0;backupUI.setLanguage(lang);localize();recycleManager?.setLanguage(lang)},dispose(){if(disposed)return;savePosition();backupUI.dispose();recycleManager?.dispose();mapCanvas?.dispose();mapCanvas=null;permissionRegistry?.dispose();permissionStore?.close();disposed=true;clearTimeout(queryTimer);cancelAnimationFrame(scrollFrame);resize.disconnect();invalidate(listView);invalidate(searchView);for(const d of [dialog,manage,confirm])if(d.open)d.close();stopGrid();removeEventListener('storage',onStorage);removeEventListener('focus',scheduleRefresh);removeEventListener('pagehide',savePosition);document.removeEventListener('visibilitychange',onVisibility);channel?.close();channel=null;db?.close();db=null;shell.remove();dialog.remove();manage.remove();confirm.remove();error.remove();style.remove();delete host.dataset.noteMounted;host.removeAttribute('data-map-active');instances.delete(host)}};
  instances.set(host,{accountId,instance});localize();return instance;
 }
