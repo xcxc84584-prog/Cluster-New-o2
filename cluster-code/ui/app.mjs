@@ -3,6 +3,7 @@ import { translations, locales } from './locale.mjs';
 import { createLayout } from './layout.mjs';
 import { createAppearance } from './theme.mjs';
 import { createBindings } from './bindings.mjs';
+import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
 const store = {
   get(k, d) {
     try {
@@ -102,24 +103,41 @@ const drafts = {},
   attachments = {};
 let level = 'L3';
 const nodeDot = a => '<span class="dot ' + a.status + '" title="' + esc(t(a.status === 'running' ? 'active' : a.status)) + '"></span>';
+let toolbarLanguage, toolbarWork;
 function renderToolbar() {
-  for (const [k, i] of [['past', 0], ['fresh', 1]]) $('#' + k).innerHTML = work === 'chat' ? UI.btn(k, L(i), k) : '';
-  $('#workSwitch').innerHTML = [['chat', '◫'], ['editor', '‹›'], ['module', '▦']].map(([k, i]) => '<button data-work="' + k + '" title="' + esc(t(k)) + '" aria-label="' + esc(t(k)) + '" class="' + (work === k ? 'active' : '') + '">' + icon(i) + '</button>').join('');
+  const languageChanged = toolbarLanguage !== lang;
+  if (languageChanged || toolbarWork !== work) {
+    for (const [k, i] of [['past', 0], ['fresh', 1]]) $('#' + k).innerHTML = work === 'chat' ? UI.btn(k, L(i), k) : '';
+  }
+  if (languageChanged) {
+    $('#workSwitch').innerHTML = [['chat','◫'],['editor','‹›'],['module','▦']].map(([k,i]) =>
+      '<button data-work="' + k + '" title="' + esc(t(k)) + '" aria-label="' + esc(t(k)) + '">' + icon(i) + '</button>').join('');
+    $('#sideTabs').innerHTML = [['agent','◎'],['files','▱'],['extensions','▦']].map(([k,i]) =>
+      '<button data-side="' + k + '" title="' + esc(t(k)) + '">' + icon(i) + '<span class="ellipsis">' + esc(t(k)) + '</span></button>').join('');
+  }
+  for (const [host, key, value] of [['#workSwitch','work',work],['#sideTabs','side',side]]) {
+    $(host).querySelectorAll('button').forEach(btn => {
+      const active = btn.dataset[key] === value;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', String(active));
+    });
+  }
+  toolbarLanguage = lang;
+  toolbarWork = work;
   $('#settings').title = t('settings');
   layout.localize();
-  $('#sideTabs').innerHTML = [['agent', '◎'], ['files', '▱'], ['extensions', '▦']].map(([k, i]) => '<button data-side="' + k + '" class="' + (side === k ? 'active' : '') + '" title="' + esc(t(k)) + '">' + icon(i) + '<span class="ellipsis">' + esc(t(k)) + '</span></button>').join('');
 }
 function tree(parent = null, depth = 0) {
   return agents.filter(a => a.parent === parent && a.status !== 'idle').map(a => {
     let children = agents.some(n => n.parent === a.id);
-    return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) + (children ? '<button class="chev" data-expand="' + a.id + '">' + (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + '<button class="node ' + (work === 'chat' && agentId === a.id ? 'active' : '') + '" data-agent="' + a.id + '" title="' + esc(a.name) + '">' + icon(!a.parent ? '◎' : '◇') + '<span class="ellipsis grow">' + esc(a.name) + '</span>' + nodeDot(a) + '</button></div>' + (children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
+    return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) + (children ? '<button class="chev" data-expand="' + a.id + '" aria-expanded="' + expanded.has(a.id) + '">' + (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + '<button class="node ' + (work === 'chat' && agentId === a.id ? 'active' : '') + '" data-agent="' + a.id + '" aria-pressed="' + (work === 'chat' && agentId === a.id) + '" title="' + esc(a.name) + '">' + icon(!a.parent ? '◎' : '◇') + '<span class="ellipsis grow">' + esc(a.name) + '</span>' + nodeDot(a) + '</button></div>' + (children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
   }).join('');
 }
 function renderSide() {
   let prev = $('.tree')?.scrollTop || 0;
   let a = agents.filter(a => ['waiting', 'error'].includes(a.status));
   if (side === 'agent') {
-    $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') + '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') + '</button><span class="grow"></span><button class="iconbtn" data-config title="' + t('config') + '">' + icon('⚙') + '</button></div><div class="pending"><div class="sectionhead"><span class="grow">' + t('pending') + '</span><span class="count">' + a.length + '</span></div>' + (!a.length ? '<div class="small" style="padding:6px">' + t('noPending') + '</div>' : a.map(n => '<button class="node ' + (work === 'chat' && agentId === n.id ? 'active' : '') + '" data-agent="' + n.id + '" title="' + esc(n.name) + ' · ' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '">' + icon('◇') + '<span class="grow ellipsis">' + esc(n.name) + '</span><span class="reason ellipsis">' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '</span>' + nodeDot(n) + '</button>').join('')) + '</div><section class="sheet" id="sheet"><button class="sheethead" id="sheetHead"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">' + t('working') + '</span><span class="count">' + agents.filter(x => x.status === 'running').length + '/' + agents.filter(a => a.status !== 'idle').length + '</span><span>' + (opened ? '⌄' : '⌃') + '</span></button><div class="tree" style="height:' + sheetHeight + 'px" ' + (opened ? '' : 'hidden') + '>' + tree() + '</div></section>';
+    $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') + '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') + '</button><span class="grow"></span><button class="iconbtn" data-config title="' + t('config') + '">' + icon('⚙') + '</button></div><div class="pending"><div class="sectionhead"><span class="grow">' + t('pending') + '</span><span class="count">' + a.length + '</span></div>' + (!a.length ? '<div class="small" style="padding:6px">' + t('noPending') + '</div>' : a.map(n => '<button class="node ' + (work === 'chat' && agentId === n.id ? 'active' : '') + '" data-agent="' + n.id + '" aria-pressed="' + (work === 'chat' && agentId === n.id) + '" title="' + esc(n.name) + ' · ' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '">' + icon('◇') + '<span class="grow ellipsis">' + esc(n.name) + '</span><span class="reason ellipsis">' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '</span>' + nodeDot(n) + '</button>').join('')) + '</div><section class="sheet' + (opened ? ' expanded' : '') + '" id="sheet" style="--sheet-height:' + sheetHeight + 'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="' + opened + '"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">' + t('working') + '</span><span class="count">' + agents.filter(x => x.status === 'running').length + '/' + agents.filter(a => a.status !== 'idle').length + '</span><span class="sheet-arrow">⌃</span></button><div class="tree" id="agentTree" ' + (opened ? '' : 'inert') + '>' + tree() + '</div></section>';
     if ($('.tree')) $('.tree').scrollTop = prev;
     bindSheet();
   } else {
@@ -134,7 +152,9 @@ function remember() {
   }
 }
 function navigate(w, id) {
+  if (w === work && (!id || id === agentId)) { if (id && compact.matches) layout.hide(); return; }
   remember();
+  if (w !== work || id) toolsOpen = false;
   work = w;
   if (w === 'chat' && id) agentId = id;
   render();
@@ -145,49 +165,57 @@ function navigate(w, id) {
 function render() {
   renderToolbar();
   renderSide();
-  if (work === 'chat') chat();else $('#workspace').innerHTML = '';
+  if (work === 'chat') chat();
+  else { observeInput(null); $('#workspace').innerHTML = ''; sky(); }
   layout.updateSideVisibility();
 }
 function bindSheet() {
-  let h = $('#sheetHead');
-  let start = null,
-    moved = false;
+  const h = $('#sheetHead'), sheet = $('#sheet'), tree = $('#agentTree');
+  let gesture = null, suppressClick = false;
+  function apply() {
+    sheet.style.setProperty('--sheet-height', sheetHeight + 'px');
+    sheet.classList.toggle('expanded', opened);
+    tree.inert = !opened;
+    h.setAttribute('aria-expanded', String(opened));
+  }
   h.onpointerdown = e => {
-    start = e.clientY;
-    moved = false;
+    if (e.button !== 0) return;
+    suppressClick = false;
+    gesture = { y:e.clientY, from:opened ? tree.clientHeight : 0, height:sheetHeight, open:opened, moved:false };
     h.setPointerCapture(e.pointerId);
   };
   h.onpointermove = e => {
-    if (start === null) return;
-    let delta = start - e.clientY;
-    if (Math.abs(delta) > 8) {
-      moved = true;
-      const tr = $('.tree');
-      opened = true;
-      tr.hidden = false;
-      tr.style.height = Math.max(0, Math.min($('#sideBody').clientHeight * .65, sheetHeight + delta)) + 'px';
+    if (!gesture) return;
+    const delta = gesture.y - e.clientY;
+    if (!gesture.moved && Math.abs(delta) < 8) return;
+    gesture.moved = true;
+    sheet.classList.add('dragging', 'expanded');
+    tree.inert = false;
+    const max = Math.max(90, $('#sideBody').clientHeight * .65);
+    sheet.style.setProperty('--sheet-height', Math.max(0, Math.min(max, gesture.from + delta)) + 'px');
+  };
+  function end(e, cancel = false) {
+    if (!gesture) return;
+    const g = gesture; gesture = null;
+    if (g.moved || cancel) {
+      suppressClick = true;
+      if (cancel) { opened = g.open; sheetHeight = g.height; }
+      else {
+        const height = g.from + g.y - e.clientY;
+        opened = height >= 60;
+        if (opened) sheetHeight = Math.max(90, Math.min($('#sideBody').clientHeight * .65, height));
+      }
+      sheet.classList.remove('dragging');
+      apply();
     }
-  };
-  h.onpointerup = e => {
-    if (start === null) return;
-    let d = start - e.clientY;
-    if (moved) {
-      sheetHeight = Math.max(90, Math.min($('#sideBody').clientHeight * .65, sheetHeight + d));
-      opened = d > -65 || sheetHeight > 110;
-      renderSide();
-    }
-    start = null;
-  };
-  h.onpointercancel = () => {
-    start = null;
-  };
+  }
+  h.onpointerup = e => end(e);
+  h.onpointercancel = e => end(e, true);
+  h.onlostpointercapture = e => end(e, true);
   h.onclick = () => {
-    if (moved) {
-      moved = false;
-      return;
-    }
+    if (suppressClick) { suppressClick = false; return; }
     opened = !opened;
-    renderSide();
+    apply();
   };
 }
 function settings() {
@@ -260,13 +288,12 @@ function chat() {
     pending = ['waiting', 'error'].includes(a.status);
   const msgs = (history[id] || []).map(m => typeof m === 'string' ? '<div class="msg user">' + esc(m) + '</div>' : '<div class="msg assistant">' + L(25) + ' · ' + L(m.stopped ? 22 : 21) + '</div>').join('');
   const sample = isNew ? '' : '<div class="tasktop">' + icon(a.parent ? '◇' : '◎') + '<strong>' + esc(a.name) + '</strong>' + nodeDot(a) + '<span class="badge">' + t('sim') + '</span></div>' + (a.id === 'main' ? '<div class="msg user">' + t('userTask') + '</div>' : '') + '<div class="msg assistant">' + t(pending ? a.status === 'waiting' ? 'waitMsg' : 'errorMsg' : a.parent ? 'runMsg' : 'mainMsg') + '</div>' + (pending ? UI.choice(t(a.status === 'waiting' ? 'authorize' : 'retry'), 'resolve') : '');
-  $('#workspace').innerHTML = '<div class="chat"><canvas id="sky"></canvas><div class="messages"><div class="chatinner">' + sample + msgs + '</div></div><div class="composerwrap"><div id="chips"></div><div class="composer">' + UI.btn('+', t('attach'), 'tools', 'square') + '<textarea rows="1" id="draft" placeholder="' + L(20) + '"></textarea>' + UI.btn('send', t('send'), 'submit', 'square') + '</div><input hidden type="file" multiple id="files"><div id="tools"></div></div></div>';
+  $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">' + sample + msgs + '</div></div>' + composerMarkup({ t, L }) + '</div>';
   const input = $('#draft');
   input.value = drafts[id] || '';
   input.oninput = () => {
     drafts[id] = input.value;
-    input.style.height = '44px';
-    input.style.height = input.scrollHeight + 'px';
+    fitInput(input);
     composer();
   };
   input.onkeydown = e => {
@@ -278,27 +305,16 @@ function chat() {
   $('#files').onchange = e => {
     (attachments[id] ??= []).push(...Array.from(e.target.files, f => f.name));
     e.target.value = '';
+    toolsOpen = false;
     composer();
   };
   input.oninput();
+  observeInput(input);
   $('.messages').scrollTop = scrolls[id] ?? $('.messages').scrollHeight;
   sky();
 }
 function composer() {
-  const att = attachments[agentId] || [],
-    busy = jobs.has(agentId),
-    stop = busy && !$('#draft').value.trim() && !att.length;
-  $('#chips').innerHTML = att.map((x, i) => '<button data-act="drop:' + i + '">' + esc(x) + ' ×</button>').join('');
-  $('#chips').hidden = !att.length;
-  $('.composer').classList.toggle('busy', busy);
-  $('.composer').classList.toggle('open', toolsOpen);
-  const b = $('[data-act=submit]');
-  b.innerHTML = icon(stop ? 'stop' : 'send');
-  b.title = stop ? L(22) : t('send');
-  b.setAttribute('aria-label', b.title);
-  $('[data-act=tools]').innerHTML = icon(toolsOpen ? 'close' : '+');
-  $('#tools').hidden = !toolsOpen;
-  $('#tools').innerHTML = [['clip', t('attach'), 'file'], ['◫', L(2), 'reference'], [enterSend ? 'send' : 'enter', L(enterSend ? 4 : 3), 'enter']].map(([i, v, k]) => '<button data-act="' + k + '">' + icon(i) + esc(v) + '</button>').join('');
+  updateComposer({ attachments:attachments[agentId] || [], busy:jobs.has(agentId), toolsOpen, enterSend, t, L });
 }
 function finish(a, stopped = false) {
   clearTimeout(jobs.get(a.id));
@@ -352,7 +368,7 @@ const actions = {
     composer();
   },
   file: () => $('#files').click(),
-  reference: () => roomList(true),
+  reference: () => { toolsOpen = false; composer(); roomList(true); },
   enter: () => {
     enterSend = !enterSend;
     store.set('enter4', enterSend);
@@ -374,6 +390,7 @@ const actions = {
   },
   ref: id => {
     (attachments[agentId] ??= []).push(L(2) + ' · ' + agents.find(a => a.id === id).name);
+    toolsOpen = false;
     UI.close();
     composer();
   },
@@ -404,12 +421,21 @@ document.addEventListener('click', e => {
     actions[key]?.(v);
   }
 });
+document.addEventListener('pointerdown', e => {
+  if (work === 'chat' && toolsOpen && !e.target.closest('.composer-dock')) {
+    toolsOpen = false;
+    composer();
+  }
+});
 $('#settings').onclick = menu;
 $('#overlay').onclick = e => {
   if (e.target === $('#overlay')) UI.close();
 };
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape') UI.close();
+  if (e.key === 'Escape') {
+    if ($('#overlay').classList.contains('show')) UI.close();
+    else if (toolsOpen && work === 'chat') { toolsOpen = false; composer(); $('[data-act=tools]').focus(); }
+  }
 });
 document.querySelector('#settings .icon').outerHTML = icon('⚙');
 document.querySelector('#sideToggle .icon').outerHTML = icon('▥');

@@ -1,4 +1,4 @@
-import { $ } from './components.mjs';
+import { $, UI } from './components.mjs';
 export function createLayout({
   store,
   layoutText,
@@ -115,7 +115,7 @@ export function createLayout({
       sidebarBeforeCollapse = !sideHidden;
       sideHidden = true;
       toolbarCollapsed = true;
-      $('#overlay').classList.remove('show');
+      UI.close();
     } else {
       toolbarCollapsed = false;
       sideHidden = !sidebarBeforeCollapse;
@@ -139,7 +139,7 @@ export function createLayout({
   }
   $('#backdrop').onclick = hide;
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !$('#overlay').classList.contains('show') && compact.matches && !sideHidden) {
+    if (event.key === 'Escape' && !$('#overlay').classList.contains('show') && !$('#tools')?.classList.contains('open') && compact.matches && !sideHidden) {
       hide();
       $('#sideToggle').focus();
     }

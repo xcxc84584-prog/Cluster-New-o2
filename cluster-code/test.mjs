@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations} from './ui/locale.mjs';
+import { palette, normalizeAppearance, contrast, makeStars, particleCount, createStarField } from './ui/starlight.mjs';
 
 test('self-contained UI with no network transport',()=>{
   const html=readFileSync(new URL('./index.html',import.meta.url),'utf8');
@@ -23,7 +24,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   const nodes=new Map(), events={};
   const get=k=>{
     if(!nodes.has(k))nodes.set(k,{
-      style:{setProperty(){}},classList:{toggle(){},add(){},remove(){},contains(){return false}},
+      style:{setProperty(){}},classList:{values:new Set(),toggle(k,v){if(v)this.values.add(k);else this.values.delete(k)},add(k){this.values.add(k)},remove(k){this.values.delete(k)},contains(k){return this.values.has(k)}},
       setAttribute(){},addEventListener(){},querySelectorAll(){return []},replaceChildren(){},focus(){},
       value:'',innerHTML:'',clientWidth:1280,scrollHeight:60,scrollTop:0
     });
@@ -43,10 +44,59 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({work:'editor'});assert.equal(get('#workspace').innerHTML,'');
   click({work:'module'});assert.equal(get('#workspace').innerHTML,'');
   click({agent:'a12'});assert.match(get('#workspace').innerHTML,/Sub Agent 01.2/);
+  click({act:'tools'});assert.equal(get('#tools').inert,false);
+  const previous=get('#tools').innerHTML;get('#draft').value='typing';get('#draft').oninput();
+  assert.equal(get('#tools').innerHTML,previous);
+  click({act:'enter'});assert.match(get('#tools').innerHTML,/aria-pressed="true"/);
+  click({act:'tools'});assert.ok(get('#tools').inert);
   click({act:'fresh'});get('#draft').value='test <hello>';click({act:'submit'});
   assert.match(get('#sideBody').innerHTML,/test &lt;hello&gt;/);
   click({act:'submit'});click({act:'past'});assert.match(get('#results').innerHTML,/test &lt;hello&gt;/);
   click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
+});
+
+test('absolute palette roles remain readable at all lightness levels', () => {
+  for (const h of [0, 35, 120, 220, 300, 360]) {
+    for (const l of [0, 20, 45, 50, 55, 60, 80, 100]) {
+      for (const s of [0, 60, 100]) {
+        const { values:v } = palette({color:'#141414',star:true,params:[h,l,s,12,40]});
+        for (const role of ['bg','panel','raised','hover','pressed','surface-hi','surface-lo','inset-hi','inset-lo','sky-a','sky-b','sky-edge']) {
+          assert.ok(contrast(v.text,v[role]) >= 4.5, h + '/' + l + '/' + s + ' ' + role);
+        }
+        assert.ok(contrast(v.muted,v.raised) >= 4.5);
+        assert.ok(contrast(v.accent,v.raised) >= 4.5);
+      }
+    }
+  }
+  assert.deepEqual(normalizeAppearance({color:'oops',star:true,params:[720,-1,200,0,101]},[35,22,50,5,40],'#141414'),
+    {color:'#141414',star:true,params:[360,0,100,1,100]});
+  assert.equal(particleCount(400,800),76);
+  assert.equal(particleCount(2000,1000),180);
+  assert.equal(makeStars(4,()=>.5).length,4);
+});
+
+test('star field observes resize, cancels frames and respects reduced motion', () => {
+  const callbacks=new Map(), listeners={}, media={matches:false,addEventListener(k,fn){listeners.motion=fn}};
+  const sizes=[], draws=[];let seq=0, observer;
+  globalThis.window={devicePixelRatio:3,addEventListener(){}};
+  globalThis.document={hidden:false,addEventListener(k,fn){listeners[k]=fn}};
+  globalThis.matchMedia=()=>media;
+  globalThis.requestAnimationFrame=fn=>{callbacks.set(++seq,fn);return seq};
+  globalThis.cancelAnimationFrame=id=>callbacks.delete(id);
+  globalThis.ResizeObserver=class {constructor(fn){this.fn=fn;observer=this}observe(){}disconnect(){this.disconnected=true}};
+  const ctx={setTransform(...a){sizes.push(a)},clearRect(){draws.push(1)},beginPath(){},arc(){},fill(){},fillRect(){}};
+  const canvas={clientWidth:380,clientHeight:600,isConnected:true,getContext(){return ctx}};
+  const field=createStarField(), color={ink:'#ffffff',highlight:'#ffcc99',strength:.5};
+  field.update(canvas,true,color);
+  assert.equal(canvas.width,760);assert.equal(canvas.height,1200);assert.equal(callbacks.size,1);
+  canvas.clientWidth=450;observer.fn();assert.equal(canvas.width,900);
+  assert.equal(callbacks.size,1);
+  document.hidden=true;listeners.visibilitychange();assert.equal(callbacks.size,0);
+  document.hidden=false;listeners.visibilitychange();assert.equal(callbacks.size,1);
+  media.matches=true;listeners.motion();assert.equal(callbacks.size,0);
+  assert.ok(draws.length>=4);assert.deepEqual(sizes.at(-1),[2,0,0,2,0,0]);
+  field.update(null,true,color);assert.ok(observer.disconnected);
+  field.update(canvas,false,color);assert.equal(canvas.hidden,true);
 });

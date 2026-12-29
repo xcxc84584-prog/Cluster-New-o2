@@ -165,27 +165,6 @@ body.side-dragging .resize:after{transition:none}
 .chatinner{max-width:810px}
 .chat .small{color:var(--muted)}
 
-.composerwrap{padding:8px 10px max(12px,env(safe-area-inset-bottom));background:transparent}
-
-.composer{max-width:840px;margin:auto;border-radius:25px;display:flex;gap:6px;align-items:flex-end;padding:5px;overflow:hidden;position:relative}
-
-.composer:focus-within,.composer.open{border-color:var(--text)}
-
-.composer textarea{min-height:44px;max-height:32dvh;flex:1;min-width:0;resize:none;padding:11px 8px;font:16px/22px inherit;font-size:16px;line-height:22px;height:44px}
-
-.composer button,.square{background:var(--panel);border-radius:16px;border:1px solid var(--line);width:var(--button);height:var(--button);display:grid;place-items:center;flex:none;color:var(--text)}
-
-.composer button:hover,.item:hover,.choice:hover{background:var(--raised)}
-
-#tools,#chips{display:flex;max-width:840px;margin:6px auto 0;gap:5px}
-
-#tools{background:var(--panel);padding:5px;border-radius:var(--radius)}
-
-#tools button{flex:1;display:grid;justify-items:center;gap:3px;padding:6px 0;font-size:12px;border-radius:10px}
-
-#chips{overflow:auto;margin-bottom:6px}
-#chips button{background:var(--raised);padding:6px 10px;border-radius:10px;flex:none}
-
 .busy:after{content:'';position:absolute;bottom:0;height:2px;width:40%;background:linear-gradient(90deg,transparent,var(--accent),transparent);animation:flow 2s infinite linear}
 
 @keyframes flow{from{left:-40%}
@@ -247,20 +226,19 @@ to{left:100%}
 #sky{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:-1}
 
 #demo{padding:14px;border-radius:12px;margin-top:15px;line-height:2}
-.star .composer{box-shadow:0 0 18px var(--glow)}
+
 
 @media(prefers-reduced-motion:reduce){#toolbarHost{transition:none}
 .busy:after{animation:none}
 }
 
 
-body.toolbar-collapsed #toolbarHost {height:0;flex-basis:0}
-.toolbar-collapsed .sidebar {display:none}
+body.toolbar-collapsed #toolbarHost {height:0}
+
 #toolbarToggle {touch-action:manipulation}
 .dialog .switch button {overflow-wrap:anywhere}
-#tools button {min-width:0;overflow-wrap:anywhere}
 #chips button {max-width:80%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 #results {max-height:55dvh;overflow:auto}
 .dialog .bindtypes button {min-width:0}
-.star .composer:focus-within {border-color:var(--accent)}
+
 @media(max-width:360px){.toolbar{grid-template-columns:66px minmax(0,1fr) 66px}.toolbar .iconbtn{width:32px}.toolbar .switch .icon svg{width:16px}}

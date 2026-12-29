@@ -1,0 +1,92 @@
+"""Optional Chromium regression for the standalone UI; no Cluster server needed."""
+from http.server import ThreadingHTTPServer
+from threading import Thread
+
+from playwright.sync_api import sync_playwright
+
+from serve import Handler
+
+
+def verify(browser, width, height, dpr):
+    context = browser.new_context(viewport={"width": width, "height": height},
+                                  device_scale_factor=dpr, reduced_motion="reduce")
+    page = context.new_page()
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.goto(f"http://127.0.0.1:{server.server_port}/cluster-code/")
+    page.locator(".composer").wait_for()
+    footer = page.locator(".composerwrap")
+    messages = page.locator(".messages")
+    draft = page.locator("#draft")
+    initial = footer.bounding_box()["height"]
+    assert initial <= 59, (width, initial)
+    message_height = messages.bounding_box()["height"]
+    page.locator('[data-act="tools"]').click()
+    tools = page.locator("#tools")
+    assert tools.is_visible()
+    assert tools.locator("button").count() == 3
+    assert abs(messages.bounding_box()["height"] - message_height) <= 1
+    assert abs(footer.bounding_box()["height"] - initial) <= 1
+    box = tools.bounding_box()
+    assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
+    assert box["y"] + box["height"] <= footer.bounding_box()["y"] + 1
+    page.locator('[data-act="enter"]').click()
+    assert page.locator('[data-act="enter"]').get_attribute("aria-pressed") == "true"
+    page.keyboard.press("Escape")
+    assert tools.get_attribute("aria-hidden") == "true"
+    draft.fill("a\nb\nc\nd")
+    assert footer.bounding_box()["height"] > initial + 30
+    draft.fill("")
+    assert abs(footer.bounding_box()["height"] - initial) <= 1
+
+    # Check selected pill, full toolbar collapse and restoration.
+    page.locator('[data-work="editor"]').click()
+    assert page.locator('[data-work="editor"]').get_attribute("aria-pressed") == "true"
+    assert page.locator("#workspace").inner_html() == ""
+    page.locator('[data-work="chat"]').click()
+    page.locator("#toolbarToggle").click()
+    assert page.locator("#toolbarHost").evaluate("el => el.getBoundingClientRect().height") == 0
+    assert page.locator("#sidebar").evaluate("el => el.inert")
+    page.locator("#toolbarToggle").click()
+    if width < 900:
+        page.locator("#sideToggle").click()
+    page.locator("#sheetHead").click()
+    assert page.locator("#sheetHead").get_attribute("aria-expanded") == "true"
+    assert page.locator("#agentTree").bounding_box()["height"] > 0
+    page.locator("#sheetHead").click()
+    assert page.locator("#agentTree").evaluate("el => el.inert")
+    if width < 900:
+        page.locator("#sideToggle").click()
+
+    # Turn on the selectable style and ensure the raster backing uses the device DPR.
+    page.locator("#settings").click()
+    page.locator('[data-act="palette"]').click()
+    page.locator('[data-act="styles"]').click()
+    page.locator('[data-act="style:1"]').click()
+    sky = page.locator("#sky")
+    assert page.locator("body").evaluate("el => el.classList.contains('star')")
+    assert sky.evaluate("el => el.width === Math.round(el.clientWidth * Math.min(devicePixelRatio,2))")
+    assert sky.evaluate("el => el.getContext('2d').getImageData(0,0,el.width,el.height).data.some(v=>v>0)")
+    page.locator('[data-act="close"]').click()
+    assert page.locator("#overlay").evaluate("el => el.inert")
+    page.locator('[data-work="editor"]').click()
+    assert page.locator("#sky").count() == 0
+    page.locator('[data-work="chat"]').click()
+    assert page.locator("#sky").is_visible()
+    assert not errors, errors
+    context.close()
+    print(f"{width}x{height}: compact footer {initial:.0f}px, tools and starlight passed")
+
+
+if __name__ == "__main__":
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch()
+            for size in [(1280, 800, 1), (390, 844, 2), (320, 640, 2)]:
+                verify(browser, *size)
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()

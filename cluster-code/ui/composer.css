@@ -1,0 +1,56 @@
+.composerwrap { position:relative; flex:0 0 auto; padding:4px 12px max(6px,env(safe-area-inset-bottom)); background:transparent; z-index:2; }
+.composer-dock { position:relative; max-width:840px; margin:auto; }
+.composer {
+  --composer-control:34px;
+  max-width:none; min-height:42px; border-radius:22px; padding:3px; gap:4px;
+  display:flex; align-items:flex-end; box-shadow:0 3px 14px #0002;
+  transition:border-color var(--motion-fast) ease,box-shadow var(--motion-normal) var(--motion-ease);
+}
+.composer textarea {
+  min-height:var(--composer-control); max-height:min(30dvh,156px);
+  height:var(--composer-control); line-height:20px; font-size:16px;
+  padding:7px 5px; overflow-y:auto; scrollbar-width:thin; margin:0;
+}
+.composer .square { width:var(--composer-control); height:var(--composer-control);
+  border-radius:50%; border:1px solid transparent;background:var(--panel); }
+.composer .square .icon,.composer .square svg { width:18px;height:18px; }
+.composer .square[data-act=submit]:not(:disabled) { background:var(--raised);border-color:var(--line); }
+.composer .square[aria-expanded=true] { background:var(--raised); }
+.composer .square:focus-visible { outline-offset:-2px; }
+.composer .square[data-act=tools] .icon svg { transition:transform var(--motion-normal) var(--motion-ease); }
+.composer .square[data-act=tools][aria-expanded=true] .icon svg { transform:rotate(45deg); }
+#tools {
+  position:absolute; bottom:calc(100% + 5px); left:0; z-index:3;
+  width:min(100%,470px); margin:0; padding:3px; display:flex; gap:3px;
+  border:1px solid var(--line); border-radius:13px; background:var(--panel);
+  box-shadow:0 5px 18px #0003;
+  opacity:0; transform:translateY(5px) scale(.985); transform-origin:bottom left;
+  visibility:hidden; pointer-events:none;
+  transition:opacity var(--motion-fast) ease, transform var(--motion-normal) var(--motion-ease),visibility 0s var(--motion-normal);
+}
+#tools.open { opacity:1; transform:translateY(0) scale(1); visibility:visible; pointer-events:auto; transition-delay:0s; }
+#tools button { flex:1 1 0; min-width:0; height:36px; padding:0 6px; gap:5px;
+  display:flex; align-items:center; justify-content:center;
+  border-radius:9px; font-size:11px; white-space:nowrap; }
+#tools button .icon,#tools button svg { width:17px;height:17px;flex:none; }
+#tools button span:not(.icon) { min-width:0;overflow:hidden;text-overflow:ellipsis; }
+#tools button[aria-pressed=true] { background:var(--raised); color:var(--text); }
+#chips { max-width:none; width:100%; padding:2px 0 3px; margin:0; gap:4px; overflow-x:auto; scrollbar-width:thin; }
+#chips:empty { display:none; }
+#chips button { max-width:76%; padding:4px 8px; border-radius:7px; font-size:11px; }
+@media(max-width:899px) {
+  .composerwrap { padding:3px 8px max(5px,env(safe-area-inset-bottom)); }
+  .composer { --composer-control:38px; min-height:46px; padding:3px; }
+  .composer textarea { padding-block:9px; }
+  #tools button { height:38px; padding:0 4px; }
+}
+@media(max-width:360px) {
+  #tools button { gap:3px; font-size:10px; }
+  #tools button .icon,#tools button svg { width:15px;height:15px; }
+}
+@media (hover:hover) {
+  .composer .square:not(:disabled):hover { background:var(--hover);border-color:var(--line); }
+}
+@media(prefers-reduced-motion:reduce) {
+  .composer .square[data-act=tools][aria-expanded=true] .icon svg { transform:rotate(45deg); }
+}
