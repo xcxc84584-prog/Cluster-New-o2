@@ -425,7 +425,7 @@ def main():
             expect(reloadnote.locator('.mm-root')).to_be_visible()
             reloadpage.locator('#workspaceNoteBack').click()
             mount_and_grant(reloadpage,reloadnote,reloadactor)
-            reloadpage.add_init_script("""()=>{
+            reloadpage.add_init_script("""(()=>{
               const original=IDBFactory.prototype.open;window.noteOpenStalled=false;window.noteOpenBlocked=true;
               IDBFactory.prototype.open=function(name,...args){
                 if(name==='cluster-o2-mind-map-note'&&window.noteOpenBlocked){window.noteOpenStalled=true;return {}}
@@ -437,8 +437,10 @@ def main():
                 if(this.name==='notes-repository'){window.repoProbeStarted=true;return new Promise(()=>{})}
                 return query.call(this,opts)
               };
-            }""")
-            reloadpage.reload();reloadpage.locator('#notesNav').evaluate('e=>e.click()')
+            })()""")
+            reloadpage.reload();assert reloadpage.evaluate('()=>window.noteOpenBlocked===true')
+            reloadpage.locator('#notesNav').evaluate('e=>e.click()')
+            reloadpage.wait_for_function('()=>window.noteOpenStalled===true')
             expect(reloadnote.locator('.note-status')).to_contain_text('載入中')
             expect(reloadnote.locator('.note-retry')).to_be_visible(timeout=20000)
             assert reloadpage.evaluate('()=>window.noteOpenStalled')
