@@ -104,3 +104,12 @@ test('stalled read waits abort promptly and CPU-heavy hashing yields to cancella
  const timer=setTimeout(()=>cpu.abort(),0);
  try{await assert.rejects(hash(large,check),{name:'AbortError'})}finally{clearTimeout(timer)}
 });
+
+
+test('read-only repository probes time out without accepting late results',async()=>{
+ const {backupRead}=await import('../../modules/mind-map-note/backup-format.mjs');
+ let finish;const pending=new Promise(resolve=>{finish=resolve});
+ let checked=0;
+ await assert.rejects(backupRead(pending,()=>{checked++},5),e=>e.code==='BACKUP_PROBE_TIMEOUT');
+ finish('late permission');await Promise.resolve();assert.equal(checked,0);
+});

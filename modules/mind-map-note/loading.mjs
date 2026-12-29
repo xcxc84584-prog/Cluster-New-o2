@@ -21,8 +21,11 @@ const prefixCursor=(prefix,anchor,direction)=>direction==='prev'
  :IDBKeyRange.bound(anchor?[...prefix,...anchor]:prefix,[...prefix,[]],!!anchor,true);
 const waitTurn=(delay=0)=>new Promise(resolve=>setTimeout(resolve,delay));
 export function openDb(){return new Promise((resolve,reject)=>{
- let blocked=false;const req=indexedDB.open(DB,6);
+ let settled=false;const req=indexedDB.open(DB,6);
+ const finish=(error,db)=>{if(settled){db?.close();return}settled=true;clearTimeout(timer);if(error)reject(error);else resolve(db)};
+ const timer=setTimeout(()=>finish(Object.assign(Error('Note database open timed out'),{code:'NOTE_DB_TIMEOUT'})),NOTE_LOADING.openMs);
  req.onupgradeneeded=()=>{
+  if(settled){req.transaction.abort();return}
   const db=req.result,store=db.objectStoreNames.contains(PROJECTS)?req.transaction.objectStore(PROJECTS):db.createObjectStore(PROJECTS,{keyPath:'key'});
   if(!store.indexNames.contains('account'))store.createIndex('account','accountId');
   // Tombstones have no createdAt, so this index contains only live projects.
@@ -39,13 +42,18 @@ export function openDb(){return new Promise((resolve,reject)=>{
    cursor.onsuccess=()=>{const c=cursor.result;if(c){c.update({revision:c.value.revision||0,processed:0,done:false});c.continue()}};
   }
  };
- req.onsuccess=()=>{if(blocked)req.result.close();else resolve(req.result)};
- req.onerror=()=>reject(req.error);req.onblocked=()=>{blocked=true;reject(new Error('Database upgrade blocked'))};
+ req.onsuccess=()=>finish(null,req.result);
+ req.onerror=()=>finish(req.error);req.onblocked=()=>finish(Object.assign(Error('Database upgrade blocked'),{code:'NOTE_DB_BLOCKED'}));
 })}
 function transaction(db,names,mode,fn){return new Promise((resolve,reject)=>{
  let tx;try{tx=db.transaction(names,mode)}catch(error){reject(error);return}
- let result;tx.oncomplete=()=>resolve(result);tx.onabort=()=>reject(tx.error||Error('Note transaction aborted'));tx.onerror=()=>reject(tx.error);
- try{fn(tx,value=>{result=value})}catch(e){try{tx.abort()}catch{}reject(e)}
+ let result,timer=null;
+ const finish=(err)=>{clearTimeout(timer);if(err)reject(err);else resolve(result)};
+ tx.oncomplete=()=>finish();tx.onabort=()=>finish(tx.error||Error('Note transaction aborted'));tx.onerror=()=>{};
+ // Read-only metadata timeouts can safely abort and retry. Never time out a
+ // write as if it had rolled back while its result is still unknown.
+ if(mode==='readonly')timer=setTimeout(()=>{try{tx.abort()}catch{}finish(Object.assign(Error('Note metadata read timed out'),{code:'NOTE_DB_TIMEOUT'}))},NOTE_LOADING.openMs);
+ try{fn(tx,value=>{result=value})}catch(e){try{tx.abort()}catch{}finish(e)}
 })}
 // One record write per note; IndexedDB maintains the compound multi-entry postings.
 function addPostings(store,row){store.put({key:row.key,terms:noteGrams(row.name).map(gram=>postingKey(row,gram))})}

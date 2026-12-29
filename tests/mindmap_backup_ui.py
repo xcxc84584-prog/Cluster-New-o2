@@ -414,6 +414,68 @@ def main():
             expect(racenote.locator('.note-card').filter(has_text='Mount slow')).to_have_count(0)
             expect(racenote.locator('.note-local-storage')).to_contain_text('notes-repository-next')
             racectx.close()
+            # Reload with an existing persisted mount: fault-inject an IndexedDB
+            # open that never delivers an event, then a native permission probe
+            # that never settles. The local list must recover without deleting
+            # storage or needing the mounted directory to answer.
+            reloadctx,reloadpage,reloadactor,reloadnote=device({})
+            reloadnote.locator('[data-action=create-note]').click()
+            reloadnote.locator('.note-dialog input').fill('Retained after reload')
+            reloadnote.locator('.note-dialog button[type=submit]').click()
+            expect(reloadnote.locator('.mm-root')).to_be_visible()
+            reloadpage.locator('#workspaceNoteBack').click()
+            mount_and_grant(reloadpage,reloadnote,reloadactor)
+            reloadpage.add_init_script("""(()=>{
+              const original=IDBFactory.prototype.open;window.noteOpenStalled=false;window.noteOpenBlocked=true;
+              IDBFactory.prototype.open=function(name,...args){
+                if(name==='cluster-o2-mind-map-note'&&window.noteOpenBlocked){window.noteOpenStalled=true;return {}}
+                return original.call(this,name,...args)
+              };
+              const query=FileSystemDirectoryHandle.prototype.queryPermission;
+              window.repoProbeStarted=false;
+              FileSystemDirectoryHandle.prototype.queryPermission=function(opts){
+                if(this.name==='notes-repository'){window.repoProbeStarted=true;return new Promise(()=>{})}
+                return query.call(this,opts)
+              };
+            })()""")
+            reloadpage.reload();assert reloadpage.evaluate('()=>window.noteOpenBlocked===true')
+            reloadpage.locator('#notesNav').evaluate('e=>e.click()')
+            reloadpage.wait_for_function('()=>window.noteOpenStalled===true')
+            expect(reloadnote.locator('.note-status')).to_contain_text('載入中')
+            expect(reloadnote.locator('.note-retry')).to_be_visible(timeout=20000)
+            assert reloadpage.evaluate('()=>window.noteOpenStalled')
+            reloadpage.evaluate('()=>window.noteOpenBlocked=false')
+            reloadnote.locator('.note-retry').click()
+            expect(reloadnote.locator('.note-card').filter(has_text='Retained after reload')).to_have_count(1)
+            expect(reloadnote.locator('[data-action=create-note]')).to_be_enabled()
+            reloadpage.wait_for_function('()=>window.repoProbeStarted')
+            # Local notes are usable before the mount reports permission.
+            reloadnote.locator('[data-action=create-note]').click()
+            reloadnote.locator('.note-dialog input').fill('New note despite mount failure')
+            reloadnote.locator('.note-dialog button[type=submit]').click()
+            reloadcanvas=reloadnote.locator('.mm-root')
+            expect(reloadcanvas).to_be_visible()
+            reloadtoggle=reloadpage.locator('#workspaceMapToggle')
+            if reloadtoggle.get_attribute('aria-expanded')!='true':reloadtoggle.click()
+            reloadcanvas.locator('[data-action=create]').click()
+            reloadcanvas.locator('[data-action=chat]').click()
+            reloadcanvas.locator('.mm-side input').fill('Node despite mount failure')
+            reloadcanvas.locator('[data-action=add]').click()
+            expect(reloadcanvas.locator('.mm-node').filter(has_text='Node despite mount failure')).to_have_count(1)
+            expect(reloadcanvas.locator('.mm-node').filter(has_text='Node despite mount failure')).to_have_attribute('aria-pressed','true')
+            reloadcanvas.locator('[data-action=delete]').click()
+            reloadcanvas.locator('[data-action=confirm]').click()
+            expect(reloadcanvas.locator('.mm-node').filter(has_text='Node despite mount failure')).to_have_count(0)
+            reloadpage.locator('#workspaceNoteBack').click()
+            expect(reloadnote.locator('.note-card').filter(has_text='Retained after reload')).to_have_count(1)
+            expect(reloadnote.locator('.note-card').filter(has_text='New note despite mount failure')).to_have_count(1)
+            expect(reloadnote.locator('.note-local-storage')).to_be_enabled()
+            # A stalled permission probe must settle as unavailable rather than
+            # disabling the entire page or silently losing the mount.
+            expect(reloadnote.locator('.note-local-storage')).to_have_attribute('aria-busy','false',timeout=20000)
+            assert reloadpage.evaluate("actor=>!!localStorage.getItem('cluster-o2:note-backup-mount:'+actor)",reloadactor)
+            reloadctx.close()
+            print('Reload recovery: blocked IDB open, explicit retry, stalled native mount, local create/delete')
             # A real >64 MiB portable note, with both graph and Chat attachment
             # storage. No giant source JSON is injected into the application.
             bigctx,bigpage,bigactor,bignote=device({})
