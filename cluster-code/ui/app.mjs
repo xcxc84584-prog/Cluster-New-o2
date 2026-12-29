@@ -6,7 +6,7 @@ import { createBindings } from './bindings.mjs';
 import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
 import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent} from './work-mode.mjs';
-import {createMessageUI,messageMarkup,downloadLocal} from './message-ui.mjs';
+import {createMessageUI,messageMarkup,messageText,downloadLocal} from './message-ui.mjs';
 import { agentHeading, createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 const store = {
   get(k, d) {
@@ -107,17 +107,21 @@ const drafts = {},
   scrolls = {},
   attachments = {},
   clearedHistory = new Set(),
-  samples = {}, views = {};
+  samples = {}, views = {}, libraryQueries = new Map();
 let messageSequence=0,toolMenu='main';
 const nextMessage=()=>String(++messageSequence);
 const viewOf=id=>views[id]||'chat';
+const libraryKey=(id,view)=>JSON.stringify([id,view]);
+const queryOf=(id,view)=>libraryQueries.get(libraryKey(id,view))||'';
+const normalizeQuery=s=>String(s??'').normalize('NFKC').trim().toLowerCase();
+const matchesQuery=(candidate,query)=>normalizeQuery(candidate).includes(normalizeQuery(query));
 let level = 'L3';
 const nodeDot = a => '<span class="dot ' + a.status + '" title="' + esc(t(a.status === 'running' ? 'active' : a.status)) + '"></span>';
-let toolbarLanguage, toolbarWork;
+let toolbarLanguage, toolbarWork, toolbarView, toolbarAgent;
 function renderToolbar() {
-  const languageChanged = toolbarLanguage !== lang;
-  if (languageChanged || toolbarWork !== work) {
-    for (const [k, i] of [['past', 0], ['fresh', 1]]) $('#' + k).innerHTML = work === 'chat' ? UI.btn(k, L(i), k) : '';
+  const languageChanged = toolbarLanguage !== lang, view=work==='chat'?viewOf(agentId):'chat', library=work==='chat'&&view!=='chat';
+  if (languageChanged || toolbarWork !== work || toolbarView!==view) {
+    for (const [k, i] of [['past', 0], ['fresh', 1]]) $('#' + k).innerHTML = work === 'chat'&&!library ? UI.btn(k, L(i), k) : '';
   }
   if (languageChanged) {
     $('#workSwitch').innerHTML = [['chat','◫'],['editor','‹›'],['module','▦']].map(([k,i]) =>
@@ -132,8 +136,14 @@ function renderToolbar() {
       btn.setAttribute('aria-pressed', String(active));
     });
   }
-  toolbarLanguage = lang;
-  toolbarWork = work;
+  const search=$('#librarySearch');search.hidden=!library;$('#workSwitch').hidden=library;
+  $('.toolbar').classList.toggle('library-toolbar',library);
+  if(library){
+    const label=t(view==='images'?'imageLibrary':view==='documents'?'documentLibrary':'favoritesLibrary');
+    search.placeholder=t('searchKeyword');search.setAttribute('aria-label',label+' · '+t('searchKeyword'));
+    if(toolbarView!==view||toolbarAgent!==agentId||toolbarWork!==work)search.value=queryOf(agentId,view);
+  }
+  toolbarLanguage=lang;toolbarWork=work;toolbarView=view;toolbarAgent=agentId;
   $('#settings').title = t('settings');
   layout.localize();
 }
@@ -306,7 +316,7 @@ function deleteHistory(ids) {
     delete history[id];
     delete drafts[id];
     delete scrolls[id];
-    delete attachments[id];delete samples[id];delete views[id];
+    delete attachments[id];delete samples[id];delete views[id];for(const view of ['images','documents','favorites'])libraryQueries.delete(libraryKey(id,view));
     // Demo chats may be removed; the configured Agent tree remains independent.
     if (id.startsWith('room')) agents.splice(agents.indexOf(a), 1);
     else { clearedHistory.add(id); delete a.at; }
@@ -342,27 +352,37 @@ createMessageUI({t,L,getMessage,changed:messageChanged,remove:id=>{
 let previews=[];
 function releasePreviews(){for(const url of previews)URL.revokeObjectURL(url);previews=[]}
 const isImage=f=>f.file?.type.startsWith('image/');
+function libraryFiles(a,view){
+  const q=queryOf(a.id,view);
+  return records(a).flatMap(m=>m.files||[]).filter(f=>f.file&&(view==='images'?isImage(f):!isImage(f))&&matchesQuery(f.name,q));
+}
 function libraryMarkup(a,view){
-  const all=records(a);
+  const all=records(a),q=queryOf(a.id,view);
   if(view==='favorites'){
-    const favorites=all.filter(m=>m.favorite);
-    return favorites.map(m=>messageMarkup(m,a,t,L)).join('')||'<p class="small">'+esc(t('empty'))+'</p>';
+    const favorites=all.filter(m=>m.favorite&&matchesQuery([messageText(m,t,L),...(m.files||[]).map(f=>f.name)].join(' '),q));
+    return favorites.map(m=>messageMarkup(m,a,t,L)).join('')||'<p class="small">'+esc(t(q?'noSearchResults':'empty'))+'</p>';
   }
-  const files=all.flatMap(m=>m.files||[]).filter(f=>f.file&&(view==='images'?isImage(f):!isImage(f)));
+  const files=libraryFiles(a,view);
   return '<div class="chat-library '+view+'">'+files.map((f,i)=>{
     let preview=icon(isImage(f)?'image':'document');
     if(isImage(f)){const url=URL.createObjectURL(f.file);previews.push(url);preview='<img src="'+esc(url)+'" loading="lazy" alt="">'}
     return '<button type="button" data-act="downloadFile:'+i+'" title="'+esc(f.name)+'" aria-label="'+esc(t('downloadMessage')+': '+f.name)+'">'+preview+'<span class="ellipsis">'+esc(f.name)+'</span></button>';
-  }).join('')+'</div>'+(files.length?'':'<p class="small">'+esc(t('empty'))+'</p>');
+  }).join('')+'</div>'+(files.length?'':'<p class="small">'+esc(t(q?'noSearchResults':'empty'))+'</p>');
+}
+function refreshLibrary(){
+  if(work!=='chat'||viewOf(agentId)==='chat')return;
+  releasePreviews();
+  const host=$('#libraryResults');if(host){host.innerHTML=libraryMarkup(current(),viewOf(agentId));$('.messages').scrollTop=0;}
 }
 function chat() {
   const a=current(),id=a.id,view=viewOf(id);
+  renderToolbar();
   const pending=['waiting','error'].includes(a.status);
   releasePreviews();
   const content=view==='chat'?records(a).map(m=>messageMarkup(m,a,t,L)).join('')+
     (pending?UI.choice(t(a.status==='waiting'?'authorize':'retry'),'resolve'):''):libraryMarkup(a,view);
   $('#workspace').innerHTML='<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">'+
-    agentHeading(a,t,nodeDot)+content+'</div></div>'+composerMarkup({t,L})+'</div>';
+    (view==='chat'?agentHeading(a,t,nodeDot)+content:'<div id="libraryResults">'+content+'</div>')+'</div></div>'+composerMarkup({t,L})+'</div>';
   const input = $('#draft');
   input.value = drafts[id] || '';
   input.oninput = () => {
@@ -446,7 +466,7 @@ const actions = {
   chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;remember();views[agentId]=value;toolMenu='chat';toolsOpen=true;chat()},
   workMode:()=>{const a=current();setWorkMode(a,!a.workMode);if(a.workMode)opened=true;renderSide();composer()},
   downloadFile:index=>{const view=viewOf(agentId);if(!['images','documents'].includes(view))return;
-    const files=records(current()).flatMap(m=>m.files||[]).filter(f=>f.file&&(view==='images'?isImage(f):!isImage(f)));
+    const files=libraryFiles(current(),view);
     const f=files[Number(index)];if(f)downloadLocal(f.file,f.name);
   },
   file: () => $('#files').click(),
@@ -510,6 +530,10 @@ document.addEventListener('pointerdown', e => {
     composer();
   }
 });
+$('#librarySearch').oninput=e=>{
+  const view=viewOf(agentId);if(work!=='chat'||view==='chat')return;
+  libraryQueries.set(libraryKey(agentId,view),e.target.value.slice(0,160));refreshLibrary();
+};
 $('#settings').onclick = ()=>{
   const setting=$('#settings');setting.classList.remove('gear-rotating');
   void setting.offsetWidth;setting.classList.add('gear-rotating');

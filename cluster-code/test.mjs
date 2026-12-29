@@ -138,8 +138,12 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'past'});assert.match(get('#results').innerHTML,/Custom &lt;Agent&gt;/);
   click({act:'close'});
   click({act:'tools'});click({act:'chatMenu'});assert.match(get('#tools').innerHTML,/圖片庫/);assert.match(get('#tools').innerHTML,/收藏庫/);
-  click({act:'chatView:favorites'});assert.ok(get('.composer').hidden);
-  click({act:'chatBack'});assert.ok(!get('.composer').hidden);
+  click({act:'chatView:favorites'});assert.ok(get('.composer').hidden);assert.equal(get('#librarySearch').hidden,false);
+  get('#librarySearch').value='no match';get('#librarySearch').oninput({target:get('#librarySearch')});
+  assert.match(get('#libraryResults').innerHTML,/沒有符合的搜尋結果/);
+  click({act:'chatView:documents'});assert.equal(get('#librarySearch').value,'');
+  click({act:'chatView:favorites'});assert.equal(get('#librarySearch').value,'no match');
+  click({act:'chatBack'});assert.ok(!get('.composer').hidden);assert.equal(get('#librarySearch').hidden,true);
   click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);

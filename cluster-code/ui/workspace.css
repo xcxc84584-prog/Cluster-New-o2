@@ -241,3 +241,19 @@ body.toolbar-collapsed #toolbarHost {height:0}
 .dialog .bindtypes button {min-width:0}
 
 @media(max-width:360px){.toolbar{grid-template-columns:66px minmax(0,1fr) 66px}.toolbar .iconbtn{width:32px}.toolbar .switch .icon svg{width:16px}}
+
+/* Resource libraries reuse the central global toolbar field. No chat-only
+   controls or invisible segmented switch consume the search width. */
+.toolbar.library-toolbar {
+  grid-template-columns:42px minmax(0,1fr) 42px;
+}
+.toolbar #workSwitch[hidden],#librarySearch[hidden],.library-toolbar #past,.library-toolbar #fresh{display:none!important}
+#librarySearch {
+  box-sizing:border-box;width:100%;min-width:0;height:40px;
+  border:1px solid var(--line);border-radius:999px;background:var(--bg);
+  color:var(--text);text-align:center;padding:0 12px;font-size:16px;
+  text-overflow:ellipsis;outline:none;
+}
+#librarySearch::placeholder{color:var(--muted);opacity:1}
+#librarySearch:focus{border-color:var(--accent)}
+@media(max-width:360px){.toolbar.library-toolbar{grid-template-columns:36px minmax(0,1fr) 36px}}

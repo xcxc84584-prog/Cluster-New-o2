@@ -107,8 +107,14 @@ def verify(browser, width, height, dpr):
     plus.click();page.locator('[data-act="chatMenu"]').click()
     page.locator('[data-act="chatView:favorites"]').click()
     assert page.locator('.msg.assistant').count()==1
+    search=page.locator('#librarySearch')
+    assert search.is_visible() and page.locator('#workSwitch').is_hidden()
+    assert page.locator('#past button').count()==0 and page.locator('#fresh button').count()==0
+    search.fill('no-such-favorite');assert page.locator('.msg.assistant').count()==0
+    search.fill('資料庫');assert page.locator('.msg.assistant').count()==1
     assert page.locator('.ai-message-head').first.inner_text()=='ID main'
     page.locator('[data-act="chatBack"]').click()
+    assert search.is_hidden() and page.locator('#workSwitch').is_visible()
     page.keyboard.press('Escape')
     assert page.locator('[data-config]').count()==0
 
@@ -141,13 +147,22 @@ def verify(browser, width, height, dpr):
     assert page.locator('.agent-name').inner_text() == 'New Agent'
     plus.click();assert mode.get_attribute('aria-pressed')=='false';mode.click()
     assert mode.get_attribute('aria-pressed')=='true'
-    page.locator('#files').set_input_files({'name':'local.txt','mimeType':'text/plain','buffer':b'local file'})
+    page.locator('#files').set_input_files([{'name':'local.txt','mimeType':'text/plain','buffer':b'local file'},{'name':'other.txt','mimeType':'text/plain','buffer':b'other file'}])
     page.locator('#draft').fill("History test room")
     page.locator('[data-act="submit"]').click()
     assert send.evaluate("el => el.classList.contains('stopping')") and not send.is_disabled()
     assert page.locator('.agent-name').inner_text() == 'History test room : New Agent'
     plus.click();page.locator('[data-act="chatMenu"]').click();page.locator('[data-act="chatView:documents"]').click()
+    assert page.locator('.chat-library button').count()==2
+    search.fill('LOCAL')
     assert page.locator('.chat-library button').inner_text()=='local.txt'
+    page.locator('[data-act="chatView:images"]').click()
+    assert search.input_value()==''
+    search.fill('photo')
+    page.locator('[data-act="chatView:documents"]').click()
+    assert search.input_value()=='LOCAL'
+    assert page.locator('.chat-library button').inner_text()=='local.txt'
+    assert search.bounding_box()['x']>=0 and search.bounding_box()['x']+search.bounding_box()['width']<=width
     with page.expect_download() as download:
         page.locator('.chat-library button').click()
     assert download.value.suggested_filename=='local.txt'

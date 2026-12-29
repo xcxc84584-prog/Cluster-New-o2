@@ -42,14 +42,14 @@ const agentNameWords = {
   fr:['Renommer l’agent','Nom de l’agent'], ja:['エージェント名を変更','エージェント名'],
   es:['Renombrar agente','Nombre del agente'], hi:['एजेंट का नाम बदलें','एजेंट का नाम']
 };
-const chatToolKeys=['toolBack','imageLibrary','documentLibrary','favoritesLibrary','referenceChat','workMode','generalMode','agentId','messageActions','editMessage','downloadMessage','favorite','copyMessage','deleteMessageConfirm','copiedMessage','copyFailed'];
+const chatToolKeys=['toolBack','imageLibrary','documentLibrary','favoritesLibrary','referenceChat','workMode','generalMode','agentId','messageActions','editMessage','downloadMessage','favorite','copyMessage','deleteMessageConfirm','copiedMessage','copyFailed','searchKeyword','noSearchResults'];
 const chatToolWords={
- 'zh-TW':['返回','圖片庫','文件庫','收藏庫','引用','工作模式','一般模式','ID','訊息操作','編輯','下載','收藏','複製','確定刪除此訊息？','已複製訊息','複製失敗'],
- en:['Back','Images','Files','Favorites','Reference','Work','General','ID','Message actions','Edit','Download','Favorite','Copy','Delete this message?','Message copied','Copy failed'],
- fr:['Retour','Images','Fichiers','Favoris','Référencer','Travail','Général','ID','Actions du message','Modifier','Télécharger','Favori','Copier','Supprimer ce message ?','Message copié','Échec de copie'],
- ja:['戻る','画像庫','文書庫','お気に入り','参照','作業モード','通常モード','ID','メッセージ操作','編集','ダウンロード','お気に入り','コピー','このメッセージを削除しますか？','コピーしました','コピー失敗'],
- es:['Volver','Imágenes','Archivos','Favoritos','Referencia','Trabajo','General','ID','Acciones del mensaje','Editar','Descargar','Favorito','Copiar','¿Eliminar este mensaje?','Mensaje copiado','Error de copia'],
- hi:['वापस','चित्र','फ़ाइलें','पसंदीदा','संदर्भ','कार्य मोड','सामान्य','ID','संदेश क्रियाएँ','संपादित','डाउनलोड','पसंदीदा','कॉपी','यह संदेश हटाएँ?','संदेश कॉपी हुआ','कॉपी विफल']
+ 'zh-TW':['返回','圖片庫','文件庫','收藏庫','引用','工作模式','一般模式','ID','訊息操作','編輯','下載','收藏','複製','確定刪除此訊息？','已複製訊息','複製失敗','搜尋關鍵字','沒有符合的搜尋結果'],
+ en:['Back','Images','Files','Favorites','Reference','Work','General','ID','Message actions','Edit','Download','Favorite','Copy','Delete this message?','Message copied','Copy failed','Search keywords','No matching results'],
+ fr:['Retour','Images','Fichiers','Favoris','Référencer','Travail','Général','ID','Actions du message','Modifier','Télécharger','Favori','Copier','Supprimer ce message ?','Message copié','Échec de copie','Rechercher','Aucun résultat'],
+ ja:['戻る','画像庫','文書庫','お気に入り','参照','作業モード','通常モード','ID','メッセージ操作','編集','ダウンロード','お気に入り','コピー','このメッセージを削除しますか？','コピーしました','コピー失敗','キーワード検索','該当する結果なし'],
+ es:['Volver','Imágenes','Archivos','Favoritos','Referencia','Trabajo','General','ID','Acciones del mensaje','Editar','Descargar','Favorito','Copiar','¿Eliminar este mensaje?','Mensaje copiado','Error de copia','Buscar palabras clave','Sin resultados'],
+ hi:['वापस','चित्र','फ़ाइलें','पसंदीदा','संदर्भ','कार्य मोड','सामान्य','ID','संदेश क्रियाएँ','संपादित','डाउनलोड','पसंदीदा','कॉपी','यह संदेश हटाएँ?','संदेश कॉपी हुआ','कॉपी विफल','कीवर्ड खोजें','कोई मिलान नहीं']
 };
 const historyKeys = ['historyManage','historyDelete','historyCancelSelection','historySelectAll','historyDeselectAll','historyCount','historyConfirm','historyDeleteText','historyDeleted','historyHint'];
 export function translations(locale) {
