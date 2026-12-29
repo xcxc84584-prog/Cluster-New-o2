@@ -22,16 +22,18 @@ def verify(browser, width, height, dpr):
     send = page.locator('[data-act="submit"]')
     plus = page.locator('[data-act="tools"]')
     assert send.is_disabled()
-    assert page.locator('.tasktop .agentavatar svg').is_visible()
-    assert page.locator('.tasktop .agentavatar svg path').get_attribute('d').startswith('M11 2')
-    assert page.locator('.agentavatar').evaluate("el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(el).borderTopWidth === '0px'")
+    assert page.locator('.tasktop').count()==0
+    assert page.locator('.ai-message-head .icon svg').first.is_visible()
+    assert page.locator('.ai-message-head .icon svg path').first.get_attribute('d').startswith('M11 2')
+    assert page.locator('.ai-message-head .icon').first.evaluate("el => getComputedStyle(el).backgroundColor === 'rgba(0, 0, 0, 0)' && getComputedStyle(el).borderTopWidth === '0px'")
     assert abs(send.bounding_box()["width"] - plus.bounding_box()["width"]) <= 1
     assert initial <= 78, (width, initial)
     message_height = messages.bounding_box()["height"]
     page.locator('[data-act="tools"]').click()
     tools = page.locator("#tools")
     assert tools.is_visible()
-    assert tools.locator("button").count() == 5
+    assert tools.locator("button").count() == 4
+    assert tools.locator('[data-act="reference"]').count()==0
     expanded_height = footer.bounding_box()["height"]
     assert 36 <= expanded_height - initial <= 44
     assert abs(messages.bounding_box()["height"] - message_height + expanded_height - initial) <= 1
@@ -86,7 +88,7 @@ def verify(browser, width, height, dpr):
     assert page.locator('.pending .node .icon svg rect').count() >= 2
 
     # Actual message operations: desktop left click, mobile long press.
-    assert page.locator('.ai-message-head').first.inner_text()=='ID main'
+    assert 'ID main' in page.locator('.ai-message-head').first.inner_text()
     message=page.locator('.msg.assistant').first
     message.scroll_into_view_if_needed()
     assert message.evaluate("el => getComputedStyle(el).userSelect")== 'none'
@@ -112,11 +114,33 @@ def verify(browser, width, height, dpr):
     assert page.locator('#past button').count()==0 and page.locator('#fresh button').count()==0
     search.fill('no-such-favorite');assert page.locator('.msg.assistant').count()==0
     search.fill('資料庫');assert page.locator('.msg.assistant').count()==1
-    assert page.locator('.ai-message-head').first.inner_text()=='ID main'
+    assert 'ID main' in page.locator('.ai-message-head').first.inner_text()
     page.locator('[data-act="chatBack"]').click()
     assert search.is_hidden() and page.locator('#workSwitch').is_visible()
     page.keyboard.press('Escape')
     assert page.locator('[data-config]').count()==0
+    page.locator('.msg.assistant').first.focus()
+    page.keyboard.press('Enter')
+    page.locator('[data-message-action="download"]').click()
+    assert page.locator('.composerwrap').is_hidden()
+    assert page.locator('.message-select[aria-pressed=true]').count()==1
+    page.locator('[data-act="allMessages"]').click()
+    assert page.locator('.message-select[aria-pressed=true]').count()==2
+    page.locator('[data-act="confirmMessages"]').click()
+    with page.expect_download() as batch:
+        page.locator('[data-act="commitMessages"]').click()
+    import zipfile
+    with zipfile.ZipFile(batch.value.path()) as archive:
+        assert len(archive.namelist())==2 and archive.testzip() is None
+    page.locator('.composer').wait_for()
+    page.locator('.msg.assistant').first.focus();page.keyboard.press('Enter')
+    page.locator('[data-message-action="delete"]').click()
+    page.locator('[data-act="confirmMessages"]').click()
+    page.locator('[data-act="close"]').click()
+    assert page.locator('.message-select[aria-pressed=true]').count()==1
+    page.locator('[data-act="cancelMessages"]').click()
+    assert page.locator('.message-entry').count()==2
+
 
     # Check selected pill, full toolbar collapse and restoration.
     page.locator('[data-work="editor"]').click()
@@ -144,14 +168,14 @@ def verify(browser, width, height, dpr):
 
     # Short tap opens; hold opens history management without click-through.
     page.locator('[data-act="fresh"]').click()
-    assert page.locator('.agent-name').inner_text() == 'New Agent'
+    assert page.locator('.tasktop').count()==0 and page.locator('.agent-name').count()==0
     plus.click();assert mode.get_attribute('aria-pressed')=='false';mode.click()
     assert mode.get_attribute('aria-pressed')=='true'
     page.locator('#files').set_input_files([{'name':'local.txt','mimeType':'text/plain','buffer':b'local file'},{'name':'other.txt','mimeType':'text/plain','buffer':b'other file'}])
     page.locator('#draft').fill("History test room")
     page.locator('[data-act="submit"]').click()
     assert send.evaluate("el => el.classList.contains('stopping')") and not send.is_disabled()
-    assert page.locator('.agent-name').inner_text() == 'History test room : New Agent'
+    assert page.locator('#sideBody [data-agent^=room]').inner_text().startswith('History test room : New Agent')
     plus.click();page.locator('[data-act="chatMenu"]').click();page.locator('[data-act="chatView:documents"]').click()
     assert page.locator('.chat-library button').count()==2
     search.fill('LOCAL')
@@ -171,6 +195,8 @@ def verify(browser, width, height, dpr):
     assert send.evaluate("el => el.classList.contains('live-inject')")
     page.locator('#draft').fill('')
     assert send.evaluate("el => el.classList.contains('stopping')")
+    send.click() # finish live demo before testing response-name gesture
+    assert page.locator('.agent-name').inner_text() == 'History test room : New Agent'
     page.locator('[data-act="past"]').click()
     row = page.locator('#results [data-history-room]').filter(has_text="History test room")
     row.click()
@@ -224,8 +250,19 @@ def verify(browser, width, height, dpr):
 
     # Turn on the selectable style and ensure the raster backing uses the device DPR.
     page.locator("#settings").click()
+    assert page.locator('[data-act="config"]').count()==0
     page.locator('[data-act="palette"]').click()
     page.locator('[data-act="styles"]').click()
+    page.locator('[data-act="style:1"]').click()
+    page.locator('[data-act="palette"]').click()
+    page.locator('[data-act="color:1"]').click()
+    assert page.locator("body").evaluate("el => el.classList.contains('star')")
+    assert page.locator('[data-act="color:1"]').get_attribute('aria-pressed')=='true'
+    assert page.locator('html').evaluate("el=>el.style.getPropertyValue('--bg')")=='#f6f6f6'
+    page.locator('[data-act="styles"]').click()
+    assert page.locator('[data-act="style:1"]').get_attribute('aria-pressed')=='true'
+    page.locator('[data-act="style:0"]').click()
+    assert page.locator('html').evaluate("el=>el.style.getPropertyValue('--bg')")=='#f6f6f6'
     page.locator('[data-act="style:1"]').click()
     sky = page.locator("#sky")
     assert page.locator("body").evaluate("el => el.classList.contains('star')")

@@ -39,7 +39,7 @@ export function normalizeAppearance(value, defaults, fallback) {
 export function palette(pref) {
   const [h, l, s, step, g] = pref.params;
   const star = pref.star;
-  const base = star ? hsl(h, s * .64, l) : rgb(pref.color);
+  const base = rgb(pref.color);
   const black = [0, 0, 0], white = [255, 255, 255];
   const light = contrast(css(base), css(black)) >= contrast(css(base), css(white));
   const ink = light ? black : white;
@@ -51,8 +51,8 @@ export function palette(pref) {
   const opposite = light ? white : black;
   const colored = hsl(h, Math.max(28, s), light ? 22 : 80);
   const accent = star ? safeMix(ink, colored, .72, raised) : ink;
-  const nebula = star ? safeMix(base, hsl((h + 18) % 360, s * .9, light ? 88 : 38), .32, ink) : base;
-  const cloud = star ? safeMix(base, hsl((h + 328) % 360, s * .7, light ? 94 : 30), .22, ink) : base;
+  const nebula = star ? safeMix(base, hsl((h + 18) % 360, s * .9, clamp(l + (light ? 35 : 16),0,100)), .32, ink) : base;
+  const cloud = star ? safeMix(base, hsl((h + 328) % 360, s * .7, clamp(l + (light ? 42 : 8),0,100)), .22, ink) : base;
   const muted = safeMix(ink, raised, .23, raised);
   const glowRGB = hsl(h, Math.max(40, s), light ? 36 : 70);
   const values = {

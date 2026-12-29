@@ -6,8 +6,8 @@ import { createBindings } from './bindings.mjs';
 import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
 import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent} from './work-mode.mjs';
-import {createMessageUI,messageMarkup,messageText,downloadLocal} from './message-ui.mjs';
-import { agentHeading, createAgentNameUI, defaultAgentName } from './agent-name.mjs';
+import {createMessageUI,messageMarkup,messageText,downloadLocal,downloadMessages} from './message-ui.mjs';
+import { createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 const store = {
   get(k, d) {
     try {
@@ -115,7 +115,7 @@ const libraryKey=(id,view)=>JSON.stringify([id,view]);
 const queryOf=(id,view)=>libraryQueries.get(libraryKey(id,view))||'';
 const normalizeQuery=s=>String(s??'').normalize('NFKC').trim().toLowerCase();
 const matchesQuery=(candidate,query)=>normalizeQuery(candidate).includes(normalizeQuery(query));
-let level = 'L3';
+let selection=null, selectionBusy=false;
 const nodeDot = a => '<span class="dot ' + a.status + '" title="' + esc(t(a.status === 'running' ? 'active' : a.status)) + '"></span>';
 let toolbarLanguage, toolbarWork, toolbarView, toolbarAgent;
 function renderToolbar() {
@@ -174,6 +174,7 @@ function remember() {
 function navigate(w, id) {
   if (w === work && (!id || id === agentId)) { if (id && compact.matches) layout.hide(); return; }
   remember();
+  selection=null;
   if(work==='chat')leaveConversation(current());
   if (w !== work || id) {toolsOpen = false;toolMenu='main';}
   work = w;
@@ -243,16 +244,6 @@ function bindSheet() {
     apply();
   };
 }
-function settings() {
-  const a = current();
-  UI.modal(UI.title(t('agentConfig')) + '<div class="setting"><label>' + esc(a.name) + ' · ' + t('model') + '</label><select id="model">' + ['GPT-6.2 Sol', 'GPT-6 Luna', 'Custom'].map(m => '<option>' + m + '</option>').join('') + '</select></div><div class="setting"><label>' + t('level') + '</label><select id="level">' + ['L0', 'L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L∞'].map(m => '<option>' + m + '</option>').join('') + '</select></div>');
-  $('#model').value = a.model;
-  $('#model').onchange = e => {
-    a.model = e.target.value;
-  };
-  $('#level').value = level;
-  $('#level').onchange = e => level = e.target.value;
-}
 let timer;
 function toast(v) {
   $('#toast').textContent = v;
@@ -271,7 +262,7 @@ document.addEventListener('click', e => {
   } else if (d.agent) navigate('chat', d.agent);else if (d.expand) {
     expanded.has(d.expand) ? expanded.delete(d.expand) : expanded.add(d.expand);
     renderSide();
-  } else if ('binding' in d) binding();else if ('config' in d) settings(true);
+  } else if ('binding' in d) binding();
 });
 let enterSend = store.get('enter4', false),
   toolsOpen = false,
@@ -322,6 +313,7 @@ function deleteHistory(ids) {
     else { clearedHistory.add(id); delete a.at; }
   }
   if (activeRemoved) {
+    selection=null;
     if (!current()) agentId = 'main';
     toolsOpen = false;toolMenu='main';
     render();
@@ -344,11 +336,36 @@ function records(a){
 }
 const getMessage=id=>work==='chat'?records(current()).find(m=>m.id===id):null;
 const messageChanged=()=>{remember();chat()};
-createMessageUI({t,L,getMessage,changed:messageChanged,remove:id=>{
-  const a=current();
-  for(const list of [samples[a.id],history[a.id]]){const index=list?.findIndex(m=>m.id===id);if(index>=0)list.splice(index,1)}
-  messageChanged();
-},toast});
+function selectable(){const all=records(current());return selection?.view==='favorites'?all.filter(m=>m.favorite&&matchesQuery([messageText(m,t,L),...(m.files||[]).map(f=>f.name)].join(' '),queryOf(agentId,'favorites'))):all}
+function refreshSelection(){const top=$('.messages')?.scrollTop||0;remember();chat();$('.messages').scrollTop=top}
+function beginSelection(mode,id){
+  selection={room:agentId,view:viewOf(agentId),mode,ids:new Set([id])};
+  refreshSelection();
+}
+function endSelection(){selection=null;refreshSelection()}
+function selectionLabel(){return t(selection.mode==='delete'?'historyDelete':'downloadMessage')+' ('+selection.ids.size+')'}
+function selectionBar(){
+  if(!selection)return '';
+  return '<div class="message-selection-bar" '+(selectionBusy?'inert':'')+'>'+UI.choice(t('cancel'),'cancelMessages')+UI.choice(t('historySelectAll'),'allMessages')+
+    '<button class="choice '+(selection.mode==='delete'?'history-danger':'')+'" data-act="confirmMessages" '+(!selection.ids.size||selectionBusy?'disabled':'')+'>'+esc(selectionLabel())+'</button></div>';
+}
+async function commitSelection(snapshot){
+  if(selection!==snapshot||selectionBusy||snapshot.room!==agentId)return;
+  const items=selectable().filter(m=>snapshot.ids.has(m.id));
+  if(!items.length)return;
+  selectionBusy=true;UI.close();refreshSelection();
+  try{
+    if(snapshot.mode==='download')await downloadMessages(items,t,L);
+    else if(snapshot.view==='favorites')for(const m of items)m.favorite=false;
+    else {
+      const ids=new Set(items.map(m=>m.id)),room=snapshot.room;
+      for(const list of [samples[room],history[room]])if(list)for(let i=list.length-1;i>=0;i--)if(ids.has(list[i].id))list.splice(i,1);
+    }
+    if(selection===snapshot)endSelection();
+  }catch{toast(t('batchFailed'))}
+  finally{selectionBusy=false;if(selection)refreshSelection()}
+}
+createMessageUI({t,L,getMessage,changed:messageChanged,beginSelection,isSelecting:()=>!!selection,pick:id=>actions.pickMessage(id),toast});
 let previews=[];
 function releasePreviews(){for(const url of previews)URL.revokeObjectURL(url);previews=[]}
 const isImage=f=>f.file?.type.startsWith('image/');
@@ -360,7 +377,7 @@ function libraryMarkup(a,view){
   const all=records(a),q=queryOf(a.id,view);
   if(view==='favorites'){
     const favorites=all.filter(m=>m.favorite&&matchesQuery([messageText(m,t,L),...(m.files||[]).map(f=>f.name)].join(' '),q));
-    return favorites.map(m=>messageMarkup(m,a,t,L)).join('')||'<p class="small">'+esc(t(q?'noSearchResults':'empty'))+'</p>';
+    return favorites.map(m=>messageMarkup(m,a,t,L,selection?.ids)).join('')||'<p class="small">'+esc(t(q?'noSearchResults':'empty'))+'</p>';
   }
   const files=libraryFiles(a,view);
   return '<div class="chat-library '+view+'">'+files.map((f,i)=>{
@@ -379,10 +396,11 @@ function chat() {
   renderToolbar();
   const pending=['waiting','error'].includes(a.status);
   releasePreviews();
-  const content=view==='chat'?records(a).map(m=>messageMarkup(m,a,t,L)).join('')+
-    (pending?UI.choice(t(a.status==='waiting'?'authorize':'retry'),'resolve'):''):libraryMarkup(a,view);
+  const content=view==='chat'?records(a).map(m=>messageMarkup(m,a,t,L,selection?.ids)).join('')+
+    (pending&&!selection?UI.choice(t(a.status==='waiting'?'authorize':'retry'),'resolve'):''):libraryMarkup(a,view);
   $('#workspace').innerHTML='<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">'+
-    (view==='chat'?agentHeading(a,t,nodeDot)+content:'<div id="libraryResults">'+content+'</div>')+'</div></div>'+composerMarkup({t,L})+'</div>';
+    (view==='chat'?content:'<div id="libraryResults">'+content+'</div>')+'</div></div>'+composerMarkup({t,L})+selectionBar()+'</div>';
+  $('.composerwrap').hidden=!!selection;
   const input = $('#draft');
   input.value = drafts[id] || '';
   input.oninput = () => {
@@ -445,7 +463,7 @@ function post() {
   $('#draft')?.focus();
 }
 function menu() {
-  UI.modal((work==='chat'?UI.item('agent',t('agentConfig'),'config'):'')+UI.item('language', t('language'), 'language') + UI.item('palette', L(7), 'palette') + '<label class="item">' + icon('shield') + L(5) + '<input type="checkbox" id="full" ' + (full ? 'checked' : '') + '></label><hr style="border:0;border-top:1px solid var(--line)">' + UI.item('exit', L(6), 'logout', '<small>' + t('sim') + '</small>'), true);
+  UI.modal(UI.item('language', t('language'), 'language') + UI.item('palette', L(7), 'palette') + '<label class="item">' + icon('shield') + L(5) + '<input type="checkbox" id="full" ' + (full ? 'checked' : '') + '></label><hr style="border:0;border-top:1px solid var(--line)">' + UI.item('exit', L(6), 'logout', '<small>' + t('sim') + '</small>'), true);
   $('#full').onchange = e => {
     full = e.target.checked;
     toast(t('demoOnly'));
@@ -453,6 +471,15 @@ function menu() {
 }
 const actions = {
   close: UI.close,
+  pickMessage:id=>{if(!selection||selectionBusy||!selectable().some(m=>m.id===id))return;selection.ids.has(id)?selection.ids.delete(id):selection.ids.add(id);refreshSelection()},
+  cancelMessages:()=>{if(selection&&!selectionBusy)endSelection()},
+  allMessages:()=>{if(!selection||selectionBusy)return;const ids=selectable().map(m=>m.id);selection.ids=ids.every(id=>selection.ids.has(id))?new Set():new Set(ids);refreshSelection()},
+  confirmMessages:()=>{if(!selection||selectionBusy||!selection.ids.size)return;
+    const snapshot=selection;
+    const names=selectable().filter(m=>snapshot.ids.has(m.id)).slice(0,5).map(m=>(messageText(m,t,L)||m.files?.[0]?.name||'').split('\n')[0].slice(0,65));
+    UI.modal(UI.title(esc(t(snapshot.mode==='delete'?'historyConfirm':'downloadMessage')))+'<p>'+esc(selectionLabel())+'</p><p class="selection-summary">'+names.map(esc).join('<br>')+'</p><div class="history-actions">'+UI.choice(t('cancel'),'close')+UI.choice(t(snapshot.mode==='delete'?'historyDelete':'downloadMessage'),'commitMessages')+'</div>');
+    actions.commitMessages=()=>void commitSelection(snapshot);
+  },
   past: () => roomList(),
   fresh: newRoom,
   tools: () => {
@@ -460,17 +487,15 @@ const actions = {
     toolsOpen = !toolsOpen;
     composer();
   },
-  config: settings,
   chatMenu:()=>{toolMenu='chat';toolsOpen=true;composer()},
-  chatBack:()=>{remember();views[agentId]='chat';toolMenu='main';toolsOpen=true;chat()},
-  chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;remember();views[agentId]=value;toolMenu='chat';toolsOpen=true;chat()},
+  chatBack:()=>{selection=null;remember();views[agentId]='chat';toolMenu='main';toolsOpen=true;chat()},
+  chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;selection=null;remember();views[agentId]=value;toolMenu='chat';toolsOpen=true;chat()},
   workMode:()=>{const a=current();setWorkMode(a,!a.workMode);if(a.workMode)opened=true;renderSide();composer()},
   downloadFile:index=>{const view=viewOf(agentId);if(!['images','documents'].includes(view))return;
     const files=libraryFiles(current(),view);
     const f=files[Number(index)];if(f)downloadLocal(f.file,f.name);
   },
   file: () => $('#files').click(),
-  reference: () => { toolsOpen = false; composer(); roomList(true); },
   enter: () => {
     enterSend = !enterSend;
     store.set('enter4', enterSend);
@@ -489,12 +514,6 @@ const actions = {
   go: id => {
     UI.close();
     navigate('chat', id);
-  },
-  ref: id => {
-    (attachments[agentId] ??= []).push({name:L(2) + ' · ' + agents.find(a => a.id === id).name});
-    toolsOpen = false;
-    UI.close();
-    composer();
   },
   language: () => UI.modal(UI.title(t('language')) + '<div class="grid duo">' + ['繁體中文', 'English', 'Français', '日本語', 'Español', 'हिन्दी'].map((v, i) => UI.choice(v, 'lang:' + i, locales[i] === lang)).join('') + '</div>'),
   lang: i => {
@@ -519,6 +538,8 @@ const actions = {
 };
 document.addEventListener('click', e => {
   let b = e.target.closest('[data-act]');
+  const row=e.target.closest('[data-message-id]');
+  if(selection&&row?.dataset.messageId&&!b){actions.pickMessage(row.dataset.messageId);return}
   if (b) {
     let [key, v] = b.dataset.act.split(':');
     actions[key]?.(v);
@@ -532,6 +553,7 @@ document.addEventListener('pointerdown', e => {
 });
 $('#librarySearch').oninput=e=>{
   const view=viewOf(agentId);if(work!=='chat'||view==='chat')return;
+  if(selection){selection=null;chat()}
   libraryQueries.set(libraryKey(agentId,view),e.target.value.slice(0,160));refreshLibrary();
 };
 $('#settings').onclick = ()=>{
@@ -545,6 +567,7 @@ $('#overlay').onclick = e => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if ($('#overlay').classList.contains('show')) UI.close();
+    else if(selection){if(!selectionBusy)endSelection()}
     else if(work==='chat'&& viewOf(agentId)!=='chat'){actions.chatBack()}
     else if (toolsOpen && work === 'chat') { toolsOpen = false; composer(); $('[data-act=tools]').focus(); }
   }
