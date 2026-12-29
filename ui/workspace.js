@@ -392,7 +392,7 @@ function switchPage(page){
  if(adminMode&&(!['logs',...restricted].includes(page)||restricted.includes(page)&&!account)||!adminMode&&restricted.includes(page)||page==='notes'&&!account)return;
  if(catalogPages.includes(currentPage)&&page!==currentPage)closeAdminCatalog();
  if(currentPage==='database-management'&&page!=='database-management')closeDatabaseManagement();
- if(currentPage==='notes'&&page!=='notes'){if(noteAttachmentVisible()){$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();noteChatSuspended=true;noteAttachmentOpened=false}closeNotes()}
+ if(currentPage==='notes'&&page!=='notes'){if(noteAttachmentVisible()){$('chatFrame').contentWindow?.clusterMindMapClosePreview?.();noteChatSuspended=true;noteAttachmentOpened=false}if(noteWorkspace?.hasBackground?.())noteWorkspace.suspend();else closeNotes()}
  if(currentPage==='permissions'&&page!=='permissions')permissionWorkspace?.savePosition();
  if(currentPage==='ext-modules'&&page!=='ext-modules')extensionWorkspace?.closeGuide();
  if(currentPage==='ext-view'&&page!=='ext-view'){extensionWorkspace?.unmountUiFrame();activeExtModuleId=null;}
