@@ -64,7 +64,7 @@ const words={
  working:['處理中…','Working…','Traitement…','処理中…','Procesando…','कार्य जारी…'],
 };
 export const backupText=(key,lang=0)=>words[key]?.[Number(lang)||0]||words[key]?.[0]||key;
-export const backupProgressText=({processed,remaining},lang=0)=>backupText('working',lang).replace(/…$/,'...')+'('+processed+'/'+remaining+')';
+export const backupProgressText=({processed,remaining},lang=0)=>backupText('working',lang).replace(/…$/,'...')+'('+processed+'/'+(remaining??'—')+')';
 const icon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1"/></svg>';
 export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction,onImport,onChange,audit}){
  let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,abortWork=null;
@@ -78,8 +78,8 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  const get=async()=>{if(closed||!getDb())throw Error('SESSION_CLOSED');if(service)return service;if(!pending)pending=openBackupStore({actor,db:getDb(),getChats,alive:()=>!closed&&!!getDb(),onImport,onChange,audit}).then(s=>{if(closed){s.dispose();throw Error('SESSION_CLOSED')}return service=s}).catch(e=>{pending=null;throw e});return pending};
  const show=()=>{if(!dialog.open){if(interaction)interaction.open(dialog);else dialog.showModal()}};
  const err=e=>t(({BACKUP_CONFLICT:'conflict',BACKUP_FULL_REQUIRED:'fullRequired',BACKUP_RWXD_DENIED:'permissionHint',BACKUP_NATIVE_DENIED:'permissionHint',BACKUP_QUERY_REQUIRED:'permissionHint',BACKUP_NOT_MOUNTED:'missing',BACKUP_LIMIT:'limit',BACKUP_ZIP32_LIMIT:'zipLimit',CHAT_HISTORY_ZIP_TOO_LARGE:'zipLimit',BACKUP_ATTACHMENT_LIMIT:'limit',VERSION_CONFLICT:'conflict',BACKUP_NOT_FOUND:'noBackup',BACKUP_INTEGRITY:'badBackup',BACKUP_INVALID:'badBackup',BACKUP_ZIP_INVALID:'badBackup',CHAT_ROOM_BUSY:'busyRoom',CHAT_TASK_PROTECTED:'busyRoom',MOUNT_CHANGED:'conflict'})[e?.code]||'error')+(e?.code?' ('+e.code+')':'');
- async function work(fn,abort=null){
-  if(working||closed)return;working=true;abortWork=abort;dialog.setAttribute('aria-busy','true');status.textContent=t('working');for(const b of body.querySelectorAll('button'))b.disabled=!(abort&&b.hasAttribute('data-cancel-work'));
+ async function work(fn,abort=null,counts=false){
+  if(working||closed)return;working=true;abortWork=abort;dialog.setAttribute('aria-busy','true');status.textContent=counts?backupProgressText({processed:0,remaining:null},lang):t('working');for(const b of body.querySelectorAll('button'))b.disabled=!(abort&&b.hasAttribute('data-cancel-work'));
   try{await fn()}catch(e){if(e.name==='AbortError'){status.textContent='';dialog.close()}else status.textContent=err(e)}
   finally{working=false;abortWork=null;dialog.removeAttribute('aria-busy');for(const b of body.querySelectorAll('button'))b.disabled=false}
  }
@@ -103,7 +103,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   }catch(e){if(e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false;storageBusy()}
  }
  function submitDialog(note,kind){if(working)return;heading.textContent=t(kind);status.textContent='';body.replaceChildren(make('p','',t(kind==='full'?'fullWarning':'diffWarning')),make('p','',t('warning')));
-  body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind,showProgress);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))})),button('cancel',()=>{if(!working)dialog.close()})));show()
+  body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind,showProgress);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))},null,true)),button('cancel',()=>{if(!working)dialog.close()})));show()
  }
  function restoreDialog(note){
   if(working||closed)return;heading.textContent=t('restore');status.textContent='';body.replaceChildren(button('cancel',()=>dialog.close()));show();
@@ -136,7 +136,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
     const url=URL.createObjectURL(blob),link=make('a');link.href=url;link.download=name;dialog.append(link);
     try{if(interaction)interaction.clickDownload(link);else link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
     status.textContent=t('zipReady');body.replaceChildren(button('close',()=>dialog.close()));
-   },()=>controller.abort())
+   },()=>controller.abort(),true)
   }),cancel));show()
  }
  function bulkSummary(r){return [t('written')+' '+r.written,t('unchanged')+' '+r.unchanged,t('conflicts')+' '+r.conflicts,t('failed')+' '+r.failed,t('folderOnly')+' '+r.folderOnly,r.interrupted?t('interrupted'):''].filter(Boolean).join(' · ')}
@@ -152,7 +152,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
     const r=await (await get()).submitAll(kind,showProgress);
     status.textContent=bulkSummary(r);
     body.replaceChildren(...r.details.map(d=>make('p','',d.name+' · '+err({code:d.code}))),button('close',()=>dialog.close()));
-   })),button('cancel',()=>dialog.close())));
+   },null,true)),button('cancel',()=>dialog.close())));
  }
  function decorate(b){
   storageControl=b;storageBusy();b.replaceChildren();b.classList.add('note-local-storage');b.type='button';b.innerHTML=icon;

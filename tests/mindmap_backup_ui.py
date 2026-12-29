@@ -95,7 +95,12 @@ def main():
             rename_node('updated.md');open_menu();expect(canvas.locator('[data-action=submit]')).to_contain_text('未同步')
             diff=commit('差異備份')
             delta=json.loads(diff)['notes'][0]['deltas'];assert len(delta)==1 and delta[0]['kind']=='differential' and 'node:file' in delta[0]['put']
+            # A prior repository may be very large: the real source file count
+            # must be visible before the first byte of that baseline is decoded.
+            page.evaluate("""()=>{window.baselineProgress=[];window.savedFileSlice=File.prototype.slice;File.prototype.slice=function(...args){if(this.name.endsWith('.cluster-notes')&&document.querySelector('.note-backup-dialog[aria-busy=true]'))window.baselineProgress.push(document.querySelector('.note-backup-status').textContent);return window.savedFileSlice.apply(this,args)}}""")
             rename_node('latest.md');inc=commit('增量備份')
+            assert page.evaluate('window.baselineProgress[0]')=='處理中...(0/4)'
+            page.evaluate('()=>{File.prototype.slice=window.savedFileSlice;delete window.savedFileSlice}')
             delta=json.loads(inc)['notes'][0]['deltas'];assert len(delta)==2 and delta[1]['kind']=='incremental' and delta[1]['parent']==delta[0]['hash']
             # Simulate another device committing a different valid version into
             # the same repository. A differential/incremental commit must stop.
@@ -115,7 +120,7 @@ def main():
                 page.evaluate("""()=>{window.bulkProgress=[];const status=document.querySelector('.note-backup-status');const observer=new MutationObserver(()=>window.bulkProgress.push(status.textContent));observer.observe(status,{childList:true,characterData:true,subtree:true});window.stopBulkProgress=()=>observer.disconnect()}""")
                 d.get_by_role('button',name='確認提交').click()
                 expect(d.locator('.note-backup-status')).to_contain_text(expected,timeout=30000)
-                counts=page.evaluate("()=>{window.stopBulkProgress();return window.bulkProgress.filter(x=>x.startsWith('處理中...(')).map(x=>x.match(/\\((\\d+)\\/(\\d+)\\)/).slice(1).map(Number))}")
+                counts=page.evaluate("()=>{window.stopBulkProgress();return window.bulkProgress.filter(x=>x.startsWith('處理中...(')&&!x.includes('—')).map(x=>x.match(/\\((\\d+)\\/(\\d+)\\)/).slice(1).map(Number))}")
                 assert counts and counts[0][0]==0 and counts[-1][1]==0,counts
                 assert counts==[[i,counts[0][1]-i] for i in range(counts[0][1]+1)],counts
                 d.get_by_role('button',name='關閉',exact=True).click()
@@ -379,7 +384,7 @@ def main():
             bigdialog.get_by_role('button',name='確認提交').click()
             expect(bigdialog.locator('.note-backup-status')).to_contain_text('已提交並驗證備份',timeout=120000)
             progress=bigpage.evaluate('window.backupProgress')
-            assert [x for x in progress if x.startswith('處理中...(')]==['處理中...(0/3)','處理中...(1/2)','處理中...(2/1)','處理中...(3/0)'],progress
+            assert [x for x in progress if x.startswith('處理中...(') and '—' not in x]==['處理中...(0/3)','處理中...(1/2)','處理中...(2/1)','處理中...(3/0)'],progress
             verified=bigpage.evaluate("""async id=>{
              const F=await import('/assets/mind-map-note/backup-format.mjs'),dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),file=await (await dir.getFileHandle('cluster-note-'+id+'.cluster-notes')).getFile();
              const {heads}=await F.decodeRepositoryBlob(file),r=heads.get(id).records;

@@ -119,8 +119,13 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
  async function submitOne(mount,note,mode,{bulk=false,prior=null,onProgress=()=>{}}={}){
    if(!mount.enabled)throw fault('BACKUP_NOT_MOUNTED');
    const name=filename(note),cap=await access(mount.id,'W',true,prior,name);await access(mount.id,'R',true,cap,name);
-   let handle=await findFile(cap,note);const original=handle?await readFile(handle,note):await decodeRepositoryBlob(new Blob());
-   const base=baseline(mount.id,note),chats=await getChats(),snapshot=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>collectNote(db,actor,note,chats,guard,onProgress));
+   let handle=await findFile(cap,note),original;
+   const base=baseline(mount.id,note),chats=await getChats(),snapshot=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>collectNote(db,actor,note,chats,guard,onProgress,async()=>{
+    // Inventory first: show 0/N even during a lengthy baseline verification.
+    // The verified baseline and subsequent CAS checks still precede any write.
+    await access(mount.id,'R',true,cap,name);
+    original=handle?await readFile(handle,note):await decodeRepositoryBlob(new Blob());
+   }));
    const existing=original.heads.get(note);
    // A new local note needs a full baseline even in a whole-repository delta.
    // Missing or externally changed previously synchronized files are conflicts.
