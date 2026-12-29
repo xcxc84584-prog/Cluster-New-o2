@@ -34,11 +34,12 @@ function setMarkup(node, html) {
   lastMarkup.set(node, html);
   return true;
 }
-export function updateComposer({ attachments, busy, toolsOpen, enterSend, t, L }) {
+export function updateComposer({ attachments, busy, toolsOpen, enterSend, workMode=false, toolMenu='main', chatView='chat', t, L }) {
   const draft = $('#draft');
   const stop = busy && !draft.value.trim() && !attachments.length;
   const chips = $('#chips');
-  setMarkup(chips, attachments.map((x, i) => '<button data-act="drop:' + i + '" title="' + esc(x) + '" aria-label="' + esc(t('removeAttachment') + ': ' + x) + '"><span class="chip-name">' + esc(x) + '</span>' + icon('close') + '</button>').join(''));
+  $('.composer').hidden = chatView!=='chat';
+  setMarkup(chips, attachments.map((f, i) => {const x=typeof f==='string'?f:f.name;return '<button data-act="drop:' + i + '" title="' + esc(x) + '" aria-label="' + esc(t('removeAttachment') + ': ' + x) + '"><span class="chip-name">' + esc(x) + '</span>' + icon('close') + '</button>'}).join(''));
   chips.hidden = !attachments.length;
   $('.composer').classList.toggle('busy', busy);
   $('.composer').classList.toggle('open', toolsOpen);
@@ -59,14 +60,20 @@ export function updateComposer({ attachments, busy, toolsOpen, enterSend, t, L }
   tools.inert = !toolsOpen;
   tools.setAttribute('aria-hidden', String(!toolsOpen));
   tools.classList.toggle('open', toolsOpen);
-  const options = [['clip', t('attach'), 'file'], ['◫', L(2), 'reference'],
-    [enterSend ? 'arrow-right' : 'enter', L(enterSend ? 4 : 3), 'enter']];
+  const options = toolMenu==='chat'
+    ? [['back',t('toolBack'),'chatBack'],['◫',L(2),'chatView:chat',chatView==='chat'],
+       ['image',t('imageLibrary'),'chatView:images',chatView==='images'],['document',t('documentLibrary'),'chatView:documents',chatView==='documents'],
+       ['bookmark',t('favoritesLibrary'),'chatView:favorites',chatView==='favorites']]
+    : [['clip',t('attach'),'file'],['◫',L(2),'chatMenu'],['link',t('referenceChat'),'reference'],
+       [workMode?'work':'general',t(workMode?'workMode':'generalMode'),'workMode',workMode],
+       [enterSend?'arrow-right':'enter',L(enterSend?4:3),'enter',enterSend]];
+  tools.style.setProperty('--tool-count', String(options.length));
   // Replace only if labels or mode change. No control nodes are replaced on keystrokes.
   const active = document.activeElement;
   const focusedAction = tools.contains?.(active) ? active?.dataset?.act : null;
-  const changed = setMarkup(tools, options.map(([i, v, k]) =>
+  const changed = setMarkup(tools, options.map(([i, v, k, flag]) =>
     '<button data-act="' + k + '" title="' + esc(v) + '" aria-label="' + esc(v) + '"' +
-    (k === 'enter' ? ' aria-pressed="' + enterSend + '"' : '') + '>' +
+    (flag!==undefined ? ' aria-pressed="' + flag + '"' : '') + '>' +
     icon(i) + '<span>' + esc(v) + '</span></button>').join(''));
   if (changed && focusedAction && toolsOpen) {
     [...tools.querySelectorAll('button')].find(b => b.dataset.act === focusedAction)?.focus({preventScroll:true});

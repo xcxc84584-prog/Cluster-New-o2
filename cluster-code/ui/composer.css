@@ -43,9 +43,9 @@
 .composer .square[data-act=tools] .icon svg { transition:transform var(--motion-normal) var(--motion-ease); }
 .composer .square[data-act=tools][aria-expanded=true] .icon svg { transform:rotate(45deg); }
 
-/* Compact, balanced three-column version of Cluster Chat's tool strip. */
+/* Compact, balanced version of Cluster Chat's tool strip. */
 #tools {
-  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:stretch;
+  display:grid; grid-template-columns:repeat(var(--tool-count,5),minmax(0,1fr)); align-items:stretch;
   width:100%; min-height:0; max-height:0; overflow:hidden; margin:0; padding:0 2px; gap:2px;
   border:0; border-radius:10px; background:var(--raised);
   opacity:0; transform:translateY(-3px);
@@ -100,3 +100,5 @@
 @media(prefers-reduced-motion:reduce) {
   .composer .square[data-act=tools][aria-expanded=true] .icon svg { transform:rotate(45deg); }
 }
+
+.composer[hidden]{display:none!important}
