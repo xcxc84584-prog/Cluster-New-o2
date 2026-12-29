@@ -237,7 +237,6 @@ body.toolbar-collapsed #toolbarHost {height:0}
 
 #toolbarToggle {touch-action:manipulation}
 .dialog .switch button {overflow-wrap:anywhere}
-#chips button {max-width:80%;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 #results {max-height:55dvh;overflow:auto}
 .dialog .bindtypes button {min-width:0}
 

@@ -19,6 +19,7 @@ test('self-contained UI with no network transport',()=>{
   assert.equal(locales.length,6);
   for(const lang of locales) {
     assert.ok(translations(lang).label(34));
+    assert.notEqual(translations(lang).t('removeAttachment'),'removeAttachment');
     assert.notEqual(translations(lang).t('historyManage'),'historyManage');
     assert.match(translations(lang).t('historyDeleteText'),/\{n\}/);
   }
@@ -43,6 +44,8 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
     selector==='button'||dataset.act?{dataset}:null}}));
   await import('./ui/app.mjs');
   assert.match(get('#workspace').innerHTML,/Main Agent/);
+  assert.match(get('#workspace').innerHTML,/agentavatar[\s\S]*M11 2/);
+  assert.equal(get('[data-act=submit]').disabled,true);
   get('#toolbarToggle').onclick();assert.ok(get('#toolbarClip').inert&&get('#sidebar').inert);
   get('#toolbarToggle').onclick();assert.ok(!get('#sidebar').inert);
   click({work:'editor'});assert.equal(get('#workspace').innerHTML,'');
@@ -51,10 +54,13 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'tools'});assert.equal(get('#tools').inert,false);
   const previous=get('#tools').innerHTML;get('#draft').value='typing';get('#draft').oninput();
   assert.equal(get('#tools').innerHTML,previous);
+  assert.equal(get('[data-act=submit]').disabled,false);
+  assert.ok(get('[data-act=submit]').classList.contains('ready'));
   click({act:'enter'});assert.match(get('#tools').innerHTML,/aria-pressed="true"/);
   click({act:'tools'});assert.ok(get('#tools').inert);
   click({act:'fresh'});get('#draft').value='test <hello>';click({act:'submit'});
   assert.match(get('#sideBody').innerHTML,/test &lt;hello&gt;/);
+  assert.ok(get('[data-act=submit]').classList.contains('stopping'));
   click({act:'submit'});click({act:'past'});assert.match(get('#results').innerHTML,/test &lt;hello&gt;/);
   // A running demo room can be removed through the history selection flow.
   click({act:'fresh'});get('#draft').value='pending history';click({act:'submit'});

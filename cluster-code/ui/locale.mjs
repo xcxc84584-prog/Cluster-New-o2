@@ -33,11 +33,15 @@ const historyWords = {
   es: ['Gestionar chats', 'Eliminar', 'Cancelar selección', 'Seleccionar todo', 'Deseleccionar todo', '{n} seleccionados', 'Confirmar eliminación', '¿Eliminar {n} chats? No se puede deshacer.', 'Chats eliminados', 'Toca para abrir · Mantén pulsado para gestionar'],
   hi: ['चैट प्रबंधन', 'हटाएँ', 'चयन रद्द करें', 'सभी चुनें', 'सभी का चयन हटाएँ', '{n} चयनित', 'हटाने की पुष्टि', '{n} चैट हटाएँ? यह वापस नहीं लिया जा सकता।', 'चैट हटाई गईं', 'खोलने के लिए टैप करें · प्रबंधन के लिए दबाए रखें']
 };
+const removeAttachment = {
+  'zh-TW':'移除附件', en:'Remove attachment', fr:'Retirer la pièce jointe',
+  ja:'添付を削除', es:'Quitar adjunto', hi:'अटैचमेंट हटाएँ'
+};
 const historyKeys = ['historyManage','historyDelete','historyCancelSelection','historySelectAll','historyDeselectAll','historyCount','historyConfirm','historyDeleteText','historyDeleted','historyHint'];
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);
   return {
-    t: key => langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
+    t: key => (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
     label: i => lex[index < 0 ? 1 : index][i],
     binding: i => (bwords[locale] || bwords.en)[i],
     layout: i => (layoutLabels[locale] || layoutLabels.en)[i]

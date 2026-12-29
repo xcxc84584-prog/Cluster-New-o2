@@ -1,45 +1,53 @@
-/* Chat input and its expandable row. The closed row occupies no vertical space. */
+/* Cluster Chat-style card: attachments and input share one outline; the
+   expandable tools follow the card in flow, never covering the messages. */
 .composerwrap {
   position:relative; flex:0 0 auto; padding:6px 12px max(8px,env(safe-area-inset-bottom));
-  background:transparent; z-index:2;
+  background:transparent; z-index:2; min-width:0;
 }
-.composer-dock { position:relative; max-width:840px; margin:auto; }
+.composer-dock { position:relative; max-width:840px; margin:auto; min-width:0; }
 .composer {
-  --composer-control:42px;
-  position:relative; overflow:hidden; max-width:none; min-height:56px;
-  border:1px solid var(--line); border-radius:23px; padding:6px; gap:8px;
-  display:flex; align-items:flex-end; background:var(--bg);
+  --composer-control:44px;
+  position:relative; overflow:hidden; min-width:0;
+  border:1px solid var(--line); border-radius:22px;
+  display:flex; flex-direction:column; background:var(--panel);
   transition:border-color var(--motion-fast) ease,box-shadow var(--motion-normal) var(--motion-ease);
+}
+.compose-row {
+  display:grid; grid-template-columns:var(--composer-control) minmax(0,1fr) var(--composer-control);
+  align-items:end; gap:6px; padding:6px; min-width:0;
 }
 .composer:focus-within,.composer.open {
   border-color:var(--accent);
-  box-shadow:0 0 0 3px rgba(var(--accent-rgb),.14);
+  box-shadow:0 0 0 3px rgba(var(--accent-rgb),.09);
 }
 .composer textarea {
-  display:block; flex:1; width:100%; min-width:0; min-height:var(--composer-control);
-  max-height:min(30dvh,156px); height:var(--composer-control);
+  display:block; width:100%; min-width:0; min-height:var(--composer-control);
+  max-height:min(28dvh,180px); height:var(--composer-control);
   border:0; outline:none; resize:none; background:transparent;
-  line-height:20px; font-size:16px; padding:11px 6px;
+  line-height:20px; font-size:16px; padding:calc((var(--composer-control) - 20px) / 2) 8px;
   overflow-y:auto; scrollbar-width:thin; margin:0;
 }
 .composer textarea:focus-visible { outline:none; }
 .composer textarea::placeholder { color:var(--muted); opacity:1; }
 .composer .square {
-  display:grid; place-items:center; flex:none;
+  display:grid; place-items:center;
   width:var(--composer-control); height:var(--composer-control);
   border-radius:15px; border:1px solid var(--line); background:var(--raised);
   color:var(--text);
 }
-.composer .square .icon,.composer .square svg { width:22px; height:22px; }
-.composer .square:focus-visible { outline-offset:-2px; }
+.composer .square .icon,.composer .square svg { width:23px; height:23px; }
+.composer .square:focus-visible { outline-offset:-3px; }
+.composer .square.ready { background:var(--pressed); border-color:var(--accent); }
+.composer .square.live-inject { background:var(--accent); color:var(--bg); border-color:var(--accent); }
+.composer .square.stopping { background:var(--raised); border-color:var(--accent); }
 .composer .square[data-act=tools] .icon svg { transition:transform var(--motion-normal) var(--motion-ease); }
 .composer .square[data-act=tools][aria-expanded=true] .icon svg { transform:rotate(45deg); }
 
-/* Full-width, icon-over-label tool card follows the input in normal flow. */
+/* Compact, balanced three-column version of Cluster Chat's tool strip. */
 #tools {
-  display:flex; align-items:stretch; width:100%; max-width:none; min-height:0;
-  max-height:0; overflow:hidden; margin:0; padding:0 3px; gap:2px;
-  border:0; border-radius:12px; background:var(--raised);
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); align-items:stretch;
+  width:100%; min-height:0; max-height:0; overflow:hidden; margin:0; padding:0 2px; gap:2px;
+  border:0; border-radius:10px; background:var(--raised);
   opacity:0; transform:translateY(-3px);
   visibility:hidden; pointer-events:none;
   transition:max-height var(--motion-normal) var(--motion-ease),
@@ -49,39 +57,45 @@
     visibility 0s var(--motion-normal);
 }
 #tools.open {
-  max-height:42px; margin-top:4px; padding:1px 3px; opacity:1;
+  max-height:40px; margin-top:4px; padding:1px 2px; opacity:1;
   transform:translateY(0); visibility:visible; pointer-events:auto; transition-delay:0s;
 }
 #tools button {
-  flex:1 1 0; min-width:0; height:36px; padding:1px 4px; gap:1px;
+  min-width:0; height:38px; padding:1px 4px; gap:2px;
   display:flex; flex-direction:column; align-items:center; justify-content:center;
-  border-radius:9px; font-size:11px; line-height:1.2; white-space:nowrap;
+  border-radius:8px; font-size:clamp(10px,2.65vw,12px); line-height:14px; white-space:nowrap;
 }
-#tools button .icon,#tools button svg { width:18px; height:18px; flex:none; color:var(--text); }
+#tools button .icon,#tools button svg { width:19px; height:19px; flex:none; color:inherit; }
 #tools button span:not(.icon) { max-width:100%; min-width:0; overflow:hidden; text-overflow:ellipsis; }
 #tools button[aria-pressed=true] { background:var(--pressed); color:var(--text); }
-#chips { display:flex; max-width:none; width:100%; padding:2px 0 3px; margin:0; gap:4px; overflow-x:auto; scrollbar-width:thin; }
-#chips:empty { display:none; }
-#chips button { max-width:76%; padding:4px 8px; border-radius:7px; font-size:11px; }
+#chips {
+  display:flex; min-width:0; width:100%; padding:8px 10px 2px;
+  margin:0; gap:5px; overflow-x:auto; scrollbar-width:thin;
+}
+#chips:empty,#chips[hidden] { display:none; }
+#chips button {
+  display:flex; align-items:center; gap:5px; flex:0 0 auto;
+  max-width:min(80%,200px); padding:4px 6px; border-radius:7px;
+  background:var(--raised); font-size:12px; min-width:0;
+}
+#chips .chip-name { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#chips button .icon,#chips button svg { width:15px; height:15px; }
 .star .composer:focus-within,.star .composer.open {
-  border-color:var(--accent); box-shadow:0 0 0 3px rgba(var(--accent-rgb),.14),0 0 20px var(--glow);
+  border-color:var(--accent); box-shadow:0 0 0 3px rgba(var(--accent-rgb),.09),0 0 20px var(--glow);
 }
 .star #tools { background:linear-gradient(220deg,var(--inset-hi),var(--inset-lo)); }
 @media(max-width:899px) {
   .composerwrap { padding:5px 10px max(8px,env(safe-area-inset-bottom)); }
-  .composer { --composer-control:46px; min-height:60px; border-radius:24px; gap:8px; }
+  .composer { --composer-control:46px; }
   .composer .square { border-radius:16px; }
-  .composer textarea { padding-block:13px; }
-  #tools button { font-size:11px; }
 }
 @media(max-width:360px) {
   .composerwrap { padding-inline:8px; }
-  .composer { --composer-control:42px; min-height:56px; gap:6px; }
-  .composer textarea { padding-block:11px; }
-  #tools button { font-size:11px; }
+  .composer { --composer-control:42px; }
 }
 @media(hover:hover) {
   .composer .square:not(:disabled):hover { background:var(--hover); border-color:var(--accent); }
+  .composer .square.live-inject:not(:disabled):hover { background:var(--accent); }
 }
 @media(prefers-reduced-motion:reduce) {
   .composer .square[data-act=tools][aria-expanded=true] .icon svg { transform:rotate(45deg); }
