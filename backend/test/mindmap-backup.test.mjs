@@ -50,3 +50,37 @@ test('single-note ZIP is the existing portable repository; reject path, compress
  await assert.rejects(readNoteZip(validCrcInvalidHash),{code:'BACKUP_INTEGRITY'});
  const signal=new AbortController();signal.abort();await assert.rejects(buildNoteZip(id,{records},()=>signal.signal.throwIfAborted()),{name:'AbortError'});
 });
+
+test('streamed v1 repository preserves canonical hashes and handles >64 MiB without a whole-document string',async()=>{
+ const {createHash}=await import('node:crypto');
+ const {hash,canonical,repositoryChunks,decodeRepositoryBlob,digestBlob}=await import('../../modules/mind-map-note/backup-format.mjs');
+ // Five legal 16 MiB attachments exceed both the 64 MiB backup and old 100 MiB ZIP ceilings.
+ const data=Buffer.alloc(16*1024*1024,137).toString('base64');
+ const records=snapshot('🌟雪"\\\n'+ 'a'.repeat(65530)+'🌠',Object.fromEntries(Array.from({length:5},(_,i)=>['file:n'+i+':single',data])));
+ const full=await commitEntry(emptyRepository(),id,records,'full',null);
+ assert.equal(full.hash,createHash('sha256').update(canonical(records)).digest('hex'));
+ const parts=[];for await(const bytes of repositoryChunks(full.repo)){assert.ok(bytes.length<=256*1024);parts.push(new Blob([bytes]))}
+ const blob=new Blob(parts);
+ assert.ok(blob.size>64*1024*1024);
+ const parsed=await decodeRepositoryBlob(blob);
+ assert.equal(parsed.heads.get(id).hash,full.hash);assert.equal(parsed.heads.get(id).records['file:n3:single'],data);
+ assert.equal(parsed.byteHash,await digestBlob(blob));
+ const delta=await commitEntry(parsed.repo,id,{...records,meta:{...records.meta,name:'changed'}},'incremental',full.hash);
+ assert.deepEqual(Object.keys(delta.repo.notes[0].deltas[0].put),['meta']);
+ const {buildNoteZip,readNoteZip}=await import('../../modules/mind-map-note/backup-zip.mjs');
+ const zip=await buildNoteZip(id,{records});assert.ok(zip.size>100*1024*1024);
+ assert.equal((await readNoteZip(zip)).head.hash,full.hash);
+ const signal=new AbortController();let steps=0;
+ await assert.rejects(decodeRepositoryBlob(blob,()=>{if(++steps===4)signal.abort();signal.signal.throwIfAborted()}),{name:'AbortError'});
+ assert.equal(await hash({nested:'a'.repeat(65535)+'🌟\\\n'}),createHash('sha256').update(canonical({nested:'a'.repeat(65535)+'🌟\\\n'})).digest('hex'));
+});
+test('stream parser rejects duplicate keys, truncated escape, invalid UTF-8 and corrupt legacy hashes',async()=>{
+ const {decodeRepositoryBlob}=await import('../../modules/mind-map-note/backup-format.mjs');
+ for(const raw of ['{"format":1,"format":2}','{"x":"bad\\','[1,]','{"x":01}',new Uint8Array([123,255,125])]){
+  await assert.rejects(decodeRepositoryBlob(new Blob([raw])),{code:'BACKUP_INVALID'});
+ }
+ const full=await commitEntry(emptyRepository(),id,snapshot('a'.repeat(262100)+'🌟\\\"\n'),'full',null);
+ const raw=encodeRepository(full.repo);
+ assert.deepEqual((await decodeRepositoryBlob(new Blob([raw]))).repo,JSON.parse(raw));
+ await assert.rejects(decodeRepositoryBlob(new Blob([raw.replace(full.hash,'0'.repeat(64))])),{code:'BACKUP_INTEGRITY'});
+});

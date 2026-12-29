@@ -34,14 +34,14 @@ function header(type, name, crc, size, offset) {
  return result;
 }
 
-function writer() {
+function writer(maxBytes=MAX_BYTES) {
  const local = [], central = [];
  let offset = 0, directoryBytes = 0;
  return {
   async add(name, size, chunks) {
    const path = encoder.encode(name);
    if (central.length >= MAX_ENTRIES || path.length > 65535 ||
-     offset + directoryBytes + 76 + path.length * 2 + size + 22 > MAX_BYTES) throw limited();
+     offset + directoryBytes + 76 + path.length * 2 + size + 22 > maxBytes) throw limited();
    let crc = 0xffffffff, received = 0;
    const parts = [];
    for await (const bytes of chunks) {
@@ -177,9 +177,9 @@ export function nativeFileNames(names) {
 }
 
 // A plain native-files ZIP for independent MindMap groups, not a Chat import archive.
-export async function buildNativeFilesZip(files,readChunks){
+export async function buildNativeFilesZip(files,readChunks,{maxBytes=MAX_BYTES}={}){
  if(!Array.isArray(files)||!files.length)throw corrupt();
- const zip=writer(),names=nativeFileNames(files.map(f=>f.name));
+ const zip=writer(Math.min(maxBytes,0xfffffffe)),names=nativeFileNames(files.map(f=>f.name));
  for(const [i,file] of files.entries())await zip.add(names[i],file.size,await readChunks(file));
  return zip.finish();
 }
