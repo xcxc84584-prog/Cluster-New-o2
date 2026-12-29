@@ -5,6 +5,7 @@ import { createAppearance } from './theme.mjs';
 import { createBindings } from './bindings.mjs';
 import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
+import { agentHeading, createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 const store = {
   get(k, d) {
     try {
@@ -257,13 +258,14 @@ let enterSend = store.get('enter4', false),
 // UI fixtures and drafts live only for this page session.
 const jobs = new Map();
 const current = () => agents.find(a => a.id === agentId);
+let roomSequence = 0;
 function newRoom() {
   remember();
-  let a = agents.find(a => a.id.startsWith('room') && !history[a.id]?.length && !drafts[a.id] && !attachments[a.id]?.length);
+  let a = agents.find(a => a.id.startsWith('room') && !history[a.id]?.length && !drafts[a.id] && !attachments[a.id]?.length && !a.manualName);
   if (!a) {
     a = {
-      id: 'room' + Date.now(),
-      name: L(1),
+      id: 'room' + (++roomSequence),
+      name: defaultAgentName(),
       parent: null,
       status: 'idle',
       model: current().model
@@ -276,7 +278,7 @@ function newRoom() {
 }
 function historyRooms(ref) {
   return agents.filter(a => (!a.parent || history[a.id]?.length) &&
-    (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length) &&
+    (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length || a.manualName) &&
     (!clearedHistory.has(a.id) || history[a.id]?.length))
     .sort((a, b) => (b.at || 0) - (a.at || 0));
 }
@@ -305,14 +307,18 @@ function deleteHistory(ids) {
 }
 const roomHistory = createHistoryUI({ rooms:historyRooms, L, t, dot:nodeDot, remove:deleteHistory });
 const roomList = ref => roomHistory.open(ref);
+createAgentNameUI({t,getAgent:id=>work==='chat'&&agentId===id?current():null,rename:(id,name)=>{
+  const a=agents.find(item=>item.id===id);if(!a)return;
+  remember();a.name=name;a.manualName=true;render();
+}});
 function chat() {
   const a = current(),
     id = a.id,
     isNew = id.startsWith('room'),
     pending = ['waiting', 'error'].includes(a.status);
   const msgs = (history[id] || []).map(m => typeof m === 'string' ? '<div class="msg user">' + esc(m) + '</div>' : '<div class="msg assistant">' + L(25) + ' · ' + L(m.stopped ? 22 : 21) + '</div>').join('');
-  const sample = isNew || clearedHistory.has(id) ? '' : '<div class="tasktop"><span class="agentavatar">' + icon(a.parent ? 'subagent' : 'agent') + '</span>' + '<strong>' + esc(a.name) + '</strong>' + nodeDot(a) + '<span class="badge">' + t('sim') + '</span></div>' + (a.id === 'main' ? '<div class="msg user">' + t('userTask') + '</div>' : '') + '<div class="msg assistant">' + t(pending ? a.status === 'waiting' ? 'waitMsg' : 'errorMsg' : a.parent ? 'runMsg' : 'mainMsg') + '</div>' + (pending ? UI.choice(t(a.status === 'waiting' ? 'authorize' : 'retry'), 'resolve') : '');
-  $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">' + sample + msgs + '</div></div>' + composerMarkup({ t, L }) + '</div>';
+  const sample = isNew || clearedHistory.has(id) ? '' : (a.id === 'main' ? '<div class="msg user">' + t('userTask') + '</div>' : '') + '<div class="msg assistant">' + t(pending ? a.status === 'waiting' ? 'waitMsg' : 'errorMsg' : a.parent ? 'runMsg' : 'mainMsg') + '</div>' + (pending ? UI.choice(t(a.status === 'waiting' ? 'authorize' : 'retry'), 'resolve') : '');
+  $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">' + agentHeading(a,t,nodeDot) + sample + msgs + '</div></div>' + composerMarkup({ t, L }) + '</div>';
   const input = $('#draft');
   input.value = drafts[id] || '';
   input.oninput = () => {
@@ -363,7 +369,7 @@ function post() {
     if (jobs.has(id)) finish(a, true);
     return;
   }
-  if (id.startsWith('room') && !history[id]?.length) a.name = Array.from(v).slice(0, 42).join('');
+  if (id.startsWith('room') && !history[id]?.length && !a.manualName) a.name = defaultAgentName(v);
   (history[id] ??= []).push(v);
   a.at = Date.now();
   a.status = 'running';

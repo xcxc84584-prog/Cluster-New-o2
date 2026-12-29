@@ -37,11 +37,16 @@ const removeAttachment = {
   'zh-TW':'移除附件', en:'Remove attachment', fr:'Retirer la pièce jointe',
   ja:'添付を削除', es:'Quitar adjunto', hi:'अटैचमेंट हटाएँ'
 };
+const agentNameWords = {
+  'zh-TW':['重新命名 Agent','Agent 名稱'], en:['Rename Agent','Agent name'],
+  fr:['Renommer l’agent','Nom de l’agent'], ja:['エージェント名を変更','エージェント名'],
+  es:['Renombrar agente','Nombre del agente'], hi:['एजेंट का नाम बदलें','एजेंट का नाम']
+};
 const historyKeys = ['historyManage','historyDelete','historyCancelSelection','historySelectAll','historyDeselectAll','historyCount','historyConfirm','historyDeleteText','historyDeleted','historyHint'];
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);
   return {
-    t: key => (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
+    t: key => (['renameAgent','agentName'].includes(key) ? (agentNameWords[locale] || agentNameWords.en)[key==='renameAgent'?0:1] : null) || (key === 'removeAttachment' ? removeAttachment[locale] || removeAttachment.en : null) || langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
     label: i => lex[index < 0 ? 1 : index][i],
     binding: i => (bwords[locale] || bwords.en)[i],
     layout: i => (layoutLabels[locale] || layoutLabels.en)[i]
