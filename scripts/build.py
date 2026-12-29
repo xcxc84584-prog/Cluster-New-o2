@@ -197,14 +197,12 @@ def build(*, pages_only=False, worker_only=False):
         shutil.copyfile(ROOT/"ui"/"favicon.svg",out/"assets"/"favicon.svg")
         if pages:
             (out/".nojekyll").touch()
-            # Publish Cluster Code as an independent static entry; no Worker or shared UI assets.
-            code = ROOT / "cluster-code"
+            # Cluster Code now has its own repository and Pages pipeline.
+            # Preserve the previous public URL without retaining duplicate UI assets.
             code_out = out / "cluster-code"
-            (code_out / "ui").mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(code / "index.html", code_out / "index.html")
-            for asset in sorted((code / "ui").iterdir()):
-                if asset.is_file() and asset.suffix in {".css", ".mjs"}:
-                    shutil.copyfile(asset, code_out / "ui" / asset.name)
+            shutil.rmtree(code_out, ignore_errors=True)
+            code_out.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / "ui" / "cluster-code-redirect.html", code_out / "index.html")
         else:
             version = app_version()
             workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version)).replace("{{TOOLBAR_COLLAPSE_MS}}",str(toolbar_collapse_ms()))
