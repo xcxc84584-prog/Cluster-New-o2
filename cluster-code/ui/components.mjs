@@ -34,13 +34,14 @@ Object.entries({
   enter: 'M20 5v10H4m5-5-5 5 5 5',
   shield: 'M12 2 3 6q0 12 9 16 9-4 9-16z M8 12l3 3 5-6',
   exit: 'M10 3H3v18h7m-2-9h13m-5-5 5 5-5 5',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6',
   reset: 'M3 3v7h7 M3 10a9 9 0 1 1 1 7'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
 let modalOrigin = null;
 const UI = {
   btn: (i, label, action, cls = 'iconbtn') => '<button class="' + cls + '" data-act="' + action + '" aria-label="' + esc(label) + '" title="' + esc(label) + '">' + icon(i) + '</button>',
   choice: (v, k, on = false) => '<button class="choice" data-act="' + k + '" aria-pressed="' + on + '">' + esc(v) + '</button>',
-  title: (v, more = '') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', '×', 'close') + '</div>',
+  title: (v, more = '', closeAction = 'close') => '<div class="row"><strong class="grow">' + v + '</strong>' + more + UI.btn('close', '×', closeAction) + '</div>',
   modal(html, menu = false) {
     const overlay = $('#overlay'), dialog = $('#settingsDialog'), active = document.activeElement;
     const replacing = overlay.classList.contains('show');

@@ -58,7 +58,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .switch > button.active { background:transparent !important; box-shadow:none; color:var(--text); }
 .switch > button:active { transform:scale(.96); }
 .switch > button:focus-visible { outline-offset:-2px; }
-.sidetabs button.active,.node.active { box-shadow: inset 2px 0 var(--accent); }
 .node,.sidetabs button,.branch { border-radius:7px; }
 .dot.running { animation:status-breathe 3.4s ease-in-out infinite; }
 @keyframes status-breathe { 0%,100% {box-shadow:0 0 4px #55cf9240} 50% {box-shadow:0 0 9px #55cf9280} }

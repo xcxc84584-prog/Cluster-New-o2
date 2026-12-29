@@ -9,7 +9,7 @@ from serve import Handler
 
 def verify(browser, width, height, dpr):
     context = browser.new_context(viewport={"width": width, "height": height},
-                                  device_scale_factor=dpr, reduced_motion="reduce")
+                                  device_scale_factor=dpr, reduced_motion="reduce", has_touch=width < 900)
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
@@ -26,14 +26,14 @@ def verify(browser, width, height, dpr):
     assert tools.is_visible()
     assert tools.locator("button").count() == 3
     expanded_height = footer.bounding_box()["height"]
-    assert 45 <= expanded_height - initial <= 60
+    assert 36 <= expanded_height - initial <= 44
     assert abs(messages.bounding_box()["height"] - message_height + expanded_height - initial) <= 1
     box = tools.bounding_box()
     composer_box = page.locator(".composer").bounding_box()
     assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
     assert abs(box["x"] - composer_box["x"]) <= 1
     assert abs(box["width"] - composer_box["width"]) <= 1
-    assert 4 <= box["y"] - composer_box["y"] - composer_box["height"] <= 8
+    assert 4 <= box["y"] - composer_box["y"] - composer_box["height"] <= 5
     assert tools.locator("button").first.evaluate("el => getComputedStyle(el).flexDirection") == "column"
     page.locator('[data-act="enter"]').click()
     assert page.locator('[data-act="enter"]').get_attribute("aria-pressed") == "true"
@@ -59,10 +59,50 @@ def verify(browser, width, height, dpr):
     page.locator("#sheetHead").click()
     assert page.locator("#sheetHead").get_attribute("aria-expanded") == "true"
     assert page.locator("#agentTree").bounding_box()["height"] > 0
+    agent = page.locator('#agentTree .node.active')
+    assert agent.evaluate("el => getComputedStyle(el).boxShadow") == "none"
+    assert agent.evaluate("el => getComputedStyle(el).backgroundColor") != "rgba(0, 0, 0, 0)"
     page.locator("#sheetHead").click()
     assert page.locator("#agentTree").evaluate("el => el.inert")
     if width < 900:
         page.locator("#sideToggle").click()
+
+    # Short tap opens; hold opens history management without click-through.
+    page.locator('[data-act="fresh"]').click()
+    page.locator('#draft').fill("History test room")
+    page.locator('[data-act="submit"]').click()
+    page.locator('[data-act="past"]').click()
+    row = page.locator('#results [data-history-room]').filter(has_text="History test room")
+    row.click()
+    assert page.locator('#overlay').evaluate("el => el.inert")
+    page.locator('[data-act="past"]').click()
+    if width < 900:
+        box = row.bounding_box()
+        touch = {"x": box["x"] + box["width"] / 2, "y": box["y"] + box["height"] / 2}
+        cdp = context.new_cdp_session(page)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [touch]})
+        page.wait_for_timeout(650)
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        cdp.detach()
+    else:
+        row.click(delay=650)
+    assert page.locator('[data-act="historyBegin"]').is_visible()
+    page.locator('[data-act="historyBegin"]').click()
+    assert page.locator('#results [aria-pressed="true"]').count() == 1
+    page.locator('#historyAll').click()
+    assert page.locator('#results [aria-pressed="true"]').count() == 2
+    page.locator('#historyAll').click()
+    assert page.locator('#historyCommit').is_disabled()
+    page.locator('#results button').filter(has_text="History test room").click()
+    page.locator('#historyCommit').click()
+    page.locator('[data-act="historyBack"].choice').click()
+    assert page.locator('#results [aria-pressed="true"]').count() == 1
+    page.locator('#historyCommit').click()
+    page.locator('[data-act="historyDelete"]').click()
+    assert page.locator('#results').get_by_text("History test room").count() == 0
+    assert page.locator('#results').get_by_text("Main Agent").count() == 1
+    assert page.locator('#sideBody').get_by_text("History test room").count() == 0
+    page.locator('[data-act="close"]').click()
 
     # Turn on the selectable style and ensure the raster backing uses the device DPR.
     page.locator("#settings").click()
