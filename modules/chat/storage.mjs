@@ -943,24 +943,30 @@ export async function openChatStore(actor) {
    },
    // Owner-initiated note backup: verify scope and page metadata before
    // hydrating attachments; no aggregate byte ceiling or credential access.
-   async mapRoomBackup(id,scope,guard=()=>{}){
+   async prepareMapRoomBackup(id,scope,guard=()=>{}){
     if(closed||!validMapScope(scope))throw fault('CHAT_SCOPE_MISMATCH');
     guard();
     const header=await readHeader(id);
     if(!header?._paged||!isMindMapRoom(header)||header._mindMap.note!==scope.note||header._mindMap.node!==scope.node)throw fault('CHAT_SCOPE_MISMATCH');
-    let count=0;const batches=[];
-    const validate=files=>{for(const f of files||[])if(!Number.isSafeInteger(f.size)||f.size<0)throw fault('CHAT_ATTACHMENT_MISSING')};
+    let count=0,fileCount=0;const batches=[];
+    const validate=files=>{for(const f of files||[]){if(!Number.isSafeInteger(f.size)||f.size<0)throw fault('CHAT_ATTACHMENT_MISSING');fileCount++}};
     validate(header.pending);validate(header.favoriteFiles);
     for await(const batch of iterate(id)){
      guard();for(const m of batch){count++;validate(m.files);if(count>NOTE_BACKUP_POLICY.messages)throw fault('BACKUP_LIMIT')}
      batches.push(batch);
     }
-    const full=async files=>{const result=[];for(const f of files||[]){guard();result.push(await file(id,f))}return result};
-    const messages=[];for(const batch of batches.reverse())for(const m of batch){guard();messages.push({...m,files:await full(m.files)})}
+    const expected=revision(header);
+    const verify=async()=>{guard();if(closed||revision(await readHeader(id))!==expected)throw fault('VERSION_CONFLICT')};
+    await verify();
+    return {revision:expected,fileCount,async read(convert){
+    await verify();
+    const full=async files=>{const result=[];for(const f of files||[]){guard();const body=await file(id,f);guard();result.push(convert(body))}return result};
+    const messages=[];for(const batch of batches.slice().reverse())for(const m of batch){guard();messages.push({...m,files:await full(m.files)})}
     const pending=await full(header.pending),favoriteFiles=await full(header.favoriteFiles);
-    guard();if(closed||revision(await readHeader(id))!==revision(header))throw fault('VERSION_CONFLICT');
+    await verify();
     const display=r=>r?{id:r.id,state:r.state,tokens:r.tokens,rows:(r.rows||[]).map(({id,op,target,state,durationMs,error,resultSummary})=>({id,op,target,state,durationMs,error,resultSummary:resultSummary?{bytes:resultSummary.bytes,entries:resultSummary.entries}:null}))}:null;
     return {customName:header.customName,time:header.time,draft:header.draft,messages,pending,favoriteFiles,run:display(header.run),archivedRuns:(header.archivedRuns||[]).map(display)};
+    }};
    },
    async mapRoomPage(after=null,limit=20){
     if(closed||after!==null&&(typeof after!=='string'||!after))throw fault('INVALID_CURSOR');
