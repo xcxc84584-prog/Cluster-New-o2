@@ -62,7 +62,7 @@ button:disabled{opacity:.45;cursor:default}
 .messages{flex:1;overflow:auto;padding:36px 22px 18px}
 .chatinner{max-width:780px;margin:auto}
 .tasktop{display:flex;align-items:center;gap:10px;margin-bottom:22px}
-.agentavatar{width:36px;height:36px;display:grid;place-items:center;background:rgba(var(--accent-rgb),.11);border:1px solid rgba(var(--accent-rgb),.24);border-radius:10px;color:var(--accent);font-size:21px;flex-shrink:0}
+.agentavatar{width:34px;height:34px;display:grid;place-items:center;background:var(--raised);border:1px solid var(--line);border-radius:10px;color:var(--text);flex-shrink:0}.agentavatar .icon,.agentavatar svg{width:23px;height:23px;color:inherit}.node .icon svg{width:17px;height:17px}
 .msg{margin:16px 0;line-height:1.7;max-width:90%;white-space:pre-wrap;overflow-wrap:anywhere}
 .msg.user{margin-left:auto;width:fit-content;background:var(--raised);border:1px solid var(--line);border-radius:12px 12px 3px 12px;padding:12px 15px}
 .msg.assistant{padding:0 0 0 2px}

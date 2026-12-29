@@ -19,6 +19,12 @@ def verify(browser, width, height, dpr):
     messages = page.locator(".messages")
     draft = page.locator("#draft")
     initial = footer.bounding_box()["height"]
+    send = page.locator('[data-act="submit"]')
+    plus = page.locator('[data-act="tools"]')
+    assert send.is_disabled()
+    assert page.locator('.tasktop .agentavatar svg').is_visible()
+    assert page.locator('.tasktop .agentavatar svg path').get_attribute('d').startswith('M11 2')
+    assert abs(send.bounding_box()["width"] - plus.bounding_box()["width"]) <= 1
     assert initial <= 78, (width, initial)
     message_height = messages.bounding_box()["height"]
     page.locator('[data-act="tools"]').click()
@@ -44,6 +50,24 @@ def verify(browser, width, height, dpr):
     assert footer.bounding_box()["height"] > initial + 30
     draft.fill("")
     assert abs(footer.bounding_box()["height"] - initial) <= 1
+    # Attachment names are inside the same card, preserve the full label,
+    # and never stretch the controls out of the available width.
+    page.locator('#files').set_input_files({
+        "name": "a_very_long_attachment_name_" * 5 + ".txt",
+        "mimeType": "text/plain", "buffer": b"sample"
+    })
+    chip = page.locator('.composer #chips button')
+    assert chip.is_visible() and not send.is_disabled()
+    assert chip.locator('svg').is_visible()
+    assert chip.get_attribute('aria-label').startswith('移除附件: ')
+    chip_box = chip.bounding_box()
+    card_box = page.locator('.composer').bounding_box()
+    assert chip_box['x'] >= card_box['x'] and chip_box['x'] + chip_box['width'] <= card_box['x'] + card_box['width']
+    chip.click()
+    assert send.is_disabled()
+    assert abs(footer.bounding_box()["height"] - initial) <= 1
+    # The main/subagent glyphs share a vector style yet are distinguishable.
+    assert page.locator('.pending .node .icon svg path').first.get_attribute('d').startswith('M9 5')
 
     # Check selected pill, full toolbar collapse and restoration.
     page.locator('[data-work="editor"]').click()
@@ -71,6 +95,11 @@ def verify(browser, width, height, dpr):
     page.locator('[data-act="fresh"]').click()
     page.locator('#draft').fill("History test room")
     page.locator('[data-act="submit"]').click()
+    assert send.evaluate("el => el.classList.contains('stopping')") and not send.is_disabled()
+    page.locator('#draft').fill('追加')
+    assert send.evaluate("el => el.classList.contains('live-inject')")
+    page.locator('#draft').fill('')
+    assert send.evaluate("el => el.classList.contains('stopping')")
     page.locator('[data-act="past"]').click()
     row = page.locator('#results [data-history-room]').filter(has_text="History test room")
     row.click()
