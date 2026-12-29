@@ -197,6 +197,14 @@ def build(*, pages_only=False, worker_only=False):
         shutil.copyfile(ROOT/"ui"/"favicon.svg",out/"assets"/"favicon.svg")
         if pages:
             (out/".nojekyll").touch()
+            # Publish Cluster Code as an independent static entry; no Worker or shared UI assets.
+            code = ROOT / "cluster-code"
+            code_out = out / "cluster-code"
+            (code_out / "ui").mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(code / "index.html", code_out / "index.html")
+            for asset in sorted((code / "ui").iterdir()):
+                if asset.is_file() and asset.suffix in {".css", ".mjs"}:
+                    shutil.copyfile(asset, code_out / "ui" / asset.name)
         else:
             version = app_version()
             workspace = (ROOT/"ui"/"workspace.html").read_text(encoding="utf-8").replace("{{APP_VERSION}}",escape(version)).replace("{{TOOLBAR_COLLAPSE_MS}}",str(toolbar_collapse_ms()))
@@ -294,5 +302,6 @@ if __name__ == "__main__":
     mode.add_argument("--pages-only", action="store_true")
     mode.add_argument("--worker-only", action="store_true")
     build(**vars(parser.parse_args()))
+
 
 
