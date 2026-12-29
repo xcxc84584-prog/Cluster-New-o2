@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cluster Code</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'none'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="./ui/core.css">
+<link rel="stylesheet" href="./ui/workspace.css">
+<script type="module" src="./ui/app.mjs">
+</script>
+
+</head>
+<body>
+<header id="toolbarHost">
+<div class="toolbarClip" id="toolbarClip">
+<div class="toolbar">
+<div class="row">
+<button class="iconbtn" id="sideToggle" title="Sidebar" aria-controls="sidebar" aria-expanded="true">
+<span class="icon">▥</span>
+</button>
+<div id="past">
+</div>
+</div>
+<div id="workSwitch" class="switch">
+</div>
+<div class="row right">
+<div id="fresh">
+</div>
+<button class="iconbtn" id="settings" title="Settings">
+<span class="icon">⚙</span>
+</button>
+</div>
+</div>
+</div>
+<div class="toolbarSeam">
+<button id="toolbarToggle" type="button" aria-controls="toolbarClip" aria-expanded="true">
+<svg viewBox="0 0 64 16" width="64" height="16" aria-hidden="true">
+<path class="seamCurve" d="M0 1 C17 1 19 15 32 15 C45 15 47 1 64 1"/>
+<path class="seamUp" d="m26 9 6-5 6 5"/>
+<path class="seamDown" d="m26 5 6 5 6-5"/>
+</svg>
+</button>
+</div>
+</header>
+<div class="shell">
+<div class="mobileback" id="backdrop">
+</div>
+<aside class="sidebar" id="sidebar">
+<div class="sidetabs" id="sideTabs">
+</div>
+<div class="sidebody" id="sideBody">
+</div>
+</aside>
+<div class="resize" id="resize" role="separator" aria-orientation="vertical" aria-controls="sidebar" tabindex="0">
+</div>
+<main class="workspace" id="workspace">
+</main>
+</div>
+<div class="overlay" id="overlay">
+<section class="dialog" id="settingsDialog" role="dialog" aria-modal="true" tabindex="-1">
+</section>
+</div>
+<div class="toast" id="toast" role="status">
+</div>
+</body>
+</html>
