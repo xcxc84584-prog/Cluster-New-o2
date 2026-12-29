@@ -68,10 +68,12 @@ function installStyle(host){
  #notesWorkspace .note-backup-body .note-btn{width:100%;font:inherit;min-height:42px;min-width:0;padding:8px 4px;overflow-wrap:anywhere}
  #notesWorkspace .note-backup-actions{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);align-items:stretch;gap:6px}
  #notesWorkspace .note-backup-status{color:var(--muted)}
- #notesWorkspace .note-backup-task{position:fixed;z-index:8;inset-inline-end:12px;bottom:12px;width:min(300px,calc(100vw - 24px));box-sizing:border-box;padding:8px 12px;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--fg);font-size:12px;overflow-wrap:anywhere}
+ #notesWorkspace[data-map-active]:not([hidden]){display:flex;flex-direction:column}
+ #notesWorkspace[data-map-active] .note-shell{flex:1 1 0;min-height:0;height:auto;overflow:hidden}
+ #notesWorkspace .note-backup-task{position:relative;flex:0 0 auto;align-self:center;margin:6px auto;width:min(100%,1100px);box-sizing:border-box;padding:8px 12px;border:1px solid var(--border);border-radius:12px;background:var(--panel);color:var(--fg);font-size:12px;overflow-wrap:anywhere}
  #notesWorkspace .note-backup-task[hidden]{display:none}
  #notesWorkspace .note-backup-task-status{margin:4px 0;color:var(--muted)}
- #notesWorkspace .note-backup-task-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-height:25dvh;overflow:auto}
+ #notesWorkspace .note-backup-task-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center;max-height:12dvh;overflow:auto}
  #notesWorkspace .note-backup-task-actions p{width:100%;margin:0}
  #notesWorkspace .note-backup-task-actions .note-btn{min-height:30px;padding:4px 10px;font-size:inherit}
 

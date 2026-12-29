@@ -67,8 +67,12 @@ export const backupText=(key,lang=0)=>words[key]?.[Number(lang)||0]||words[key]?
 export const backupProgressText=({processed,remaining},lang=0)=>backupText('working',lang).replace(/…$/,'...')+'('+processed+'/'+(remaining??'—')+')';
 const icon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1"/></svg>';
 export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction,onImport,onChange,audit}){
- let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,backupTask=null,syncController=null,syncProgress=null;
+ let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,storageLabel=null,backupTask=null,syncController=null,syncProgress=null,repositoryEpoch=0;
  const storageBusy=()=>storageControl?.setAttribute('aria-busy',String(picking||syncing));
+ const paintStorage=()=>{if(!storageControl||!storageLabel||!repository)return;storageLabel.textContent=t(repository.enabled?'enabled':'disabled')+(repository.name?' · '+repository.name:'');storageControl.dataset.enabled=String(repository.enabled);storageControl.title=repository.name||t('local')};
+ // Only the current import may publish progress or clear the busy state.
+ function cancelSync(){const old=syncController;syncController=null;syncing=false;old?.abort();storageBusy();drawFooter()}
+ function cancelBackup(){const old=backupTask;if(!old)return;backupTask=null;old.controller.abort();dock.removeAttribute('aria-busy');taskStatus.textContent=t('interrupted');taskActions.replaceChildren(button('close',()=>{dock.hidden=true}));drawFooter()}
  const t=k=>backupText(k,lang),make=(tag,cl,text)=>{const e=document.createElement(tag);if(cl)e.className=cl;if(text!==undefined)e.textContent=text;return e};
  const dialog=make('dialog','note-backup-dialog'),heading=make('h2'),body=make('div','note-backup-body'),status=make('p','note-backup-status');status.setAttribute('role','status');
  heading.id='note-backup-title';dialog.setAttribute('aria-labelledby',heading.id);dialog.append(heading,body,status);host.append(dialog);
@@ -89,7 +93,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  taskStatus.setAttribute('role','status');dock.append(taskStatus,taskActions);dock.hidden=true;host.append(dock);
  function background(fn){
   if(closed||working)return;
-  backupTask?.controller.abort();syncController?.abort();
+  backupTask?.controller.abort();cancelSync();
   const controller=new AbortController(),task={controller};backupTask=task;
   dialog.close();dock.hidden=false;dock.setAttribute('aria-busy','true');drawFooter();
   taskStatus.textContent=backupProgressText({processed:0,remaining:null},lang);
@@ -107,20 +111,31 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  function result(r){return t('imported')+' '+r.imported+' · '+t('kept')+' '+r.kept+(r.failed?' · '+t('failed')+' '+r.failed+(r.lastError?' ('+r.lastError+')':''):'')}
  const footer=make('div','note-repository-footer'),hint=make('p','note-repository-hint'),more=button('more',()=>syncController?syncController.abort():void sync(true,true));hint.setAttribute('role','status');footer.append(hint,more);footer.hidden=true;
  function drawFooter(){footer.hidden=!repository?.enabled&&!notice;const label=syncing?backupProgressText(syncProgress||{processed:0,remaining:null},lang):notice?.result?result(notice.result):notice?.error?err(notice.error):notice?.key?t(notice.key):'';hint.textContent=[label,repository?.enabled&&(repository.more||repository.blocked)?t('partial'):'',repository?.blocked?t('failed')+' '+repository.blocked:''].filter(Boolean).join(' · ');hint.hidden=!hint.textContent;more.hidden=!repository?.enabled||!repository.more;more.disabled=!!backupTask;more.textContent=t(syncing?'cancel':'more')}
- async function update(){if(closed)return;repository=await(await get()).info();drawFooter();onChange()}
+ async function update(valid=()=>!closed){if(!valid())return;++repositoryEpoch;const next=await(await get()).info();if(!valid())return;++repositoryEpoch;repository=next;paintStorage();drawFooter();onChange()}
  async function sync(explicit=false,next=false){
-  if(syncing||closed||backupTask)return;const controller=new AbortController();syncController=controller;syncProgress=null;syncing=true;storageBusy();drawFooter();
-  try{const r=await(await get()).sync(explicit,{next,signal:controller.signal,onProgress:p=>{if(syncController===controller){syncProgress=p;drawFooter()}}});if(explicit||r.imported||r.failed)notice={result:r};if(!r.failed&&!explicit&&!r.imported&&notice?.error)notice=null}
-  catch(e){if(e.name!=='AbortError'&&e.code!=='BACKUP_BUSY')notice={error:e}}
-  finally{if(syncController===controller)syncController=null;syncing=false;storageBusy();try{await update()}catch{}drawFooter()}
+  if(syncing||closed||backupTask||picking&&!explicit)return;
+  const controller=new AbortController(),current=()=>!closed&&syncController===controller;
+  syncController=controller;syncProgress=null;syncing=true;storageBusy();drawFooter();
+  try{const r=await(await get()).sync(explicit,{next,signal:controller.signal,onProgress:p=>{if(current()){syncProgress=p;drawFooter()}}});
+   if(current()){if(explicit||r.imported||r.failed)notice={result:r};if(!r.failed&&!explicit&&!r.imported&&notice?.error)notice=null}
+  }catch(e){if(current()&&e.name!=='AbortError'&&e.code!=='BACKUP_BUSY')notice={error:e}}
+  finally{if(current()){
+   // Publish the real cursor before advertising idle (PR169).
+   try{await update(current)}catch{}if(current()){syncController=null;syncing=false;drawFooter();storageBusy()}
+  }}
  }
  async function openStorage(){
   if(picking||closed)return;
   if(typeof window.showDirectoryPicker!=='function'){notice={key:'unsupported'};drawFooter();return}
-  // Native picker must be called directly in the click activation.
-  picking=true;storageBusy();try{const handle=await window.showDirectoryPicker({mode:'readwrite'});if(!handle||closed)return;
-   notice=null;backupTask?.controller.abort();syncController?.abort();await(await get()).bind(handle);await update();await sync(true,true)
-  }catch(e){if(e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false;storageBusy()}
+  // Native picker and permission prompt must originate in the owner gesture.
+  let startSync=false;picking=true;storageBusy();try{const handle=await window.showDirectoryPicker({mode:'readwrite'});if(!handle||closed)return;
+   let state=await handle.queryPermission({mode:'readwrite'});
+   if(state==='prompt')state=await handle.requestPermission({mode:'readwrite'});
+   if(state!=='granted')throw Object.assign(Error('BACKUP_NATIVE_DENIED'),{code:'BACKUP_NATIVE_DENIED'});
+   notice=null;cancelBackup();cancelSync();await(await get()).bind(handle);if(closed)return;
+   await update();startSync=true;
+  }catch(e){if(!closed&&e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false;storageBusy()}
+  if(startSync&&!closed)void sync(true,true)
  }
  function submitDialog(note,kind){if(working)return;heading.textContent=t(kind);status.textContent='';body.replaceChildren(make('p','',t(kind==='full'?'fullWarning':'diffWarning')),make('p','',t('warning')));
   body.append(actions(button('confirm',()=>background(async(signal,onProgress)=>{const s=await get();signal.throwIfAborted();await s.submit(note,kind,onProgress,{signal});return {text:t('done')}})),button('cancel',()=>{if(!working)dialog.close()})));show()
@@ -171,10 +186,11 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
    })),button('cancel',()=>dialog.close())));
  }
  function decorate(b){
+  if(storageControl===b){paintStorage();storageBusy();return}
   storageControl=b;storageBusy();b.replaceChildren();b.classList.add('note-local-storage');b.type='button';b.innerHTML=icon;
-  const group=make('span','note-storage-copy'),name=make('span','',t('local')),flag=make('small','',t('disabled'));group.append(name,flag);b.append(group);
-  b.onclick=()=>void openStorage();const apply=info=>{if(b.isConnected){flag.textContent=t(info.enabled?'enabled':'disabled')+(info.name?' · '+info.name:'');b.dataset.enabled=String(info.enabled);b.title=info.name||t('local')}};
-  if(repository)apply(repository);void (async()=>{try{const info=await(await get()).info();repository=info;apply(info);drawFooter()}catch{}})();
+  const group=make('span','note-storage-copy'),name=make('span','',t('local')),flag=make('small','',t('disabled'));storageLabel=flag;group.append(name,flag);b.append(group);
+  b.onclick=()=>void openStorage();paintStorage();
+  const epoch=++repositoryEpoch;void (async()=>{try{const info=await(await get()).info();if(closed||epoch!==repositoryEpoch||b!==storageControl)return;repository=info;paintStorage();drawFooter()}catch{}})();
  }
  return Object.freeze({decorate,footer,hasBackground:()=>!!backupTask||syncing||picking,suspend(){if(dialog.open&&!working)dialog.close()},submitDialog,restoreDialog,zipDialog,bulkDialog,async check(note){try{return await (await get()).check(note)}catch{return {enabled:false,dirty:true}}},async status(note){try{return await (await get()).status(note)}catch{return {enabled:false,dirty:true}}},async autoSync(){await sync(false,false)},loadMore(){if(repository?.more&&!syncing)void sync(false,true)},setLanguage(i){lang=i;drawFooter()},dispose(){closed=true;backupTask?.controller.abort();syncController?.abort();service?.dispose();dialog.remove();footer.remove();dock.remove()}});
 }

@@ -92,6 +92,24 @@ def main():
             page.wait_for_function('()=>window.stallStarted')
             expect(note.locator('.note-backup-dialog')).not_to_be_visible()
             assert page.evaluate("""async actor=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,{ifAvailable:true},lock=>!!lock)""",actor)
+            # Create and recycle a real node while the old filesystem read is
+            # still unresolved. The status dock must not cover the canvas or
+            # sidebar, and the new graph revision must be usable immediately.
+            assert note.locator('.note-backup-task').evaluate(
+                "e=>e.getBoundingClientRect().top>=document.querySelector('.mm-root').getBoundingClientRect().bottom-1")
+            if toggle.get_attribute('aria-expanded')=='true':toggle.click()
+            toggle.click()
+            canvas.locator('[data-action=create]').click()
+            canvas.locator('[data-action=chat]').click()
+            canvas.locator('.mm-side input').fill('During stalled backup')
+            canvas.locator('[data-action=add]').click()
+            expect(canvas.locator('.mm-node').filter(has_text='During stalled backup')).to_have_count(1)
+            expect(canvas.locator('.mm-node').filter(has_text='During stalled backup')).to_have_attribute('aria-pressed','true')
+            canvas.locator('[data-action=delete]').click()
+            canvas.locator('[data-action=confirm]').click()
+            expect(canvas.locator('.mm-node').filter(has_text='During stalled backup')).to_have_count(0)
+            expect(canvas).to_have_attribute('aria-busy','false')
+            expect(note.locator('.note-backup-task')).to_have_attribute('aria-busy','true')
             # Ordinary panel navigation is possible while the read remains stuck.
             page.locator('#workspaceNoteBack').click();expect(note.locator('.note-head')).to_be_visible()
             page.locator('#chatNav').evaluate('e=>e.click()');page.locator('#notesNav').evaluate('e=>e.click()')
@@ -371,6 +389,31 @@ def main():
             import_again();assert page2.evaluate(snapshot,[actor2,copyid])==copied
             assert page2.evaluate(policy,[actor2,copyid,False])=={'R':'-','W':'-','X':'-','D':'-'}
             print('Restore and ZIP: actual UI, 6 languages, stale revision, writer lease, failed transaction, recycle-preserving overwrite, fresh note and ZIP roundtrip')
+            # Re-select a repository while its previous scan is waiting on a
+            # native read. The second mount must import, not be silently skipped
+            # by the old syncing/picking flags or overwritten on late settlement.
+            racectx,racepage,raceactor,racenote=device({})
+            racepage.evaluate("""async()=>{
+              const F=await import('/assets/mind-map-note/backup-format.mjs'),root=await navigator.storage.getDirectory();
+              for(const [dirName,id] of [['notes-repository','slow'],['notes-repository-next','next']]){
+                const dir=await root.getDirectoryHandle(dirName,{create:true}),h=await dir.getFileHandle('cluster-note-'+id+'.cluster-notes',{create:true}),w=await h.createWritable();
+                await w.write(F.encodeRepository((await F.commitEntry(F.emptyRepository(),id,{meta:{id,name:'Mount '+id,createdAt:1}},'full',null)).repo));await w.close()
+              }
+              const get=FileSystemFileHandle.prototype.getFile;window.waitingOldMount=false;
+              FileSystemFileHandle.prototype.getFile=function(){if(this.name==='cluster-note-slow.cluster-notes'&&!window.waitingOldMount){window.waitingOldMount=true;return new Promise(resolve=>window.releaseOldMount=()=>resolve(get.call(this)))}return get.call(this)};
+            }""")
+            racenote.locator('.note-local-storage').click()
+            racepage.wait_for_function('()=>window.waitingOldMount')
+            expect(racenote.locator('.note-local-storage')).to_have_attribute('aria-busy','true')
+            racepage.evaluate("async()=>{const dir=await(await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository-next');window.showDirectoryPicker=async()=>dir}")
+            racenote.locator('.note-local-storage').click()
+            expect(racenote.locator('.note-local-storage')).to_contain_text('notes-repository-next')
+            expect(racenote.locator('.note-local-storage')).to_have_attribute('aria-busy','false')
+            expect(racenote.locator('.note-card').filter(has_text='Mount next')).to_have_count(1)
+            racepage.evaluate('()=>window.releaseOldMount()')
+            expect(racenote.locator('.note-card').filter(has_text='Mount slow')).to_have_count(0)
+            expect(racenote.locator('.note-local-storage')).to_contain_text('notes-repository-next')
+            racectx.close()
             # A real >64 MiB portable note, with both graph and Chat attachment
             # storage. No giant source JSON is injected into the application.
             bigctx,bigpage,bigactor,bignote=device({})

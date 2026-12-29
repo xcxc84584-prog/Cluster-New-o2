@@ -51,7 +51,14 @@ export function createMountRegistry({store, actorId, newId=()=>crypto.randomUUID
       // Probe native write access without prompting; directory picker already requests readwrite.
       try{await handle.queryPermission({mode:'readwrite'});}catch{/* read-only mount remains valid */}
       for(const row of await rows()){
-        if(await handle.isSameEntry(row.handle)){
+        if(row.kind!==handle.kind)continue;
+        let same=false;
+        try{same=await handle.isSameEntry(row.handle)}catch(error){
+          // A deleted or invalid saved native handle must not block mounting
+          // a newly selected independent entry. Keep its registry record.
+          if(!['NotFoundError','InvalidStateError'].includes(error?.name))throw error;
+        }
+        if(same){
           row.handle=handle;row.handleRevision=crypto.randomUUID();row.state=await handle.queryPermission({mode:'read'})==='granted'?'granted':'recover';
           await save(row);return publicRow(row);
         }

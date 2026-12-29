@@ -119,7 +119,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()
 }
 // Validate every key, node, relationship, file length and room scope before
 // registering any project. No backup input can set another actor's identity.
-export async function importNote(db,actor,note,records,store,guard=()=>{},{sourceId=note,remap=false,replace=null,beforeCommit=async()=>{},withCommit=fn=>fn()}={}){
+export async function importNote(db,actor,note,records,store,guard=()=>{},{sourceId=note,remap=false,replace=null,beforeCommit=async()=>{},validateCommit=async()=>{},withCommit=fn=>fn(),withCleanup=fn=>fn()}={}){
  guard();
  check(validId(note)&&validId(sourceId)&&records.meta?.id===sourceId&&validName(records.meta.name)&&finiteTime(records.meta.createdAt));
  if(!replace&&await hasProjectKey(db,actor,note))return {existing:true};
@@ -156,8 +156,8 @@ export async function importNote(db,actor,note,records,store,guard=()=>{},{sourc
  check(Object.keys(records).every(k=>keys.has(k)),'BACKUP_INVALID');
  // The project is not visible until all room snapshots have been saved.
  // Use the existing exclusive per-room lease and never overwrite a room.
- return withCommit(async()=>{guard();
- const created=[],leases=[];
+ guard();
+ const created=[],leases=[],stagedLeases=[];
  let published=false;
  try{
   if(replace){
@@ -179,20 +179,25 @@ export async function importNote(db,actor,note,records,store,guard=()=>{},{sourc
    if(await store.mapRoomStatus(node.chatId))throw fault('BACKUP_ROOM_CONFLICT');
    const claim=await store.claim(node.chatId,{create:true,allowMapCreate:scope,waitMs:1500});
    if(!claim||claim.room){if(claim)store.release(node.chatId);throw fault('BACKUP_ROOM_CONFLICT')}
-   try{await store.save({id:node.chatId,_mindMap:scope,...room,bound:normalizeConfig({model:'none'}),usage:[]},{keepActive:true,credential:null});created.push({id:node.chatId,scope,revision:(await store.mapRoomStatus(node.chatId)).revision})}
-   finally{store.release(node.chatId)}
+   stagedLeases.push(node.chatId);
+   await store.save({id:node.chatId,_mindMap:scope,...room,bound:normalizeConfig({model:'none'}),usage:[]},{keepActive:true,credential:null});created.push({id:node.chatId,scope,revision:(await store.mapRoomStatus(node.chatId)).revision});
   }
-  await beforeCommit();guard();if(replace)check(replace.stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
-  const revision=await importBackupProject(db,row,nodes,edges,chunks,{replace,guard});check(Number.isSafeInteger(revision),'VERSION_CONFLICT');published=true;
+  // All room creation and binary preparation is independent of the map
+  // mutation lock. Recheck native/RWXD access immediately before publication.
+  await beforeCommit();guard();
+  const revision=await withCommit(async()=>{
+   guard();await validateCommit();guard();if(replace)check(replace.stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
+   const revision=await importBackupProject(db,row,nodes,edges,chunks,{replace,guard});check(Number.isSafeInteger(revision),'VERSION_CONFLICT');published=true;return revision;
+  });
   let stamp=null;try{stamp=await noteStamp(db,actor,note,store)}catch{}
   return {revision,stamp};
  }catch(e){
   // Roll back only rooms created by this attempt, and only while no project
   // exists. Existing rooms, later edits and active tasks are never purged.
-  if(!published)for(const r of created)try{await store.purgeMapRoom(r.id,r.scope,r.revision,async()=>{
+  for(const id of stagedLeases.splice(0))store.release(id);
+  if(!published)for(const r of created)try{await withCleanup(()=>store.purgeMapRoom(r.id,r.scope,r.revision,async()=>{
    check(await roomReferences(db,actor,r.id)===0,'BACKUP_ROOM_CONFLICT');
-  })}catch{}
+  }))}catch{}
   throw e;
- }finally{for(const id of leases)store.release(id)}
- });
+ }finally{for(const id of [...stagedLeases,...leases])store.release(id)}
 }
