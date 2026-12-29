@@ -33,8 +33,8 @@ function bytesFrom(data,size){
 const dim=n=>Number.isFinite(n)&&Math.abs(n)<=G.maxCoordinate;
 function fileMeta(f){check(validFileName(f?.name)&&mime(f.type)&&Number.isSafeInteger(f.size)&&f.size>=0&&f.size<=S.attachmentUploadBytes,'BACKUP_ATTACHMENT_LIMIT');return {name:f.name,type:f.type,size:f.size}}
 function chatFile(f){const meta=fileMeta(f);check(typeof f.data==='string'&&/^data:[^,;]*;base64,/.test(f.data));const data=f.data.slice(f.data.indexOf(',')+1);validateBase64(data,meta.size);return {...meta,data:'data:'+meta.type+';base64,'+data}}
-function message(m){check(m&&['assistant','user'].includes(m.role)&&typeof m.text==='string'&&typeof m.time==='string'&&Number.isFinite(Date.parse(m.time))&&Array.isArray(m.files)&&m.files.length<=S.attachmentGroupFiles);
- return {role:m.role,format:'md',text:m.text,time:m.time,favorite:m.favorite===true,files:m.files.map(chatFile),...(validId(m.runId)?{runId:m.runId}:{}),...(validId(m.modelTaskId)?{modelTaskId:m.modelTaskId}:{}),...(m.quotaStopped===true?{quotaStopped:true}:{})}}
+function message(m,convert=chatFile){check(m&&['assistant','user'].includes(m.role)&&typeof m.text==='string'&&typeof m.time==='string'&&Number.isFinite(Date.parse(m.time))&&Array.isArray(m.files)&&m.files.length<=S.attachmentGroupFiles);
+ return {role:m.role,format:'md',text:m.text,time:m.time,favorite:m.favorite===true,files:m.files.map(convert),...(validId(m.runId)?{runId:m.runId}:{}),...(validId(m.modelTaskId)?{modelTaskId:m.modelTaskId}:{}),...(m.quotaStopped===true?{quotaStopped:true}:{})}}
 function displayRun(r,id){
  if(!r||!validId(r.id))return null;
  const rows=(Array.isArray(r.rows)?r.rows:[]).slice(0,P.records).filter(x=>x&&str(x.id,256)&&['READ','WRITE','UPDATE','DELETE','SEARCH','USE'].includes(x.op)).map(x=>({
@@ -44,9 +44,9 @@ function displayRun(r,id){
  }));
  return {id:r.id,chat:id,state:r.state===1?1:2,tokens:Number.isFinite(r.tokens)&&r.tokens>=0?r.tokens:null,rows};
 }
-function portableRoom(r,id){
+function portableRoom(r,id,convert=chatFile){
  check(r&&str(r.customName??'',300)&&typeof (r.draft??'')==='string'&&typeof r.time==='string'&&Number.isFinite(Date.parse(r.time))&&Array.isArray(r.messages)&&r.messages.length<=P.messages&&Array.isArray(r.pending)&&r.pending.length<=S.attachmentGroupFiles&&Array.isArray(r.favoriteFiles)&&r.favoriteFiles.length<=P.records);
- return {customName:r.customName||'',time:r.time,draft:r.draft||'',messages:r.messages.map(message),pending:r.pending.map(chatFile),favoriteFiles:r.favoriteFiles.map(chatFile),run:displayRun(r.run,id),archivedRuns:(Array.isArray(r.archivedRuns)?r.archivedRuns:[]).slice(0,P.records).map(x=>displayRun(x,id)).filter(Boolean)};
+ return {customName:r.customName||'',time:r.time,draft:r.draft||'',messages:r.messages.map(m=>message(m,convert)),pending:r.pending.map(convert),favoriteFiles:r.favoriteFiles.map(convert),run:displayRun(r.run,id),archivedRuns:(Array.isArray(r.archivedRuns)?r.archivedRuns:[]).slice(0,P.records).map(x=>displayRun(x,id)).filter(Boolean)};
 }
 async function graphRows(g){const nodes=[];let after=null;do{const page=await g.list({after});nodes.push(...page.nodes);check(nodes.length<=P.nodes,'BACKUP_LIMIT');after=page.next}while(after);return nodes}
 async function roomScope(store,node){
@@ -62,22 +62,39 @@ export async function noteStamp(db,actor,note,store){
  check((await graph.info()).revision===info.revision,'VERSION_CONFLICT');
  return JSON.stringify([project.revision||0,info.revision,rooms]);
 }
-export async function collectNote(db,actor,note,store,guard=()=>{}){
+export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()=>{}){
  guard();
  const project=await readProject(db,actor,note);check(project,'NOTE_NOT_FOUND');
  const graph=createGraphStore(db,actor,note),info=await graph.info(),nodes=await graphRows(graph);
  const records=Object.create(null);let count=0;const add=(key,value)=>{check(count++<P.records,'BACKUP_LIMIT');records[key]=value};
  add('meta',{id:note,name:project.name,createdAt:project.createdAt||0});
- const rooms=[];
+ const rooms=[],plans=new Map();let total=0,processed=0;
+ // Inventory only scoped metadata, once. The same room pages are used for the
+ // actual export so the counter reflects this snapshot rather than an estimate.
+ for(const n of nodes){
+  guard();
+  if(n.type==='chat'){
+   check(uuid(n.chatId),'BACKUP_INVALID');const status=await roomScope(store,n);
+   rooms.push([n.id,status?.revision??null]);
+   if(status){const plan=await store.prepareMapRoomBackup(n.chatId,{note,node:n.id},guard);check(plan.revision===status.revision,'VERSION_CONFLICT');plans.set(n.id,plan);total+=plan.fileCount}
+  }else{
+   check(n.type==='attachment'&&n.ownedFile,'BACKUP_UNSUPPORTED_NODE');
+   const members=ownedFiles(n);check(members.length>0&&members.length<=S.attachmentGroupFiles,'BACKUP_INVALID');total+=members.length;
+  }
+ }
+ const report=()=>onProgress({processed,remaining:total-processed});
+ const completed=()=>{guard();check(processed<total,'VERSION_CONFLICT');processed++;report()};
+ report();
  for(const n of nodes){
   guard();const common={id:n.id,type:n.type,name:n.name,x:n.x,y:n.y};
   if(n.type==='chat'){
-   check(uuid(n.chatId),'BACKUP_INVALID');const status=await roomScope(store,n);rooms.push([n.id,status?.revision??null]);
+   const plan=plans.get(n.id);
    let data={customName:n.name,time:new Date(project.createdAt||0).toISOString(),draft:'',messages:[],pending:[],favoriteFiles:[],run:null,archivedRuns:[]};
-   if(status){
-    // Storage reads and budgets all descriptors before decrypting binary payloads.
-    const r=await store.mapRoomBackup(n.chatId,{note,node:n.id},guard);
-    data=portableRoom(r,n.chatId);check((await roomScope(store,n))?.revision===status.revision,'VERSION_CONFLICT');
+   if(plan){
+    const r=await plan.read(f=>{const value=chatFile(f);completed();return value});
+    // Files have already been validated individually by the mapper above.
+    data=portableRoom(r,n.chatId,f=>f);
+    plans.delete(n.id);check((await roomScope(store,n))?.revision===plan.revision,'VERSION_CONFLICT');
    }
    add('node:'+n.id,{...common,chatId:n.chatId});add('chat:'+n.id,data);
   }else{
@@ -86,12 +103,13 @@ export async function collectNote(db,actor,note,store,guard=()=>{}){
    const files=[];
    for(const f of members){guard();const meta=fileMeta(f);
     const {parts}=await graph.ownedChunks(n.id,store.mindMapFileCodec(note,n.id,f.version,f.id),0,null,f.id);
-    const m={...meta,id:f.id,version:f.version};files.push(m);add('file:'+n.id+':'+(f.id??'single'),base64(parts));
+    const m={...meta,id:f.id,version:f.version};files.push(m);add('file:'+n.id+':'+(f.id??'single'),base64(parts));completed();
    }
    add('node:'+n.id,{...common,files});
   }
   let after=null;do{guard();const p=await graph.relations({id:n.id,after});for(const e of p.edges)add('edge:'+e.from+':'+e.to,{from:e.from,to:e.to});after=p.next}while(after);
  }
+ check(processed===total,'VERSION_CONFLICT');
  const stamp=JSON.stringify([project.revision||0,info.revision,rooms]);
  check(stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
  guard();const digest=await hash(records,guard);guard();return {records,stamp,hash:digest};

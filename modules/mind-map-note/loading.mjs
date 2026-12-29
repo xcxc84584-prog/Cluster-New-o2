@@ -57,6 +57,12 @@ function advanceRevision(tx,account,set=()=>{}){
 export function readIndexState(db,account){return transaction(db,[STATE],'readonly',(tx,set)=>{
  const req=tx.objectStore(STATE).get(account);req.onsuccess=()=>set(req.result||{done:false,revision:0,processed:0});
 })}
+// Count only live note-file targets; capture their revision in the same
+// readonly transaction so repository progress is tied to a stable inventory.
+export function backupInventory(db,account){return transaction(db,[PROJECTS,STATE],'readonly',(tx,set)=>{
+ const count=tx.objectStore(PROJECTS).index(ORDER).count(prefixCursor([account],null,'next')),state=tx.objectStore(STATE).get(account);
+ state.onsuccess=()=>set({total:count.result,revision:state.result?.revision||0});
+})}
 export function readProject(db,account,id){return transaction(db,[PROJECTS],'readonly',(tx,set)=>{
  const req=tx.objectStore(PROJECTS).get(projectKey(account,id));req.onsuccess=()=>set(req.result?.accountId===account&&!req.result.deletedAt?req.result:null);
 })}

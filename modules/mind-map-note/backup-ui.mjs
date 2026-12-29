@@ -64,6 +64,7 @@ const words={
  working:['處理中…','Working…','Traitement…','処理中…','Procesando…','कार्य जारी…'],
 };
 export const backupText=(key,lang=0)=>words[key]?.[Number(lang)||0]||words[key]?.[0]||key;
+export const backupProgressText=({processed,remaining},lang=0)=>backupText('working',lang).replace(/…$/,'...')+'('+processed+'/'+remaining+')';
 const icon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 14h18m-4 3h1m-5 0h1"/></svg>';
 export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction,onImport,onChange,audit}){
  let lang=language,closed=false,pending=null,service=null,working=false,syncing=false,picking=false,repository=null,notice=null,storageControl=null,abortWork=null;
@@ -71,6 +72,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
  const t=k=>backupText(k,lang),make=(tag,cl,text)=>{const e=document.createElement(tag);if(cl)e.className=cl;if(text!==undefined)e.textContent=text;return e};
  const dialog=make('dialog','note-backup-dialog'),heading=make('h2'),body=make('div','note-backup-body'),status=make('p','note-backup-status');status.setAttribute('role','status');
  heading.id='note-backup-title';dialog.setAttribute('aria-labelledby',heading.id);dialog.append(heading,body,status);host.append(dialog);
+ const showProgress=progress=>{if(working&&!closed)status.textContent=backupProgressText(progress,lang)};
  const button=(k,fn)=>{const b=make('button','note-btn',t(k));b.type='button';b.onclick=fn;return b};
  const actions=(...buttons)=>{const row=make('div','note-backup-actions');row.append(...buttons);return row};
  const get=async()=>{if(closed||!getDb())throw Error('SESSION_CLOSED');if(service)return service;if(!pending)pending=openBackupStore({actor,db:getDb(),getChats,alive:()=>!closed&&!!getDb(),onImport,onChange,audit}).then(s=>{if(closed){s.dispose();throw Error('SESSION_CLOSED')}return service=s}).catch(e=>{pending=null;throw e});return pending};
@@ -101,7 +103,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   }catch(e){if(e.name!=='AbortError'){notice={error:e};drawFooter()}}finally{picking=false;storageBusy()}
  }
  function submitDialog(note,kind){if(working)return;heading.textContent=t(kind);status.textContent='';body.replaceChildren(make('p','',t(kind==='full'?'fullWarning':'diffWarning')),make('p','',t('warning')));
-  body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))})),button('cancel',()=>{if(!working)dialog.close()})));show()
+  body.append(actions(button('confirm',()=>void work(async()=>{await (await get()).submit(note,kind,showProgress);status.textContent=t('done');body.replaceChildren(button('close',()=>dialog.close()))})),button('cancel',()=>{if(!working)dialog.close()})));show()
  }
  function restoreDialog(note){
   if(working||closed)return;heading.textContent=t('restore');status.textContent='';body.replaceChildren(button('cancel',()=>dialog.close()));show();
@@ -130,7 +132,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   const cancel=button('cancel',()=>{if(working)abortWork?.();else dialog.close()});cancel.dataset.cancelWork='true';
   body.replaceChildren(make('p','',t('zipHint')),make('p','',t('warning')),actions(button('zip',()=>{
    const controller=new AbortController();void work(async()=>{
-    const {blob,name}=await(await get()).downloadZip(note,{signal:controller.signal});controller.signal.throwIfAborted();if(closed)return;
+    const {blob,name}=await(await get()).downloadZip(note,{signal:controller.signal,onProgress:showProgress});controller.signal.throwIfAborted();if(closed)return;
     const url=URL.createObjectURL(blob),link=make('a');link.href=url;link.download=name;dialog.append(link);
     try{if(interaction)interaction.clickDownload(link);else link.click()}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
     status.textContent=t('zipReady');body.replaceChildren(button('close',()=>dialog.close()));
@@ -147,7 +149,7 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   if(working)return;heading.textContent=t(kind);status.textContent='';
   body.replaceChildren(make('p','',t(kind==='full'?'bulkFull':'bulkDelta')),make('p','',t('warning')),
    actions(button('confirm',()=>void work(async()=>{
-    const r=await (await get()).submitAll(kind,p=>{status.textContent=t('working')+' '+bulkSummary(p)});
+    const r=await (await get()).submitAll(kind,showProgress);
     status.textContent=bulkSummary(r);
     body.replaceChildren(...r.details.map(d=>make('p','',d.name+' · '+err({code:d.code}))),button('close',()=>dialog.close()));
    })),button('cancel',()=>dialog.close())));

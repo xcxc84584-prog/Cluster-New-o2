@@ -84,3 +84,11 @@ test('stream parser rejects duplicate keys, truncated escape, invalid UTF-8 and 
  assert.deepEqual((await decodeRepositoryBlob(new Blob([raw]))).repo,JSON.parse(raw));
  await assert.rejects(decodeRepositoryBlob(new Blob([raw.replace(full.hash,'0'.repeat(64))])),{code:'BACKUP_INTEGRITY'});
 });
+
+test('backup progress shows processed and remaining file counts in every locale',async()=>{
+ const {backupProgressText}=await import('../../modules/mind-map-note/backup-ui.mjs');
+ assert.equal(backupProgressText({processed:0,remaining:4},0),'處理中...(0/4)');
+ assert.equal(backupProgressText({processed:3,remaining:1},0),'處理中...(3/1)');
+ assert.equal(backupProgressText({processed:4,remaining:0},0),'處理中...(4/0)');
+ for(let lang=0;lang<6;lang++)assert.match(backupProgressText({processed:17,remaining:2},lang),/\(17\/2\)$/);
+});

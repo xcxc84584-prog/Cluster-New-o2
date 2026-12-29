@@ -112,8 +112,12 @@ def main():
                 d=note.locator('.note-backup-dialog')
                 assert d.locator('.note-backup-actions').evaluate('''e=>{const a=[...e.children].map(x=>x.getBoundingClientRect());return a.length===3&&a.every(x=>Math.abs(x.top-a[0].top)<1&&Math.abs(x.width-a[0].width)<1&&Math.abs(x.height-a[0].height)<1)}''')
                 d.get_by_role('button',name=mode,exact=True).click()
+                page.evaluate("""()=>{window.bulkProgress=[];const status=document.querySelector('.note-backup-status');const observer=new MutationObserver(()=>window.bulkProgress.push(status.textContent));observer.observe(status,{childList:true,characterData:true,subtree:true});window.stopBulkProgress=()=>observer.disconnect()}""")
                 d.get_by_role('button',name='確認提交').click()
                 expect(d.locator('.note-backup-status')).to_contain_text(expected,timeout=30000)
+                counts=page.evaluate("()=>{window.stopBulkProgress();return window.bulkProgress.filter(x=>x.startsWith('處理中...(')).map(x=>x.match(/\\((\\d+)\\/(\\d+)\\)/).slice(1).map(Number))}")
+                assert counts and counts[0][0]==0 and counts[-1][1]==0,counts
+                assert counts==[[i,counts[0][1]-i] for i in range(counts[0][1]+1)],counts
                 d.get_by_role('button',name='關閉',exact=True).click()
             folder_only=page.evaluate(READ,'folder-only')
             bulk('增量備份','衝突（雙方保留） 1')
@@ -371,8 +375,11 @@ def main():
             bigcanvas.locator('[data-action=submit]').click()
             bigcanvas.get_by_role('button',name='完整備份',exact=True).click()
             bigdialog=bignote.locator('.note-backup-dialog')
+            bigpage.evaluate("""()=>{window.backupProgress=[];const status=document.querySelector('.note-backup-status');new MutationObserver(()=>{window.backupProgress.push(status.textContent)}).observe(status,{childList:true,characterData:true,subtree:true})}""")
             bigdialog.get_by_role('button',name='確認提交').click()
             expect(bigdialog.locator('.note-backup-status')).to_contain_text('已提交並驗證備份',timeout=120000)
+            progress=bigpage.evaluate('window.backupProgress')
+            assert [x for x in progress if x.startswith('處理中...(')]==['處理中...(0/3)','處理中...(1/2)','處理中...(2/1)','處理中...(3/0)'],progress
             verified=bigpage.evaluate("""async id=>{
              const F=await import('/assets/mind-map-note/backup-format.mjs'),dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),file=await (await dir.getFileHandle('cluster-note-'+id+'.cluster-notes')).getFile();
              const {heads}=await F.decodeRepositoryBlob(file),r=heads.get(id).records;
