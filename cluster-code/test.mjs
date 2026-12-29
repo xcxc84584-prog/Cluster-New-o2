@@ -17,7 +17,11 @@ test('self-contained UI with no network transport',()=>{
     }
   }
   assert.equal(locales.length,6);
-  for(const lang of locales) assert.ok(translations(lang).label(34));
+  for(const lang of locales) {
+    assert.ok(translations(lang).label(34));
+    assert.notEqual(translations(lang).t('historyManage'),'historyManage');
+    assert.match(translations(lang).t('historyDeleteText'),/\{n\}/);
+  }
 });
 
 test('mock DOM: toolbar, blank views, simulated chat, bindings and language',async()=>{
@@ -52,9 +56,36 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'fresh'});get('#draft').value='test <hello>';click({act:'submit'});
   assert.match(get('#sideBody').innerHTML,/test &lt;hello&gt;/);
   click({act:'submit'});click({act:'past'});assert.match(get('#results').innerHTML,/test &lt;hello&gt;/);
+  // A running demo room can be removed through the history selection flow.
+  click({act:'fresh'});get('#draft').value='pending history';click({act:'submit'});
+  click({act:'past'});
+  const roomIds=[...get('#results').innerHTML.matchAll(/data-history-room="(room\d+)"/g)].map(m=>m[1]);
+  assert.equal(roomIds.length,2);
+  click({act:'historyBegin'}); // no target: this is a no-op
+  // Simulate the keyboard action on the matching history row.
+  const row={dataset:{historyRoom:roomIds[0]}};
+  events.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>row},preventDefault(){}}));
+  assert.match(get('#settingsDialog').innerHTML,/historyBegin/);
+  click({act:'historyBegin'});
+  assert.match(get('#results').innerHTML,/historySelect:/);
+  click({act:'historyConfirm'});
+  assert.match(get('#settingsDialog').innerHTML,/historyDelete/);
+  click({act:'historyBack'});assert.match(get('#results').innerHTML,/pending history/);
+  click({act:'historyConfirm'});click({act:'historyDelete'});
+  assert.doesNotMatch(get('#results').innerHTML,/pending history/);
+  assert.doesNotMatch(get('#sideBody').innerHTML,/pending history/);
+  assert.match(get('#results').innerHTML,/Main Agent/);
+  // Fixture Agent identity remains available after deleting its demo chat.
+  const mainRow={dataset:{historyRoom:'main'}};
+  events.keydown.forEach(fn=>fn({key:'Delete',target:{closest:()=>mainRow},preventDefault(){}}));
+  click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});
+  assert.doesNotMatch(get('#results').innerHTML,/Main Agent/);
+  assert.match(get('#sideBody').innerHTML,/Main Agent/);
+  assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
   click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
+  await new Promise(resolve=>setTimeout(resolve,1850));
 });
 
 test('absolute palette roles remain readable at all lightness levels', () => {

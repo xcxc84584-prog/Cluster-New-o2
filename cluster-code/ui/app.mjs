@@ -3,6 +3,7 @@ import { translations, locales } from './locale.mjs';
 import { createLayout } from './layout.mjs';
 import { createAppearance } from './theme.mjs';
 import { createBindings } from './bindings.mjs';
+import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
 const store = {
   get(k, d) {
@@ -100,7 +101,8 @@ let side = 'agent',
 const drafts = {},
   history = {},
   scrolls = {},
-  attachments = {};
+  attachments = {},
+  clearedHistory = new Set();
 let level = 'L3';
 const nodeDot = a => '<span class="dot ' + a.status + '" title="' + esc(t(a.status === 'running' ? 'active' : a.status)) + '"></span>';
 let toolbarLanguage, toolbarWork;
@@ -272,22 +274,44 @@ function newRoom() {
   navigate('chat', a.id);
   $('#draft')?.focus();
 }
-function roomList(ref = false) {
-  UI.modal(UI.title(L(ref ? 2 : 0)) + '<input type="text" id="filter" placeholder="' + L(19) + '"><div id="results"></div>');
-  const list = () => {
-    let arr = agents.filter(a => (!a.parent || history[a.id]?.length) && (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length) && a.name.toLowerCase().includes($('#filter').value.toLowerCase())).sort((a, b) => (b.at || 0) - (a.at || 0));
-    $('#results').innerHTML = arr.map(a => UI.item('◫', a.name, (ref ? 'ref:' : 'go:') + a.id, nodeDot(a))).join('') || '<p>' + t('empty') + '</p>';
-  };
-  $('#filter').oninput = list;
-  list();
+function historyRooms(ref) {
+  return agents.filter(a => (!a.parent || history[a.id]?.length) &&
+    (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length) &&
+    (!clearedHistory.has(a.id) || history[a.id]?.length))
+    .sort((a, b) => (b.at || 0) - (a.at || 0));
 }
+function deleteHistory(ids) {
+  const removed = new Set(ids);
+  const activeRemoved = removed.has(agentId);
+  for (const id of removed) {
+    const a = agents.find(a => a.id === id);
+    if (!a) continue;
+    clearTimeout(jobs.get(id));
+    jobs.delete(id);
+    delete history[id];
+    delete drafts[id];
+    delete scrolls[id];
+    delete attachments[id];
+    // Demo chats may be removed; the configured Agent tree remains independent.
+    if (id.startsWith('room')) agents.splice(agents.indexOf(a), 1);
+    else { clearedHistory.add(id); delete a.at; }
+  }
+  if (activeRemoved) {
+    if (!current()) agentId = 'main';
+    toolsOpen = false;
+    render();
+  } else renderSide();
+  toast(t('historyDeleted'));
+}
+const roomHistory = createHistoryUI({ rooms:historyRooms, L, t, dot:nodeDot, remove:deleteHistory });
+const roomList = ref => roomHistory.open(ref);
 function chat() {
   const a = current(),
     id = a.id,
     isNew = id.startsWith('room'),
     pending = ['waiting', 'error'].includes(a.status);
   const msgs = (history[id] || []).map(m => typeof m === 'string' ? '<div class="msg user">' + esc(m) + '</div>' : '<div class="msg assistant">' + L(25) + ' · ' + L(m.stopped ? 22 : 21) + '</div>').join('');
-  const sample = isNew ? '' : '<div class="tasktop">' + icon(a.parent ? '◇' : '◎') + '<strong>' + esc(a.name) + '</strong>' + nodeDot(a) + '<span class="badge">' + t('sim') + '</span></div>' + (a.id === 'main' ? '<div class="msg user">' + t('userTask') + '</div>' : '') + '<div class="msg assistant">' + t(pending ? a.status === 'waiting' ? 'waitMsg' : 'errorMsg' : a.parent ? 'runMsg' : 'mainMsg') + '</div>' + (pending ? UI.choice(t(a.status === 'waiting' ? 'authorize' : 'retry'), 'resolve') : '');
+  const sample = isNew || clearedHistory.has(id) ? '' : '<div class="tasktop">' + icon(a.parent ? '◇' : '◎') + '<strong>' + esc(a.name) + '</strong>' + nodeDot(a) + '<span class="badge">' + t('sim') + '</span></div>' + (a.id === 'main' ? '<div class="msg user">' + t('userTask') + '</div>' : '') + '<div class="msg assistant">' + t(pending ? a.status === 'waiting' ? 'waitMsg' : 'errorMsg' : a.parent ? 'runMsg' : 'mainMsg') + '</div>' + (pending ? UI.choice(t(a.status === 'waiting' ? 'authorize' : 'retry'), 'resolve') : '');
   $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">' + sample + msgs + '</div></div>' + composerMarkup({ t, L }) + '</div>';
   const input = $('#draft');
   input.value = drafts[id] || '';
@@ -317,6 +341,7 @@ function composer() {
   updateComposer({ attachments:attachments[agentId] || [], busy:jobs.has(agentId), toolsOpen, enterSend, t, L });
 }
 function finish(a, stopped = false) {
+  if (!jobs.has(a.id) || !history[a.id]) return;
   clearTimeout(jobs.get(a.id));
   jobs.delete(a.id);
   a.status = a.id.startsWith('room') ? 'idle' : 'running';
@@ -409,6 +434,7 @@ const actions = {
   tune: () => tune(),
   resetStyle: () => tune(true),
   ...styleActions,
+  ...roomHistory.actions,
   logout: () => {
     full = false;
     UI.modal(UI.title(L(23)) + UI.choice(L(24), 'close'));

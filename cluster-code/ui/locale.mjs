@@ -25,10 +25,19 @@ const layoutLabels = {
   'hi': ['टूलबार समेटें', 'टूलबार खोलें', 'साइडबार का आकार बदलें', 'साइडबार बंद करें', 'साइडबार खोलें']
 };
 const lex = ['聊天歷史|新聊天|聊天室|Enter 換行|Enter 發送|開放完全權限|登出|介面配色|自訂配色|自訂風格|無風格|星空風格|風格設定|基準色相|基準明度|飽和度|色階間距|光暈強度|返回預設配色|搜尋聊天|輸入文字…|已完成模擬任務|停止|已登出模擬帳號|返回工作區|模擬輸出|黑|白|晨霧灰|霧霾藍|抹茶綠|薰衣草|暖米色|珊瑚粉|極夜紫', 'History|New chat|Chat room|Enter for newline|Enter to send|Full access|Sign out|Appearance|Colors|Styles|None|Starry sky|Style settings|Hue|Lightness|Saturation|Step|Glow|Back to presets|Search chats|Type a message…|Demo task completed|Stop|Demo signed out|Return to workspace|Demo output|Black|White|Mist|Blue|Matcha|Lavender|Beige|Coral|Night', 'Historique|Nouveau chat|Discussion|Entrée : ligne|Entrée : envoi|Accès complet|Déconnexion|Apparence|Couleurs|Styles|Aucun|Étoiles|Réglages|Teinte|Luminosité|Saturation|Écart|Éclat|Retour|Rechercher|Votre message…|Démo terminée|Arrêter|Déconnecté|Retour|Démo|Noir|Blanc|Brume|Bleu|Matcha|Lavande|Beige|Corail|Nuit', '履歴|新しいチャット|チャット|Enter 改行|Enter 送信|フルアクセス|ログアウト|外観|配色|スタイル|なし|星空|スタイル設定|色相|明度|彩度|間隔|光量|戻る|検索|メッセージ…|デモ完了|停止|ログアウト済み|戻る|デモ出力|黒|白|霧|青|抹茶|ラベンダー|ベージュ|コーラル|夜', 'Historial|Nuevo chat|Chat|Enter nueva línea|Enter enviar|Acceso total|Salir|Apariencia|Colores|Estilos|Ninguno|Estrellas|Ajustes|Tono|Luminosidad|Saturación|Intervalo|Brillo|Volver|Buscar|Mensaje…|Demo finalizada|Detener|Sesión cerrada|Volver|Demo|Negro|Blanco|Niebla|Azul|Matcha|Lavanda|Beige|Coral|Noche', 'इतिहास|नई चैट|चैट|Enter नई पंक्ति|Enter भेजें|पूर्ण पहुँच|लॉग आउट|रूप|रंग|शैली|कोई नहीं|तारे|शैली सेटिंग|रंग|प्रकाश|संतृप्ति|अंतर|चमक|वापस|चैट खोजें|संदेश…|डेमो पूर्ण|रोकें|लॉग आउट|वापस|डेमो|काला|सफेद|धुंध|नीला|हरा|लैवेंडर|बेज|गुलाबी|रात'].map(s => s.split('|'));
+const historyWords = {
+  'zh-TW': ['聊天管理', '刪除', '取消選取', '全選', '取消全選', '已選取 {n} 項', '確認刪除', '確定刪除 {n} 個聊天室？此操作無法復原。', '已刪除聊天室', '短按開啟 · 長按管理'],
+  en: ['Manage chats', 'Delete', 'Cancel selection', 'Select all', 'Deselect all', '{n} selected', 'Confirm deletion', 'Delete {n} chats? This cannot be undone.', 'Chats deleted', 'Tap to open · Hold to manage'],
+  fr: ['Gérer les chats', 'Supprimer', 'Annuler la sélection', 'Tout sélectionner', 'Tout désélectionner', '{n} sélectionnés', 'Confirmer la suppression', 'Supprimer {n} chats ? Cette action est irréversible.', 'Chats supprimés', 'Appuyer pour ouvrir · Appui long pour gérer'],
+  ja: ['チャット管理', '削除', '選択を解除', 'すべて選択', '全選択解除', '{n} 件選択中', '削除の確認', '{n} 件を削除しますか？復元できません。', 'チャットを削除しました', 'タップで開く · 長押しで管理'],
+  es: ['Gestionar chats', 'Eliminar', 'Cancelar selección', 'Seleccionar todo', 'Deseleccionar todo', '{n} seleccionados', 'Confirmar eliminación', '¿Eliminar {n} chats? No se puede deshacer.', 'Chats eliminados', 'Toca para abrir · Mantén pulsado para gestionar'],
+  hi: ['चैट प्रबंधन', 'हटाएँ', 'चयन रद्द करें', 'सभी चुनें', 'सभी का चयन हटाएँ', '{n} चयनित', 'हटाने की पुष्टि', '{n} चैट हटाएँ? यह वापस नहीं लिया जा सकता।', 'चैट हटाई गईं', 'खोलने के लिए टैप करें · प्रबंधन के लिए दबाए रखें']
+};
+const historyKeys = ['historyManage','historyDelete','historyCancelSelection','historySelectAll','historyDeselectAll','historyCount','historyConfirm','historyDeleteText','historyDeleted','historyHint'];
 export function translations(locale) {
   const index = Object.keys(langs).indexOf(locale);
   return {
-    t: key => langs[locale]?.[key] || langs.en[key] || key,
+    t: key => langs[locale]?.[key] || langs.en[key] || (historyWords[locale] || historyWords.en)[historyKeys.indexOf(key)] || key,
     label: i => lex[index < 0 ? 1 : index][i],
     binding: i => (bwords[locale] || bwords.en)[i],
     layout: i => (layoutLabels[locale] || layoutLabels.en)[i]
