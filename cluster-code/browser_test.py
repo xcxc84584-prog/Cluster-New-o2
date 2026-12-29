@@ -136,11 +136,23 @@ def verify(browser, width, height, dpr):
     page.locator('.msg.assistant').first.focus();page.keyboard.press('Enter')
     page.locator('[data-message-action="delete"]').click()
     page.locator('[data-act="confirmMessages"]').click()
-    page.locator('[data-act="close"]').click()
+    # Both the header X and footer Cancel close the confirmation. Exercise Cancel specifically.
+    page.locator('#settingsDialog .history-actions [data-act="close"]').click()
     assert page.locator('.message-select[aria-pressed=true]').count()==1
     page.locator('[data-act="cancelMessages"]').click()
     assert page.locator('.message-entry').count()==2
-
+    # Confirm deletion on the original user row; the other selected-state row survives.
+    page.locator('.msg.user').first.focus();page.keyboard.press('Enter')
+    page.locator('[data-message-action="delete"]').click()
+    assert page.locator('.message-select[aria-pressed=true]').count()==1
+    page.locator('.message-select[aria-pressed=true]').click()
+    assert page.locator('[data-act="confirmMessages"]').is_disabled()
+    page.locator('.message-entry.user .message-select').click()
+    page.locator('[data-act="confirmMessages"]').click()
+    page.locator('[data-act="commitMessages"]').click()
+    assert page.locator('.message-entry.user').count()==0
+    assert page.locator('.message-entry.assistant').count()==1
+    assert page.locator('.composer').is_visible()
 
     # Check selected pill, full toolbar collapse and restoration.
     page.locator('[data-work="editor"]').click()
