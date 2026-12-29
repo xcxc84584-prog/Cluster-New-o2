@@ -270,7 +270,7 @@ export function attachMindMapNote(host,{accountId,language=0,interaction,onEdito
   try{localStorage.setItem(notifyKey,JSON.stringify(message))}catch{}
  }
  function scheduleRefresh(event){
-  if(disposed)return;if(!initialized){if(!opening)void initialize();return}if(opening)return;
+  if(disposed||!initialized||opening)return;
   const change=event?.type==='changed'&&typeof event.id==='string'&&Number.isSafeInteger(event.revision)?event:null;
   if(refreshPending){if(change&&pendingChange?.revision!==change.revision)pendingChange=null;return}
   pendingChange=change;refreshPending=true;queueMicrotask(()=>{refreshPending=false;const next=pendingChange;pendingChange=null;void refresh(false,next)});

@@ -426,9 +426,9 @@ def main():
             reloadpage.locator('#workspaceNoteBack').click()
             mount_and_grant(reloadpage,reloadnote,reloadactor)
             reloadpage.add_init_script("""()=>{
-              const original=IDBFactory.prototype.open;window.noteOpenStalled=false;
+              const original=IDBFactory.prototype.open;window.noteOpenStalled=false;window.noteOpenBlocked=true;
               IDBFactory.prototype.open=function(name,...args){
-                if(name==='cluster-o2-mind-map-note'&&!window.noteOpenStalled){window.noteOpenStalled=true;return {}}
+                if(name==='cluster-o2-mind-map-note'&&window.noteOpenBlocked){window.noteOpenStalled=true;return {}}
                 return original.call(this,name,...args)
               };
               const query=FileSystemDirectoryHandle.prototype.queryPermission;
@@ -442,6 +442,7 @@ def main():
             expect(reloadnote.locator('.note-status')).to_contain_text('載入中')
             expect(reloadnote.locator('.note-retry')).to_be_visible(timeout=20000)
             assert reloadpage.evaluate('()=>window.noteOpenStalled')
+            reloadpage.evaluate('()=>window.noteOpenBlocked=false')
             reloadnote.locator('.note-retry').click()
             expect(reloadnote.locator('.note-card').filter(has_text='Retained after reload')).to_have_count(1)
             expect(reloadnote.locator('[data-action=create-note]')).to_be_enabled()

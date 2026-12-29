@@ -8,10 +8,9 @@ const $ = s => document.querySelector(s),
   })[c]);
 const paths = {
   '⚙': '<circle cx="12" cy="12" r="3"/><path d="m10 2-1 3-3 1-3-1-2 4 3 2v2l-3 2 2 4 3-1 3 1 1 3h4l1-3 3-1 3 1 2-4-3-2v-2l3-2-2-4-3 1-3-1-1-3z"/>',
-  // Cluster Chat's four-point AI sparkle. Subagents retain the same visual
-  // language with a smaller companion sparkle rather than an unrelated chip.
+  // Main Agent retains Cluster Chat's sparkle; CPU identifies subagents.
   agent: '<path d="M11 2l2.8 7.2L21 12l-7.2 2.8L11 22l-2.8-7.2L1 12l7.2-2.8z M19 2v4m-2-2h4"/>',
-  subagent: '<path d="M9 5l2 5.5 5.5 2-5.5 2L9 20l-2-5.5-5.5-2 5.5-2z M19 2l1.1 3.4 3.4 1.1-3.4 1.1L19 11l-1.1-3.4-3.4-1.1 3.4-1.1z"/>',
+  subagent: '<rect x="5" y="5" width="14" height="14" rx="2"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/>',
   '◫': '<path d="M3 4h18v13H9l-6 4z M7 8h10M7 12h6"/>',
   '‹›': '<path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 4l-4 16"/>',
   '▦': '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',

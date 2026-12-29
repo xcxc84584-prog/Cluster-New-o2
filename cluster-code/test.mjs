@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations} from './ui/locale.mjs';
+import { defaultAgentName } from './ui/agent-name.mjs';
 import { palette, normalizeAppearance, contrast, makeStars, particleCount, createStarField } from './ui/starlight.mjs';
 
 test('self-contained UI with no network transport',()=>{
@@ -20,11 +21,18 @@ test('self-contained UI with no network transport',()=>{
   for(const lang of locales) {
     assert.ok(translations(lang).label(34));
     assert.notEqual(translations(lang).t('removeAttachment'),'removeAttachment');
+    assert.notEqual(translations(lang).t('renameAgent'),'renameAgent');
+    assert.notEqual(translations(lang).t('agentName'),'agentName');
     assert.notEqual(translations(lang).t('historyManage'),'historyManage');
     assert.match(translations(lang).t('historyDeleteText'),/\{n\}/);
   }
 });
 
+test('new agent names use first input before New Agent and respect the name limit',()=>{
+  assert.equal(defaultAgentName(),'New Agent');
+  assert.equal(defaultAgentName(' first input\nnext '),'first input next : New Agent');
+  assert.equal(Array.from(defaultAgentName('🚀'.repeat(200))).length,120);
+});
 test('mock DOM: toolbar, blank views, simulated chat, bindings and language',async()=>{
   const nodes=new Map(), events={};
   const get=k=>{
@@ -67,6 +75,7 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'past'});
   const roomIds=[...get('#results').innerHTML.matchAll(/data-history-room="(room\d+)"/g)].map(m=>m[1]);
   assert.equal(roomIds.length,2);
+  assert.equal(new Set(roomIds).size,2);
   click({act:'historyBegin'}); // no target: this is a no-op
   // Simulate the keyboard action on the matching history row.
   const row={dataset:{historyRoom:roomIds[0]}};
@@ -87,7 +96,23 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});
   assert.doesNotMatch(get('#results').innerHTML,/Main Agent/);
   assert.match(get('#sideBody').innerHTML,/Main Agent/);
-  assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
+  assert.match(get('#workspace').innerHTML,/tasktop[\s\S]*Main Agent/);
+  assert.doesNotMatch(get('#workspace').innerHTML,/檢查資料庫模組/);
+  // A manually renamed fresh agent is visible in history and not overwritten on first send.
+  click({act:'fresh'});assert.match(get('#workspace').innerHTML,/New Agent/);
+  const freshId=get('#workspace').innerHTML.match(/data-agent-name="([^"]+)"/)[1];
+  const renameButton={dataset:{agentName:freshId}};
+  events.keydown.forEach(fn=>fn({key:'Enter',target:{closest:sel=>sel==='[data-agent-name]'?renameButton:null},preventDefault(){}}));
+  assert.match(get('#settingsDialog').innerHTML,/agentRenameForm/);
+  get('#agentRenameInput').value='Custom <Agent>';
+  get('#agentRenameForm').onsubmit({preventDefault(){}});
+  assert.match(get('#workspace').innerHTML,/Custom &lt;Agent&gt;/);
+  get('#draft').value='first message';
+  click({act:'submit'});
+  assert.match(get('#workspace').innerHTML,/Custom &lt;Agent&gt;/);
+  click({act:'submit'}); // stop the demo timer before ending the mock-DOM test
+  click({act:'past'});assert.match(get('#results').innerHTML,/Custom &lt;Agent&gt;/);
+  click({act:'close'});
   click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);
