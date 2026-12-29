@@ -64,7 +64,7 @@ const actionGlyph=Object.freeze({
 });
 const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
 export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAttachment,getChats,downloadAttachment,renameChat,resolveTitles,ensureChat,onGraphChange,onPanelChange,interaction,startLoading,audit,onError,backupUI}){
- let opening=false,creationBusy=false,holdTimer=0;let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=false,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
+ let opening=false,creationBusy=false,holdTimer=0;let lang=language,active=true,rev=0,epoch=0,raf=0,refreshInFlight=null,refreshAgain=false,loaded=new Map(),selected=new Map(),multi=false,drag=null,points=new Map(),pinch=null,pending=false,confirm=false,linkStart=null;
  const key='cluster-o2:map-view:'+JSON.stringify([actor,note]);
  let saved={};try{saved=JSON.parse(sessionStorage.getItem(key)||'{}')}catch{}
  let gridVisible=saved.gridVisible!==false;const v={x:Number.isFinite(saved.x)?saved.x:30,y:Number.isFinite(saved.y)?saved.y:30,k:Math.max(P.minZoom,Math.min(P.maxZoom,Number(saved.k)||1))};
@@ -86,7 +86,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  function world(x,y){const r=rect();return {x:(x-r.left-v.x)/v.k,y:(y-r.top-v.y)/v.k}}
  function zoom(k,cx,cy,anchor=world(cx,cy)){const r=rect();v.k=Math.max(P.minZoom,Math.min(P.maxZoom,k));v.x=cx-r.left-anchor.x*v.k;v.y=cy-r.top-anchor.y*v.k;transform();schedule()}
  function schedule(){if(!active||!styleReady||raf||drag?.kind==='nodes')return;raf=requestAnimationFrame(()=>{raf=0;void refresh()})}
- const cards=new Map(),titleCache=new Map();let lastEdges=[];
+ const cards=new Map(),titleCache=new Map();let lastEdges=[],titleEpoch=0,titleRequest=null;
  const edgePath=document.createElementNS(edges.namespaceURI,'path');edgePath.setAttribute('fill','none');edgePath.setAttribute('stroke','currentColor');edgePath.setAttribute('stroke-width','2');edges.append(edgePath);
  function paintEdges(moved=null){const lines=[];const position=id=>moved?.get(id)||loaded.get(id);for(const e of lastEdges){const a=position(e.from),b=position(e.to);if(a&&b)lines.push(`M${a.x+P.width/2} ${a.y+P.height/2} L${b.x+P.width/2} ${b.y+P.height/2}`)}edgePath.setAttribute('d',lines.join(' '))}
  function paintDrag(rows,dx,dy){const moved=new Map();for(const n of rows){const p={x:n.x+dx,y:n.y+dy};moved.set(n.id,p);const el=cards.get(n.id);if(el){el.style.left=p.x+'px';el.style.top=p.y+'px'}}paintEdges(moved)}
@@ -96,28 +96,68 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
   for(const n of rows){
    let b=cards.get(n.id);if(!b){b=make('button','mm-node');b.type='button';b.dataset.node=n.id;cards.set(n.id,b);layer.append(b)}
    b.style.left=n.x+'px';b.style.top=n.y+'px';b.setAttribute('aria-pressed',String(selected.has(n.id)));b.title=n.name;
-   const signature=JSON.stringify([n.name,n.file?.size,n.files?.map(f=>[f.id,f.size,f.version]),lang]);if(b.dataset.name!==signature||!b.firstChild){b.dataset.name=signature;b.replaceChildren();if(n.type==='attachment'){const locale=['zh','en','fr','ja','es','hi'][lang]||'en';if(n.files?.length>1){b.classList.add('mm-attachment-group');b.append(...attachmentGroupContent(n.files,locale,{name:n.name}))}else{b.classList.remove('mm-attachment-group');b.append(attachmentBadge(n.file),attachmentMetadata({...n.file,name:n.name},locale))}}else{const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',glyph.chat);svg.append(path);b.append(svg);b.append(make('span','MM-name',n.name))}}
+   // A missing/legacy descriptor must not abort painting the whole graph.
+   // Keep its node selectable for recovery or removal, never invent bytes.
+   const files=Array.isArray(n.files)?n.files.filter(f=>f&&typeof f.name==='string'):[],file=n.file&&typeof n.file.name==='string'?n.file:files.length===1?files[0]:null;
+   const signature=JSON.stringify([n.type,n.name,file,files,lang]);
+   if(b.dataset.name!==signature||!b.firstChild){
+    const children=[];const group=n.type==='attachment'&&files.length>1;
+    if(n.type==='attachment'&&(group||file)){
+     const locale=['zh','en','fr','ja','es','hi'][lang]||'en';
+     if(group)children.push(...attachmentGroupContent(files,locale,{name:n.name}));
+     else children.push(attachmentBadge(file),attachmentMetadata({...file,name:n.name},locale));
+    }else{
+     const svg=document.createElementNS(edges.namespaceURI,'svg');svg.setAttribute('viewBox','0 0 24 24');const path=document.createElementNS(edges.namespaceURI,'path');path.setAttribute('d',n.type==='attachment'?glyph.attachment:glyph.chat);svg.append(path);children.push(svg,make('span','MM-name',n.name));
+     if(n.type==='attachment')b.title=n.name+' · '+t('unavailable');
+    }
+    b.classList.toggle('mm-attachment-group',group);b.replaceChildren(...children);b.dataset.name=signature;
+   }
    if(selected.has(n.id))selected.set(n.id,n);
   }paintEdges()
  }
- async function refresh(){
-  if(!active||pending||drag?.kind==='nodes')return;
-  if(refreshInFlight){refreshAgain=true;return}
-  const serial=++epoch,r=rect();if(!r.width||!r.height)return;refreshInFlight=true;
-  try{const result=await graph.viewport({left:(-v.x-P.overscan)/v.k,top:(-v.y-P.overscan)/v.k,right:(r.width-v.x+P.overscan)/v.k,bottom:(r.height-v.y+P.overscan)/v.k});
-   if(!active||serial!==epoch||drag?.kind==='nodes')return;if(rev!==result.revision&&selected.size){for(const id of [...selected.keys()]){try{const r=await graph.read(id);if(r.revision!==result.revision){schedule();return}selected.set(id,r.node)}catch{selected.delete(id)}}}if(rev!==result.revision)titleCache.clear();rev=result.revision;
-   const missing=result.nodes.filter(n=>n.type==='chat'&&!titleCache.has(n.chatId));
-   if(resolveTitles&&missing.length){const titles=await resolveTitles(missing).catch(()=>missing);for(const n of titles){titleCache.set(n.chatId,n.name);if(titleCache.size>P.cache)titleCache.delete(titleCache.keys().next().value)}}
-   const rows=result.nodes.map(n=>{if(!titleCache.has(n.chatId))return n;const name=titleCache.get(n.chatId);titleCache.delete(n.chatId);titleCache.set(n.chatId,name);return {...n,name}});if(!active||serial!==epoch||drag?.kind==='nodes')return;paint(rows,result.edges);
-   root.dataset.revision=String(result.revision);root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
-   status.textContent=result.more?t('dense'):result.nodes.length+' / '+result.count;
-  }catch(e){if(active&&serial===epoch)report(e.code)}finally{refreshInFlight=false;if(refreshAgain){refreshAgain=false;schedule()}}
+ // Graph metadata, not asynchronous Chat-title decryption, is the
+ // authoritative rendering and CAS boundary. Enrichment happens afterwards.
+ function invalidateTitleCache(){titleEpoch++;titleCache.clear();titleRequest=null}
+ function enrichTitles(rows){
+  const missing=rows.filter(n=>n.type==='chat'&&!titleCache.has(n.chatId));
+  if(!resolveTitles||!missing.length||titleRequest)return;
+  const token={epoch:titleEpoch};titleRequest=token;
+  void Promise.resolve().then(()=>resolveTitles(missing)).then(titles=>{
+   if(!active||titleRequest!==token||token.epoch!==titleEpoch)return;
+   for(const n of titles){titleCache.set(n.chatId,n.name);if(titleCache.size>P.cache)titleCache.delete(titleCache.keys().next().value)}
+   schedule();
+  }).catch(()=>{}).finally(()=>{if(titleRequest===token)titleRequest=null});
+ }
+ async function refresh(settling=false){
+  if(!active||pending&&!settling||drag?.kind==='nodes')return;
+  if(refreshInFlight){refreshAgain=true;return refreshInFlight}
+  const serial=++epoch,r=rect();if(!r.width||!r.height)return;
+  const task=(async()=>{
+   try{const result=await graph.viewport({left:(-v.x-P.overscan)/v.k,top:(-v.y-P.overscan)/v.k,right:(r.width-v.x+P.overscan)/v.k,bottom:(r.height-v.y+P.overscan)/v.k});
+    if(!active||serial!==epoch||drag?.kind==='nodes')return;
+    if(rev!==result.revision&&selected.size){for(const id of [...selected.keys()]){try{const row=await graph.read(id);if(row.revision!==result.revision){refreshAgain=true;return}selected.set(id,row.node)}catch(e){if(e.code==='NODE_NOT_FOUND')selected.delete(id);else throw e}}}
+    if(!active||serial!==epoch||drag?.kind==='nodes')return;
+    if(rev!==result.revision)invalidateTitleCache();
+    const rows=result.nodes.map(n=>titleCache.has(n.chatId)?{...n,name:titleCache.get(n.chatId)}:n);
+    paint(rows,result.edges);rev=result.revision;
+    root.dataset.revision=String(rev);root.dataset.visibleNodes=String(result.nodes.length);root.dataset.totalNodes=String(result.count);
+    status.textContent=result.more?t('dense'):result.nodes.length+' / '+result.count;
+    enrichTitles(result.nodes);
+   }catch(e){if(active&&serial===epoch)report(e.code)}
+  })();
+  refreshInFlight=task;
+  try{await task}finally{if(refreshInFlight===task)refreshInFlight=null;if(refreshAgain){refreshAgain=false;schedule()}}
  }
  async function execute(ops,expected=rev,uploads=new Map()){
   if(!active||pending)return false;pending=true;root.setAttribute('aria-busy','true');epoch++;
-  let failure;try{await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));return true}
-  catch(e){failure=e;return false}
-  finally{pending=false;if(active){backupState={...backupState,dirty:true};await refresh();drawSide();void refreshBackup(false);if(failure)report(failure.code);root.setAttribute('aria-busy','false')}}
+  let failure;try{
+   const result=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>graph.mutate(expected,ops,()=>{if(!active)throw Error('SESSION_CLOSED')},uploads));
+   if(active){invalidateTitleCache();rev=result.revision}return true;
+  }catch(e){failure=e;return false}
+  finally{if(active){backupState={...backupState,dirty:true};try{
+   // An earlier invalidated read cannot satisfy this post-mutation refresh.
+   if(refreshInFlight)await refreshInFlight;await refresh(true);drawSide();void refreshBackup(false);if(failure)report(failure.code)
+  }finally{pending=false;root.setAttribute('aria-busy','false')}}else pending=false}
  }
  let backupState={enabled:false,dirty:true},backupSerial=0;
  function paintBackup(){
@@ -203,7 +243,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
    const add=action(input?'upload':'add',input?'upload':'add',async()=>{
     if(pending||creationBusy||add.disabled||!add.isConnected||side.hidden)return;
     const files=input?Array.from(input.files||[]):null;if(input&&!files.length){input.click();return}
-    const expected=parent?parentRevision:rev,uploads=new Map();
+    let expected=parent?parentRevision:rev;const uploads=new Map();
     const r=rect(),center=world(r.left+r.width/2,r.top+r.height/2);
     const n={op:'create',id:crypto.randomUUID(),type:mode,name:name.value.trim()||t(mode),x:center.x-P.width/2,y:center.y-P.height/2};
     creationBusy=true;add.disabled=true;name.disabled=true;if(input)input.disabled=true;
@@ -218,7 +258,8 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
      // Node, encrypted file chunks and directed parent edge commit together.
      // CAS, parent existence and edge-degree validation all stay in GraphStore.
      const ops=parent?[n,{op:'connect',id:parent.id,to:n.id}]:[n];
-     if(await execute(ops,expected,uploads)){const row=await graph.read(n.id);if(n.type==='chat')try{await ensureChat?.(row.node)}catch(e){report(e.code)}if(active){select(row.node,false);if(parent)revealChild(row.node)}}
+     if(!parent)expected=(await graph.info()).revision;
+     if(await execute(ops,expected,uploads)){const row=await graph.read(n.id);if(active){select(row.node,false);if(parent)revealChild(row.node)}if(n.type==='chat')void Promise.resolve().then(()=>ensureChat?.(row.node)).catch(e=>{if(active)report(e.code)})}
     }catch(e){if(active){if(e.code==='VERSION_CONFLICT'){await refresh();drawSide()}report(e.code)}}
     finally{creationBusy=false;add.disabled=false;name.disabled=false;if(input)input.disabled=false}
    });if(input){input.hidden=true;input.onchange=()=>{if(input.files?.length)add.click()}}return;
@@ -279,7 +320,7 @@ export function attachMapCanvas(host,{db,actor,note,language=0,openChat,openAtta
  view.addEventListener('wheel',e=>{e.preventDefault();zoom(v.k*Math.exp(-e.deltaY*.0015),e.clientX,e.clientY);save()},{passive:false});
  const outside=e=>{if(e.isTrusted&&!multi&&!side.hidden&&!root.contains(e.target)&&!e.target.closest('#workspaceMapToggle')&&!renameDialog.open)setPanel(false)};document.addEventListener('click',outside,true);
  const resize=new ResizeObserver(schedule);resize.observe(view);
- const invalidateTitles=event=>{titleCache.clear();if(event?.data?.restored){selected.clear();linkStart=null;confirm=false;drawSide(side.hasAttribute('data-backup-menu')?'backup':undefined);save()}onGraphChange?.();if(!drag&&!pending)schedule();void refreshBackup(false)};if(channel)channel.onmessage=invalidateTitles;const onFocus=()=>{invalidateTitles();void refreshBackup(true)};window.addEventListener('focus',onFocus);
+ const invalidateTitles=event=>{invalidateTitleCache();if(event?.data?.restored){selected.clear();linkStart=null;confirm=false;drawSide(side.hasAttribute('data-backup-menu')?'backup':undefined);save()}onGraphChange?.();if(!drag&&!pending)schedule();void refreshBackup(false)};if(channel)channel.onmessage=invalidateTitles;const onFocus=()=>{invalidateTitles();void refreshBackup(true)};window.addEventListener('focus',onFocus);
  drawSide();localizeRename();void refreshBackup();onPanelChange?.(!side.hidden);transform();void stylesReady.then(async()=>{if(!active)return;styleReady=true;loading?.step();await refresh();loading?.step();finishLoading()}).catch(()=>finishLoading());
  for(const id of (Array.isArray(saved.selected)?saved.selected:[]).slice(0,P.batch))void graph.read(id).then(r=>{if(active){selected.set(id,r.node);drawSide();schedule()}}).catch(()=>{});
  return {root,refreshBackup:()=>refreshBackup(false),togglePanel(){if(active&&!renameDialog.open){setPanel(side.hidden);if(!side.hidden)drawSide()}},setLanguage(i){if(lang===i)return;lang=i;drawSide(side.hasAttribute('data-backup-menu')?'backup':undefined);localizeRename()},dispose(){if(!active)return;save();active=false;cancelHold();window.removeEventListener('blur',cancelGesture);document.removeEventListener('visibilitychange',onVisibility);finishLoading();document.removeEventListener('click',outside,true);if(renameDialog.open)renameDialog.close();epoch++;cancelAnimationFrame(raf);resize.disconnect();channel?.close();window.removeEventListener('focus',onFocus);root.remove()}};

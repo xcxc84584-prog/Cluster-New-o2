@@ -44,9 +44,9 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
   // Selection is an explicit read/write grant for this repository root only.
   // Preserve existing X/D and child overrides; native permission remains mandatory.
   if(await backupRead(handle.queryPermission({mode:'readwrite'}),check)!=='granted')throw fault('BACKUP_NATIVE_DENIED');
-  check();const row=await mounts.mount(handle);guard();
-  const previous=await permissions.get(row.id);guard();
-  await permissions.set(row.id,{...previous,R:'A',W:'A'});guard();localStorage.setItem(settingsKey,row.id);reset();emit('MINDMAP_BACKUP_MOUNT','SUCCESS');onChange();return row;
+  check();const row=await mounts.mount(handle);check();
+  const previous=await permissions.get(row.id);check();
+  await permissions.set(row.id,{...previous,R:'A',W:'A'});check();localStorage.setItem(settingsKey,row.id);reset();emit('MINDMAP_BACKUP_MOUNT','SUCCESS');onChange();return row;
  },{replace:true})}
  async function access(id,op,interactive,prior=null,name=null,check=guard){
   check();if(association()!==id)throw fault('MOUNT_CHANGED');
@@ -60,6 +60,16 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
   let state=await backupRead(capability.handle.queryPermission(native),check);
   if(state!=='granted'&&interactive&&!prior)state=await backupRead(capability.handle.requestPermission(native),check);
   check();if(state!=='granted')throw fault('BACKUP_NATIVE_DENIED');return capability;
+ }
+ async function validateImportCommit(mount,cap,name,interactive,check){
+  check();if(association()!==mount.id)throw fault('MOUNT_CHANGED');
+  for(const resource of [mount.id,childId(mount.id,name)]){
+   const p=await backupRead(permissions.get(resource),check);
+   if(p.R==='-')throw fault('BACKUP_RWXD_DENIED');
+   if(p.R==='Q'&&!interactive)throw fault('BACKUP_QUERY_REQUIRED');
+  }
+  const latest=await backupRead(mounts.capability(mount.id),check);
+  if(latest.kind!=='directory'||latest.revision!==cap.revision||association()!==mount.id)throw fault('MOUNT_CHANGED');check();
  }
  async function readRaw(handle,check=guard){
   const file=await backupRead(handle.getFile(),check),byteHash=await digestBlob(file,check);check();return {byteHash,size:file.size,modified:file.lastModified};
@@ -90,7 +100,7 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
  // unrelated files or already-local note keys. Never read conflicting bodies.
  async function sync(interactive=false,{next=false,signal,onProgress=()=>{}}={}){
   return serial(async(check,taskSignal)=>{
-   const mount=await info();if(!mount.enabled){reset();onChange();return {imported:0,kept:0,failed:0,more:false}}
+   const mount=await info();check();if(!mount.enabled){reset();onChange();return {imported:0,kept:0,failed:0,more:false}}
    const cap=await access(mount.id,'R',interactive,null,null,check);
    if(!scan||scan.mount!==mount.id||scan.revision!==cap.revision){reset();scan={mount:mount.id,revision:cap.revision,iterator:cap.handle.entries()[Symbol.asyncIterator](),done:false,started:false,blocked:0}}
    if(scan.done||scan.started&&!next)return {imported:0,kept:0,failed:0,more:!scan.done};
@@ -111,13 +121,13 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
       const archive=await readNoteZip(await backupRead(handle.getFile(),check),check),copy='zip-'+archive.head.hash;
       if(await hasProjectKey(db,actor,copy)){kept++;continue}
       await access(mount.id,'R',interactive,cap,name,check);
-      const chats=await backupRead(getChats(),check),result=await importNote(db,actor,copy,archive.head.records,chats,check,{sourceId:archive.id,remap:true,withCommit:fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,{signal:taskSignal},fn),beforeCommit:async()=>{await access(mount.id,'R',interactive,cap,name,check)}});
+      const chats=await backupRead(getChats(),check),result=await importNote(db,actor,copy,archive.head.records,chats,check,{sourceId:archive.id,remap:true,withCommit:fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,{signal:taskSignal},fn),beforeCommit:async()=>{await access(mount.id,'R',interactive,cap,name,check)},validateCommit:()=>validateImportCommit(mount,cap,name,interactive,check),withCleanup:fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,fn)});
       if(result.existing){kept++;continue}
       imported++;committed.push([copy,result.revision]);continue;
      }
      const file=await readFile(handle,id,check),head=file.heads.get(id);if(!head)throw fault('BACKUP_INVALID');
      await access(mount.id,'R',interactive,cap,name,check);
-     const chats=await backupRead(getChats(),check),result=await importNote(db,actor,id,head.records,chats,check,{withCommit:fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,{signal:taskSignal},fn),beforeCommit:async()=>{await access(mount.id,'R',interactive,cap,name,check)}});
+     const chats=await backupRead(getChats(),check),result=await importNote(db,actor,id,head.records,chats,check,{withCommit:fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,{signal:taskSignal},fn),beforeCommit:async()=>{await access(mount.id,'R',interactive,cap,name,check)},validateCommit:()=>validateImportCommit(mount,cap,name,interactive,check),withCleanup:fn=>navigator.locks.request('cluster-o2:mindmap-policy:'+actor,fn)});
      if(result.existing){kept++;continue}
      mark(mount.id,id,{hash:head.hash,stamp:result.stamp});remember(mount.id,id,file,head.hash);imported++;committed.push([id,result.revision]);
     }catch(e){if(e.name==='AbortError'||['SESSION_CLOSED','MOUNT_CHANGED'].includes(e.code))throw e;failed++;scan.blocked++;lastError=e.code||'BACKUP_INVALID'}finally{report()}

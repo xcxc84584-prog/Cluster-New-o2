@@ -159,3 +159,13 @@ test('module mount metadata is bounded, actor scoped and rechecks native and log
  const controller=new AbortController();controller.abort();
  await assert.rejects(listAuthorizedMountMetadata({mounts,permissions,signal:controller.signal}),e=>e.code==='CANCELLED');
 });
+
+test('stale native directory handles do not poison new explicit mounts',async()=>{
+ const rows=[{actor:'a',id:'old',name:'old',kind:'directory',state:'lost',handle:{name:'old'},handleRevision:'v1'}];
+ const store={list:actor=>rows.filter(r=>r.actor===actor),put:r=>rows.push(r)};
+ const handle={kind:'directory',name:'new',queryPermission:async()=> 'granted',isSameEntry:async()=>{throw new DOMException('missing','NotFoundError')}};
+ const r=createMountRegistry({store,actorId:'a',newId:()=> 'new'});
+ assert.equal((await r.mount(handle)).id,'new');assert.equal((await r.list()).length,2);
+ assert.equal((await r.list()).find(x=>x.id==='old').state,'lost');
+ r.dispose();
+});
