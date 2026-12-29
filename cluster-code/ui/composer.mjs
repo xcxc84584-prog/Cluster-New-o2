@@ -3,11 +3,11 @@ import { $, UI, icon, esc } from './components.mjs';
 // Layout and control presentation only. All chat data and actions remain in app state.
 export function composerMarkup({ t, L }) {
   return '<div class="composerwrap"><div class="composer-dock">' +
-    '<div id="tools" role="group" inert aria-hidden="true"></div><div id="chips"></div>' +
+    '<div id="chips"></div>' +
     '<div class="composer">' + UI.btn('+', t('attach'), 'tools', 'square') +
     '<textarea rows="1" id="draft" placeholder="' + esc(L(20)) + '" aria-label="' + esc(L(20)) + '"></textarea>' +
     UI.btn('send', t('send'), 'submit', 'square') +
-    '</div><input hidden type="file" multiple id="files"></div></div>';
+    '</div><div id="tools" role="group" inert aria-hidden="true"></div><input hidden type="file" multiple id="files"></div></div>';
 }
 export function fitInput(input) {
   // Reset to intrinsic height before reading scrollHeight, including when text is deleted.
@@ -56,7 +56,7 @@ export function updateComposer({ attachments, busy, toolsOpen, enterSend, t, L }
   tools.setAttribute('aria-hidden', String(!toolsOpen));
   tools.classList.toggle('open', toolsOpen);
   const options = [['clip', t('attach'), 'file'], ['◫', L(2), 'reference'],
-    [enterSend ? 'send' : 'enter', L(enterSend ? 4 : 3), 'enter']];
+    [enterSend ? 'arrow-right' : 'enter', L(enterSend ? 4 : 3), 'enter']];
   // Replace only if labels or mode change. No control nodes are replaced on keystrokes.
   const active = document.activeElement;
   const focusedAction = tools.contains?.(active) ? active?.dataset?.act : null;
