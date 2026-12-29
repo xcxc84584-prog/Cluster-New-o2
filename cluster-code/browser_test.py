@@ -19,21 +19,27 @@ def verify(browser, width, height, dpr):
     messages = page.locator(".messages")
     draft = page.locator("#draft")
     initial = footer.bounding_box()["height"]
-    assert initial <= 59, (width, initial)
+    assert initial <= 78, (width, initial)
     message_height = messages.bounding_box()["height"]
     page.locator('[data-act="tools"]').click()
     tools = page.locator("#tools")
     assert tools.is_visible()
     assert tools.locator("button").count() == 3
-    assert abs(messages.bounding_box()["height"] - message_height) <= 1
-    assert abs(footer.bounding_box()["height"] - initial) <= 1
+    expanded_height = footer.bounding_box()["height"]
+    assert 45 <= expanded_height - initial <= 60
+    assert abs(messages.bounding_box()["height"] - message_height + expanded_height - initial) <= 1
     box = tools.bounding_box()
+    composer_box = page.locator(".composer").bounding_box()
     assert box["x"] >= 0 and box["x"] + box["width"] <= width + 1
-    assert box["y"] + box["height"] <= footer.bounding_box()["y"] + 1
+    assert abs(box["x"] - composer_box["x"]) <= 1
+    assert abs(box["width"] - composer_box["width"]) <= 1
+    assert 4 <= box["y"] - composer_box["y"] - composer_box["height"] <= 8
+    assert tools.locator("button").first.evaluate("el => getComputedStyle(el).flexDirection") == "column"
     page.locator('[data-act="enter"]').click()
     assert page.locator('[data-act="enter"]').get_attribute("aria-pressed") == "true"
     page.keyboard.press("Escape")
     assert tools.get_attribute("aria-hidden") == "true"
+    assert abs(footer.bounding_box()["height"] - initial) <= 1
     draft.fill("a\nb\nc\nd")
     assert footer.bounding_box()["height"] > initial + 30
     draft.fill("")

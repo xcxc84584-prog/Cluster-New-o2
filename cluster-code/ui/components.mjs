@@ -26,7 +26,8 @@ const icon = s => '<span class="icon" aria-hidden="true">' + (paths[s] ? '<svg v
 Object.entries({
   past: 'M3 4v6h6 M3 10a9 9 0 1 1 1 7 M12 7v5l4 2',
   fresh: 'M3 4h18v14H9l-5 4v-4H3z M12 7v8m-4-4h8',
-  send: 'M4 12 12 4l8 8M12 4v16',
+  send: 'M3 3l18 9-18 9 4-9z M7 12h14',
+  'arrow-right': 'M4 12h16m-7-7 7 7-7 7',
   stop: 'M6 6h12v12H6z',
   close: 'M6 6l12 12M6 18 18 6',
   clip: 'M20 10 10 20a6 6 0 0 1-8-8L12 2a4 4 0 0 1 6 6L8 18a2 2 0 0 1-3-3l9-9',
