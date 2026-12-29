@@ -87,6 +87,7 @@ test('stream parser rejects duplicate keys, truncated escape, invalid UTF-8 and 
 
 test('backup progress shows processed and remaining file counts in every locale',async()=>{
  const {backupProgressText}=await import('../../modules/mind-map-note/backup-ui.mjs');
+ assert.equal(backupProgressText({processed:0,remaining:null},0),'處理中...(0/—)');
  assert.equal(backupProgressText({processed:0,remaining:4},0),'處理中...(0/4)');
  assert.equal(backupProgressText({processed:3,remaining:1},0),'處理中...(3/1)');
  assert.equal(backupProgressText({processed:4,remaining:0},0),'處理中...(4/0)');

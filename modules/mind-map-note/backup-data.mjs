@@ -62,7 +62,7 @@ export async function noteStamp(db,actor,note,store){
  check((await graph.info()).revision===info.revision,'VERSION_CONFLICT');
  return JSON.stringify([project.revision||0,info.revision,rooms]);
 }
-export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()=>{}){
+export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()=>{},beforeRead=()=>{}){
  guard();
  const project=await readProject(db,actor,note);check(project,'NOTE_NOT_FOUND');
  const graph=createGraphStore(db,actor,note),info=await graph.info(),nodes=await graphRows(graph);
@@ -85,6 +85,9 @@ export async function collectNote(db,actor,note,store,guard=()=>{},onProgress=()
  const report=()=>onProgress({processed,remaining:total-processed});
  const completed=()=>{guard();check(processed<total,'VERSION_CONFLICT');processed++;report()};
  report();
+ // The mounted baseline can be large. Report the source inventory before
+ // verifying that file; no attachment bytes have been processed yet.
+ await beforeRead();guard();
  for(const n of nodes){
   guard();const common={id:n.id,type:n.type,name:n.name,x:n.x,y:n.y};
   if(n.type==='chat'){
