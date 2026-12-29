@@ -112,7 +112,11 @@ export function createBackupUI(host,{actor,getDb,getChats,language=0,interaction
   if(syncing||closed||backupTask)return;const controller=new AbortController();syncController=controller;syncProgress=null;syncing=true;storageBusy();drawFooter();
   try{const r=await(await get()).sync(explicit,{next,signal:controller.signal,onProgress:p=>{if(syncController===controller){syncProgress=p;drawFooter()}}});if(explicit||r.imported||r.failed)notice={result:r};if(!r.failed&&!explicit&&!r.imported&&notice?.error)notice=null}
   catch(e){if(e.name!=='AbortError'&&e.code!=='BACKUP_BUSY')notice={error:e}}
-  finally{if(syncController===controller)syncController=null;syncing=false;storageBusy();try{await update()}catch{}drawFooter()}
+  finally{
+   // Publish the final cursor and footer before advertising idle. Otherwise
+   // a stale “load more” button can accept another click just as it vanishes.
+   try{await update()}catch{}if(syncController===controller)syncController=null;syncing=false;drawFooter();storageBusy();
+  }
  }
  async function openStorage(){
   if(picking||closed)return;
