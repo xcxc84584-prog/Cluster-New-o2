@@ -17,7 +17,7 @@ export function agentHeading(agent, t, dot) {
 // Long-press is measured on the original pointer and only opens on release;
 // movement, multi-touch, cancellation, blur and navigation discard the press.
 export function createAgentNameUI({t, getAgent, rename}) {
-  let press = null;
+  let press = null, releaseClickUntil = 0;
   const cancel = () => { press = null; };
   function open(id) {
     const agent = getAgent(id);if (!agent) return;
@@ -39,11 +39,12 @@ export function createAgentNameUI({t, getAgent, rename}) {
     input.focus({preventScroll:true});input.select?.();
   }
   document.addEventListener('pointerdown', e => {
+    releaseClickUntil=0;
     if(press && !e.isPrimary){cancel();return}
     cancel();
     const button = e.target.closest('[data-agent-name]');
     if (!button || !e.isPrimary || e.button !== 0) return;
-    press={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),button};
+    press={id:e.pointerId,x:e.clientX,y:e.clientY,at:performance.now(),pointerType:e.pointerType,button};
   },true);
   document.addEventListener('pointermove', e => {
     if (press?.id===e.pointerId && Math.hypot(e.clientX-press.x,e.clientY-press.y)>9) cancel();
@@ -53,8 +54,16 @@ export function createAgentNameUI({t, getAgent, rename}) {
     const state=press;cancel();
     if (performance.now()-state.at<520 || !state.button.isConnected || !state.button.contains(e.target)) return;
     e.preventDefault();
-    // Wait for the release/click to finish so it cannot hit the new modal.
+    // Touch browsers may deliver a delayed compatibility click after the
+    // release, now targeting the modal backdrop. Consume only that gesture;
+    // a new pointerdown immediately restores ordinary interaction.
+    releaseClickUntil=performance.now()+800;
     setTimeout(()=>{if(state.button.isConnected)open(state.button.dataset.agentName)},0);
+  },true);
+  document.addEventListener('click',e=>{
+    if(releaseClickUntil>performance.now() && e.detail!==0){
+      releaseClickUntil=0;e.preventDefault();e.stopImmediatePropagation();
+    }
   },true);
   document.addEventListener('pointercancel',cancel,true);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)cancel()});
@@ -62,6 +71,7 @@ export function createAgentNameUI({t, getAgent, rename}) {
   document.addEventListener('contextmenu',e=>{
     const button=e.target.closest('[data-agent-name]');if(!button)return;
     e.preventDefault();
+    if(press?.pointerType==='touch'||e.pointerType==='touch')return;
     if(e.button===2||e.pointerType==='mouse'){cancel();open(button.dataset.agentName)}
   });
   document.addEventListener('keydown',e=>{

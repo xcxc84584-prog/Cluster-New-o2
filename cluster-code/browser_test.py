@@ -31,7 +31,7 @@ def verify(browser, width, height, dpr):
     page.locator('[data-act="tools"]').click()
     tools = page.locator("#tools")
     assert tools.is_visible()
-    assert tools.locator("button").count() == 3
+    assert tools.locator("button").count() == 5
     expanded_height = footer.bounding_box()["height"]
     assert 36 <= expanded_height - initial <= 44
     assert abs(messages.bounding_box()["height"] - message_height + expanded_height - initial) <= 1
@@ -42,6 +42,21 @@ def verify(browser, width, height, dpr):
     assert abs(box["width"] - composer_box["width"]) <= 1
     assert 4 <= box["y"] - composer_box["y"] - composer_box["height"] <= 5
     assert tools.locator("button").first.evaluate("el => getComputedStyle(el).flexDirection") == "column"
+    mode=page.locator('[data-act="workMode"]')
+    assert mode.get_attribute('aria-pressed')=='true'
+    mode.click()
+    assert mode.get_attribute('aria-pressed')=='false'
+    assert page.locator('#agentTree [data-agent="main"]').count()==0
+    mode.click()
+    assert page.locator('#agentTree [data-agent="main"]').count()==1
+    # The five-entry Chat submenu retains the same row geometry.
+    page.locator('[data-act="chatMenu"]').click()
+    assert tools.locator("button").count()==5
+    assert page.locator('[data-act="chatView:chat"]').get_attribute('aria-pressed')=='true'
+    page.locator('[data-act="chatView:favorites"]').click()
+    assert page.locator('.composer').is_hidden()
+    page.locator('[data-act="chatBack"]').click()
+    assert page.locator('.composer').is_visible()
     page.locator('[data-act="enter"]').click()
     assert page.locator('[data-act="enter"]').get_attribute("aria-pressed") == "true"
     page.keyboard.press("Escape")
@@ -70,6 +85,33 @@ def verify(browser, width, height, dpr):
     # The main/subagent glyphs share a vector style yet are distinguishable.
     assert page.locator('.pending .node .icon svg rect').count() >= 2
 
+    # Actual message operations: desktop left click, mobile long press.
+    assert page.locator('.ai-message-head').first.inner_text()=='ID main'
+    message=page.locator('.msg.assistant').first
+    message.scroll_into_view_if_needed()
+    assert message.evaluate("el => getComputedStyle(el).userSelect")== 'none'
+    if width < 900:
+        box=message.bounding_box()
+        pt={"x":box["x"]+box["width"]/2,"y":box["y"]+box["height"]/2}
+        cdp=context.new_cdp_session(page)
+        cdp.send("Input.dispatchTouchEvent",{"type":"touchStart","touchPoints":[pt]})
+        page.wait_for_timeout(650)
+        cdp.send("Input.dispatchTouchEvent",{"type":"touchEnd","touchPoints":[]})
+        cdp.detach()
+    else:
+        message.click()
+    page.locator('.message-ops').wait_for()
+    assert page.locator('.message-op-row button').count()==5
+    assert page.locator('.message-op-row button').evaluate_all("els=>els.every(e=>Math.abs(e.getBoundingClientRect().width-els[0].getBoundingClientRect().width)<1)")
+    page.locator('[data-message-action="favorite"]').click()
+    plus.click();page.locator('[data-act="chatMenu"]').click()
+    page.locator('[data-act="chatView:favorites"]').click()
+    assert page.locator('.msg.assistant').count()==1
+    assert page.locator('.ai-message-head').first.inner_text()=='ID main'
+    page.locator('[data-act="chatBack"]').click()
+    page.keyboard.press('Escape')
+    assert page.locator('[data-config]').count()==0
+
     # Check selected pill, full toolbar collapse and restoration.
     page.locator('[data-work="editor"]').click()
     assert page.locator('[data-work="editor"]').get_attribute("aria-pressed") == "true"
@@ -81,6 +123,8 @@ def verify(browser, width, height, dpr):
     page.locator("#toolbarToggle").click()
     if width < 900:
         page.locator("#sideToggle").click()
+    if page.locator("#sheetHead").get_attribute("aria-expanded")=="true":
+        page.locator("#sheetHead").click()
     page.locator("#sheetHead").click()
     assert page.locator("#sheetHead").get_attribute("aria-expanded") == "true"
     assert page.locator("#agentTree").bounding_box()["height"] > 0
@@ -95,10 +139,19 @@ def verify(browser, width, height, dpr):
     # Short tap opens; hold opens history management without click-through.
     page.locator('[data-act="fresh"]').click()
     assert page.locator('.agent-name').inner_text() == 'New Agent'
+    plus.click();assert mode.get_attribute('aria-pressed')=='false';mode.click()
+    assert mode.get_attribute('aria-pressed')=='true'
+    page.locator('#files').set_input_files({'name':'local.txt','mimeType':'text/plain','buffer':b'local file'})
     page.locator('#draft').fill("History test room")
     page.locator('[data-act="submit"]').click()
     assert send.evaluate("el => el.classList.contains('stopping')") and not send.is_disabled()
     assert page.locator('.agent-name').inner_text() == 'History test room : New Agent'
+    plus.click();page.locator('[data-act="chatMenu"]').click();page.locator('[data-act="chatView:documents"]').click()
+    assert page.locator('.chat-library button').inner_text()=='local.txt'
+    with page.expect_download() as download:
+        page.locator('.chat-library button').click()
+    assert download.value.suggested_filename=='local.txt'
+    page.locator('[data-act="chatBack"]').click();page.keyboard.press('Escape')
     page.locator('#draft').fill('追加')
     assert send.evaluate("el => el.classList.contains('live-inject')")
     page.locator('#draft').fill('')

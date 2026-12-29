@@ -36,7 +36,16 @@ Object.entries({
   shield: 'M12 2 3 6q0 12 9 16 9-4 9-16z M8 12l3 3 5-6',
   exit: 'M10 3H3v18h7m-2-9h13m-5-5 5 5-5 5',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 14h12l1-14M10 10v6m4-6v6',
-  reset: 'M3 3v7h7 M3 10a9 9 0 1 1 1 7'
+  reset: 'M3 3v7h7 M3 10a9 9 0 1 1 1 7',
+  general: 'M3 4h13v11H8l-5 4z M16 8h5v11h-4l-3 3v-3H9v-4',
+  work: 'M3 7h18v14H3z M8 7V3h8v4M3 12h18M10 11v3h4v-3',
+  image: 'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M16 7h.1',
+  document: 'M5 3h9l5 5v13H5z M14 3v6h5 M8 13h8m-8 4h8',
+  bookmark: 'M6 3h12v18l-6-4-6 4z',
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
+  edit: 'M4 16 16 4l4 4L8 20H4z M14 6l4 4',
+  copy: 'M8 8h12v12H8z M4 16V4h12',
+  back: 'M20 12H4m6-6-6 6 6 6'
 }).forEach(([k, v]) => paths[k] = '<path d="' + v + '"/>');
 let modalOrigin = null;
 const UI = {

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import {locales,translations} from './ui/locale.mjs';
+import {balancedRows} from './ui/message-ui.mjs';
+import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent} from './ui/work-mode.mjs';
 import { defaultAgentName } from './ui/agent-name.mjs';
 import { palette, normalizeAppearance, contrast, makeStars, particleCount, createStarField } from './ui/starlight.mjs';
 
@@ -33,6 +35,22 @@ test('new agent names use first input before New Agent and respect the name limi
   assert.equal(defaultAgentName(' first input\nnext '),'first input next : New Agent');
   assert.equal(Array.from(defaultAgentName('🚀'.repeat(200))).length,120);
 });
+test('work mode survives background completion until a completed chat is visited and left',()=>{
+  const a={id:'room',parent:null,workMode:false,status:'idle'};
+  setWorkMode(a,true);beginTask(a);leaveConversation(a);assert.equal(a.workMode,true);
+  finishTask(a,false);assert.equal(a.workMode,true);leaveConversation(a);assert.equal(a.workMode,true);
+  enterConversation(a);beginTask(a);leaveConversation(a);assert.equal(a.workMode,true);
+  finishTask(a,false);enterConversation(a);leaveConversation(a);assert.equal(a.workMode,false);
+  setWorkMode(a,true);finishTask(a,true);enterConversation(a);leaveConversation(a);assert.equal(a.workMode,true);
+  const child={id:'child',parent:'room',workMode:true};setWorkMode(a,false);
+  assert.equal(visibleParent(child,[a,child]),null);
+  setWorkMode(a,true);assert.equal(visibleParent(child,[a,child]),'room');
+});
+test('message operation rows are balanced with a maximum of five buttons',()=>{
+  for(const [n,lengths] of [[5,[5]],[6,[3,3]],[7,[4,3]],[9,[5,4]],[11,[4,4,3]]]){
+    assert.deepEqual(balancedRows(Array(n).fill('test')).map(r=>r.length),lengths);
+  }
+});
 test('mock DOM: toolbar, blank views, simulated chat, bindings and language',async()=>{
   const nodes=new Map(), events={};
   const get=k=>{
@@ -52,6 +70,8 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
     selector==='button'||dataset.act?{dataset}:null}}));
   await import('./ui/app.mjs');
   assert.match(get('#workspace').innerHTML,/Main Agent/);
+  assert.match(get('#workspace').innerHTML,/ai-message-head[\s\S]*ID main/);
+  assert.doesNotMatch(get('#sideBody').innerHTML,/data-config/);
   assert.match(get('#workspace').innerHTML,/agentavatar[\s\S]*M11 2/);
   assert.equal(get('[data-act=submit]').disabled,true);
   get('#toolbarToggle').onclick();assert.ok(get('#toolbarClip').inert&&get('#sidebar').inert);
@@ -66,10 +86,14 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   assert.ok(get('[data-act=submit]').classList.contains('ready'));
   click({act:'enter'});assert.match(get('#tools').innerHTML,/aria-pressed="true"/);
   click({act:'tools'});assert.ok(get('#tools').inert);
-  click({act:'fresh'});get('#draft').value='test <hello>';click({act:'submit'});
+  click({act:'fresh'});
+  assert.match(get('#tools').innerHTML,/一般模式/);
+  assert.doesNotMatch(get('#sideBody').innerHTML,/data-agent="room1"/);
+  click({act:'workMode'});assert.match(get('#sideBody').innerHTML,/data-agent="room1"/);
+  get('#draft').value='test <hello>';click({act:'submit'});
   assert.match(get('#sideBody').innerHTML,/test &lt;hello&gt;/);
   assert.ok(get('[data-act=submit]').classList.contains('stopping'));
-  click({act:'submit'});click({act:'past'});assert.match(get('#results').innerHTML,/test &lt;hello&gt;/);
+  click({act:'submit'});assert.match(get('#workspace').innerHTML,/ID room1/);click({act:'past'});assert.match(get('#results').innerHTML,/test &lt;hello&gt;/);
   // A running demo room can be removed through the history selection flow.
   click({act:'fresh'});get('#draft').value='pending history';click({act:'submit'});
   click({act:'past'});
@@ -113,6 +137,9 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'submit'}); // stop the demo timer before ending the mock-DOM test
   click({act:'past'});assert.match(get('#results').innerHTML,/Custom &lt;Agent&gt;/);
   click({act:'close'});
+  click({act:'tools'});click({act:'chatMenu'});assert.match(get('#tools').innerHTML,/圖片庫/);assert.match(get('#tools').innerHTML,/收藏庫/);
+  click({act:'chatView:favorites'});assert.ok(get('.composer').hidden);
+  click({act:'chatBack'});assert.ok(!get('.composer').hidden);
   click({binding:''});assert.match(get('#settingsDialog').innerHTML,/readonly/);
   click({act:'lang:3'});assert.match(get('#workSwitch').innerHTML,/チャット/);
   click({act:'palette'});assert.match(get('#settingsDialog').innerHTML,/color:8/);

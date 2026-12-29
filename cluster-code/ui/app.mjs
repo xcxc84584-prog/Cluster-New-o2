@@ -5,6 +5,8 @@ import { createAppearance } from './theme.mjs';
 import { createBindings } from './bindings.mjs';
 import { createHistoryUI } from './history.mjs';
 import { composerMarkup, fitInput, observeInput, updateComposer } from './composer.mjs';
+import {beginTask,finishTask,setWorkMode,enterConversation,leaveConversation,visibleParent} from './work-mode.mjs';
+import {createMessageUI,messageMarkup,downloadLocal} from './message-ui.mjs';
 import { agentHeading, createAgentNameUI, defaultAgentName } from './agent-name.mjs';
 const store = {
   get(k, d) {
@@ -93,6 +95,7 @@ const agents = [{
   status: 'running',
   model: 'GPT-6 Luna'
 }];
+for(const a of agents)a.workMode=true;
 let side = 'agent',
   work = 'chat',
   agentId = 'main',
@@ -103,7 +106,11 @@ const drafts = {},
   history = {},
   scrolls = {},
   attachments = {},
-  clearedHistory = new Set();
+  clearedHistory = new Set(),
+  samples = {}, views = {};
+let messageSequence=0,toolMenu='main';
+const nextMessage=()=>String(++messageSequence);
+const viewOf=id=>views[id]||'chat';
 let level = 'L3';
 const nodeDot = a => '<span class="dot ' + a.status + '" title="' + esc(t(a.status === 'running' ? 'active' : a.status)) + '"></span>';
 let toolbarLanguage, toolbarWork;
@@ -131,16 +138,16 @@ function renderToolbar() {
   layout.localize();
 }
 function tree(parent = null, depth = 0) {
-  return agents.filter(a => a.parent === parent && a.status !== 'idle').map(a => {
-    let children = agents.some(n => n.parent === a.id);
+  return agents.filter(a => a.workMode && visibleParent(a,agents) === parent).map(a => {
+    let children = agents.some(n => n.workMode && visibleParent(n,agents) === a.id);
     return '<div class="branch">' + '<span class="indent"></span>'.repeat(depth) + (children ? '<button class="chev" data-expand="' + a.id + '" aria-expanded="' + expanded.has(a.id) + '">' + (expanded.has(a.id) ? '⌄' : '›') + '</button>' : '<span class="chev"></span>') + '<button class="node ' + (work === 'chat' && agentId === a.id ? 'active' : '') + '" data-agent="' + a.id + '" aria-pressed="' + (work === 'chat' && agentId === a.id) + '" title="' + esc(a.name) + '">' + icon(a.parent ? 'subagent' : 'agent') + '<span class="ellipsis grow">' + esc(a.name) + '</span>' + nodeDot(a) + '</button></div>' + (children && expanded.has(a.id) ? tree(a.id, depth + 1) : '');
   }).join('');
 }
 function renderSide() {
   let prev = $('.tree')?.scrollTop || 0;
-  let a = agents.filter(a => ['waiting', 'error'].includes(a.status));
+  let a = agents.filter(a => a.workMode && ['waiting', 'error'].includes(a.status));
   if (side === 'agent') {
-    $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') + '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') + '</button><span class="grow"></span><button class="iconbtn" data-config title="' + t('config') + '">' + icon('⚙') + '</button></div><div class="pending"><div class="sectionhead"><span class="grow">' + t('pending') + '</span><span class="count">' + a.length + '</span></div>' + (!a.length ? '<div class="small" style="padding:6px">' + t('noPending') + '</div>' : a.map(n => '<button class="node ' + (work === 'chat' && agentId === n.id ? 'active' : '') + '" data-agent="' + n.id + '" aria-pressed="' + (work === 'chat' && agentId === n.id) + '" title="' + esc(n.name) + ' · ' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '">' + icon(n.parent ? 'subagent' : 'agent') + '<span class="grow ellipsis">' + esc(n.name) + '</span><span class="reason ellipsis">' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '</span>' + nodeDot(n) + '</button>').join('')) + '</div><section class="sheet' + (opened ? ' expanded' : '') + '" id="sheet" style="--sheet-height:' + sheetHeight + 'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="' + opened + '"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">' + t('working') + '</span><span class="count">' + agents.filter(x => x.status === 'running').length + '/' + agents.filter(a => a.status !== 'idle').length + '</span><span class="sheet-arrow">⌃</span></button><div class="tree" id="agentTree" ' + (opened ? '' : 'inert') + '>' + tree() + '</div></section>';
+    $('#sideBody').innerHTML = '<div class="sidehead"><span class="ellipsis">' + t('agent') + '</span><button class="iconbtn" data-binding title="' + bt(0) + '" aria-label="' + bt(0) + '">' + icon('link') + '</button><span class="grow"></span></div><div class="pending"><div class="sectionhead"><span class="grow">' + t('pending') + '</span><span class="count">' + a.length + '</span></div>' + (!a.length ? '<div class="small" style="padding:6px">' + t('noPending') + '</div>' : a.map(n => '<button class="node ' + (work === 'chat' && agentId === n.id ? 'active' : '') + '" data-agent="' + n.id + '" aria-pressed="' + (work === 'chat' && agentId === n.id) + '" title="' + esc(n.name) + ' · ' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '">' + icon(n.parent ? 'subagent' : 'agent') + '<span class="grow ellipsis">' + esc(n.name) + '</span><span class="reason ellipsis">' + t(n.status === 'waiting' ? 'authorization' : 'connection') + '</span>' + nodeDot(n) + '</button>').join('')) + '</div><section class="sheet' + (opened ? ' expanded' : '') + '" id="sheet" style="--sheet-height:' + sheetHeight + 'px"><button class="sheethead" id="sheetHead" aria-controls="agentTree" aria-expanded="' + opened + '"><span class="handle"></span><span class="dot running"></span><span class="grow ellipsis" style="text-align:left">' + t('working') + '</span><span class="count">' + agents.filter(x => x.workMode&&x.status === 'running').length + '/' + agents.filter(a => a.workMode).length + '</span><span class="sheet-arrow">⌃</span></button><div class="tree" id="agentTree" ' + (opened ? '' : 'inert') + '>' + tree() + '</div></section>';
     if ($('.tree')) $('.tree').scrollTop = prev;
     bindSheet();
   } else {
@@ -151,15 +158,20 @@ function remember() {
   if (work === 'chat') {
     let input = $('#draft');
     if (input) drafts[agentId] = input.value;
-    if ($('.messages')) scrolls[agentId] = $('.messages').scrollTop;
+    if ($('.messages')&&viewOf(agentId)==='chat') scrolls[agentId] = $('.messages').scrollTop;
   }
 }
 function navigate(w, id) {
   if (w === work && (!id || id === agentId)) { if (id && compact.matches) layout.hide(); return; }
   remember();
-  if (w !== work || id) toolsOpen = false;
+  if(work==='chat')leaveConversation(current());
+  if (w !== work || id) {toolsOpen = false;toolMenu='main';}
   work = w;
-  if (w === 'chat' && id) agentId = id;
+  if (w === 'chat') {
+    if(id)agentId=id;
+    enterConversation(current());
+    if(viewOf(agentId)!=='chat'){toolMenu='chat';toolsOpen=true;}
+  }
   render();
   if (id && compact.matches) {
     layout.hide();
@@ -169,7 +181,7 @@ function render() {
   renderToolbar();
   renderSide();
   if (work === 'chat') chat();
-  else { observeInput(null); $('#workspace').innerHTML = ''; sky(); }
+  else { releasePreviews();observeInput(null); $('#workspace').innerHTML = ''; sky(); }
   layout.updateSideVisibility();
 }
 function bindSheet() {
@@ -261,13 +273,14 @@ const current = () => agents.find(a => a.id === agentId);
 let roomSequence = 0;
 function newRoom() {
   remember();
-  let a = agents.find(a => a.id.startsWith('room') && !history[a.id]?.length && !drafts[a.id] && !attachments[a.id]?.length && !a.manualName);
+  let a = agents.find(a => a.id.startsWith('room') && !history[a.id]?.length && !drafts[a.id] && !attachments[a.id]?.length && !a.manualName && !a.workMode);
   if (!a) {
     a = {
       id: 'room' + (++roomSequence),
       name: defaultAgentName(),
       parent: null,
       status: 'idle',
+      workMode:false,
       model: current().model
     };
     agents.push(a);
@@ -277,10 +290,10 @@ function newRoom() {
   $('#draft')?.focus();
 }
 function historyRooms(ref) {
-  return agents.filter(a => (!a.parent || history[a.id]?.length) &&
-    (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length || a.manualName) &&
+  return agents.filter(a => (!a.parent || history[a.id]?.length || !a.workMode || a.manualName) &&
+    (!ref || a.id !== agentId) && (!a.id.startsWith('room') || history[a.id]?.length || a.manualName || a.workMode) &&
     (!clearedHistory.has(a.id) || history[a.id]?.length))
-    .sort((a, b) => (b.at || 0) - (a.at || 0));
+    .sort((a,b)=>(b.at||0)-(a.at||0)||(b.order||0)-(a.order||0));
 }
 function deleteHistory(ids) {
   const removed = new Set(ids);
@@ -293,14 +306,14 @@ function deleteHistory(ids) {
     delete history[id];
     delete drafts[id];
     delete scrolls[id];
-    delete attachments[id];
+    delete attachments[id];delete samples[id];delete views[id];
     // Demo chats may be removed; the configured Agent tree remains independent.
     if (id.startsWith('room')) agents.splice(agents.indexOf(a), 1);
     else { clearedHistory.add(id); delete a.at; }
   }
   if (activeRemoved) {
     if (!current()) agentId = 'main';
-    toolsOpen = false;
+    toolsOpen = false;toolMenu='main';
     render();
   } else renderSide();
   toast(t('historyDeleted'));
@@ -311,14 +324,45 @@ createAgentNameUI({t,getAgent:id=>work==='chat'&&agentId===id?current():null,ren
   const a=agents.find(item=>item.id===id);if(!a)return;
   remember();a.name=name;a.manualName=true;render();
 }});
+function records(a){
+  if(!samples[a.id]&&!a.id.startsWith('room')&&!clearedHistory.has(a.id)){
+    samples[a.id]=[];
+    if(a.id==='main')samples[a.id].push({id:nextMessage(),role:'user',label:'userTask'});
+    samples[a.id].push({id:nextMessage(),role:'assistant',label:a.status==='waiting'?'waitMsg':a.status==='error'?'errorMsg':a.parent?'runMsg':'mainMsg'});
+  }
+  return [...(samples[a.id]||[]),...(history[a.id]||[])];
+}
+const getMessage=id=>work==='chat'?records(current()).find(m=>m.id===id):null;
+const messageChanged=()=>{remember();chat()};
+createMessageUI({t,L,getMessage,changed:messageChanged,remove:id=>{
+  const a=current();
+  for(const list of [samples[a.id],history[a.id]]){const index=list?.findIndex(m=>m.id===id);if(index>=0)list.splice(index,1)}
+  messageChanged();
+},toast});
+let previews=[];
+function releasePreviews(){for(const url of previews)URL.revokeObjectURL(url);previews=[]}
+const isImage=f=>f.file?.type.startsWith('image/');
+function libraryMarkup(a,view){
+  const all=records(a);
+  if(view==='favorites'){
+    const favorites=all.filter(m=>m.favorite);
+    return favorites.map(m=>messageMarkup(m,a,t,L)).join('')||'<p class="small">'+esc(t('empty'))+'</p>';
+  }
+  const files=all.flatMap(m=>m.files||[]).filter(f=>f.file&&(view==='images'?isImage(f):!isImage(f)));
+  return '<div class="chat-library '+view+'">'+files.map((f,i)=>{
+    let preview=icon(isImage(f)?'image':'document');
+    if(isImage(f)){const url=URL.createObjectURL(f.file);previews.push(url);preview='<img src="'+esc(url)+'" loading="lazy" alt="">'}
+    return '<button type="button" data-act="downloadFile:'+i+'" title="'+esc(f.name)+'" aria-label="'+esc(t('downloadMessage')+': '+f.name)+'">'+preview+'<span class="ellipsis">'+esc(f.name)+'</span></button>';
+  }).join('')+'</div>'+(files.length?'':'<p class="small">'+esc(t('empty'))+'</p>');
+}
 function chat() {
-  const a = current(),
-    id = a.id,
-    isNew = id.startsWith('room'),
-    pending = ['waiting', 'error'].includes(a.status);
-  const msgs = (history[id] || []).map(m => typeof m === 'string' ? '<div class="msg user">' + esc(m) + '</div>' : '<div class="msg assistant">' + L(25) + ' · ' + L(m.stopped ? 22 : 21) + '</div>').join('');
-  const sample = isNew || clearedHistory.has(id) ? '' : (a.id === 'main' ? '<div class="msg user">' + t('userTask') + '</div>' : '') + '<div class="msg assistant">' + t(pending ? a.status === 'waiting' ? 'waitMsg' : 'errorMsg' : a.parent ? 'runMsg' : 'mainMsg') + '</div>' + (pending ? UI.choice(t(a.status === 'waiting' ? 'authorize' : 'retry'), 'resolve') : '');
-  $('#workspace').innerHTML = '<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">' + agentHeading(a,t,nodeDot) + sample + msgs + '</div></div>' + composerMarkup({ t, L }) + '</div>';
+  const a=current(),id=a.id,view=viewOf(id);
+  const pending=['waiting','error'].includes(a.status);
+  releasePreviews();
+  const content=view==='chat'?records(a).map(m=>messageMarkup(m,a,t,L)).join('')+
+    (pending?UI.choice(t(a.status==='waiting'?'authorize':'retry'),'resolve'):''):libraryMarkup(a,view);
+  $('#workspace').innerHTML='<div class="chat"><canvas id="sky" aria-hidden="true"></canvas><div class="messages"><div class="chatinner">'+
+    agentHeading(a,t,nodeDot)+content+'</div></div>'+composerMarkup({t,L})+'</div>';
   const input = $('#draft');
   input.value = drafts[id] || '';
   input.oninput = () => {
@@ -333,27 +377,25 @@ function chat() {
     }
   };
   $('#files').onchange = e => {
-    (attachments[id] ??= []).push(...Array.from(e.target.files, f => f.name));
+    (attachments[id] ??= []).push(...Array.from(e.target.files, file => ({name:file.name,file})));
     e.target.value = '';
     toolsOpen = false;
     composer();
   };
   input.oninput();
   observeInput(input);
-  $('.messages').scrollTop = scrolls[id] ?? $('.messages').scrollHeight;
+  $('.messages').scrollTop = view==='chat'?(scrolls[id] ?? $('.messages').scrollHeight):0;
   sky();
 }
 function composer() {
-  updateComposer({ attachments:attachments[agentId] || [], busy:jobs.has(agentId), toolsOpen, enterSend, t, L });
+  updateComposer({ attachments:attachments[agentId] || [], busy:jobs.has(agentId), toolsOpen, enterSend, workMode:current().workMode, toolMenu, chatView:viewOf(agentId), t, L });
 }
 function finish(a, stopped = false) {
   if (!jobs.has(a.id) || !history[a.id]) return;
   clearTimeout(jobs.get(a.id));
   jobs.delete(a.id);
-  a.status = a.id.startsWith('room') ? 'idle' : 'running';
-  history[a.id].push({
-    stopped
-  });
+  finishTask(a,stopped);
+  history[a.id].push({id:nextMessage(),role:'assistant',stopped});
   renderSide();
   if (work === 'chat' && agentId === a.id) {
     remember();
@@ -362,29 +404,28 @@ function finish(a, stopped = false) {
   }
 }
 function post() {
-  const a = current(),
-    id = a.id,
-    v = [$('#draft').value.trim(), ...(attachments[id] || []).map(f => '＋ ' + f)].filter(Boolean).join('\n');
+  if(viewOf(agentId)!=='chat')return;
+  const a=current(),id=a.id,text=$('#draft').value.trim(),files=attachments[id]||[],
+    v=[text,...files.map(f=>'＋ '+f.name)].filter(Boolean).join('\n');
   if (!v) {
     if (jobs.has(id)) finish(a, true);
     return;
   }
-  if (id.startsWith('room') && !history[id]?.length && !a.manualName) a.name = defaultAgentName(v);
-  (history[id] ??= []).push(v);
-  a.at = Date.now();
-  a.status = 'running';
+  if (id.startsWith('room') && !history[id]?.length && !a.manualName) a.name = defaultAgentName(text||files[0]?.name||v);
+  (history[id] ??= []).push({id:nextMessage(),role:'user',text,files:[...files]});
+  a.at=Date.now();a.order=messageSequence;beginTask(a);
   drafts[id] = '';
   attachments[id] = [];
   delete scrolls[id];
-  toolsOpen = false;
-  opened = true;
+  toolsOpen = false;toolMenu='main';
+  if(a.workMode)opened = true;
   clearTimeout(jobs.get(id));
   jobs.set(id, setTimeout(() => finish(a), 15000));
   render();
   $('#draft')?.focus();
 }
 function menu() {
-  UI.modal(UI.item('language', t('language'), 'language') + UI.item('palette', L(7), 'palette') + '<label class="item">' + icon('shield') + L(5) + '<input type="checkbox" id="full" ' + (full ? 'checked' : '') + '></label><hr style="border:0;border-top:1px solid var(--line)">' + UI.item('exit', L(6), 'logout', '<small>' + t('sim') + '</small>'), true);
+  UI.modal((work==='chat'?UI.item('agent',t('agentConfig'),'config'):'')+UI.item('language', t('language'), 'language') + UI.item('palette', L(7), 'palette') + '<label class="item">' + icon('shield') + L(5) + '<input type="checkbox" id="full" ' + (full ? 'checked' : '') + '></label><hr style="border:0;border-top:1px solid var(--line)">' + UI.item('exit', L(6), 'logout', '<small>' + t('sim') + '</small>'), true);
   $('#full').onchange = e => {
     full = e.target.checked;
     toast(t('demoOnly'));
@@ -395,8 +436,18 @@ const actions = {
   past: () => roomList(),
   fresh: newRoom,
   tools: () => {
+    if(!toolsOpen)toolMenu='main';
     toolsOpen = !toolsOpen;
     composer();
+  },
+  config: settings,
+  chatMenu:()=>{toolMenu='chat';toolsOpen=true;composer()},
+  chatBack:()=>{remember();views[agentId]='chat';toolMenu='main';toolsOpen=true;chat()},
+  chatView:value=>{if(!['chat','images','documents','favorites'].includes(value))return;remember();views[agentId]=value;toolMenu='chat';toolsOpen=true;chat()},
+  workMode:()=>{const a=current();setWorkMode(a,!a.workMode);if(a.workMode)opened=true;renderSide();composer()},
+  downloadFile:index=>{const view=viewOf(agentId);if(!['images','documents'].includes(view))return;
+    const files=records(current()).flatMap(m=>m.files||[]).filter(f=>f.file&&(view==='images'?isImage(f):!isImage(f)));
+    const f=files[Number(index)];if(f)downloadLocal(f.file,f.name);
   },
   file: () => $('#files').click(),
   reference: () => { toolsOpen = false; composer(); roomList(true); },
@@ -407,7 +458,7 @@ const actions = {
   },
   submit: post,
   resolve: () => {
-    current().status = 'running';
+    const a=current();beginTask(a);records(a);(samples[a.id]??=[]).push({id:nextMessage(),role:'assistant',label:'runMsg'});
     remember();
     render();
   },
@@ -420,7 +471,7 @@ const actions = {
     navigate('chat', id);
   },
   ref: id => {
-    (attachments[agentId] ??= []).push(L(2) + ' · ' + agents.find(a => a.id === id).name);
+    (attachments[agentId] ??= []).push({name:L(2) + ' · ' + agents.find(a => a.id === id).name});
     toolsOpen = false;
     UI.close();
     composer();
@@ -454,18 +505,23 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('pointerdown', e => {
-  if (work === 'chat' && toolsOpen && !e.target.closest('.composer-dock')) {
+  if (work === 'chat' && viewOf(agentId)==='chat' && toolsOpen && !e.target.closest('.composer-dock')) {
     toolsOpen = false;
     composer();
   }
 });
-$('#settings').onclick = menu;
+$('#settings').onclick = ()=>{
+  const setting=$('#settings');setting.classList.remove('gear-rotating');
+  void setting.offsetWidth;setting.classList.add('gear-rotating');
+  menu();
+};
 $('#overlay').onclick = e => {
   if (e.target === $('#overlay')) UI.close();
 };
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape') {
     if ($('#overlay').classList.contains('show')) UI.close();
+    else if(work==='chat'&& viewOf(agentId)!=='chat'){actions.chatBack()}
     else if (toolsOpen && work === 'chat') { toolsOpen = false; composer(); $('[data-act=tools]').focus(); }
   }
 });
