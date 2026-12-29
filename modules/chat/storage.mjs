@@ -941,24 +941,24 @@ export async function openChatStore(actor) {
     const protectedTask=[h.run,...(h.archivedRuns||[])].some(r=>r&&(r.state===0||r.state!==1&&r.checkpoint&&r.checkpoint.status!=='CANCELLED'));
     return {id,scope:{...h._mindMap},title:summarize(h).title||id,revision:revision(h),hasDraft:!!h.draft,hasPending:!!h.pending?.length,protectedTask};
    },
-   // Owner-initiated note backup: scope-check and bound metadata/binary
-   // before hydrating, never return credential storage or resumable payloads.
-   async mapRoomBackup(id,scope,maxBytes){
-    if(closed||!validMapScope(scope)||!Number.isSafeInteger(maxBytes)||maxBytes<0||maxBytes>NOTE_BACKUP_POLICY.fileBytes)throw fault('BACKUP_LIMIT');
+   // Owner-initiated note backup: verify scope and page metadata before
+   // hydrating attachments; no aggregate byte ceiling or credential access.
+   async mapRoomBackup(id,scope,guard=()=>{}){
+    if(closed||!validMapScope(scope))throw fault('CHAT_SCOPE_MISMATCH');
+    guard();
     const header=await readHeader(id);
     if(!header?._paged||!isMindMapRoom(header)||header._mindMap.note!==scope.note||header._mindMap.node!==scope.node)throw fault('CHAT_SCOPE_MISMATCH');
-    let bytes=enc.encode(header.draft||'').length,count=0;const batches=[];
-    const charge=files=>{for(const f of files||[]){if(!Number.isSafeInteger(f.size)||f.size<0)throw fault('CHAT_ATTACHMENT_MISSING');bytes+=4*Math.ceil(f.size/3)+512;if(bytes>maxBytes)throw fault('BACKUP_LIMIT')}};
-    charge(header.pending);charge(header.favoriteFiles);
-    if(bytes>maxBytes)throw fault('BACKUP_LIMIT');
+    let count=0;const batches=[];
+    const validate=files=>{for(const f of files||[])if(!Number.isSafeInteger(f.size)||f.size<0)throw fault('CHAT_ATTACHMENT_MISSING')};
+    validate(header.pending);validate(header.favoriteFiles);
     for await(const batch of iterate(id)){
-     for(const m of batch){count++;bytes+=enc.encode(m.text||'').length+512;charge(m.files);if(count>NOTE_BACKUP_POLICY.messages||bytes>maxBytes)throw fault('BACKUP_LIMIT')}
+     guard();for(const m of batch){count++;validate(m.files);if(count>NOTE_BACKUP_POLICY.messages)throw fault('BACKUP_LIMIT')}
      batches.push(batch);
     }
-    const full=async files=>{const result=[];for(const f of files||[])result.push(await file(id,f));return result};
-    const messages=[];for(const batch of batches.reverse())for(const m of batch)messages.push({...m,files:await full(m.files)});
+    const full=async files=>{const result=[];for(const f of files||[]){guard();result.push(await file(id,f))}return result};
+    const messages=[];for(const batch of batches.reverse())for(const m of batch){guard();messages.push({...m,files:await full(m.files)})}
     const pending=await full(header.pending),favoriteFiles=await full(header.favoriteFiles);
-    if(closed||revision(await readHeader(id))!==revision(header))throw fault('VERSION_CONFLICT');
+    guard();if(closed||revision(await readHeader(id))!==revision(header))throw fault('VERSION_CONFLICT');
     const display=r=>r?{id:r.id,state:r.state,tokens:r.tokens,rows:(r.rows||[]).map(({id,op,target,state,durationMs,error,resultSummary})=>({id,op,target,state,durationMs,error,resultSummary:resultSummary?{bytes:resultSummary.bytes,entries:resultSummary.entries}:null}))}:null;
     return {customName:header.customName,time:header.time,draft:header.draft,messages,pending,favoriteFiles,run:display(header.run),archivedRuns:(header.archivedRuns||[]).map(display)};
    },

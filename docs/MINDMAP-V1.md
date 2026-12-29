@@ -140,7 +140,7 @@ versions on conflicts. Other independent notes continue, with counts and
 individual errors shown; an interrupted batch retains confirmed writes. No
 folder-wide transaction or cross-device atomicity is claimed. Same-browser operations use Web
 Locks; OS/cloud synchronization is not a distributed lock or real-time sync.
-The limit is 64 MiB per note backup file, 10,000 nodes and 64 deltas per note.
+Local folder backup has no fixed total byte ceiling. JSON encoding, file I/O and SHA-256 use bounded chunks; the v1 on-disk format and prior hashes remain compatible. The note snapshot/restore still retains its record data in browser memory, so actual device memory, storage quota and filesystem limits apply. ZIP remains single-entry ZIP32 (below 4 GiB including headers). Structural limits (10,000 nodes and 64 deltas per note, existing attachment limits) remain.
 
 The note graph, edges, independent uploads and chat transcripts/drafts/
 attachments/favorites are portable. No API keys, permissions, runnable

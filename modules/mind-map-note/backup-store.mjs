@@ -4,9 +4,10 @@ import {openMountStorage} from '../permission-registry/mount-storage.mjs';
 import {createMountRegistry} from '../permission-registry/mounts.mjs';
 import {openPermissionStorage} from '../permission-registry/storage.mjs';
 import {createPermissionRegistry} from '../permission-registry/index.mjs';
+import {sha256} from '../stream/vendor/sha256.mjs';
 import {childId} from '../permission-registry/resource-id.mjs';
 import {NOTE_BACKUP_POLICY as P} from '../core/ai-main-core.mjs';
-import {fault,validId,decodeRepository,encodeRepository,commitEntry} from './backup-format.mjs';
+import {fault,validId,decodeRepositoryBlob,digestBlob,repositoryChunks,commitEntry} from './backup-format.mjs';
 import {collectNote,importNote,noteStamp} from './backup-data.mjs';
 import {readNoteZip,buildNoteZip} from './backup-zip.mjs';
 import {hasProjectKey,listSlice,readProject,readIndexState} from './loading.mjs';
@@ -53,14 +54,13 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
   guard();if(state!=='granted')throw fault('BACKUP_NATIVE_DENIED');return capability;
  }
  async function readRaw(handle){
-  const file=await handle.getFile();if(file.size>P.fileBytes)throw fault('BACKUP_LIMIT');
-  const raw=await file.text();guard();return {raw,size:file.size,modified:file.lastModified};
+  const file=await handle.getFile(),byteHash=await digestBlob(file,guard);guard();return {byteHash,size:file.size,modified:file.lastModified};
  }
  async function readFile(handle,id){
   if(!handle)throw fault('BACKUP_CONFLICT');
-  const file=await readRaw(handle),decoded=await decodeRepository(file.raw);
+  const file=await handle.getFile(),decoded=await decodeRepositoryBlob(file,guard);
   if(decoded.repo.notes.length>1||decoded.repo.notes.some(n=>n.id!==id))throw fault('BACKUP_INVALID');
-  return {...file,...decoded};
+  return {size:file.size,modified:file.lastModified,...decoded};
  }
  async function findFile(cap,id){try{return await cap.handle.getFileHandle(filename(id))}catch(e){if(e.name==='NotFoundError')return null;throw e}}
  function remember(mount,id,file,hash){heads.set(id,{mount,size:file.size,modified:file.modified,hash});if(heads.size>P.notes)heads.delete(heads.keys().next().value)}
@@ -119,8 +119,8 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
  async function submitOne(mount,note,mode,{bulk=false,prior=null}={}){
    if(!mount.enabled)throw fault('BACKUP_NOT_MOUNTED');
    const name=filename(note),cap=await access(mount.id,'W',true,prior,name);await access(mount.id,'R',true,cap,name);
-   let handle=await findFile(cap,note);const original=handle?await readFile(handle,note):{raw:'',...await decodeRepository('')};
-   const base=baseline(mount.id,note),chats=await getChats(),snapshot=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>collectNote(db,actor,note,chats));
+   let handle=await findFile(cap,note);const original=handle?await readFile(handle,note):await decodeRepositoryBlob(new Blob());
+   const base=baseline(mount.id,note),chats=await getChats(),snapshot=await navigator.locks.request('cluster-o2:mindmap-policy:'+actor,()=>collectNote(db,actor,note,chats,guard));
    const existing=original.heads.get(note);
    // A new local note needs a full baseline even in a whole-repository delta.
    // Missing or externally changed previously synchronized files are conflicts.
@@ -128,27 +128,33 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
    // Full backup also skips a verified identical materialized snapshot.
    if((bulk||mode==='full')&&existing?.hash===snapshot.hash){
     await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
-    const latest=await findFile(cap,note);if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).raw!==original.raw||snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('BACKUP_CONFLICT');
+    const latest=await findFile(cap,note);if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).byteHash!==original.byteHash||snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('BACKUP_CONFLICT');
     mark(mount.id,note,{hash:snapshot.hash,stamp:snapshot.stamp});remember(mount.id,note,original,snapshot.hash);
     if(!bulk)onChange();
     return {hash:snapshot.hash,unchanged:true};
    }
    const effective=bulk&&!existing?'full':mode;
-   const result=await commitEntry(original.repo,note,snapshot.records,effective,base?.hash),output=encodeRepository(result.repo);
+   const result=await commitEntry(original.repo,note,snapshot.records,effective,base?.hash,guard);
    await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
    const current=await findFile(cap,note);
-   if(handle?(!current||!await handle.isSameEntry(current)||(await readRaw(current)).raw!==original.raw):current)throw fault('BACKUP_CONFLICT');
+   if(handle?(!current||!await handle.isSameEntry(current)||(await readRaw(current)).byteHash!==original.byteHash):current)throw fault('BACKUP_CONFLICT');
    handle=handle||await cap.handle.getFileHandle(name,{create:true});
-   const writer=await handle.createWritable({mode:'exclusive'});
+   const writer=await handle.createWritable({mode:'exclusive'}),written=sha256.create();
    try{
     await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
     const latest=await findFile(cap,note);
-    if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).raw!==original.raw)throw fault('BACKUP_CONFLICT');
+    if(!latest||!await handle.isSameEntry(latest)||(await readRaw(latest)).byteHash!==original.byteHash)throw fault('BACKUP_CONFLICT');
     if(snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('VERSION_CONFLICT');
-    await writer.write(output);await access(mount.id,'W',true,cap,name);if(snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('VERSION_CONFLICT');guard();await writer.close();
+    for await(const bytes of repositoryChunks(result.repo,{guard})){await writer.write(bytes);written.update(bytes)}
+    // A large write takes longer: recheck the original bytes and local source
+    // after staging, before allowing the native atomic replacement.
+    await access(mount.id,'R',true,cap,name);await access(mount.id,'W',true,cap,name);
+    const beforeClose=await findFile(cap,note);
+    if(!beforeClose||!await handle.isSameEntry(beforeClose)||(await readRaw(beforeClose)).byteHash!==original.byteHash)throw fault('BACKUP_CONFLICT');
+    if(snapshot.stamp!==await noteStamp(db,actor,note,chats))throw fault('VERSION_CONFLICT');guard();await writer.close();
    }catch(e){try{await writer.abort()}catch{}throw e}
-   await access(mount.id,'R',true,cap,name);const confirmed=await readFile(await findFile(cap,note),note);
-   if(confirmed.heads.get(note)?.hash!==result.hash)throw fault('BACKUP_INTEGRITY');
+   await access(mount.id,'R',true,cap,name);const confirmed=await readRaw(await findFile(cap,note));
+   if(confirmed.byteHash!==written.hex())throw fault('BACKUP_INTEGRITY');
    mark(mount.id,note,{hash:result.hash,stamp:snapshot.stamp});remember(mount.id,note,confirmed,result.hash);
    emit('MINDMAP_BACKUP_'+mode.toUpperCase(),'SUCCESS');if(!bulk)onChange();return {hash:result.hash};
  }
@@ -230,7 +236,7 @@ export async function openBackupStore({actor,db,getChats,alive=()=>true,onImport
     const [project,graph]=JSON.parse(current),target=mode==='new'?crypto.randomUUID():note;
     const restored=await importNote(db,actor,target,source.head.records,chats,guard,{sourceId:note,remap:true,
      replace:mode==='overwrite'?{project,graph,stamp:current}:null,beforeCommit:async()=>{
-      const latest=await restoreSource(note,preview);if(!await source.handle.isSameEntry(latest.handle)||source.file.raw!==latest.file.raw)throw fault('BACKUP_CONFLICT');
+      const latest=await restoreSource(note,preview);if(!await source.handle.isSameEntry(latest.handle)||source.file.byteHash!==latest.file.byteHash)throw fault('BACKUP_CONFLICT');
      }});
     if(restored.existing)throw fault('BACKUP_CONFLICT');return {target,...restored};
    });

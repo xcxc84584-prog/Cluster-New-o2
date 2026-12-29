@@ -13,13 +13,27 @@ const validName=n=>str(n,120)&&!!n.trim();
 const mime=v=>str(v,100)&&(v===''||/^[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+$/.test(v));
 const validFileName=n=>str(n,255)&&!!n&&!/[\x00-\x1f\x7f/\\]/.test(n);
 const finiteTime=t=>Number.isFinite(t)&&t>=0&&t<=8640000000000000;
-const base64=parts=>parts.map(bytes=>{let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value)}).join('');
-const bytesFrom=(data,size)=>{check(typeof data==='string'&&data.length===4*Math.ceil(size/3)&&/^[A-Za-z0-9+/]*={0,2}$/.test(data));let raw;try{raw=atob(data)}catch{throw fault('BACKUP_INVALID')}check(raw.length===size&&btoa(raw)===data);return Uint8Array.from(raw,c=>c.charCodeAt(0))};
-const enc=new TextEncoder();
+const base64=parts=>parts.map(bytes=>{if(typeof bytes.toBase64==='function')return bytes.toBase64();let value='';for(let i=0;i<bytes.length;i+=8192)value+=String.fromCharCode(...bytes.subarray(i,i+8192));return btoa(value)}).join('');
+// Validate without allocating decoded copies of every chat attachment. Decode
+// only when restoring independent binary attachments, using the native path
+// where supported and a bounded fallback elsewhere.
+function validateBase64(data,size){
+ const padding=(3-size%3)%3;
+ check(typeof data==='string'&&data.length===4*Math.ceil(size/3)&&/^[A-Za-z0-9+/]*={0,2}$/.test(data));
+ check((data.endsWith('==')?2:data.endsWith('=')?1:0)===padding);
+ if(padding)check(btoa(atob(data.slice(-4)))===data.slice(-4));
+}
+function bytesFrom(data,size){
+ validateBase64(data,size);
+ if(typeof Uint8Array.fromBase64==='function')return Uint8Array.fromBase64(data);
+ const bytes=new Uint8Array(size);
+ for(let i=0,offset=0;i<data.length;i+=P.chunkBytes){const raw=atob(data.slice(i,i+P.chunkBytes));for(let j=0;j<raw.length;j++)bytes[offset++]=raw.charCodeAt(j)}
+ return bytes;
+}
 const dim=n=>Number.isFinite(n)&&Math.abs(n)<=G.maxCoordinate;
 function fileMeta(f){check(validFileName(f?.name)&&mime(f.type)&&Number.isSafeInteger(f.size)&&f.size>=0&&f.size<=S.attachmentUploadBytes,'BACKUP_ATTACHMENT_LIMIT');return {name:f.name,type:f.type,size:f.size}}
-function chatFile(f){const meta=fileMeta(f);check(typeof f.data==='string'&&/^data:[^,;]*;base64,/.test(f.data));const data=f.data.slice(f.data.indexOf(',')+1);bytesFrom(data,meta.size);return {...meta,data:'data:'+meta.type+';base64,'+data}}
-function message(m){check(m&&['assistant','user'].includes(m.role)&&str(m.text,P.fileBytes)&&typeof m.time==='string'&&Number.isFinite(Date.parse(m.time))&&Array.isArray(m.files)&&m.files.length<=S.attachmentGroupFiles);
+function chatFile(f){const meta=fileMeta(f);check(typeof f.data==='string'&&/^data:[^,;]*;base64,/.test(f.data));const data=f.data.slice(f.data.indexOf(',')+1);validateBase64(data,meta.size);return {...meta,data:'data:'+meta.type+';base64,'+data}}
+function message(m){check(m&&['assistant','user'].includes(m.role)&&typeof m.text==='string'&&typeof m.time==='string'&&Number.isFinite(Date.parse(m.time))&&Array.isArray(m.files)&&m.files.length<=S.attachmentGroupFiles);
  return {role:m.role,format:'md',text:m.text,time:m.time,favorite:m.favorite===true,files:m.files.map(chatFile),...(validId(m.runId)?{runId:m.runId}:{}),...(validId(m.modelTaskId)?{modelTaskId:m.modelTaskId}:{}),...(m.quotaStopped===true?{quotaStopped:true}:{})}}
 function displayRun(r,id){
  if(!r||!validId(r.id))return null;
@@ -31,7 +45,7 @@ function displayRun(r,id){
  return {id:r.id,chat:id,state:r.state===1?1:2,tokens:Number.isFinite(r.tokens)&&r.tokens>=0?r.tokens:null,rows};
 }
 function portableRoom(r,id){
- check(r&&str(r.customName??'',300)&&str(r.draft??'',P.fileBytes)&&typeof r.time==='string'&&Number.isFinite(Date.parse(r.time))&&Array.isArray(r.messages)&&r.messages.length<=P.messages&&Array.isArray(r.pending)&&r.pending.length<=S.attachmentGroupFiles&&Array.isArray(r.favoriteFiles)&&r.favoriteFiles.length<=P.records);
+ check(r&&str(r.customName??'',300)&&typeof (r.draft??'')==='string'&&typeof r.time==='string'&&Number.isFinite(Date.parse(r.time))&&Array.isArray(r.messages)&&r.messages.length<=P.messages&&Array.isArray(r.pending)&&r.pending.length<=S.attachmentGroupFiles&&Array.isArray(r.favoriteFiles)&&r.favoriteFiles.length<=P.records);
  return {customName:r.customName||'',time:r.time,draft:r.draft||'',messages:r.messages.map(message),pending:r.pending.map(chatFile),favoriteFiles:r.favoriteFiles.map(chatFile),run:displayRun(r.run,id),archivedRuns:(Array.isArray(r.archivedRuns)?r.archivedRuns:[]).slice(0,P.records).map(x=>displayRun(x,id)).filter(Boolean)};
 }
 async function graphRows(g){const nodes=[];let after=null;do{const page=await g.list({after});nodes.push(...page.nodes);check(nodes.length<=P.nodes,'BACKUP_LIMIT');after=page.next}while(after);return nodes}
@@ -52,7 +66,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{}){
  guard();
  const project=await readProject(db,actor,note);check(project,'NOTE_NOT_FOUND');
  const graph=createGraphStore(db,actor,note),info=await graph.info(),nodes=await graphRows(graph);
- const records=Object.create(null);let used=0,count=0;const add=(key,value)=>{used+=enc.encode(JSON.stringify(value)).length+key.length+5;check(used<=P.fileBytes&&count++<P.records,'BACKUP_LIMIT');records[key]=value};
+ const records=Object.create(null);let count=0;const add=(key,value)=>{check(count++<P.records,'BACKUP_LIMIT');records[key]=value};
  add('meta',{id:note,name:project.name,createdAt:project.createdAt||0});
  const rooms=[];
  for(const n of nodes){
@@ -62,7 +76,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{}){
    let data={customName:n.name,time:new Date(project.createdAt||0).toISOString(),draft:'',messages:[],pending:[],favoriteFiles:[],run:null,archivedRuns:[]};
    if(status){
     // Storage reads and budgets all descriptors before decrypting binary payloads.
-    const r=await store.mapRoomBackup(n.chatId,{note,node:n.id},Math.max(0,P.fileBytes-used));
+    const r=await store.mapRoomBackup(n.chatId,{note,node:n.id},guard);
     data=portableRoom(r,n.chatId);check((await roomScope(store,n))?.revision===status.revision,'VERSION_CONFLICT');
    }
    add('node:'+n.id,{...common,chatId:n.chatId});add('chat:'+n.id,data);
@@ -70,7 +84,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{}){
    check(n.type==='attachment'&&n.ownedFile,'BACKUP_UNSUPPORTED_NODE');
    const members=ownedFiles(n);check(members.length>0&&members.length<=S.attachmentGroupFiles,'BACKUP_INVALID');
    const files=[];
-   for(const f of members){guard();const meta=fileMeta(f);check(used+Math.ceil(meta.size/3)*4<=P.fileBytes,'BACKUP_LIMIT');
+   for(const f of members){guard();const meta=fileMeta(f);
     const {parts}=await graph.ownedChunks(n.id,store.mindMapFileCodec(note,n.id,f.version,f.id),0,null,f.id);
     const m={...meta,id:f.id,version:f.version};files.push(m);add('file:'+n.id+':'+(f.id??'single'),base64(parts));
    }
@@ -80,7 +94,7 @@ export async function collectNote(db,actor,note,store,guard=()=>{}){
  }
  const stamp=JSON.stringify([project.revision||0,info.revision,rooms]);
  check(stamp===await noteStamp(db,actor,note,store),'VERSION_CONFLICT');
- guard();const digest=await hash(records);guard();return {records,stamp,hash:digest};
+ guard();const digest=await hash(records,guard);guard();return {records,stamp,hash:digest};
 }
 // Validate every key, node, relationship, file length and room scope before
 // registering any project. No backup input can set another actor's identity.

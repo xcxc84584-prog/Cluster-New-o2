@@ -344,6 +344,43 @@ def main():
             import_again();assert page2.evaluate(snapshot,[actor2,copyid])==copied
             assert page2.evaluate(policy,[actor2,copyid,False])=={'R':'-','W':'-','X':'-','D':'-'}
             print('Restore and ZIP: actual UI, 6 languages, stale revision, writer lease, failed transaction, recycle-preserving overwrite, fresh note and ZIP roundtrip')
+            # A real >64 MiB portable note, with both graph and Chat attachment
+            # storage. No giant source JSON is injected into the application.
+            bigctx,bigpage,bigactor,bignote=device({})
+            bignote.locator('[data-action=create-note]').click()
+            bignote.locator('.note-dialog input').fill('Large portable note')
+            bignote.locator('.note-dialog button[type=submit]').click()
+            bigcanvas=bignote.locator('.mm-root');expect(bigcanvas).to_be_visible()
+            bigid=bigpage.evaluate("""async actor=>{
+             const L=await import('/assets/mind-map-note/loading.mjs'),G=await import('/assets/mind-map-note/graph.mjs'),{openChatStore}=await import('/assets/chat/storage.mjs');
+             const id=JSON.parse(sessionStorage.getItem('cluster-o2:note-position:'+actor)).activeId,db=await L.openDb(),s=await openChatStore(actor),g=G.createGraphStore(db,actor,id),size=17*1024*1024;
+             try{
+              for(let i=0;i<2;i++){const key='large'+i,name=key+'.bin',u=await G.prepareOwnedAttachment(new File([new Uint8Array(size).fill(30+i)],name,{type:'application/octet-stream'}),s.mindMapFileCodec(id,key));
+               await g.mutate((await g.info()).revision,[{op:'create',id:key,type:'attachment',name,x:40,y:40+i*120}],()=>{},new Map([[key,u]]))}
+              await g.mutate((await g.info()).revision,[{op:'create',id:'chat',type:'chat',name:'Chat',x:300,y:40}]);
+              const node=(await g.read('chat')).node;await s.ensureMapRoom(node);await s.claim(node.chatId,{waitMs:1500});
+              try{await s.save({id:node.chatId,_mindMap:{note:id,node:'chat'},customName:'Chat',time:'2026-12-23T00:00:00.000Z',draft:'',bound:{model:'none'},usage:[],run:null,archivedRuns:[],pending:[],favoriteFiles:[],messages:[{role:'user',format:'md',text:'Large file',time:'2026-12-23T00:00:00.000Z',files:[{name:'large.txt',type:'text/plain',size,data:'data:text/plain;base64,'+btoa('x'.repeat(size))}]}]},{keepActive:true})}finally{s.release(node.chatId)}
+              return id;
+             }finally{s.close();db.close()}
+            }""",bigactor)
+            bigpage.locator('#workspaceNoteBack').click()
+            mount_and_grant(bigpage,bignote,bigactor)
+            bignote.locator('.note-card').filter(has_text='Large portable note').click()
+            expect(bigcanvas).to_be_visible()
+            if bigpage.locator('#workspaceMapToggle').get_attribute('aria-expanded')!='true':bigpage.locator('#workspaceMapToggle').click()
+            bigcanvas.locator('[data-action=submit]').click()
+            bigcanvas.get_by_role('button',name='完整備份',exact=True).click()
+            bigdialog=bignote.locator('.note-backup-dialog')
+            bigdialog.get_by_role('button',name='確認提交').click()
+            expect(bigdialog.locator('.note-backup-status')).to_contain_text('已提交並驗證備份',timeout=120000)
+            verified=bigpage.evaluate("""async id=>{
+             const F=await import('/assets/mind-map-note/backup-format.mjs'),dir=await (await navigator.storage.getDirectory()).getDirectoryHandle('notes-repository'),file=await (await dir.getFileHandle('cluster-note-'+id+'.cluster-notes')).getFile();
+             const {heads}=await F.decodeRepositoryBlob(file),r=heads.get(id).records;
+             return {size:file.size,counts:Object.keys(r).filter(k=>k.startsWith('file:')).length,chat:r['chat:chat'].messages[0].files[0].size}
+            }""",bigid)
+            assert verified['size']>64*1024*1024 and verified['counts']==2 and verified['chat']==17*1024*1024,verified
+            print('Large mounted backup verified:',verified['size'],'bytes')
+            bigctx.close()
             assert not errors,errors
             print('Real mounted OPFS directory: full/differential/incremental, conflicts, cross-device re-encryption, local-key preservation')
             ctx2.close();ctx.close();browser.close()
