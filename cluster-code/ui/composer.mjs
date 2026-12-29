@@ -64,7 +64,7 @@ export function updateComposer({ attachments, busy, toolsOpen, enterSend, workMo
     ? [['back',t('toolBack'),'chatBack'],['◫',L(2),'chatView:chat',chatView==='chat'],
        ['image',t('imageLibrary'),'chatView:images',chatView==='images'],['document',t('documentLibrary'),'chatView:documents',chatView==='documents'],
        ['bookmark',t('favoritesLibrary'),'chatView:favorites',chatView==='favorites']]
-    : [['clip',t('attach'),'file'],['◫',L(2),'chatMenu'],['link',t('referenceChat'),'reference'],
+    : [['clip',t('attach'),'file'],['◫',L(2),'chatMenu'],
        [workMode?'work':'general',t(workMode?'workMode':'generalMode'),'workMode',workMode],
        [enterSend?'arrow-right':'enter',L(enterSend?4:3),'enter',enterSend]];
   tools.style.setProperty('--tool-count', String(options.length));

@@ -32,8 +32,8 @@ export function createAppearance({
   function appearance(style = false, custom = false) {
     const tabs = '<div class="switch grow">' + [8, 9].map((i, n) => '<button class="' + (n === Number(style) ? 'active' : '') + '" aria-pressed="' + (n === Number(style)) + '" data-act="' + (n ? 'styles' : 'palette') + '">' + L(i) + '</button>').join('') + '</div>';
     const starPreview = palette({ ...pref, star:true }).values;
-    const cards = (style ? [colors[0], starPreview.bg] : colors).map((c, i) => {
-      const selected = style ? pref.star === !!i : !pref.star && pref.color === c;
+    const cards = (style ? [pref.color, starPreview.bg] : colors).map((c, i) => {
+      const selected = style ? pref.star === !!i : pref.color === c;
       const starCard = style && i === 1;
       const ink = palette({ ...pref, star:false, color:c }).values.text;
       return '<button aria-pressed="' + selected + '" data-act="' + (style ? 'style' : 'color') + ':' + i + '"><span class="preview' + (starCard ? ' star-preview' : '') + '" style="background:' + c + ';color:' + ink + '"><b>' + (selected ? '✓' : starCard ? '✦' : '') + '</b><i></i></span>' + L((style ? 10 : 26) + i) + '</button>';
@@ -132,7 +132,6 @@ export function createAppearance({
     actions: {
       color: i => {
         pref.color = colors[i];
-        pref.star = false;
         apply();
         appearance();
       },
@@ -142,13 +141,11 @@ export function createAppearance({
         appearance(true);
       },
       saveStyle: () => {
-        pref.star = true;
         pref.params = params;
         apply();
         appearance(true);
       },
       saveColor: () => {
-        pref.star = false;
         pref.color = chosen;
         apply();
         appearance();

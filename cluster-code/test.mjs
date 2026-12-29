@@ -72,14 +72,14 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   assert.match(get('#workspace').innerHTML,/Main Agent/);
   assert.match(get('#workspace').innerHTML,/ai-message-head[\s\S]*ID main/);
   assert.doesNotMatch(get('#sideBody').innerHTML,/data-config/);
-  assert.match(get('#workspace').innerHTML,/agentavatar[\s\S]*M11 2/);
+  assert.match(get('#workspace').innerHTML,/ai-message-head[\s\S]*M11 2/);assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
   assert.equal(get('[data-act=submit]').disabled,true);
   get('#toolbarToggle').onclick();assert.ok(get('#toolbarClip').inert&&get('#sidebar').inert);
   get('#toolbarToggle').onclick();assert.ok(!get('#sidebar').inert);
   click({work:'editor'});assert.equal(get('#workspace').innerHTML,'');
   click({work:'module'});assert.equal(get('#workspace').innerHTML,'');
   click({agent:'a12'});assert.match(get('#workspace').innerHTML,/Sub Agent 01.2/);
-  click({act:'tools'});assert.equal(get('#tools').inert,false);
+  click({act:'tools'});assert.equal(get('#tools').inert,false);assert.doesNotMatch(get('#tools').innerHTML,/data-act="reference"/);
   const previous=get('#tools').innerHTML;get('#draft').value='typing';get('#draft').oninput();
   assert.equal(get('#tools').innerHTML,previous);
   assert.equal(get('[data-act=submit]').disabled,false);
@@ -120,10 +120,10 @@ test('mock DOM: toolbar, blank views, simulated chat, bindings and language',asy
   click({act:'historyBegin'});click({act:'historyConfirm'});click({act:'historyDelete'});
   assert.doesNotMatch(get('#results').innerHTML,/Main Agent/);
   assert.match(get('#sideBody').innerHTML,/Main Agent/);
-  assert.match(get('#workspace').innerHTML,/tasktop[\s\S]*Main Agent/);
+  assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);
   assert.doesNotMatch(get('#workspace').innerHTML,/檢查資料庫模組/);
   // A manually renamed fresh agent is visible in history and not overwritten on first send.
-  click({act:'fresh'});assert.match(get('#workspace').innerHTML,/New Agent/);
+  click({act:'fresh'});assert.doesNotMatch(get('#workspace').innerHTML,/tasktop/);get('#draft').value='new room';click({act:'submit'});click({act:'submit'});
   const freshId=get('#workspace').innerHTML.match(/data-agent-name="([^"]+)"/)[1];
   const renameButton={dataset:{agentName:freshId}};
   events.keydown.forEach(fn=>fn({key:'Enter',target:{closest:sel=>sel==='[data-agent-name]'?renameButton:null},preventDefault(){}}));
@@ -192,4 +192,32 @@ test('star field observes resize, cancels frames and respects reduced motion', (
   assert.ok(draws.length>=4);assert.deepEqual(sizes.at(-1),[2,0,0,2,0,0]);
   field.update(null,true,color);assert.ok(observer.disconnected);
   field.update(canvas,false,color);assert.equal(canvas.hidden,true);
+});
+
+test('palette and star style are independent, contrast remains sufficient',()=>{
+ for(const color of ['#141414','#f6f6f6','#d6e6eb','#170e20','#787878']){
+  const pref={color,params:[220,22,50,5,40]};
+  const off=palette({...pref,star:false}),on=palette({...pref,star:true});
+  assert.equal(off.values.bg,on.values.bg);assert.equal(on.values.bg,color);
+  assert.equal(off.light,on.light);
+  for(const role of ['bg','panel','raised','sky-a','sky-b','sky-edge'])assert.ok(contrast(on.values.text,on.values[role])>=4.5);
+ }
+});
+
+test('batch native ZIP preserves exact bytes and collision-safe filenames',async()=>{
+ const {buildNativeFilesZip,nativeFileNames}=await import('./ui/native-zip.mjs');
+ assert.deepEqual(nativeFileNames(['a.txt','A.txt','../unsafe.txt']),['a.txt','A (2).txt','_unsafe.txt']);
+ const files=[{name:'a.txt',size:3,blob:new Blob(['ABC'])},{name:'a.txt',size:2,blob:new Blob([new Uint8Array([0,255])])}];
+ const zip=await buildNativeFilesZip(files,f=>f.blob.stream());
+ const bytes=new Uint8Array(await zip.arrayBuffer()),dv=new DataView(bytes.buffer),dec=new TextDecoder();
+ let offset=0;
+ for(const [i,file] of files.entries()){
+  assert.equal(dv.getUint32(offset,true),0x04034b50);
+  const size=dv.getUint32(offset+18,true),len=dv.getUint16(offset+26,true);
+  assert.equal(dec.decode(bytes.slice(offset+30,offset+30+len)),i?'a (2).txt':'a.txt');
+  const start=offset+30+len;
+  assert.deepEqual(bytes.slice(start,start+size),new Uint8Array(await file.blob.arrayBuffer()));
+  offset=start+size;
+ }
+ assert.equal(dv.getUint32(offset,true),0x02014b50);
 });

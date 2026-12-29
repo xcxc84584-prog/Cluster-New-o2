@@ -6,12 +6,10 @@ export function defaultAgentName(message) {
   const first = String(message ?? '').trim().replace(/\s+/gu, ' ');
   return first ? Array.from(first).slice(0,maxName-suffix.length).join('') + suffix : 'New Agent';
 }
-export function agentHeading(agent, t, dot) {
-  return '<div class="tasktop"><span class="agentavatar">' + icon(agent.parent ? 'subagent' : 'agent') +
-    '</span><button type="button" class="agent-name" data-agent-name="' + esc(agent.id) +
+export function agentNameButton(agent,t) {
+  return '<button type="button" class="agent-name" data-agent-name="' + esc(agent.id) +
     '" aria-label="' + esc(t('renameAgent') + ': ' + agent.name) + '" title="' + esc(agent.name) +
-    '" aria-keyshortcuts="Enter Space Shift+F10" aria-haspopup="dialog">' + esc(agent.name) +
-    '</button>' + dot(agent) + '<span class="badge">' + esc(t('sim')) + '</span></div>';
+    '" aria-keyshortcuts="Enter Space Shift+F10" aria-haspopup="dialog">' + esc(agent.name) + '</button>';
 }
 
 // Long-press is measured on the original pointer and only opens on release;
